@@ -2302,7 +2302,7 @@ const string completedResponse = """
     """;
 var sampleDelivery = packagedLines.Single(line => line.Scene == CommentaryScene.Goal);
 var sampleDirection = sampleDelivery.Direction;
-var expectedInstruction = sampleDirection;
+var expectedInstruction = "你是足球解说员，请保持激情和快速的解说风格。 " + sampleDirection;
 var speechStatus = System.Net.HttpStatusCode.OK;
 var speechResponse = completedResponse;
 using (var speechClient = new System.Net.Http.HttpClient(new TestHttpHandler(async request =>

@@ -52,7 +52,9 @@ internal sealed class DoubaoSpeechClient
                 speed = delivery.Speed,
                 volume = delivery.Volume,
                 pitch = delivery.Pitch,
-                instructions = string.IsNullOrWhiteSpace(direction) ? Array.Empty<string>() : new[] { direction },
+                instructions = string.IsNullOrWhiteSpace(direction)
+                    ? Array.Empty<string>()
+                    : new[] { BaseVoiceLine.CommentaryBackground + " " + direction },
             },
             enable_subtitle = false,
         }, RequestFormat), Encoding.UTF8, "application/json");
