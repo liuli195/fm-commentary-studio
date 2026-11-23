@@ -2282,27 +2282,33 @@ if (packagedLines.Count != 89 || packagedLines.Sum(line => line.Text.Length) > 2
 var doubaoProfile = new ModelChoice("sample", "豆包声音复刻", JsonNode.Parse("""
     {
       "provider":"doubao-voice",
-      "model":"seed-icl-2.0",
+      "model":"doubao-seed-tts-3.0",
       "apiKey":"speech-sample-only",
       "voice":"S_TestCommentary",
-      "style":"seed-tts-2.0-expressive"
+      "style":"现场解说，进球时有明显的语气起伏。"
     }
     """).AsObject());
 string simulatedAudio = Convert.ToBase64String(new byte[] { 0, 128, 0, 64 });
-string completedResponse = $"{{\"code\":0,\"data\":\"{simulatedAudio}\"}}\n{{\"code\":20000000}}\n";
+const string completedResponse = """
+    {"event":"ready"}
+    {"event":"audio","audio":"AIA="}
+    {"event":"audio","audio":"AEA="}
+    {"event":"final","is_final":true}
+    """;
 var speechStatus = System.Net.HttpStatusCode.OK;
 var speechResponse = completedResponse;
 using (var speechClient = new System.Net.Http.HttpClient(new TestHttpHandler(async request =>
 {
-    var body = JsonNode.Parse(await request.Content.ReadAsStringAsync())["req_params"];
-    if (request.RequestUri.AbsoluteUri != "https://openspeech.bytedance.com/api/v3/tts/unidirectional" ||
+    var body = JsonNode.Parse(await request.Content.ReadAsStringAsync());
+    if (request.RequestUri.AbsoluteUri != "https://voice.cn-beijing.volces.com/api/v3/text-to-speech/S_TestCommentary/streaming" ||
         request.Headers.GetValues("X-Api-Key").Single() != "speech-sample-only" ||
-        request.Headers.GetValues("X-Api-Resource-Id").Single() != "seed-icl-2.0" ||
-        !Guid.TryParse(request.Headers.GetValues("X-Api-Request-Id").Single(), out _) ||
-        body["speaker"].GetValue<string>() != "S_TestCommentary" ||
-        body["model"].GetValue<string>() != "seed-tts-2.0-expressive" ||
-        body["audio_params"]["format"].GetValue<string>() != "pcm" ||
-        body["audio_params"]["sample_rate"].GetValue<int>() != 24000 ||
+        !Guid.TryParse(request.Headers.GetValues("X-Request-Id").Single(), out _) ||
+        body["model_id"].GetValue<string>() != "doubao-seed-tts-3.0" ||
+        body["language_code"].GetValue<string>() != "zh" ||
+        body["voice_settings"]["speed"].GetValue<double>() != 1.2 ||
+        body["voice_settings"]["instructions"][0].GetValue<string>() != "现场解说，进球时有明显的语气起伏。" ||
+        body["output_format"]["format"].GetValue<string>() != "pcm" ||
+        body["output_format"]["sample_rate"].GetValue<int>() != 24000 ||
         body["text"].GetValue<string>() != "进了！<回放>&继续")
         throw new InvalidDataException("The app did not send the configured Doubao voice, format and original text.");
     return new System.Net.Http.HttpResponseMessage(speechStatus) { Content = new System.Net.Http.StringContent(speechResponse) };
@@ -2322,13 +2328,13 @@ using (var speechClient = new System.Net.Http.HttpClient(new TestHttpHandler(asy
         (429, "", VoiceServiceFailure.TryAgain),
         (503, "", VoiceServiceFailure.TryAgain),
         (400, "", VoiceServiceFailure.InvalidRequest),
-        (200, "{\"code\":45000030,\"message\":\"requested resource not granted\"}\n", VoiceServiceFailure.InvalidRequest),
-        (200, "{\"code\":55000000,\"message\":\"resource ID is mismatched with speaker related resource\"}\n", VoiceServiceFailure.InvalidRequest),
-        (200, "{\"code\":55000000,\"message\":\"quota exceeded for types: concurrency\"}\n", VoiceServiceFailure.TryAgain),
-        (200, "{\"code\":55000000,\"message\":\"insufficient credits\"}\n", VoiceServiceFailure.NoBalance),
-        (200, "{\"code\":55000000,\"message\":\"temporary service error\"}\n", VoiceServiceFailure.TryAgain),
-        (200, "{\"code\":0,\"data\":\"???\"}\n", VoiceServiceFailure.InvalidAudio),
-        (200, $"{{\"code\":0,\"data\":\"{simulatedAudio}\"}}\n", VoiceServiceFailure.TryAgain),
+        (200, "{\"event\":\"error\",\"error\":{\"code\":\"voice_access_denied\"}}\n", VoiceServiceFailure.InvalidRequest),
+        (200, "{\"event\":\"error\",\"error\":{\"code\":\"invalid_api_key\"}}\n", VoiceServiceFailure.InvalidCredentials),
+        (200, "{\"event\":\"error\",\"error\":{\"code\":\"rate_limit_exceeded\"}}\n", VoiceServiceFailure.TryAgain),
+        (429, "{\"error\":{\"code\":\"insufficient_credits\"}}\n", VoiceServiceFailure.NoBalance),
+        (200, "{\"event\":\"error\",\"error\":{\"code\":\"service_unavailable\"}}\n", VoiceServiceFailure.TryAgain),
+        (200, "{\"event\":\"audio\",\"audio\":\"???\"}\n", VoiceServiceFailure.InvalidAudio),
+        (200, $"{{\"event\":\"audio\",\"audio\":\"{simulatedAudio}\"}}\n", VoiceServiceFailure.TryAgain),
     })
     {
         speechStatus = (System.Net.HttpStatusCode)status;
@@ -2548,7 +2554,7 @@ try
     using var disconnectedClient = new System.Net.Http.HttpClient(new TestHttpHandler(async request =>
     {
         var requestBody = JsonNode.Parse(await request.Content.ReadAsStringAsync());
-        var text = requestBody["req_params"]["text"].GetValue<string>();
+        var text = requestBody["text"].GetValue<string>();
         submittedSpeech.Add(text);
         if (!connected && text == lines[1].Text)
             throw new System.Net.Http.HttpRequestException("Simulated network failure.");

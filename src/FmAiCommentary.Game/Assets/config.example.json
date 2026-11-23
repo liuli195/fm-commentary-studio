@@ -14,9 +14,9 @@
   "voiceProfiles": [
     {
       "id": "voice-primary",
-      "name": "豆包声音复刻 2.0",
+      "name": "豆包语音合成 3.0",
       "provider": "doubao-voice",
-      "model": "seed-icl-2.0",
+      "model": "doubao-seed-tts-3.0",
       "voice": "",
       "style": "",
       "apiKey": ""

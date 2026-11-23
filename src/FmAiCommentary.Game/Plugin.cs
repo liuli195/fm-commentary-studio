@@ -292,7 +292,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
                 VoiceServiceFailure.InvalidCredentials => "配音密钥无效，请检查配置。",
                 VoiceServiceFailure.NoBalance => "配音额度不足，已保留准备好的语音。",
                 VoiceServiceFailure.TryAgain => "暂时连不上配音服务，已保留准备好的语音。",
-                VoiceServiceFailure.InvalidRequest => "请检查声音复刻服务是否已开通，以及音色是否属于当前项目。",
+                VoiceServiceFailure.InvalidRequest => "请检查豆包语音合成 3.0 是否已开通，以及音色是否属于当前项目。",
                 VoiceServiceFailure.InvalidAudio => "配音服务返回了无法播放的声音。",
                 VoiceServiceFailure.Storage => "无法保存打底语音。",
                 _ when progress.Ready < progress.Total && voiceGenerationEnabled => $"正在准备打底语音 {progress.Ready}/{progress.Total} 条。",
