@@ -5,6 +5,7 @@ using System.Net.Http;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using System.Text.Json.Serialization;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -16,14 +17,15 @@ internal sealed class DoubaoSpeechClient
     internal const string Model = "doubao-seed-tts-3.0";
     private const string Endpoint = "https://voice.cn-beijing.volces.com/api/v3/text-to-speech/";
     private const int SampleRate = 24000;
+    private static readonly JsonSerializerOptions RequestFormat = new() { DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull };
     private readonly HttpClient http;
 
     internal DoubaoSpeechClient(HttpClient http) => this.http = http;
 
     internal async Task<byte[]> SynthesizeAsync(ModelChoice profile, string text, CancellationToken cancellation,
-        string direction = "")
+        string direction = "", VoiceDelivery delivery = default)
     {
-        if (profile.Provider != Provider || profile.Model != Model ||
+        if (profile.Provider != Provider || profile.Model != Model || !delivery.IsValid ||
             !Regex.IsMatch(profile.Voice, @"\A[A-Za-z0-9_-]+\z") || string.IsNullOrWhiteSpace(text))
             throw new VoiceServiceException(VoiceServiceFailure.InvalidRequest);
         if (string.IsNullOrWhiteSpace(profile.ApiKey))
@@ -50,11 +52,13 @@ internal sealed class DoubaoSpeechClient
             output_format = new { format = "pcm", sample_rate = SampleRate },
             voice_settings = new
             {
-                speed = 1.2,
+                speed = delivery.Speed,
+                volume = delivery.Volume,
+                pitch = delivery.Pitch,
                 instructions = instruction.Length == 0 ? Array.Empty<string>() : new[] { instruction },
             },
             enable_subtitle = false,
-        }), Encoding.UTF8, "application/json");
+        }, RequestFormat), Encoding.UTF8, "application/json");
 
         try
         {

@@ -4,13 +4,23 @@ using System.Collections.Concurrent;
 using System.IO;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 
 namespace FmAiCommentary;
 
-internal readonly record struct BaseVoiceLine(CommentaryScene Scene, string Text, string Position = null, string Direction = "")
+internal readonly record struct VoiceDelivery(double? Speed = null, double? Volume = null, int? Pitch = null)
+{
+    internal bool IsValid =>
+        (Speed == null || Speed is >= 0.5 and <= 2.0) &&
+        (Volume == null || Volume is >= 0.5 and <= 2.0) &&
+        (Pitch == null || Pitch is >= -12 and <= 12);
+}
+
+internal readonly record struct BaseVoiceLine(CommentaryScene Scene, string Text, string Position = null, string Direction = "",
+    VoiceDelivery Delivery = default)
 {
     internal const string FootballRole = "你是一名正在做中文电视直播的职业足球解说员。像现场看着比赛一样说话。停顿和重音跟着句意走，吐字清楚，保持同一音色。只读台词正文。";
 }
@@ -86,6 +96,7 @@ internal readonly record struct BaseVoiceProgress(int Ready, int Total, VoiceSer
 internal sealed class BaseVoiceCache
 {
     private const int MaxAttempts = 3;
+    private static readonly JsonSerializerOptions DeliveryFormat = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
     private readonly string root;
     private readonly TimeSpan retryDelay;
     private readonly SemaphoreSlim prepareGate = new(1);
@@ -106,13 +117,16 @@ internal sealed class BaseVoiceCache
         while (reader.ReadLine() is { } row)
         {
             var columns = row.Split('\t', StringSplitOptions.TrimEntries);
-            if (columns.Length != 4 || !Enum.TryParse<CommentaryScene>(columns[0], out var scene) ||
+            if (columns.Length != 5 || !Enum.TryParse<CommentaryScene>(columns[0], out var scene) ||
                 columns[0] != scene.ToString() || columns[1].Length == 0 || columns[3].Length == 0)
                 throw new InvalidDataException($"第 {lines.Count + 1} 行打底台词格式无效。");
             var position = columns[2].Length == 0 ? null : columns[2];
             if (!positions.Add(position ?? RecordingCatalog.DefaultPosition(scene)))
                 throw new InvalidDataException($"第 {lines.Count + 1} 行打底台词的位置为空或重复。");
-            lines.Add(new BaseVoiceLine(scene, columns[1], position, columns[3]));
+            var delivery = JsonSerializer.Deserialize<VoiceDelivery>(columns[4], DeliveryFormat);
+            if (!delivery.IsValid)
+                throw new InvalidDataException($"第 {lines.Count + 1} 行打底台词的配音参数超出范围。");
+            lines.Add(new BaseVoiceLine(scene, columns[1], position, columns[3], delivery));
         }
         return lines;
     }
@@ -312,8 +326,9 @@ internal sealed class BaseVoiceCache
     private static string LinePath(string directory, BaseVoiceLine line)
     {
         var input = line.Position == null ? line.Text : line.Position + "\n" + line.Text;
-        if (!string.IsNullOrEmpty(line.Direction))
-            input += "\n" + BaseVoiceLine.FootballRole + "\n" + line.Direction;
+        if (!string.IsNullOrEmpty(line.Direction) || line.Delivery != default)
+            input += "\n" + BaseVoiceLine.FootballRole + "\n" + line.Direction + "\n" +
+                JsonSerializer.Serialize(line.Delivery, DeliveryFormat);
         return Path.Combine(directory, RecordingCatalog.DefaultPosition(line.Scene) + "-" + Hash(input) + ".wav");
     }
 

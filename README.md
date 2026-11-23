@@ -69,7 +69,7 @@ dotnet run --project tests/FmAiCommentary.AudioCheck -- .local/sample-kickoff.wa
 
 把 [配置样例](src/FmAiCommentary.Game/Assets/config.example.json) 复制到插件目录并命名为 `config.json`。写词使用 OpenAI 兼容格式（多家服务共用的请求格式）。在 `endpoint` 填完整的写词地址，在 `model` 填服务提供的模型名。账号需要密钥时，填写 `apiKey`。想保存多个写词模型或配音设置，在同一份文件内增加条目并使用独立的编号。游戏内按 `F8` 可以查看准备进度、从下拉菜单选择已配置的条目。实时播放使用本场已锁定的录音。
 
-首版配音使用豆包语音合成 3.0。在火山引擎同一个项目内开通 3.0，把可用于 3.0 的音色编号填入 `voice`（音色编号），再填该项目的 `apiKey`（调用密钥）。保留样例里的 `provider`（服务提供方）和 `model`（模型名）。`style`（通用配音指令）可留空，支持语音指令的音色也可以用它设置解说口吻。本版语速为 1.2 倍。选择配音后，插件会在后台请求缺少的打底录音，已开赛的比赛继续用开场锁定的语音。密钥留空时只读取本机已有录音。 [火山引擎 3.0 语音接口](https://docs.volcengine.com/docs/doubao-voice/seed-tts-3-0-http-streaming?lang=zh)
+首版配音使用豆包语音合成 3.0。在火山引擎同一个项目内开通 3.0，把可用于 3.0 的音色编号填入 `voice`（音色编号），再填该项目的 `apiKey`（调用密钥）。保留样例里的 `provider`（服务提供方）和 `model`（模型名）。`style`（通用配音指令）可留空，支持语音指令的音色也可以用它设置解说口吻。每条打底单独指定语气和语速，必要时也可指定音量和音高。未设置的参数由服务使用默认值。选择配音后，插件会在后台请求缺少的打底录音，已开赛的比赛继续用开场锁定的语音。密钥留空时只读取本机已有录音。 [火山引擎 3.0 语音接口](https://docs.volcengine.com/docs/doubao-voice/seed-tts-3-0-http-streaming?lang=zh)
 
 ## 保护本机参考资料
 

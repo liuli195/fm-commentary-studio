@@ -266,7 +266,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
         Record(voiceMessage);
         requestedVoiceLibrary = new RecordingCatalog(System.Random.Shared, shareStarterRecordings: true);
         readingVoice = new BaseVoiceRun(baseVoiceCache, signature, baseVoiceLines,
-            generate ? (line, cancellation) => speech.SynthesizeAsync(choice, line.Text, cancellation, line.Direction) : null);
+            generate ? (line, cancellation) => speech.SynthesizeAsync(choice, line.Text, cancellation, line.Direction, line.Delivery) : null);
     }
 
     [HideFromIl2Cpp]
