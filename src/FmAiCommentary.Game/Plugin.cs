@@ -23,7 +23,7 @@ public sealed class Plugin : BasePlugin
     public override void Load()
     {
         var probe = AddComponent<MatchPlaybackProbe>();
-        probe.Startup(Path.Combine(Paths.PluginPath, "FM-AI-Commentary"));
+        probe.Startup(Path.Combine(Paths.PluginPath, "FM-AI-Commentary"), message => Log.LogWarning(message));
     }
 }
 
@@ -45,7 +45,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
     private RecordingCatalog requestedVoiceLibrary;
     private string voiceMessage;
     private readonly HashSet<string> reportedSignals = new(StringComparer.Ordinal);
-    private string logPath;
+    private PlaybackLog playbackLog;
     private string configPath;
     private PluginConfiguration configuration;
     private string configMessage;
@@ -70,10 +70,11 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
 
     public MatchPlaybackProbe(IntPtr pointer) : base(pointer) { }
 
-    internal void Startup(string directory)
+    [HideFromIl2Cpp]
+    internal void Startup(string directory, Action<string> reportLogFailure)
     {
-        logPath = Path.Combine(directory, "probe.log");
-        File.WriteAllText(logPath, "插件已加载" + Environment.NewLine);
+        playbackLog = new PlaybackLog(Path.Combine(directory, "probe.log"), reportLogFailure);
+        playbackLog.Write("插件已加载", overwrite: true);
         baseVoiceCache = new BaseVoiceCache(Path.Combine(directory, "voice-cache"));
         baseVoiceLines = BaseVoiceCache.LoadPackagedLines();
         speechHttp = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false })
@@ -195,7 +196,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
 
     private void Update()
     {
-        if (logPath == null)
+        if (playbackLog == null)
             return;
 
         try
@@ -876,8 +877,5 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
             Destroy(playingClip);
     }
 
-    private void Record(string message)
-    {
-        File.AppendAllText(logPath, message + Environment.NewLine);
-    }
+    private void Record(string message) => playbackLog.Write(message);
 }

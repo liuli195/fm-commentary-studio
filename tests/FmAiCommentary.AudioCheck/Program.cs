@@ -2814,6 +2814,29 @@ if (signoffOnly?.Scene != CommentaryScene.FullTimeChampionsLeagueSignoff ||
     throw new InvalidDataException("Missing result audio prevented the independently available closing recording.");
 Console.WriteLine("Playback routing: verified game input through matching decoded audio for crosses, lead context and closing.");
 
+var loggingDirectory = Directory.CreateTempSubdirectory("fm-ai-log-check-");
+var logPath = Path.Combine(loggingDirectory.FullName, "probe.log");
+try
+{
+    var logWarnings = new List<string>();
+    var blockedLog = new PlaybackLog(loggingDirectory.FullName, logWarnings.Add);
+    blockedLog.Write("插件已加载", overwrite: true);
+    blockedLog.Write("已开播");
+    if (logWarnings.Count != 1)
+        throw new InvalidDataException("An unavailable playback log should report one warning without interrupting playback.");
+    var workingLog = new PlaybackLog(logPath, logWarnings.Add);
+    workingLog.Write("旧内容");
+    workingLog.Write("插件已加载", overwrite: true);
+    workingLog.Write("已开播");
+    if (!File.ReadAllLines(logPath).SequenceEqual(new[] { "插件已加载", "已开播" }) || logWarnings.Count != 1)
+        throw new InvalidDataException("A writable playback log did not record the new session correctly.");
+}
+finally
+{
+    File.Delete(logPath);
+    loggingDirectory.Delete();
+}
+
 var sharedNumberRecordings = new RecordingCatalog(new FirstChoiceRandom());
 sharedNumberRecordings.Add(CommentaryScene.PassDownLine, "pass-down-line.wav", audio);
 sharedNumberRecordings.Add(CommentaryScene.ClubWorldCupIntroduction, "club-world-cup.wav", audio);

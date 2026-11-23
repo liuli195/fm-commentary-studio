@@ -15,6 +15,7 @@
     <Compile Include="../../src/FmAiCommentary.Game/AggregateCommentary.cs" Link="AggregateCommentary.cs" />
     <Compile Include="../../src/FmAiCommentary.Game/PluginConfiguration.cs" Link="PluginConfiguration.cs" />
     <Compile Include="../../src/FmAiCommentary.Game/RecordingCatalog.cs" Link="RecordingCatalog.cs" />
+    <Compile Include="../../src/FmAiCommentary.Game/PlaybackLog.cs" Link="PlaybackLog.cs" />
     <Compile Include="../../src/FmAiCommentary.Game/BaseVoiceCache.cs" Link="BaseVoiceCache.cs" />
     <Compile Include="../../src/FmAiCommentary.Game/TextModelClient.cs" Link="TextModelClient.cs" />
     <Compile Include="../../src/FmAiCommentary.Game/AzureSpeechClient.cs" Link="AzureSpeechClient.cs" />
