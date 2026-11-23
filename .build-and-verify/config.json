@@ -10,6 +10,15 @@
           "src.fm_ai_commentary.replay",
           "--help"
         ]
+      },
+      {
+        "id": "build.game-audio-check",
+        "command": [
+          "dotnet",
+          "run",
+          "--project",
+          "tests/FmAiCommentary.AudioCheck"
+        ]
       }
     ]
   },

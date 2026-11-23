@@ -1,0 +1,428 @@
+Kickoff	哨声响起，比赛开始，双方马上进入争夺。
+RestartLevel	比分重新拉平，比赛继续。
+RestartOneNil	现在是一比零，比赛重新开始。
+RestartTwoNil	比分来到二比零，双方准备重新开球。
+RestartTwoOne	二比一，比赛继续，场上仍然只有一球之差。
+RestartWithLead	领先的一方暂时掌握主动，比赛重新开始。
+RestartComfortableLead	分差已经拉开，接着来看双方会怎么踢。
+SecondHalfRestartLevel	下半场开始，双方仍在同一起跑线上。
+SecondHalfRestartOneGoal	下半场开始，场上只有一个球的差距。
+SecondHalfRestartComfortableLead	下半场开始，落后一方还有时间追赶。
+ShortPass	近距离把球交给队友。
+MediumPass	传到稍远一点的队友脚下。
+LeftPass	球交到了左侧。
+RightPass	把球分向右边。
+ForwardPass	球往前送，进攻继续。
+BackwardPass	先往回传一下，重新组织。
+FirstTimePass	不停球，直接把球传出。
+PassDownLine	沿着边线，传到前方的空当。
+OneTwoPass	打了个二过一，接着往前走。
+Shot	起脚打门！
+HeldSave	门将把球稳稳抱住。
+TippedSave	门将伸手，把球托出了危险区域。
+KeeperClaim	门将出来，把球拿下。
+Clearance	防守队员先把球解围。
+CrossDefended	传中没能找到进攻球员，防守一方先碰到球。
+Goal	进了！皮球钻进球门。
+GoalReplay	来看刚才这个进球。
+Foul	裁判吹停比赛，这里有一次犯规。
+ShotGoalSequence	这一脚直接得分，防线没能挡住！
+OwnGoal	球碰到防守队员之后进了自家球门！
+HeaderGoal	头球顶进了！门将没来得及阻止。
+LongRangeGoal	远射破门！在那么远的地方打进了。
+Woodwork	击中了门框！皮球弹了出来。
+GoalLineClearance	在门线上把球挡出，险情终于解除了。
+ShotMissSequence	这一脚没能命中球门。
+ShotJustWide	贴着立柱外侧过去，差一点点。
+ShotJustOver	就高了一点，球擦着横梁上方飞过。
+WaywardShot	这一脚偏得有些远。
+SideNetting	打在边网上，球没进。
+BlockedShot	这脚射门被防守队员挡住了。
+ShotBlockedSequence	刚一起脚，防守队员就封住了射门路线。
+ParriedSave	门将把来球挡了出去。
+GreatSave	漂亮的扑救！门将挡下了这一脚。
+VolleyShot	来球还没落地，直接凌空打门！
+HalfVolleyShot	球刚弹起来，就被直接打向球门。
+VolleyGoal	凌空抽射，球进了！
+SoloRunGoal	一路带到门前，最后自己把球打进。
+VolleyGoalReplay	回放看看，这一脚是迎着来球直接打的。
+SoloRunGoalReplay	回放里能看出，他从带球到射门一气呵成。
+ShotSaved	这一脚射门被门将扑住。
+ShotSaveSequence	打得很突然，门将还是把球挡下来了。
+KeeperSpill	门将没能拿稳，球还在场内！
+DifficultSave	这球不好扑，门将还是挡住了。
+DeflectedShot	射门中途碰到人，改变了方向。
+GoalkeeperError	门将把球送给了对手，要小心了。
+MissedChance	机会有了，可惜没能打进。
+CounterAttackGoal	反击打成了，球进了！
+OneOnOneChance	独自面对门将，这可是个好机会。
+LongBallChase	球送到身后，两边都在加速追。
+DangerousFreeKick	这个任意球的位置，足以威胁球门。
+GoalkeeperClearance	门将出脚，把球送离禁区。
+GoalkeeperDistribution	门将把球交出来，队友接着组织。
+HeadedClearance	头球解围，先把球顶出危险区域。
+LooseBallRecovery	球没人控制，这次让他先收下了。
+Interception	看准传球路线，把球截了下来。
+PassInterceptedSequence	传球刚离脚，就被对方抢在接球人前面截下。
+OwnGoalReplay	再看一遍，最后一下是防守球员碰到的。
+HeaderGoalReplay	来看回放，这记头球顶得很准。
+LongRangeGoalReplay	从回放看，起脚距离确实很远。
+CounterAttackGoalReplay	从夺回球权到进球，这次反击推得很快。
+VarGoalReplay	回放里再看一次，刚才裁判已经确认进球有效。
+EarlyGoalReplay	比赛刚开始不久，比分就被改写了。
+EqualiserGoalReplay	这一下把比分追平，回放再看一遍。
+LateGoalReplay	比赛所剩时间已经不多，再看这个进球。
+LateComebackGoalReplay	落后一方在最后阶段又追回一个球。
+LateComfortableGoalReplay	临近结束，进球又把分差拉开了。
+LateTwoGoalLeadReplay	这个进球让领先的一方在最后阶段多了一层保障。
+HatTrickReplay	这是他本场的第三个进球，值得再看一遍。
+WinningGoalReplay	再看这个决定胜负的进球。
+QuickGoalsReplay	短时间接连进球，比赛一下子变了。
+SecondGoalReplay	这是他今天打进的第二球。
+FirstGoalForClubReplay	这是他为这家俱乐部打进的第一个球。
+LandmarkGoalReplay	这是个有纪念意义的进球，再看一遍。
+GreatTeamGoalReplay	从回放看，这个球靠的是全队连续配合。
+GreatAssistReplay	这个进球背后，最后一传送得恰到好处。
+GreatMoveReplay	这次推进的跑动和传接都很连贯。
+GoalCelebration	场上队友聚到一起，庆祝刚才这个进球。
+Cross	球传向禁区，看看谁能抢到。
+HeaderPass	头球摆给附近的队友。
+HeaderBackToKeeper	把球顶回给门将处理。
+PassBackToKeeper	回传门将，先把球权稳下来。
+AttackingPressure	进攻一方把对手压在了后场。
+HalfControl	这一段时间，场上主动权集中在一边。
+LongPass	直接一脚长传，找前面的队友。
+ThroughBall	直塞穿过了防线，前面有空间。
+GreatFirstTouch	第一下就把球停到合适的位置。
+LostControl	球停得有些远，失去了控制。
+PoorPass	这脚传球没有送到预期的位置。
+ChestControl	先用胸部把球卸下来。
+CrossGoal	传中来到门前，队友跟上完成破门。
+ReboundGoal	第一下没进，跟上的补射把球送进了门。
+ThroughBallGoal	直塞撕开了防线，接球队员把机会打进。
+LongPassGoal	后场长传找到前点，这次进攻以进球结束。
+CrossGoalReplay	看看传中落点，包抄球员正好赶到。
+ReboundGoalReplay	这次关键是第二落点，补射队员抢先到位。
+ThroughBallGoalReplay	回放能看见，那脚直塞把防守完全甩在身后。
+LongPassGoalReplay	再看从后场送出的长传，它打开了这次进攻。
+ClaimAfterCross	传中来到门前，门将抢先接住。
+AttackingMoveStopped	防守队员及时出脚，这次进攻到此为止。
+LooseBall	禁区里谁都没控住球，机会还在。
+PoorGoalKick	这个球门球开得不理想。
+KeeperBlamesDefence	门将正在和队友沟通刚才的防守。
+ImportantChallenge	关键的一下，防守队员及时把险情处理掉。
+CutsInside	从边路向中间切进来。
+ReachesByline	带到了底线附近，接下来可以传中。
+RoundsKeeper	绕过了门将，球门前有空当！
+GoalkeeperJoinsAttack	连门将都上来参与进攻了。
+CornerFlagManagement	他把球带向角旗区，尽可能保住球权。
+PassingSequence	几次连续传接，把球稳稳控制住了。
+QuietSpell	这一会儿双方都没打开突破口。
+ChasingEqualiser	落后的一方在努力寻找扳平机会。
+SustainedPressure	这段时间进攻一直没断，防守压力很大。
+OpenMatch	两边都有推进空间，比赛打得很开放。
+EndToEnd	这边刚攻完，另一边马上打回来。
+RepeatedChances	机会一个接一个，防守一方得尽快缓一缓。
+ProtectingLead	领先的一方收紧了阵形，想把优势守住。
+LateSiege	到了最后阶段，落后一方把更多人推向禁区。
+ResponseAfterConceding	刚丢球的一方马上组织了一次反击。
+WeatherWaterlogged	草皮上积水不少，球滚起来受到了影响。
+WeatherSnow	雪还在下，场上视线和控球都更难了。
+WeatherMuddy	草地变得泥泞，起脚和转身都要更小心。
+WeatherIcy	场地结冰，球员脚下得格外小心。
+WeatherWet	场地湿滑，球经过草皮时速度变化很明显。
+MomentumShift	场上的主动权正在往另一边转移。
+SittingBack	他们收在后面，先保护禁区。
+SlowTempo	比赛节奏慢了下来，大家都在等下一个空当。
+DelayedRestart	这次迟迟没有把球重新开出来。
+HeaderShot	迎着来球，头球攻门。
+LongRangeShot	离球门还有段距离，这就起脚了。
+FirstTimeCross	没停球，直接把球送进禁区。
+HighCrossLeft	左侧传出一记高球。
+HighCrossRight	高球从右路吊到门前。
+LowCrossLeft	左路送出一脚低平传中。
+LowCrossRight	右侧贴地送进来，看看中路的包抄。
+Advantage	裁判示意有利，进攻可以继续。
+AdvantageBroughtBack	没能形成有利局面，裁判吹回了刚才的犯规。
+GoalKickAfterMiss	刚才的球射出了底线，接下来开球门球。
+ClearanceAfterInterception	完成拦截以后，把球解围出去。
+RefereeCallsPlayerOver	裁判把球员叫过来了。
+RefereeVerbalWarning	裁判先口头提醒，比赛还会继续。
+Substitution	场边有换人调整。
+SubstitutionPreparation	替补球员已经准备好，换人马上开始。
+HalfTimeSubstitution	中场休息回来，场上有换人。
+EarlySubstitution	时间还早，教练就决定换人。
+DoubleSubstitution	球队一口气换了两个人。
+TripleSubstitution	这次连续换上三名球员。
+LateSubstitutionProtecting	领先的一方在最后阶段换人，想把优势守住。
+LateSubstitutionChasing	落后的一方继续调人，想抓住最后的时间。
+OffsideFlag	边裁举旗了，越位。
+CloseOffside	这是一次很接近的越位判罚。
+YellowCard	裁判掏出黄牌。
+TripFoul	这下把对手绊倒了，裁判吹罚犯规。
+ShirtPullFoul	拉住了对手的球衣，这球犯规。
+TwoFootedFoul	双脚离地的动作太危险，裁判吹了。
+SlidingTackleFoul	滑铲没能干净碰到球，这里犯规了。
+HandballFoul	裁判认为手碰到了球。
+HighFootFoul	抬脚过高，裁判示意危险动作。
+PushFoul	背后有推人的动作，哨响了。
+ObstructionFoul	防守球员挡住对方的跑动路线，裁判吹了犯规。
+FoulFreeKickSequence	犯规之后，进攻一方拿到任意球。
+PenaltyAwarded	裁判指向点球点，判了点球！
+PenaltyTaken	走到球前，点球罚出！
+Penalty	主罚球员已经站在点球点前。
+PenaltyBreakDeadlock	打进这个点球，就能打破场上的零比零。
+PenaltyTakeLead	这个点球如果罚进，就可以取得领先。
+PenaltyEqualiser	能否把比分追平，就看这一脚。
+PenaltyPullsOneBack	罚进可以追回一球，比赛还有悬念。
+PenaltyExtendLead	主罚球员有机会进一步扩大领先。
+PenaltySave	点球被扑出！门将判断对了方向。
+PenaltyMissWoodwork	点球打在门框上，没能进去！
+PenaltyGoal	点球罚进，门将没能挡住。
+PenaltyGoalReplay	回放来看，点球被送进了门将够不到的位置。
+PenaltyAppeal	进攻球员在向裁判示意，认为应该给点球。
+ExtraTimeStart	九十分钟没能分出胜负，接下来进入加时。
+ExtraTimeInterval	加时赛上半场结束，双方短暂休息。
+ExtraTimeSecondHalf	加时赛下半场开始，双方还有最后一段时间争取进球。
+ShootoutIntroduction	比赛要靠点球大战分出胜负。
+ShootoutFirstKick	第一名球员走向点球点。
+ShootoutKick	接下来看看这一脚点球。
+ShootoutMustScoreKick	这个点球必须进，球队才能留在点球大战里。
+ShootoutDecidingKick	只要把这个球罚进，胜负就定了。
+ShootoutSuddenDeath	现在进入突然死亡阶段，双方每轮各罚一球。
+ShootoutScored	这一脚罚进了，压力转给对方。
+ShootoutMissed	这一脚没有罚进，点球大战形势变了。
+ShootoutWon	点球大战结束，他们拿到了胜利。
+ShootoutLost	他们在点球大战中落败，比赛就这样结束了。
+ShootoutFirstMiss	点球大战第一次出现罚失。
+ShootoutFirstAdvantage	一方在点球大战中率先占据优势。
+ShootoutLevel	点球大战的比分又打平了。
+ShootoutMatchPoint	已经来到赛点，接下来这一脚可能决定胜负。
+ShootoutReprieve	对方这球没进，比赛还没有结束。
+ShootoutAdvances	他们在点球大战中胜出，拿到了晋级资格。
+ShootoutTournamentWon	点球大战分出了冠军！球员们可以庆祝了。
+RefereeYellowAfterWarning	裁判叫来球员，最后还是出示了黄牌。
+CornerAwarded	球出了底线，进攻方拿到角球。
+CornerTaken	角球开到禁区里了。
+CornerAfterDefence	防守把球挡出了底线，接下来是角球。
+FirstHalfLateCorner	上半场快结束了，进攻方还有一个角球机会。
+LateCornerEqualiser	最后时刻的角球，落后的一方还想追平。
+LateCornerTakeLead	比分还没拉开，这个角球可能改变比赛。
+ThrowInAwarded	球出了边线，要掷界外球。
+ThrowInTaken	界外球掷出，比赛继续。
+GoalKickAwarded	球出了底线，裁判示意球门球。
+GoalKickTaken	球门球开出来了。
+FreeKickAwarded	哨响了，这里要开任意球。
+FreeKickTaken	任意球开出来，接着看双方的跑位。
+LateFreeKick	比赛最后阶段，场上又有一次任意球。
+LateDangerousFreeKick	时间所剩不多，这个任意球位置还很危险。
+DangerousAttack	前面空当不小，这次进攻有威胁。
+CounterAttack	球权一转，他们马上提速反击。
+WaitOnBall	他没急着出球，先看看队友的位置。
+WaitUnderPressure	对手逼得很紧，他只能先护住球。
+Tackle	看准机会伸脚，把球抢了下来。
+RunStopped	带球推进被防守队员拦住了。
+Run	带球越过了面前的防守队员。
+RunAtPace	一提速就甩开了对手，还在继续往前。
+Dribble	脚下做了个动作，从防守身边带过去。
+FindsAGap	他找到了防线里的一个空当。
+VarPreReview	裁判还在等视频复核，这个进球暂时不能确认。
+PostGoalVarReview	进球之后还有复核，比分要等裁判最终确认。
+VarGoalConfirmed	裁判给出结论，进球有效。
+VarGoalOverturnedOffside	复核认定越位在先，进球取消。
+VarReview	裁判正在和视频裁判沟通。
+VarPenaltyReview	是不是点球，还要看视频复核。
+VarPenaltyConfirmed	复核结束，裁判确认判给点球。
+HalfTimeScoreless	半场结束，双方暂时都没有进球。
+HalfTimeLevel	哨响了，双方带着平局进入中场休息。
+HalfTimeOneGoalLead	上半场结束，两队只差一个进球。
+HalfTimeComfortableLead	半场结束，一方已经建立起明显的领先。
+AddedTimeLevel	进入补时，比分仍然持平。
+AddedTimeOneGoal	进入补时，比分只有一球之差。
+AddedTimeComfortable	进入补时，场上的分差已经不小。
+FullTimeLevel	全场比赛结束，双方战成平局。
+FullTimeHomeOneGoalWin	终场哨响，主队以一球优势拿下比赛。
+FullTimeAwayOneGoalWin	全场结束，客队以一球优势带走胜利。
+FullTimeHomeComfortableWin	比赛结束，主队带着明显优势赢下了这场球。
+FullTimeAwayComfortableWin	比赛结束，客队以明显优势取胜。
+FullTimeSignoff	这场比赛的解说就到这里，下次见。
+FullTimeChampionsLeagueSignoff	今天的欧冠比赛到这里，感谢收听。
+FullTimeChampionsLeagueLevel	欧冠这一场踢完，双方打成平局。
+FirstHalfTwoGoalLead	上半场还没结束，领先一方已经拉开两球。
+FirstHalfCommandingLead	才到上半场，双方的分差已经很明显。
+FullTimePremierLeagueSignoff	今天的英超比赛就看到这里，感谢收听。
+FullTimeEuropaLeagueSignoff	今天的欧联杯比赛已经结束，我们下次见。
+FullTimeConferenceLeagueSignoff	欧协联这一场比赛已经结束，感谢收听。
+FullTimeInternationalSignoff	这场国际比赛的解说到此结束。
+FullTimeLaLigaSignoff	这场西甲比赛就到这里，感谢收听。
+FullTimeBundesligaSignoff	今天的德甲比赛已经结束，下次再见。
+FullTimeSerieASignoff	这场意甲解说就到这里，感谢收听。
+FullTimeLigue1Signoff	今天的法甲比赛已经结束，我们下次见。
+FullTimeMlsSignoff	这场美职联比赛到此结束，感谢收听。
+FullTimeCupSignoff	杯赛这一场到这里告一段落，感谢收听。
+FullTimePremierLeagueLevel	这场英超比赛敲响终场哨，双方握手言和。
+FullTimeCupLevel	这场杯赛的比赛时间结束，双方比分持平。
+FullTimeLeagueLevel	联赛这场踢完，两队各拿一分。
+MatchIntroduction	欢迎收听本场比赛，我们先来看看赛前的情况。
+LeagueIntroduction	接下来是一场联赛比赛，双方都想拿到积分。
+CupIntroduction	这是一场杯赛，看看两队会拿出怎样的表现。
+FriendlyIntroduction	今天是一场友谊赛，两队有机会检验阵容和配合。
+WorldCupIntroduction	这里是世界杯赛场，双方即将登场。
+ClubWorldCupIntroduction	欢迎来到世俱杯赛场，比赛就要开始。
+InternationalIntroduction	一场国际比赛即将打响，我们来看双方的表现。
+ChampionsLeagueIntroduction	欢迎收听欧冠比赛，双方准备开场。
+EuropaLeagueIntroduction	欧联杯赛场上，两支球队即将交手。
+DynamicIntroductionFlavour	赛前准备已经接近尾声，双方很快就会登场。
+ConferenceLeagueIntroduction	欧协联这一场即将开踢，双方都已做好准备。
+PremierLeagueIntroduction	这里是英超比赛现场，比赛马上开始。
+LaLigaIntroduction	欢迎收听本场西甲比赛。
+BundesligaIntroduction	这里是德甲赛场，两支球队即将出场。
+Bundesliga2Introduction	本场是德乙联赛，双方准备迎来开球。
+SerieAIntroduction	欢迎收听意甲这一场比赛。
+Ligue1Introduction	法甲这一场马上开始，先看看双方的准备。
+EredivisieIntroduction	欢迎收听本场荷甲比赛。
+PrimeiraLigaIntroduction	这里是葡超赛场，这场比赛就要开踢。
+MlsIntroduction	欢迎收听美职联比赛，双方很快开场。
+CommunityShieldIntroduction	今天是社区盾杯，双方将争夺这座奖杯。
+TestimonialIntroduction	这是一场纪念赛，现场球迷齐聚在这里。
+TrophyLift	球员们聚到颁奖台边，准备举起奖杯。
+Injury	有球员受伤倒地，比赛节奏停了下来。
+OnFieldTreatment	队医进场，为受伤的球员做处理。
+InjuryRestart	场上有球员需要治疗，有人主动把球踢出了边线。
+InjurySubstitution	受伤的球员无法坚持，球队只好换人。
+FairPlayReturn	比赛恢复后，他们把球还给了对手。
+FormationChange	场上的阵形有了调整。
+FormationChangeChasing	落后一方调整了阵形，还想追回比分。
+FormationChangeProtecting	领先一方改变了站位，想把优势保持下去。
+FormationChangeLevel	比分持平，教练先从阵形上作出调整。
+TouchlineShowSomePassion	教练在场边喊话，希望队员踢得更主动。
+TouchlineBerateHome	主队教练在场边大声提醒自己的球员。
+TouchlineBerateAway	客队教练在场边向队员喊话，对刚才的表现不太满意。
+Possession	他们把球稳稳控制在自己脚下。
+RedCard	裁判出示红牌，球员要离场了！
+RefereeRedAfterWarning	裁判把球员叫到身边，最后出示了红牌！
+PersistentFoulingCard	几次犯规过后，裁判决定出示黄牌。
+DissentCard	球员向裁判抗议，为此吃到了黄牌。
+SimulationCard	裁判认定是假摔，向球员出示黄牌。
+RefereeCardsInPocket	裁判又一次选择口头提醒，暂时还是没有出牌。
+OffsideReplay	来看刚才的越位回放，注意出球时的站位。
+PassRunsOutForGoalKick	这脚传球直接出了底线，接下来是球门球。
+PassRunsOutForThrowIn	传球没有人接到，直接出了边线。
+ThrowAfterDefence	防守球员把球挡出了边线，接下来掷界外球。
+BrilliantFirstHalfHome	主队这半场发挥得很好，主动权大多在他们手里。
+BrilliantFirstHalfAway	客队上半场踢得相当出色。
+BrilliantSecondHalfHome	主队下半场表现很强，把节奏带了起来。
+BrilliantSecondHalfAway	下半场客队发挥出色，给对手制造了许多麻烦。
+HomeFansLeavingEarly	看台上已经有主队球迷提前退场了。
+BigMiss	这么好的机会，居然没能打进！
+LateBigMiss	时间不多了，这么好的机会没能把握住！
+IllegalGoal	这一球有违规在先，比分得维持原样。
+DisallowedGoal	裁判示意进球无效，比分不会改写。
+RecentForm	这场是联赛新一轮，两队都要很快找到比赛节奏。
+AggregateIntroduction	这是两回合较量的一场，判断形势还得看总比分。
+AggregateHalfTime	半场结束，两回合总比分仍会影响下半场的踢法。
+AggregateFullTime	终场哨响，两回合的较量要按总比分判断。
+AggregateRestart	比赛重新开始，两回合总比分依然决定着场上的压力。
+AggregateGoalContext	这个进球改变了两回合的总比分。
+EarlyGoalContext	开局不久就有进球，双方可能要早一点调整了。
+FirstHalfGoalContext	上半场这一球改写了比分，接下来就看另一方怎么回应。
+SecondHalfGoalContext	下半场比分有了变化，场上的踢法也可能跟着变。
+LateGoalContext	末段这个进球很重要，时间已经越来越少。
+GoAheadGoal	原来的平衡被打破，他们现在领先了。
+GoalPullsOneBack	落后的一方追回一球，还有机会继续追。
+LateGameOutOfReach	临近结束，分差又被扩大，追赶变得更难。
+AddingInsultToInjury	领先的一方又进一球，比分差距进一步扩大。
+QuickEqualiser	丢球没多久，他们马上还以一球，比分又平了。
+EarlyEqualiser	比赛还早，落后的一方已经把比分追平。
+MidFirstHalfEqualiser	上半场中段，双方重新回到平局。
+FirstHalfEqualiser	上半场还没结束，他们追平了比分。
+SecondHalfEqualiser	下半场这个进球，让比分重新回到平局。
+LateEqualiser	最后阶段终于扳平了，场上还有悬念。
+VarReview	裁判正在确认，皮球有没有整体越过门线。	goallinetechnology/not-goal
+VarReview	先等门线判定，刚才这一球肉眼很难看清。	goallinetechnology/sequence/wait
+VarGoalOverturnedOffside	门线技术确认，球没有整体越过门线。没有进球！	goallinetechnology/sequence/no-goal
+VarReview	复核确认犯规发生在禁区外，裁判没有判点球。	varreview/penalty-not-awarded
+TrophyLift	冠军已经产生，祝贺他们拿下这座奖杯！	trophycelebration/beat-0
+TrophyLift	球员们正在走向颁奖台，现场的庆祝还在继续。	trophycelebration/beat-1
+TrophyLift	奖杯举起来了！这是属于全队的时刻。	trophycelebration/beat-2
+TrophyLift	他们举起了欧冠奖杯！球员和看台一起庆祝。	trophycelebration/beat-2/champions-league
+TrophyLift	队友们聚在一起，把这一刻留在合影里。	trophycelebration/beat-3
+TrophyLift	颁奖就到这里，感谢陪我们一起见证冠军。	trophycelebration/beat-4
+RecentForm	主队上一轮联赛取胜，今天回到主场。	recentform/home/win
+RecentForm	主队上一轮联赛拿到一分，今天再战。	recentform/home/draw
+RecentForm	主队上一轮联赛落败，今天回到主场寻找回应。	recentform/home/loss
+RecentForm	客队上一轮联赛取胜，今天来到这里。	recentform/away/win
+RecentForm	客队上一轮联赛踢成平局，今天继续争取积分。	recentform/away/draw
+RecentForm	客队上一轮联赛失利，今天来到客场迎来新机会。	recentform/away/loss
+DynamicIntroductionFlavour	开赛前天气平稳，双方很快就要开球。	team-intros/weather/compact/core/settled
+DynamicIntroductionFlavour	场地有些湿，开场后留意球在草皮上的速度。	team-intros/weather/compact/core/damp
+DynamicIntroductionFlavour	现场下着小雨，双方得尽快适应场地。	team-intros/weather/compact/core/light-rain
+DynamicIntroductionFlavour	开球前飘着毛毛雨，看看双方怎么控制脚下球。	team-intros/weather/compact/core/drizzle
+DynamicIntroductionFlavour	开场前雨下得很大，触球和跑位越发重要。	team-intros/weather/compact/core/downpour
+DynamicIntroductionFlavour	球场上在下雪，双方要留意脚下和球速。	team-intros/weather/compact/core/snow
+DynamicIntroductionFlavour	场边天气平稳，比赛就要打响了。	team-intros/weather/compact/anytime-settled
+DynamicIntroductionFlavour	草皮带着湿气，球员需要适应触球的感觉。	team-intros/weather/compact/anytime-damp
+DynamicIntroductionFlavour	开赛前下起了小雨，球员已经准备好上场。	team-intros/weather/compact/anytime-light-rain
+DynamicIntroductionFlavour	球场飘着细雨，比赛马上开始。	team-intros/weather/compact/anytime-drizzle
+DynamicIntroductionFlavour	雨势很大，看看两队怎么适应开场条件。	team-intros/weather/compact/anytime-downpour
+DynamicIntroductionFlavour	雪正往下落，开场后的控球会多一点难度。	team-intros/weather/compact/anytime-snow
+PenaltyGoalReplay	再看这脚点球！到了这个时候，他们硬是把比分扳平了！	penaltygoalreplay/late-equaliser
+PenaltyGoalReplay	决赛最后阶段顶住压力！就是这脚点球，让他们抢到了领先！	penaltygoalreplay/late-final-lead
+PenaltyGoalReplay	看看这脚点球！杯赛踢到这个时候，他们终于拿到了领先！	penaltygoalreplay/late-cup-lead
+PenaltyGoalReplay	再看一遍！点球罚进，比赛最后阶段他们取得了领先！	penaltygoalreplay/late-lead
+GoalReplay	回放来了！眼看时间所剩无几，这一球把比分扳平了！	goalreplay/decisive/equaliser
+GoalReplay	再看这一下！比赛快到终点，他们在这个时候拿到了领先！	goalreplay/decisive/lead
+GoalReplay	我们再看这个角球。球送到门前，最后这一下打进了！	goalreplay/corner
+GoalReplay	回放从这次任意球开始。接下来这波进攻换来了一个进球！	goalreplay/freekick
+GoalReplay	再看这脚直接任意球！人墙没能挡住，球直接进了！	goalreplay/direct-freekick
+GoalReplay	再看这个角球！踢到最后阶段，领先的一球就是这么来的！	goalreplay/late-set-piece/corner-lead
+GoalReplay	角球发到门前！就是这一下，他们在最后阶段扳平了！	goalreplay/late-set-piece/corner-equaliser
+GoalReplay	回放这次任意球。时间已经不多，这波进攻让他们取得领先！	goalreplay/late-set-piece/freekick-lead
+GoalReplay	再看这次任意球进攻。最后时刻，好不容易把比分扳平了！	goalreplay/late-set-piece/freekick-equaliser
+GoalReplay	看看这脚直接任意球！比赛快结束了，这球让他们取得领先！	goalreplay/late-set-piece/direct-freekick-lead
+GoalReplay	任意球直接打进！再看一遍，这就是最后阶段的扳平球！	goalreplay/late-set-piece/direct-freekick-equaliser
+GoalReplay	再看这球！击中横梁弹回，进攻一方仍然把球打进了！	goalreplay/woodwork/bar
+GoalReplay	看看回放，球打在立柱上弹出来，这次进攻最后还是进了！	goalreplay/woodwork/post
+GoalReplay	这个时候还有进球！回放里能看到，皮球先碰了横梁。	goalreplay/woodwork/bar/late
+GoalReplay	比赛已经快结束了！皮球碰了立柱，这波攻势最终打进！	goalreplay/woodwork/post/late
+HatTrickReplay	再看第三球！皮球先碰立柱，这位球员还是完成了帽子戏法！	goalreplay/combinations/hattrick-post
+HatTrickReplay	第三球这么进的！不停球直接凌空打门，帽子戏法到手！	goalreplay/combinations/hattrick-volley
+LandmarkGoalReplay	回放这个有纪念意义的进球。球还碰了立柱，最后还是进了！	goalreplay/combinations/landmark-post
+LandmarkGoalReplay	这记远射打进了！对这位球员来说，这球也有特别的意义。	goalreplay/combinations/landmark-long-range
+ShotSaved	门将扑出来了！最后这几分钟比分还平着，这一下太重要了！	latesave/level
+ShotSaved	好扑救！比赛快结束了，场上还是只差一个球！	latesave/one-goal
+PenaltySave	点球被扑出！两队咬得这么紧，这下扑救分量十足！	penaltysave/late-close
+PenaltySave	扑出来了！对手差点靠点球扳平，门将守住了这一球的领先！	penaltysave/late-lead-protected
+RestartTwoOne	比赛继续！落后一方刚扳回一球，他们还有机会。	restart/pulls-one-back
+SecondHalfRestartLevel	决赛下半场开始！比分打平，冠军归属还说不准。	secondhalfrestart/final/level
+SecondHalfRestartOneGoal	决赛下半场开球！只差一个球，双方还有四十五分钟。	secondhalfrestart/final/onegoal
+SecondHalfRestartComfortableLead	决赛继续！领先一方握有优势，落后这边要抓紧抢开局。	secondhalfrestart/final/comfortable
+SecondHalfRestartLevel	半决赛下半场开始！双方战平，谁先打破僵局？	secondhalfrestart/semifinal/level
+SecondHalfRestartOneGoal	半决赛继续！就一个球的差距，下半场还有得踢。	secondhalfrestart/semifinal/onegoal
+SecondHalfRestartComfortableLead	回到半决赛，落后一方得尽快追回一球才有机会。	secondhalfrestart/semifinal/comfortable
+SecondHalfRestartLevel	四分之一决赛下半场开球，两队仍然战平。	secondhalfrestart/quarterfinal/level
+SecondHalfRestartOneGoal	四分之一决赛继续，双方暂时只差一球。	secondhalfrestart/quarterfinal/onegoal
+SecondHalfRestartComfortableLead	四分之一决赛进入下半场，落后一方需要改一改进攻办法了。	secondhalfrestart/quarterfinal/comfortable
+SecondHalfRestartLevel	友谊赛下半场开踢，两队还在同一起跑线上。	secondhalfrestart/friendly/level
+SecondHalfRestartOneGoal	友谊赛继续，场上只有一个球的差距。	secondhalfrestart/friendly/onegoal
+SecondHalfRestartComfortableLead	友谊赛回到下半场，看看落后一方能不能把差距缩小。	secondhalfrestart/friendly/comfortable
+SecondHalfRestartLevel	国家队比赛打到下半场，双方暂时还没分出高下。	secondhalfrestart/national/level
+SecondHalfRestartOneGoal	两支国家队重新开球，现在只有一个球的差距。	secondhalfrestart/national/onegoal
+SecondHalfRestartComfortableLead	两队回到场上，落后的一方还有半场时间追赶。	secondhalfrestart/national/comfortable
+SecondHalfRestartLevel	杯赛下半场开始！双方战平，下一球很可能改变局面。	secondhalfrestart/cup/level
+SecondHalfRestartOneGoal	杯赛继续，就差一个球，领先的一方也不能松劲。	secondhalfrestart/cup/onegoal
+SecondHalfRestartComfortableLead	杯赛下半场开球，落后的球队得先想办法扳回一个。	secondhalfrestart/cup/comfortable
+SecondHalfRestartLevel	联赛继续！两队打平，看看谁能在下半场先抓住机会。	secondhalfrestart/league/level
+SecondHalfRestartOneGoal	联赛下半场开始，场上只差一球，比赛悬念还在。	secondhalfrestart/league/onegoal
+SecondHalfRestartComfortableLead	联赛回到下半场，领先一方要稳住，落后一方还得往前压。	secondhalfrestart/league/comfortable
+DynamicIntroductionFlavour	欧洲超级杯来了！两支球队将在这里争夺今晚的奖杯。	team-intros/finals/uefa-super-cup
+DynamicIntroductionFlavour	超级杯的争夺就要开始，双方谁能先拿到赛季的这座奖杯？	team-intros/finals/domestic-super-cup
+DynamicIntroductionFlavour	欧冠决赛！走到这一步，双方都只剩最后一场。	team-intros/finals/champions-league
+TrophyLift	欧洲超级杯奖杯举起来了！全队一起庆祝。	trophycelebration/beat-2/uefa-super-cup
+TrophyLift	奖杯举起来了！这支球队赢下了本届杯赛。	trophycelebration/beat-2/generic-cup
+TrophyLift	他们举起了欧联杯！球员和看台一起庆祝。	trophycelebration/beat-2/europa-league
+TrophyLift	欧协联冠军举起了奖杯！队友们紧紧围在一起。	trophycelebration/beat-2/conference-league
+TrophyLift	世界杯奖杯举起来了！全队在颁奖台上欢呼。	trophycelebration/beat-2/world-cup
+TrophyLift	杯赛的奖杯举起来了！现场球迷都在为他们欢呼。	trophycelebration/beat-2/fa-cup
+TrophyLift	英超冠军举起了奖杯！一个赛季的努力终于有了结果。	trophycelebration/beat-2/premier-league
+TrophyLift	联赛冠军举杯了！这一刻属于拼了整个赛季的全队。	trophycelebration/beat-2/generic-league

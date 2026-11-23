@@ -1,0 +1,116 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+
+namespace FmAiCommentary;
+
+internal enum ModelChoices { Text, Voice }
+
+internal sealed class ModelChoice
+{
+    internal string Id { get; }
+    internal string Name { get; }
+    internal string Endpoint { get; }
+    internal string ApiKey { get; }
+    internal string Model { get; }
+    internal string Provider { get; }
+    internal string Voice { get; }
+    internal string Style { get; }
+
+    internal ModelChoice(string id, string name, JsonObject options)
+    {
+        Id = id;
+        Name = name;
+        Endpoint = options["endpoint"]?.GetValue<string>()?.Trim() ?? "";
+        ApiKey = options["apiKey"]?.GetValue<string>() ?? "";
+        Model = options["model"]?.GetValue<string>()?.Trim() ?? "";
+        Provider = options["provider"]?.GetValue<string>()?.Trim() ?? "";
+        Voice = options["voice"]?.GetValue<string>()?.Trim() ?? "";
+        Style = options["style"]?.GetValue<string>()?.Trim() ?? "";
+    }
+
+    internal string VoiceSignature => JsonSerializer.Serialize(new[] { Provider, Endpoint, Model, Voice, Style });
+}
+
+internal sealed class PluginConfiguration
+{
+    private static readonly JsonSerializerOptions Formatting = new() { WriteIndented = true };
+    internal bool Enabled { get; }
+    internal IReadOnlyList<ModelChoice> TextModels { get; }
+    internal IReadOnlyList<ModelChoice> VoiceProfiles { get; }
+    internal string ActiveTextModel { get; }
+    internal string ActiveVoiceProfile { get; }
+    internal ModelChoice SelectedVoice => VoiceProfiles.FirstOrDefault(profile => profile.Id == ActiveVoiceProfile);
+    internal ModelChoice SelectedTextModel => TextModels.FirstOrDefault(profile => profile.Id == ActiveTextModel);
+
+    private PluginConfiguration(JsonObject root)
+    {
+        Enabled = root["enabled"]?.GetValue<bool>() ?? true;
+        TextModels = ReadChoices(root["textModels"]);
+        VoiceProfiles = ReadChoices(root["voiceProfiles"]);
+        ActiveTextModel = root["activeTextModel"]?.GetValue<string>() ?? "";
+        ActiveVoiceProfile = root["activeVoiceProfile"]?.GetValue<string>() ?? "";
+    }
+
+    internal static PluginConfiguration Load(string path) => new(ReadFile(path));
+
+    internal static PluginConfiguration Select(string path, ModelChoices kind, string id)
+    {
+        var root = ReadFile(path);
+        var config = new PluginConfiguration(root);
+        var choices = kind == ModelChoices.Text ? config.TextModels : config.VoiceProfiles;
+        foreach (var choice in choices)
+        {
+            if (choice.Id != id)
+                continue;
+
+            root[kind == ModelChoices.Text ? "activeTextModel" : "activeVoiceProfile"] = id;
+            var temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            try
+            {
+                File.WriteAllText(temporary, root.ToJsonString(Formatting) + Environment.NewLine);
+                File.Move(temporary, path, overwrite: true);
+            }
+            finally
+            {
+                if (File.Exists(temporary))
+                    File.Delete(temporary);
+            }
+            return new PluginConfiguration(root);
+        }
+        throw new InvalidDataException("所选模型已不在配置文件中。");
+    }
+
+    private static JsonObject ReadFile(string path)
+    {
+        if (!File.Exists(path))
+            return new JsonObject();
+        return JsonNode.Parse(File.ReadAllText(path)) as JsonObject
+            ?? throw new InvalidDataException("插件配置的最外层必须是一个对象。");
+    }
+
+    private static IReadOnlyList<ModelChoice> ReadChoices(JsonNode list)
+    {
+        if (list == null)
+            return Array.Empty<ModelChoice>();
+        if (list is not JsonArray array)
+            throw new InvalidDataException("模型清单必须是一个列表。");
+
+        var choices = new List<ModelChoice>();
+        var ids = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var row in array)
+        {
+            if (row is not JsonObject options)
+                throw new InvalidDataException("模型条目必须是一个对象。");
+            var id = options["id"]?.GetValue<string>();
+            if (string.IsNullOrWhiteSpace(id) || !ids.Add(id))
+                throw new InvalidDataException("模型编号不能为空或重复。");
+            var name = options["name"]?.GetValue<string>();
+            choices.Add(new ModelChoice(id, string.IsNullOrWhiteSpace(name) ? id : name, options));
+        }
+        return choices;
+    }
+}

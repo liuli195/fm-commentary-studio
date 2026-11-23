@@ -2,22 +2,23 @@
 
 为 Football Manager（足球经理）从头开发的独立解说插件。在比赛中按事件播放中文解说，支持播报球员名、球队名和赛事名，并根据实播情况自动丰富语音。最小可用版在足球经理 27 上验证。按 `F8` 可以查看准备状态和切换已配置的模型。
 
-项目正在开发。当前可以在游戏外验证一条开球播报。已确认的设计和待验证事项见 [项目方案](docs/plan.md)，统一用语见 [项目术语](GLOSSARY.md)，开发约定见 [AGENTS.md](AGENTS.md)。
+项目正在开发。早期样例已在游戏内播出开球。比赛事件、录音选择和播放顺序可以用自建样例在游戏外验证。已确认的设计和待验证事项见 [项目方案](docs/plan.md)，统一用语见 [项目术语](GLOSSARY.md)，开发约定见 [AGENTS.md](AGENTS.md)。
 
 ## 目录
 
-- `src/` 存放游戏外播报验证代码。
+- `src/` 存放游戏外播报验证及插件代码。
 - `tests/` 存放测试和自建样例。
 - `docs/` 存放方案和使用说明。
 - `myspec/` 存放开发需求与任务。
 
 ## 准备开发环境
 
-在 Windows（视窗系统）上安装 Git（版本管理工具）和 uv（Python 环境管理工具）。在仓库根目录运行以下 PowerShell（Windows 命令行）命令。uv 会按项目指定的 Python 3.12（编程运行环境）准备独立的 `.venv`，本阶段无需安装第三方 Python 包。
+在 Windows（视窗系统）上安装 Git（版本管理工具）、uv（Python 环境管理工具）和 .NET 10 SDK（编译工具）。在仓库根目录运行以下 PowerShell（Windows 命令行）命令。uv 会按项目指定的 Python 3.12（编程运行环境）准备独立的 `.venv`。游戏外测试使用自建样例，可以在新电脑直接运行。
 
 ```powershell
 uv sync --locked
 uv run --locked python -m unittest discover -s tests -v
+dotnet run --project tests/FmAiCommentary.AudioCheck
 ```
 
 ## 试听一条开球解说
@@ -47,12 +48,28 @@ uv run --locked python -m src.fm_ai_commentary.replay .local/sample-kickoff.wav
 
 ## 游戏接入的第一项验收
 
-以下是下一票的安装和验收约定，当前第一票只提供上面的游戏外样例。
+游戏接入样例验证加载、比赛事件和实际开播。开发时先按上节生成开球录音，再用 .NET 10 SDK（编译工具）构建插件。把示例里的路径改为测试机上已经准备好加载器的游戏目录。
+
+```powershell
+$env:FM27GameDir = 'D:/SteamLibrary/steamapps/common/Football Manager 27'
+dotnet build src/FmAiCommentary.Game/FmAiCommentary.Game.csproj -c Release
+dotnet run --project tests/FmAiCommentary.AudioCheck -- .local/sample-kickoff.wav
+```
+
+产物在 `src/FmAiCommentary.Game/bin/Release/net6.0/FmAiCommentary.dll`。
 
 1. 在未启用其他解说插件的测试环境，用 Steam（游戏平台）的「浏览本地文件」打开包含 `fm.exe` 的游戏目录。确认测试环境已准备好 BepInEx（游戏插件加载器），保留待改文件的备份。独立分发包是否能一步复制完成，随最后一票验收。
 2. 游戏接入样例准备好后，把自己构建的 `FmAiCommentary.dll`（插件程序）和本机生成的 `sample-kickoff.wav`（开球录音）放入游戏目录下的 `BepInEx/plugins/FM-AI-Commentary/`。开球样例不需要模型密钥。
-3. 启动游戏、载入测试存档，全程不按 `F8`，进入一场比赛。查看插件目录的 `probe.log`（本地验证记录），依次核对插件加载、游戏开球事件和实际开播三条记录，再对照听到的台词。加载失败时记录游戏版本及加载器报错；没有声音时先区分未读到开球和录音播放失败。
+3. 启动游戏、载入测试存档，全程不按 `F8`，用精彩片段模式从开球前进入比赛。查看插件目录的 `probe.log`（本地验证记录），核对「插件已加载」「录音已解码」「录音已挂到播放器」和「已开播」，再对照实际声音。开球行的来源是 `clock`（比赛时钟）时，记录为时钟触发。来源是 `EventKickOff`（游戏开球事件）时，记录为事件触发。如果游戏自带的哨声和观众声也听不到，先检查系统音量混合器是否对游戏单独静音。
 4. 结束测试后退出游戏，移除这次新增的 `FM-AI-Commentary` 目录。测试产物、真实比赛记录和存档保留在本机。
+
+同一次验证可以加入自建录音。按具体类别放入对应目录，例如用 `audio/onetwopass/` 测二过一、`audio/heldsave/` 测门将抱住球、`audio/cornerawarded/` 测判给角球、`audio/cornertaken/` 测角球开出。危险进攻可使用 `audio/dangerousattack/alert/`。保持精彩片段播放，核对游戏事件、录音位置和实际听到的语音。F8 面板的写词和配音选项可用本机样例验证保存，样例不会请求模型接口。
+
+## 模型配置样例
+
+把 [配置样例](src/FmAiCommentary.Game/Assets/config.example.json) 复制到插件目录并命名为 `config.json`。写词使用 OpenAI 兼容格式（多家服务共用的请求格式）。在 `endpoint` 填完整的写词地址，在 `model` 填服务提供的模型名。账号需要密钥时，填写 `apiKey`。想保存多个写词模型或配音设置，在同一份文件内增加条目并使用独立的编号。游戏内按 `F8` 可以查看准备进度、从下拉菜单选择已配置的条目。实时播放使用本场已锁定的录音。
+
+首版配音使用微软云健。用微软语音资源页面提供的地址和密钥填写配音条目，保留 `provider` 为 `azure-speech`（微软语音服务）。例如中国东部 2 的区域合成地址是 `https://chinaeast2.tts.speech.azure.cn/cognitiveservices/v1`。音色填 `zh-CN-YunjianNeural`（普通话男声云健）。`style` 可填 `sports-commentary`（普通体育解说）或 `sports-commentary-excited`（激动的体育解说）。选择配音后，插件会在后台补齐打底录音，仍在进行的比赛保持开场时的声音。当前版本的服务请求和失败处理用模拟服务验证。[微软语音接口说明](https://learn.microsoft.com/en-us/azure/ai-services/speech-service/rest-text-to-speech) · [中国区地址说明](https://learn.microsoft.com/en-us/azure/ai-services/speech-service/sovereign-clouds) · [音色与语气说明](https://learn.microsoft.com/zh-cn/azure/ai-services/speech-service/language-support?tabs=tts)
 
 ## 保护本机参考资料
 

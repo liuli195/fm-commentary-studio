@@ -1,0 +1,26 @@
+{
+  "enabled": true,
+  "activeTextModel": "",
+  "activeVoiceProfile": "",
+  "textModels": [
+    {
+      "id": "text-primary",
+      "name": "写词模型",
+      "endpoint": "",
+      "model": "",
+      "apiKey": ""
+    }
+  ],
+  "voiceProfiles": [
+    {
+      "id": "voice-primary",
+      "name": "微软云健",
+      "provider": "azure-speech",
+      "endpoint": "",
+      "model": "",
+      "voice": "zh-CN-YunjianNeural",
+      "style": "sports-commentary",
+      "apiKey": ""
+    }
+  ]
+}

@@ -7,6 +7,10 @@ __pycache__/
 /dist/
 *.egg-info/
 .local/
+/src/FmAiCommentary.Game/bin/
+/src/FmAiCommentary.Game/obj/
+/tests/FmAiCommentary.AudioCheck/bin/
+/tests/FmAiCommentary.AudioCheck/obj/
 /docs/references/
 models/
 output/

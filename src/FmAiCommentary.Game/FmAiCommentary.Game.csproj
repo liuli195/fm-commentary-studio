@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net6.0</TargetFramework>
+    <AssemblyName>FmAiCommentary</AssemblyName>
+  </PropertyGroup>
+
+  <Target Name="CheckGameDirectory" BeforeTargets="ResolveAssemblyReferences">
+    <Error Condition="!Exists('$(FM27GameDir)/BepInEx/interop/FM.Match.dll')"
+           Text="Set FM27GameDir to the local FM27 directory with BepInEx and generated interop assemblies." />
+  </Target>
+
+  <ItemGroup>
+    <EmbeddedResource Include="Assets/base-lines.zh-CN.tsv" LogicalName="FmAiCommentary.BaseLines.zh-CN" WithCulture="false" />
+    <Reference Include="BepInEx.Core;BepInEx.Unity.IL2CPP;Il2CppInterop.Runtime">
+      <HintPath>$(FM27GameDir)/BepInEx/core/%(Identity).dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="FM.Match;FM.UI;SI.Core;SI.Match;SI.MatchTypes;Il2Cppmscorlib;Unity.InputSystem;UnityEngine.CoreModule;UnityEngine.AudioModule;UnityEngine.IMGUIModule;UnityEngine.UIElementsModule">
+      <HintPath>$(FM27GameDir)/BepInEx/interop/%(Identity).dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+</Project>

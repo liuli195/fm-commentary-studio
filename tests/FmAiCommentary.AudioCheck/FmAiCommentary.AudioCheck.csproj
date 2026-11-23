@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+  </PropertyGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="../../src/FmAiCommentary.Game/Assets/base-lines.zh-CN.tsv" LogicalName="FmAiCommentary.BaseLines.zh-CN" WithCulture="false" />
+    <Compile Include="../../src/FmAiCommentary.Game/WavePcm.cs" Link="WavePcm.cs" />
+    <Compile Include="../../src/FmAiCommentary.Game/MatchCommentary.cs" Link="MatchCommentary.cs" />
+    <Compile Include="../../src/FmAiCommentary.Game/GoalScoreContext.cs" Link="GoalScoreContext.cs" />
+    <Compile Include="../../src/FmAiCommentary.Game/MatchFlowContext.cs" Link="MatchFlowContext.cs" />
+    <Compile Include="../../src/FmAiCommentary.Game/PenaltyShootout.cs" Link="PenaltyShootout.cs" />
+    <Compile Include="../../src/FmAiCommentary.Game/MatchClosing.cs" Link="MatchClosing.cs" />
+    <Compile Include="../../src/FmAiCommentary.Game/MatchIntroduction.cs" Link="MatchIntroduction.cs" />
+    <Compile Include="../../src/FmAiCommentary.Game/AggregateCommentary.cs" Link="AggregateCommentary.cs" />
+    <Compile Include="../../src/FmAiCommentary.Game/PluginConfiguration.cs" Link="PluginConfiguration.cs" />
+    <Compile Include="../../src/FmAiCommentary.Game/RecordingCatalog.cs" Link="RecordingCatalog.cs" />
+    <Compile Include="../../src/FmAiCommentary.Game/BaseVoiceCache.cs" Link="BaseVoiceCache.cs" />
+    <Compile Include="../../src/FmAiCommentary.Game/TextModelClient.cs" Link="TextModelClient.cs" />
+    <Compile Include="../../src/FmAiCommentary.Game/AzureSpeechClient.cs" Link="AzureSpeechClient.cs" />
+  </ItemGroup>
+</Project>
