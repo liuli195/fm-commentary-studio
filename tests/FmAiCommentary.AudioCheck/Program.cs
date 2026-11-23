@@ -2272,6 +2272,19 @@ var withoutStandaloneLine = new[]
 };
 if (!packagedLines.Select(line => line.Scene).ToHashSet().SetEquals(Enum.GetValues<CommentaryScene>().Except(withoutStandaloneLine)))
     throw new InvalidDataException("The packaged baseline does not cover the independent playback scenes.");
+foreach (var scene in new[] { CommentaryScene.AggregateIntroduction, CommentaryScene.AggregateHalfTime,
+    CommentaryScene.AggregateRestart, CommentaryScene.AggregateFullTime, CommentaryScene.AggregateGoalContext })
+{
+    var family = RecordingCatalog.DefaultPosition(scene);
+    var expected = AggregateCommentary.StatePositions.Select(state => $"{family}/{state}").ToList();
+    if (scene is CommentaryScene.AggregateRestart or CommentaryScene.AggregateGoalContext)
+        expected.AddRange(new[] { $"{family}/home-pulls-one-back", $"{family}/away-pulls-one-back" });
+    if (scene == CommentaryScene.AggregateRestart)
+        expected.AddRange(new[] { $"{family}/home-extends-advantage", $"{family}/away-extends-advantage" });
+    var provided = packagedLines.Where(line => line.Scene == scene && line.Position != null).Select(line => line.Position).ToHashSet();
+    if (!provided.SetEquals(expected))
+        throw new InvalidDataException($"The baseline did not include every aggregate score position for {scene}.");
+}
 var azureProfile = new ModelChoice("sample", "微软云健", JsonNode.Parse("""
     {
       "provider":"azure-speech",
