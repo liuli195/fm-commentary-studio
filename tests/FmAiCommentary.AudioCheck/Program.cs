@@ -1740,6 +1740,8 @@ if (deciding != CommentaryScene.ShootoutDecidingKick || reprieve != CommentarySc
     mustScore != CommentaryScene.ShootoutMustScoreKick || matchPoint != CommentaryScene.ShootoutMatchPoint ||
     winner != CommentaryScene.ShootoutWon)
     throw new InvalidDataException("The shootout did not calculate the deciding kick, reprieve, match point or winner.");
+
+
 shootoutTracker.Reset();
 shootoutTracker.Observe(new MatchSignal(0, 30000, "EventAnnouncePenalties"), shootoutFrame, out _, out _);
 for (var kick = 0; kick < 5; kick++)
@@ -2231,6 +2233,33 @@ var audio = WavePcm.Read(wav);
 if (audio.Channels != 1 || audio.SampleRate != 22050 ||
     audio.Samples.Length != 2 || audio.Samples[0] != -1f || audio.Samples[1] != 0.5f)
     throw new InvalidDataException("Decoded audio does not match the known samples.");
+
+match.Reset();
+var shootoutRecordings = new RecordingCatalog(new Random(1));
+foreach (var scene in new[] { CommentaryScene.ShootoutDecidingKick, CommentaryScene.ShootoutReprieve, CommentaryScene.ShootoutMatchPoint })
+    shootoutRecordings.Add(scene, scene + ".wav", audio);
+List<string> ChooseShootoutRecordings(string code, int clock, string team = "")
+{
+    var frame = new MatchSnapshot(clock, 1, 1, MatchMode.Idle, new[] { new MatchSignal(clock, clock, code, team: team) });
+    var clips = new List<string>();
+    foreach (var offset in new[] { 0, 0.25, 0.5 })
+    {
+        var cue = match.Observe(frame, clock + offset, false, shootoutRecordings.HasRecording).Next;
+        if (cue != null && shootoutRecordings.Reserve(cue) is { } recording)
+            clips.Add(recording.Clip.Name);
+    }
+    return clips;
+}
+ChooseShootoutRecordings("EventAnnouncePenalties", 30000);
+for (var round = 0; round < 3; round++)
+{
+    ChooseShootoutRecordings("EventShootoutScored", 30001 + round * 2, "Home");
+    ChooseShootoutRecordings(round == 0 ? "EventShootoutScored" : "EventMissedInShootout", 30002 + round * 2, "Away");
+}
+if (!ChooseShootoutRecordings("EventTakePenalty", 30007, "Home").SequenceEqual(new[] { "ShootoutDecidingKick.wav" }) ||
+    !ChooseShootoutRecordings("EventMissedInShootout", 30008, "Home").SequenceEqual(new[] { "ShootoutReprieve.wav" }) ||
+    !ChooseShootoutRecordings("EventShootoutScored", 30010, "Away").SequenceEqual(new[] { "ShootoutMatchPoint.wav" }))
+    throw new InvalidDataException("The deciding kick, reprieve and match point did not reach their own recordings.");
 
 var packagedLines = BaseVoiceCache.LoadPackagedLines();
 var withoutStandaloneLine = new[]
