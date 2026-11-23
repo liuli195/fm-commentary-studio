@@ -18,7 +18,6 @@
       "provider": "doubao-voice",
       "model": "doubao-seed-tts-3.0",
       "voice": "",
-      "style": "",
       "apiKey": ""
     }
   ]

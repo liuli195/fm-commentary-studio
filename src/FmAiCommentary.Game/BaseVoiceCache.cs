@@ -20,10 +20,7 @@ internal readonly record struct VoiceDelivery(double? Speed = null, double? Volu
 }
 
 internal readonly record struct BaseVoiceLine(CommentaryScene Scene, string Text, string Position = null, string Direction = "",
-    VoiceDelivery Delivery = default)
-{
-    internal const string FootballRole = "你是一名正在做中文电视直播的职业足球解说员。像现场看着比赛一样说话。停顿和重音跟着句意走，吐字清楚，保持同一音色。只读台词正文。";
-}
+    VoiceDelivery Delivery = default);
 
 internal enum VoiceServiceFailure { TryAgain, InvalidCredentials, NoBalance, InvalidRequest, InvalidAudio, Storage }
 
@@ -327,7 +324,7 @@ internal sealed class BaseVoiceCache
     {
         var input = line.Position == null ? line.Text : line.Position + "\n" + line.Text;
         if (!string.IsNullOrEmpty(line.Direction) || line.Delivery != default)
-            input += "\n" + BaseVoiceLine.FootballRole + "\n" + line.Direction + "\n" +
+            input += "\n" + line.Direction + "\n" +
                 JsonSerializer.Serialize(line.Delivery, DeliveryFormat);
         return Path.Combine(directory, RecordingCatalog.DefaultPosition(line.Scene) + "-" + Hash(input) + ".wav");
     }

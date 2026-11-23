@@ -2142,7 +2142,7 @@ try
           "textModels": [{"id":"a","name":"First","model":"test-a","endpoint":"https://example.invalid/v1/chat/completions","apiKey":"sample-only"},{"id":"b","name":"Second","model":"test-b"}],
           "voiceProfiles": [
             {"id":"voice","name":"Voice","voice":"sample","provider":"sample-provider","apiKey":"voice-sample-only"},
-            {"id":"voice-alt","name":"Other voice","voice":"sample","style":"excited","provider":"sample-provider","apiKey":"other-sample-only"}
+            {"id":"voice-alt","name":"Other voice","voice":"sample-alt","style":"excited","provider":"sample-provider","apiKey":"other-sample-only"}
           ],
           "activeTextModel": "a",
           "activeVoiceProfile": "voice",
@@ -2183,7 +2183,7 @@ try
     expectedConfig["activeVoiceProfile"] = "voice-alt";
     PluginConfiguration.Select(configPath, ModelChoices.Voice, "voice-alt");
     var reopenedConfig = PluginConfiguration.Load(configPath);
-    if (reopenedConfig.SelectedVoice is not { Id: "voice-alt", Style: "excited" } ||
+    if (reopenedConfig.SelectedVoice is not { Id: "voice-alt", Voice: "sample-alt" } ||
         reopenedConfig.SelectedVoice.VoiceSignature == loaded.SelectedVoice.VoiceSignature ||
         !JsonNode.DeepEquals(JsonNode.Parse(File.ReadAllText(configPath)), expectedConfig))
         throw new InvalidDataException("Saving and reopening a voice choice changed settings outside that selection.");
@@ -2302,7 +2302,7 @@ const string completedResponse = """
     """;
 var sampleDelivery = packagedLines.Single(line => line.Scene == CommentaryScene.Goal);
 var sampleDirection = sampleDelivery.Direction;
-var expectedInstruction = BaseVoiceLine.FootballRole + " 现场解说，进球时有明显的语气起伏。 " + sampleDirection;
+var expectedInstruction = sampleDirection;
 var speechStatus = System.Net.HttpStatusCode.OK;
 var speechResponse = completedResponse;
 using (var speechClient = new System.Net.Http.HttpClient(new TestHttpHandler(async request =>
@@ -2573,7 +2573,8 @@ try
     {
         var requestBody = JsonNode.Parse(await request.Content.ReadAsStringAsync());
         if (requestBody["voice_settings"]["speed"] != null || requestBody["voice_settings"]["volume"] != null ||
-            requestBody["voice_settings"]["pitch"] != null)
+            requestBody["voice_settings"]["pitch"] != null ||
+            requestBody["voice_settings"]["instructions"].AsArray().Count != 0)
             throw new InvalidDataException("A fixed speed, loudness, or pitch replaced an unspecified setting.");
         var text = requestBody["text"].GetValue<string>();
         submittedSpeech.Add(text);

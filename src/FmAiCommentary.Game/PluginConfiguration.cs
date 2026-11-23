@@ -18,7 +18,6 @@ internal sealed class ModelChoice
     internal string Model { get; }
     internal string Provider { get; }
     internal string Voice { get; }
-    internal string Style { get; }
 
     internal ModelChoice(string id, string name, JsonObject options)
     {
@@ -29,10 +28,9 @@ internal sealed class ModelChoice
         Model = options["model"]?.GetValue<string>()?.Trim() ?? "";
         Provider = options["provider"]?.GetValue<string>()?.Trim() ?? "";
         Voice = options["voice"]?.GetValue<string>()?.Trim() ?? "";
-        Style = options["style"]?.GetValue<string>()?.Trim() ?? "";
     }
 
-    internal string VoiceSignature => JsonSerializer.Serialize(new[] { Provider, Endpoint, Model, Voice, Style });
+    internal string VoiceSignature => JsonSerializer.Serialize(new[] { Provider, Endpoint, Model, Voice });
 }
 
 internal sealed class PluginConfiguration

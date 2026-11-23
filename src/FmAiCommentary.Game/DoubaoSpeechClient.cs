@@ -41,9 +41,6 @@ internal sealed class DoubaoSpeechClient
             throw new VoiceServiceException(VoiceServiceFailure.InvalidCredentials);
         }
         request.Headers.Add("X-Request-Id", Guid.NewGuid().ToString());
-        var instruction = profile.Style;
-        if (!string.IsNullOrWhiteSpace(direction))
-            instruction = BaseVoiceLine.FootballRole + (instruction.Length == 0 ? "" : " " + instruction) + " " + direction;
         request.Content = new StringContent(JsonSerializer.Serialize(new
         {
             text,
@@ -55,7 +52,7 @@ internal sealed class DoubaoSpeechClient
                 speed = delivery.Speed,
                 volume = delivery.Volume,
                 pitch = delivery.Pitch,
-                instructions = instruction.Length == 0 ? Array.Empty<string>() : new[] { instruction },
+                instructions = string.IsNullOrWhiteSpace(direction) ? Array.Empty<string>() : new[] { direction },
             },
             enable_subtitle = false,
         }, RequestFormat), Encoding.UTF8, "application/json");
