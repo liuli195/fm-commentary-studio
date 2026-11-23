@@ -1,0 +1,51 @@
+{
+  "version": 2,
+  "build": {
+    "checks": [
+      {
+        "id": "build.replay-help",
+        "command": [
+          ".venv/Scripts/python.exe",
+          "-m",
+          "src.fm_ai_commentary.replay",
+          "--help"
+        ]
+      }
+    ]
+  },
+  "verify": {
+    "maxParallel": 1,
+    "timeoutSeconds": 60,
+    "realChecks": [],
+    "checks": [
+      {
+        "id": "verify.replay-tests",
+        "command": [
+          ".venv/Scripts/python.exe",
+          "-m",
+          "unittest",
+          "discover",
+          "-s",
+          "tests",
+          "-v"
+        ],
+        "paths": [
+          "src/**",
+          "tests/**",
+          ".python-version",
+          "pyproject.toml",
+          "uv.lock",
+          ".build-and-verify/config.json"
+        ],
+        "inputs": [
+          "src/**",
+          "tests/**",
+          ".python-version",
+          "pyproject.toml",
+          "uv.lock",
+          ".build-and-verify/config.json"
+        ]
+      }
+    ]
+  }
+}
