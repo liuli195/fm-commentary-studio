@@ -2265,93 +2265,83 @@ if (!ChooseShootoutRecordings("EventTakePenalty", 30007, "Home").SequenceEqual(n
     throw new InvalidDataException("The deciding kick, reprieve and match point did not reach their own recordings.");
 
 var packagedLines = BaseVoiceCache.LoadPackagedLines();
-var withoutStandaloneLine = new[]
+var starterScenes = packagedLines.Select(line => line.Scene).ToHashSet();
+var requiredStarterScenes = new[]
 {
-    CommentaryScene.CentralPass, CommentaryScene.WeatherWindy, CommentaryScene.TouchlineEncouragement,
-    CommentaryScene.NamedFixtureIntroduction, CommentaryScene.NamedScoreline,
+    CommentaryScene.Kickoff, CommentaryScene.ShortPass, CommentaryScene.Goal, CommentaryScene.GoalReplay,
+    CommentaryScene.RedCard, CommentaryScene.PenaltyAwarded, CommentaryScene.VarGoalConfirmed,
+    CommentaryScene.VarGoalOverturnedOffside, CommentaryScene.ExtraTimeStart, CommentaryScene.ShootoutWon,
+    CommentaryScene.HalfTimeLevel, CommentaryScene.FullTimeSignoff,
 };
-if (!packagedLines.Select(line => line.Scene).ToHashSet().SetEquals(Enum.GetValues<CommentaryScene>().Except(withoutStandaloneLine)))
-    throw new InvalidDataException("The packaged baseline does not cover the independent playback scenes.");
-foreach (var scene in new[] { CommentaryScene.AggregateIntroduction, CommentaryScene.AggregateHalfTime,
-    CommentaryScene.AggregateRestart, CommentaryScene.AggregateFullTime, CommentaryScene.AggregateGoalContext })
-{
-    var family = RecordingCatalog.DefaultPosition(scene);
-    var expected = AggregateCommentary.StatePositions.Select(state => $"{family}/{state}").ToList();
-    if (scene is CommentaryScene.AggregateRestart or CommentaryScene.AggregateGoalContext)
-        expected.AddRange(new[] { $"{family}/home-pulls-one-back", $"{family}/away-pulls-one-back" });
-    if (scene == CommentaryScene.AggregateRestart)
-        expected.AddRange(new[] { $"{family}/home-extends-advantage", $"{family}/away-extends-advantage" });
-    var provided = packagedLines.Where(line => line.Scene == scene && line.Position != null).Select(line => line.Position).ToHashSet();
-    if (!provided.SetEquals(expected))
-        throw new InvalidDataException($"The baseline did not include every aggregate score position for {scene}.");
-}
-var azureProfile = new ModelChoice("sample", "微软云健", JsonNode.Parse("""
+if (packagedLines.Count != 85 || starterScenes.Count != packagedLines.Count || packagedLines.Sum(line => line.Text.Length) > 2000 ||
+    requiredStarterScenes.Any(scene => !starterScenes.Contains(scene)) ||
+    packagedLines.Any(line => line.Position != null))
+    throw new InvalidDataException("The starter set must cover essential events and stay within the text budget without score-specific copies.");
+var doubaoProfile = new ModelChoice("sample", "豆包声音复刻", JsonNode.Parse("""
     {
-      "provider":"azure-speech",
-      "endpoint":"https://speech.example.invalid/cognitiveservices/v1",
-      "apiKey":"azure-sample-only",
-      "voice":"zh-CN-YunjianNeural",
-      "style":"sports-commentary-excited"
+      "provider":"doubao-voice",
+      "model":"seed-icl-2.0",
+      "apiKey":"speech-sample-only",
+      "voice":"S_TestCommentary",
+      "style":"seed-tts-2.0-expressive"
     }
     """).AsObject());
-var azureStatus = System.Net.HttpStatusCode.OK;
+string simulatedAudio = Convert.ToBase64String(new byte[] { 0, 128, 0, 64 });
+string completedResponse = $"{{\"code\":0,\"data\":\"{simulatedAudio}\"}}\n{{\"code\":20000000}}\n";
+var speechStatus = System.Net.HttpStatusCode.OK;
+var speechResponse = completedResponse;
 using (var speechClient = new System.Net.Http.HttpClient(new TestHttpHandler(async request =>
 {
-    var body = System.Xml.Linq.XDocument.Parse(await request.Content.ReadAsStringAsync());
-    var voiceElement = body.Root.Elements().Single();
-    var delivery = voiceElement.Elements().Single();
-    if (request.RequestUri.AbsoluteUri != azureProfile.Endpoint ||
-        !request.Headers.TryGetValues("Ocp-Apim-Subscription-Key", out var key) || key.Single() != "azure-sample-only" ||
-        !request.Headers.TryGetValues("X-Microsoft-OutputFormat", out var format) || format.Single() != "riff-24khz-16bit-mono-pcm" ||
-        request.Content.Headers.ContentType.MediaType != "application/ssml+xml" ||
-        (string)voiceElement.Attribute("name") != "zh-CN-YunjianNeural" ||
-        (string)delivery.Attribute("style") != "sports-commentary-excited" || delivery.Value != "进了！<回放>&继续")
-        throw new InvalidDataException("Azure did not receive the configured voice, output format or literal speech text.");
-    return new System.Net.Http.HttpResponseMessage(azureStatus) { Content = new System.Net.Http.ByteArrayContent(wav.ToArray()) };
+    var body = JsonNode.Parse(await request.Content.ReadAsStringAsync())["req_params"];
+    if (request.RequestUri.AbsoluteUri != "https://openspeech.bytedance.com/api/v3/tts/unidirectional" ||
+        request.Headers.GetValues("X-Api-Key").Single() != "speech-sample-only" ||
+        request.Headers.GetValues("X-Api-Resource-Id").Single() != "seed-icl-2.0" ||
+        !Guid.TryParse(request.Headers.GetValues("X-Api-Request-Id").Single(), out _) ||
+        body["speaker"].GetValue<string>() != "S_TestCommentary" ||
+        body["model"].GetValue<string>() != "seed-tts-2.0-expressive" ||
+        body["audio_params"]["format"].GetValue<string>() != "pcm" ||
+        body["audio_params"]["sample_rate"].GetValue<int>() != 24000 ||
+        body["text"].GetValue<string>() != "进了！<回放>&继续")
+        throw new InvalidDataException("The app did not send the configured Doubao voice, format and original text.");
+    return new System.Net.Http.HttpResponseMessage(speechStatus) { Content = new System.Net.Http.StringContent(speechResponse) };
 })))
 {
-    var speech = new AzureSpeechClient(speechClient);
-    var bytes = await speech.SynthesizeAsync(azureProfile, "进了！<回放>&继续", default);
+    var speech = new DoubaoSpeechClient(speechClient);
+    var bytes = await speech.SynthesizeAsync(doubaoProfile, "进了！<回放>&继续", default);
     using var speechFile = new MemoryStream(bytes);
-    if (!WavePcm.Read(speechFile).Samples.SequenceEqual(audio.Samples))
-        throw new InvalidDataException("The Azure response did not reach the recording decoder.");
-    foreach (var (status, expectedFailure) in new[]
+    var speechAudio = WavePcm.Read(speechFile);
+    if (speechAudio.SampleRate != 24000 || speechAudio.Channels != 1 || !speechAudio.Samples.SequenceEqual(audio.Samples))
+        throw new InvalidDataException("The Doubao response did not reach the recording decoder.");
+    foreach (var (status, response, expectedFailure) in new[]
     {
-        (System.Net.HttpStatusCode.Unauthorized, VoiceServiceFailure.InvalidCredentials),
-        (System.Net.HttpStatusCode.PaymentRequired, VoiceServiceFailure.NoBalance),
-        (System.Net.HttpStatusCode.TooManyRequests, VoiceServiceFailure.TryAgain),
-        (System.Net.HttpStatusCode.ServiceUnavailable, VoiceServiceFailure.TryAgain),
-        (System.Net.HttpStatusCode.BadRequest, VoiceServiceFailure.InvalidRequest),
+        (401, "", VoiceServiceFailure.InvalidCredentials),
+        (403, "", VoiceServiceFailure.InvalidRequest),
+        (402, "", VoiceServiceFailure.NoBalance),
+        (429, "", VoiceServiceFailure.TryAgain),
+        (503, "", VoiceServiceFailure.TryAgain),
+        (400, "", VoiceServiceFailure.InvalidRequest),
+        (200, "{\"code\":45000030,\"message\":\"requested resource not granted\"}\n", VoiceServiceFailure.InvalidRequest),
+        (200, "{\"code\":55000000,\"message\":\"resource ID is mismatched with speaker related resource\"}\n", VoiceServiceFailure.InvalidRequest),
+        (200, "{\"code\":0,\"data\":\"???\"}\n", VoiceServiceFailure.InvalidAudio),
+        (200, $"{{\"code\":0,\"data\":\"{simulatedAudio}\"}}\n", VoiceServiceFailure.TryAgain),
     })
     {
-        azureStatus = status;
+        speechStatus = (System.Net.HttpStatusCode)status;
+        speechResponse = response;
         try
         {
-            await speech.SynthesizeAsync(azureProfile, "进了！<回放>&继续", default);
-            throw new InvalidDataException("An Azure failure was treated as a usable recording.");
+            await speech.SynthesizeAsync(doubaoProfile, "进了！<回放>&继续", default);
+            throw new InvalidDataException("A rejected or incomplete Doubao reply was treated as a usable recording.");
         }
         catch (VoiceServiceException failure) when (failure.Failure == expectedFailure) { }
     }
-    var malformedKey = new ModelChoice("sample", "微软云健", new JsonObject
-    {
-        ["provider"] = azureProfile.Provider,
-        ["endpoint"] = azureProfile.Endpoint,
-        ["voice"] = azureProfile.Voice,
-        ["apiKey"] = "bad\r\nkey",
-    });
-    try
-    {
-        await speech.SynthesizeAsync(malformedKey, "进了！<回放>&继续", default);
-        throw new InvalidDataException("A malformed voice service key was treated as usable.");
-    }
-    catch (VoiceServiceException failure) when (failure.Failure == VoiceServiceFailure.InvalidCredentials) { }
-    Console.WriteLine("Azure speech: verified request formatting, game audio output and common failure handling with a simulated service.");
+    Console.WriteLine("Doubao speech: verified request, decoding, permission, quota and interruption with a simulated service.");
 }
 var cacheDirectory = Directory.CreateTempSubdirectory("fm-ai-voice-check-");
 try
 {
     var cache = new BaseVoiceCache(cacheDirectory.FullName, TimeSpan.Zero);
-    const int interruptionPoint = 100;
+    var interruptionPoint = packagedLines.Count / 3;
     var baselineBytes = wav.ToArray();
     var fullLibraryRequests = 0;
     const string fullVoice = "full-library";
@@ -2406,20 +2396,23 @@ try
         firstStartVoiceLock.ObserveMatch(102, startsAgain: false);
         var nextMatchLibrary = firstStartVoiceLock.ForMatch(fullVoice);
         var nextMatch = new MatchCommentary();
-        var finalLineup = new MatchSnapshot(0, 0, 0, MatchMode.Idle, Array.Empty<MatchSignal>(),
-            "EuropeanChampionsCup Final", lineupVisible: true);
-        nextMatch.Observe(finalLineup, 0, false, nextMatchLibrary.HasRecording);
-        nextMatch.Observe(finalLineup, 1, false, nextMatchLibrary.HasRecording);
-        var finalIntroduction = nextMatch.Observe(finalLineup, 2, false, nextMatchLibrary.HasRecording).Next;
-        if (finalIntroduction?.AudioPosition != "team-intros/finals/champions-league" ||
-            initialMatchLibrary.HasRecording(finalIntroduction) ||
-            nextMatchLibrary.Reserve(finalIntroduction)?.Clip.Audio.Samples.SequenceEqual(audio.Samples) != true)
-            throw new InvalidDataException("The next match could not select the newly generated final introduction.");
+        var nextIntroduction = nextMatch.Observe(prematchLineup, 0, false, nextMatchLibrary.HasRecording).Next;
+        if (nextIntroduction?.Scene != CommentaryScene.MatchIntroduction ||
+            initialMatchLibrary.HasRecording(nextIntroduction) ||
+            nextMatchLibrary.Reserve(nextIntroduction)?.Clip.Audio.Samples.SequenceEqual(audio.Samples) != true)
+            throw new InvalidDataException("The next match could not select its newly generated introduction.");
     }
     var completedLibrary = await resumeCache.PrepareAsync(fullVoice, packagedLines, (_, _) =>
         throw new InvalidDataException("A complete voice library unexpectedly requested another recording."));
     if (completedLibrary != new BaseVoiceProgress(packagedLines.Count, packagedLines.Count))
         throw new InvalidDataException("Reopening a complete voice library did not report pure reuse.");
+    var starterCatalog = cache.ReadAvailable(fullVoice, packagedLines);
+    if (!starterCatalog.HasRecording(new CommentaryCue(CommentaryScene.HeaderShot, "test", 0, 0)) ||
+        starterCatalog.Select(CommentaryScene.HeaderShot)?.Name != starterCatalog.Select(CommentaryScene.Shot)?.Name ||
+        starterCatalog.Select(CommentaryScene.LongRangeGoalReplay)?.Name != starterCatalog.Select(CommentaryScene.GoalReplay)?.Name ||
+        starterCatalog.Select(CommentaryScene.VarGoalOverturnedOffside)?.Name == starterCatalog.Select(CommentaryScene.VarGoalConfirmed)?.Name ||
+        starterCatalog.HasRecording(new CommentaryCue(CommentaryScene.WeatherWindy, "test", 0, 0)))
+        throw new InvalidDataException("The starter pool must share compatible speech without mixing outcomes or inventing weather.");
     Console.WriteLine($"Full baseline: preserved {interruptionPoint} recordings after interruption and resumed the remaining {resumedRequests}.");
     var lines = new[]
     {
@@ -2501,26 +2494,26 @@ try
     var connected = false;
     using var disconnectedClient = new System.Net.Http.HttpClient(new TestHttpHandler(async request =>
     {
-        var requestBody = System.Xml.Linq.XDocument.Parse(await request.Content.ReadAsStringAsync());
-        var text = requestBody.Root.Value;
+        var requestBody = JsonNode.Parse(await request.Content.ReadAsStringAsync());
+        var text = requestBody["req_params"]["text"].GetValue<string>();
         submittedSpeech.Add(text);
         if (!connected && text == lines[1].Text)
             throw new System.Net.Http.HttpRequestException("Simulated network failure.");
         return new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK)
         {
-            Content = new System.Net.Http.ByteArrayContent(wav.ToArray()),
+            Content = new System.Net.Http.StringContent(completedResponse),
         };
     }));
-    var recoveringSpeech = new AzureSpeechClient(disconnectedClient);
+    var recoveringSpeech = new DoubaoSpeechClient(disconnectedClient);
     var offline = await cache.PrepareAsync("actual-transport-check", lines,
-        (text, cancellation) => recoveringSpeech.SynthesizeAsync(azureProfile, text, cancellation));
+        (text, cancellation) => recoveringSpeech.SynthesizeAsync(doubaoProfile, text, cancellation));
     if (offline.Failure != VoiceServiceFailure.TryAgain || offline.Ready != 1 ||
         !submittedSpeech.SequenceEqual(new[] { lines[0].Text, lines[1].Text, lines[1].Text, lines[1].Text }))
         throw new InvalidDataException("A transport failure did not preserve the earlier recording and bound the retries.");
     submittedSpeech.Clear();
     connected = true;
     var onlineAgain = await cache.PrepareAsync("actual-transport-check", lines,
-        (text, cancellation) => recoveringSpeech.SynthesizeAsync(azureProfile, text, cancellation));
+        (text, cancellation) => recoveringSpeech.SynthesizeAsync(doubaoProfile, text, cancellation));
     if (onlineAgain.Failure != null || onlineAgain.Ready != 2 ||
         !submittedSpeech.SequenceEqual(new[] { lines[1].Text }))
         throw new InvalidDataException("Recovery sent an already prepared recording to the speech service again.");
@@ -2575,16 +2568,21 @@ try
     if (restoredLate.ForMatch("not-yet-available").Count != 1)
         throw new InvalidDataException("A delayed disk read replaced a newer complete voice.");
 
-    var verdictLines = packagedLines.Where(line => line.Scene is CommentaryScene.VarReview or
+    var genericVerdicts = packagedLines.Where(line => line.Scene is CommentaryScene.VarReview or
         CommentaryScene.VarGoalOverturnedOffside).ToArray();
-    var genericVerdicts = verdictLines.Where(line => line.Position == null).ToArray();
+    var verdictLines = genericVerdicts.Concat(new[]
+    {
+        new BaseVoiceLine(CommentaryScene.VarReview, "门线险情。", "goallinetechnology/not-goal"),
+        new BaseVoiceLine(CommentaryScene.VarReview, "等待门线判定。", "goallinetechnology/sequence/wait"),
+        new BaseVoiceLine(CommentaryScene.VarReview, "球没有完全越过门线。", "goallinetechnology/sequence/no-goal"),
+    }).ToArray();
     System.Threading.Tasks.Task<byte[]> VerdictAudio(string _, System.Threading.CancellationToken cancellation) =>
         System.Threading.Tasks.Task.FromResult(wav.ToArray());
-    var weatherLines = packagedLines.Where(line => line.Scene == CommentaryScene.DynamicIntroductionFlavour &&
-        (line.Position == null || line.Position.StartsWith("team-intros/weather/", StringComparison.Ordinal))).ToArray();
-    if (!weatherLines.Where(line => line.Position != null).Select(line => line.Position).ToHashSet()
-        .SetEquals(MatchIntroduction.WeatherPositions))
-        throw new InvalidDataException("The supplied recordings do not cover every selectable presentation weather position.");
+    var weatherLines = new[]
+    {
+        new BaseVoiceLine(CommentaryScene.DynamicIntroductionFlavour, "比赛马上开始。"),
+        new BaseVoiceLine(CommentaryScene.DynamicIntroductionFlavour, "现场有小雨。", "team-intros/weather/compact/core/light-rain"),
+    };
     var rainyLineup = new MatchSnapshot(0, 0, 0, MatchMode.Idle, Array.Empty<MatchSignal>(),
         "PremierLeague", lineupVisible: true, weather: "Rain");
     await cache.PrepareAsync("weather-voice", weatherLines.Where(line => line.Position == null).ToArray(), VerdictAudio);

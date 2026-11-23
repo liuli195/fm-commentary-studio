@@ -39,7 +39,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
     private ModelChoice requestedVoiceChoice;
     private bool voiceGenerationEnabled;
     private HttpClient speechHttp;
-    private AzureSpeechClient speech;
+    private DoubaoSpeechClient speech;
     private BaseVoiceRun readingVoice;
     private Task<(string Key, RecordingCatalog Catalog)?> readingPreviousVoice;
     private RecordingCatalog requestedVoiceLibrary;
@@ -82,7 +82,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
             Timeout = TimeSpan.FromSeconds(25),
             MaxResponseContentBufferSize = 4 * 1024 * 1024,
         };
-        speech = new AzureSpeechClient(speechHttp);
+        speech = new DoubaoSpeechClient(speechHttp);
         voiceLock = new MatchVoiceLock(recordings, baseVoiceCache.RememberLastVoice);
         readingPreviousVoice = Task.Run(() => baseVoiceCache.ReadLastVoice(baseVoiceLines));
         commentary = new MatchCommentary((cue, reason) => Record($"未播放：{cue.Scene}，{cue.Source}，{cue.Clock}，{reason}"));
@@ -246,8 +246,8 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
     {
         var choice = configuration?.SelectedVoice;
         var signature = choice?.VoiceSignature;
-        var generate = configuration?.Enabled == true && choice?.Provider == AzureSpeechClient.Provider &&
-            choice.ApiKey.Length > 0 && choice.Endpoint.Length > 0;
+        var generate = configuration?.Enabled == true && choice?.Provider == DoubaoSpeechClient.Provider &&
+            choice.ApiKey.Length > 0;
         if (signature == requestedVoiceSignature && choice?.ApiKey == requestedVoiceChoice?.ApiKey &&
             generate == voiceGenerationEnabled &&
             (readingVoice != null || !refresh && voiceMessage != null))
@@ -264,7 +264,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
         }
         voiceMessage = generate ? "正在后台准备打底语音。" : "正在读取本机打底语音。";
         Record(voiceMessage);
-        requestedVoiceLibrary = new RecordingCatalog(System.Random.Shared);
+        requestedVoiceLibrary = new RecordingCatalog(System.Random.Shared, shareStarterRecordings: true);
         readingVoice = new BaseVoiceRun(baseVoiceCache, signature, baseVoiceLines,
             generate ? (text, cancellation) => speech.SynthesizeAsync(choice, text, cancellation) : null);
     }
@@ -292,7 +292,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
                 VoiceServiceFailure.InvalidCredentials => "配音密钥无效，请检查配置。",
                 VoiceServiceFailure.NoBalance => "配音额度不足，已保留准备好的语音。",
                 VoiceServiceFailure.TryAgain => "暂时连不上配音服务，已保留准备好的语音。",
-                VoiceServiceFailure.InvalidRequest => "配音请求未通过，请检查地址和音色。",
+                VoiceServiceFailure.InvalidRequest => "请检查声音复刻服务是否已开通，以及音色是否属于当前项目。",
                 VoiceServiceFailure.InvalidAudio => "配音服务返回了无法播放的声音。",
                 VoiceServiceFailure.Storage => "无法保存打底语音。",
                 _ when progress.Ready < progress.Total && voiceGenerationEnabled => $"正在准备打底语音 {progress.Ready}/{progress.Total} 条。",

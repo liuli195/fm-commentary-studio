@@ -23,16 +23,22 @@ internal sealed class RecordingCatalog
     private const int GlobalHistory = 20;
     private const int SceneHistory = 8;
     private readonly Random random;
+    private readonly bool shareStarterRecordings;
     private readonly Dictionary<string, List<Recording>> byPosition = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, Queue<string>> positionHistory = new(StringComparer.OrdinalIgnoreCase);
     private readonly Queue<string> recent = new();
     internal int Count { get; private set; }
 
-    internal RecordingCatalog(Random random) => this.random = random;
+    internal RecordingCatalog(Random random, bool shareStarterRecordings = false)
+    {
+        this.random = random;
+        this.shareStarterRecordings = shareStarterRecordings;
+    }
 
     private RecordingCatalog(RecordingCatalog source)
     {
         random = source.random;
+        shareStarterRecordings = source.shareStarterRecordings;
         positionHistory = source.positionHistory;
         recent = source.recent;
         Count = source.Count;
@@ -135,8 +141,64 @@ internal sealed class RecordingCatalog
         return candidates[random.Next(candidates.Count)];
     }
 
-    private string ResolvePosition(CommentaryScene scene, string position) =>
-        position != null && byPosition.ContainsKey(position) ? position : DefaultPosition(scene);
+    private string ResolvePosition(CommentaryScene scene, string position)
+    {
+        var original = DefaultPosition(scene);
+        if (!shareStarterRecordings)
+            return position != null && byPosition.ContainsKey(position) ? position : original;
+
+        if (position != null && HasClips(position))
+            return position;
+        if (HasClips(original))
+            return original;
+        return DefaultPosition(SharedStarterScene(scene));
+    }
+
+    private bool HasClips(string position) =>
+        byPosition.TryGetValue(position, out var recordings) && recordings.Count > 0;
+
+    private static CommentaryScene SharedStarterScene(CommentaryScene scene) => scene switch
+    {
+        _ when MatchCommentary.IsShotAction(scene) => CommentaryScene.Shot,
+        CommentaryScene.FirstTimeCross => CommentaryScene.Cross,
+        _ when MatchCommentary.IsCross(scene) => CommentaryScene.Cross,
+        CommentaryScene.RestartLevel or CommentaryScene.RestartOneNil or CommentaryScene.RestartTwoNil or
+            CommentaryScene.RestartTwoOne or CommentaryScene.RestartComfortableLead => CommentaryScene.RestartWithLead,
+        CommentaryScene.SecondHalfRestartOneGoal or CommentaryScene.SecondHalfRestartComfortableLead => CommentaryScene.SecondHalfRestartLevel,
+        CommentaryScene.HalfTimeScoreless or CommentaryScene.HalfTimeOneGoalLead or
+            CommentaryScene.HalfTimeComfortableLead => CommentaryScene.HalfTimeLevel,
+        CommentaryScene.AddedTimeOneGoal or CommentaryScene.AddedTimeComfortable => CommentaryScene.AddedTimeLevel,
+        CommentaryScene.FullTimeHomeOneGoalWin => CommentaryScene.FullTimeHomeComfortableWin,
+        CommentaryScene.FullTimeAwayOneGoalWin => CommentaryScene.FullTimeAwayComfortableWin,
+        CommentaryScene.FullTimeChampionsLeagueLevel or CommentaryScene.FullTimePremierLeagueLevel or
+            CommentaryScene.FullTimeCupLevel or CommentaryScene.FullTimeLeagueLevel => CommentaryScene.FullTimeLevel,
+        CommentaryScene.FullTimeChampionsLeagueSignoff or CommentaryScene.FullTimePremierLeagueSignoff or
+            CommentaryScene.FullTimeEuropaLeagueSignoff or CommentaryScene.FullTimeConferenceLeagueSignoff or
+            CommentaryScene.FullTimeInternationalSignoff or CommentaryScene.FullTimeLaLigaSignoff or
+            CommentaryScene.FullTimeBundesligaSignoff or CommentaryScene.FullTimeSerieASignoff or
+            CommentaryScene.FullTimeLigue1Signoff or CommentaryScene.FullTimeMlsSignoff or
+            CommentaryScene.FullTimeCupSignoff => CommentaryScene.FullTimeSignoff,
+        CommentaryScene.HeaderGoal or CommentaryScene.OwnGoal or CommentaryScene.LongRangeGoal or
+            CommentaryScene.VolleyGoal or CommentaryScene.SoloRunGoal or CommentaryScene.CrossGoal or
+            CommentaryScene.ReboundGoal or CommentaryScene.ThroughBallGoal or CommentaryScene.LongPassGoal => CommentaryScene.Goal,
+        CommentaryScene.VolleyGoalReplay or CommentaryScene.SoloRunGoalReplay or CommentaryScene.OwnGoalReplay or
+            CommentaryScene.HeaderGoalReplay or CommentaryScene.LongRangeGoalReplay or CommentaryScene.CounterAttackGoalReplay or
+            CommentaryScene.PenaltyGoalReplay or CommentaryScene.VarGoalReplay or CommentaryScene.EarlyGoalReplay or
+            CommentaryScene.EqualiserGoalReplay or CommentaryScene.LateGoalReplay or CommentaryScene.LateComebackGoalReplay or
+            CommentaryScene.LateComfortableGoalReplay or CommentaryScene.LateTwoGoalLeadReplay or
+            CommentaryScene.HatTrickReplay or CommentaryScene.WinningGoalReplay or CommentaryScene.QuickGoalsReplay or
+            CommentaryScene.SecondGoalReplay or CommentaryScene.FirstGoalForClubReplay or CommentaryScene.LandmarkGoalReplay or
+            CommentaryScene.GreatTeamGoalReplay or CommentaryScene.CrossGoalReplay or CommentaryScene.ReboundGoalReplay or
+            CommentaryScene.ThroughBallGoalReplay or CommentaryScene.LongPassGoalReplay => CommentaryScene.GoalReplay,
+        CommentaryScene.BlockedShot => CommentaryScene.ShotBlockedSequence,
+        CommentaryScene.PassRunsOutForThrowIn => CommentaryScene.ThrowInAwarded,
+        CommentaryScene.SubstitutionPreparation or CommentaryScene.HalfTimeSubstitution or CommentaryScene.EarlySubstitution or
+            CommentaryScene.DoubleSubstitution or CommentaryScene.TripleSubstitution or CommentaryScene.LateSubstitutionProtecting or
+            CommentaryScene.LateSubstitutionChasing => CommentaryScene.Substitution,
+        CommentaryScene.RefereeRedAfterWarning => CommentaryScene.RedCard,
+        CommentaryScene.CloseOffside => CommentaryScene.OffsideFlag,
+        _ => scene,
+    };
 
     internal static string DefaultPosition(CommentaryScene scene) => scene.ToString().ToLowerInvariant();
 

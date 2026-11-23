@@ -116,7 +116,7 @@ internal sealed class BaseVoiceCache
 
     internal RecordingCatalog ReadAvailable(string voiceSignature, IReadOnlyList<BaseVoiceLine> lines)
     {
-        var recordings = new RecordingCatalog(Random.Shared);
+        var recordings = new RecordingCatalog(Random.Shared, shareStarterRecordings: true);
         ReadAvailable(voiceSignature, lines, (line, recording) => recordings.Add(line.Scene, recording.Name, recording.Audio, line.Position));
         return recordings;
     }
@@ -148,7 +148,7 @@ internal sealed class BaseVoiceCache
             var key = File.ReadAllText(Path.Combine(root, "last-voice.txt")).Trim();
             if (!Regex.IsMatch(key, "\\A[0-9a-f]{64}\\z"))
                 return null;
-            var catalog = new RecordingCatalog(Random.Shared);
+            var catalog = new RecordingCatalog(Random.Shared, shareStarterRecordings: true);
             ReadDirectory(Path.Combine(root, key), lines,
                 (line, recording) => catalog.Add(line.Scene, recording.Name, recording.Audio, line.Position), CancellationToken.None);
             return (key, catalog);

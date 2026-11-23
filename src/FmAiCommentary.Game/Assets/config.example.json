@@ -14,12 +14,11 @@
   "voiceProfiles": [
     {
       "id": "voice-primary",
-      "name": "微软云健",
-      "provider": "azure-speech",
-      "endpoint": "",
-      "model": "",
-      "voice": "zh-CN-YunjianNeural",
-      "style": "sports-commentary",
+      "name": "豆包声音复刻 2.0",
+      "provider": "doubao-voice",
+      "model": "seed-icl-2.0",
+      "voice": "",
+      "style": "",
       "apiKey": ""
     }
   ]

@@ -36,6 +36,28 @@ internal sealed class WavePcm
         return new WavePcm(parts[0].Channels, parts[0].SampleRate, samples);
     }
 
+    internal static byte[] WrapMono16(MemoryStream samples, int sampleRate)
+    {
+        var size = checked((int)samples.Length);
+        using var stream = new MemoryStream(size + 44);
+        using var writer = new BinaryWriter(stream);
+        writer.Write(Riff);
+        writer.Write(size + 36);
+        writer.Write(Wave);
+        writer.Write(Format);
+        writer.Write(16);
+        writer.Write((ushort)1);
+        writer.Write((ushort)1);
+        writer.Write(sampleRate);
+        writer.Write(sampleRate * sizeof(short));
+        writer.Write((ushort)sizeof(short));
+        writer.Write((ushort)16);
+        writer.Write(Data);
+        writer.Write(size);
+        samples.WriteTo(stream);
+        return stream.ToArray();
+    }
+
     internal static WavePcm Read(Stream stream)
     {
         using var reader = new BinaryReader(stream, Encoding.ASCII, leaveOpen: true);

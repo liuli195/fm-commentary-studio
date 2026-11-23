@@ -18,6 +18,6 @@
     <Compile Include="../../src/FmAiCommentary.Game/PlaybackLog.cs" Link="PlaybackLog.cs" />
     <Compile Include="../../src/FmAiCommentary.Game/BaseVoiceCache.cs" Link="BaseVoiceCache.cs" />
     <Compile Include="../../src/FmAiCommentary.Game/TextModelClient.cs" Link="TextModelClient.cs" />
-    <Compile Include="../../src/FmAiCommentary.Game/AzureSpeechClient.cs" Link="AzureSpeechClient.cs" />
+    <Compile Include="../../src/FmAiCommentary.Game/DoubaoSpeechClient.cs" Link="DoubaoSpeechClient.cs" />
   </ItemGroup>
 </Project>

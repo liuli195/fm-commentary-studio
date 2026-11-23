@@ -69,7 +69,7 @@ dotnet run --project tests/FmAiCommentary.AudioCheck -- .local/sample-kickoff.wa
 
 把 [配置样例](src/FmAiCommentary.Game/Assets/config.example.json) 复制到插件目录并命名为 `config.json`。写词使用 OpenAI 兼容格式（多家服务共用的请求格式）。在 `endpoint` 填完整的写词地址，在 `model` 填服务提供的模型名。账号需要密钥时，填写 `apiKey`。想保存多个写词模型或配音设置，在同一份文件内增加条目并使用独立的编号。游戏内按 `F8` 可以查看准备进度、从下拉菜单选择已配置的条目。实时播放使用本场已锁定的录音。
 
-首版配音使用微软云健。用微软语音资源页面提供的地址和密钥填写配音条目，保留 `provider` 为 `azure-speech`（微软语音服务）。例如中国东部 2 的区域合成地址是 `https://chinaeast2.tts.speech.azure.cn/cognitiveservices/v1`。音色填 `zh-CN-YunjianNeural`（普通话男声云健）。`style` 可填 `sports-commentary`（普通体育解说）或 `sports-commentary-excited`（激动的体育解说）。选择配音后，插件会在后台补齐打底录音，仍在进行的比赛保持开场时的声音。当前版本的服务请求和失败处理用模拟服务验证。[微软语音接口说明](https://learn.microsoft.com/en-us/azure/ai-services/speech-service/rest-text-to-speech) · [中国区地址说明](https://learn.microsoft.com/en-us/azure/ai-services/speech-service/sovereign-clouds) · [音色与语气说明](https://learn.microsoft.com/zh-cn/azure/ai-services/speech-service/language-support?tabs=tts)
+首版配音使用豆包声音复刻 2.0。在火山引擎同一个项目内开通该服务，从「我的音色」复制已复刻音色的编号填入 `voice`（音色编号），并把该项目的调用密钥填入 `apiKey`（调用密钥）。保留示例中的 `provider`（服务提供方）和 `model`（服务编号）。`style`（表现模式）留空使用标准版，也可填 `seed-tts-2.0-expressive`（表现力增强版）。插件自带服务地址。选择配音后，插件会在后台为缺少的打底录音请求合成，已开赛的比赛继续使用开场时锁定的语音。密钥留空时只读取本机已有录音。 [火山引擎声音复刻接口说明](https://docs.volcengine.com/docs/doubao-voice/http-chunked-sse-unidirectional-streaming-v3?lang=zh)
 
 ## 保护本机参考资料
 
