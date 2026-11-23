@@ -10,7 +10,10 @@ using System.Threading.Tasks;
 
 namespace FmAiCommentary;
 
-internal readonly record struct BaseVoiceLine(CommentaryScene Scene, string Text, string Position = null);
+internal readonly record struct BaseVoiceLine(CommentaryScene Scene, string Text, string Position = null, string Direction = "")
+{
+    internal const string FootballRole = "你是一名正在做中文电视直播的职业足球解说员。像现场看着比赛一样说话。停顿和重音跟着句意走，吐字清楚，保持同一音色。只读台词正文。";
+}
 
 internal enum VoiceServiceFailure { TryAgain, InvalidCredentials, NoBalance, InvalidRequest, InvalidAudio, Storage }
 
@@ -29,7 +32,7 @@ internal sealed class BaseVoiceRun : IDisposable
     internal Task Completion { get; }
 
     internal BaseVoiceRun(BaseVoiceCache cache, string voiceSignature, IReadOnlyList<BaseVoiceLine> lines,
-        Func<string, CancellationToken, Task<byte[]>> synthesize = null)
+        Func<BaseVoiceLine, CancellationToken, Task<byte[]>> synthesize = null)
     {
         Completion = Task.Run(async () =>
         {
@@ -102,14 +105,14 @@ internal sealed class BaseVoiceCache
         var positions = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         while (reader.ReadLine() is { } row)
         {
-            var columns = row.Split('\t', 3, StringSplitOptions.TrimEntries);
-            if (columns.Length < 2 || !Enum.TryParse<CommentaryScene>(columns[0], out var scene) ||
-                columns[0] != scene.ToString() || columns[1].Length == 0)
+            var columns = row.Split('\t', StringSplitOptions.TrimEntries);
+            if (columns.Length != 4 || !Enum.TryParse<CommentaryScene>(columns[0], out var scene) ||
+                columns[0] != scene.ToString() || columns[1].Length == 0 || columns[3].Length == 0)
                 throw new InvalidDataException($"第 {lines.Count + 1} 行打底台词格式无效。");
-            var position = columns.Length == 3 ? columns[2] : null;
-            if (!positions.Add(position ?? RecordingCatalog.DefaultPosition(scene)) || position == "")
+            var position = columns[2].Length == 0 ? null : columns[2];
+            if (!positions.Add(position ?? RecordingCatalog.DefaultPosition(scene)))
                 throw new InvalidDataException($"第 {lines.Count + 1} 行打底台词的位置为空或重复。");
-            lines.Add(new BaseVoiceLine(scene, columns[1], position));
+            lines.Add(new BaseVoiceLine(scene, columns[1], position, columns[3]));
         }
         return lines;
     }
@@ -176,7 +179,7 @@ internal sealed class BaseVoiceCache
     }
 
     internal async Task<BaseVoiceProgress> PrepareAsync(string voiceSignature, IReadOnlyList<BaseVoiceLine> lines,
-        Func<string, CancellationToken, Task<byte[]>> synthesize, Action<BaseVoiceProgress> report = null,
+        Func<BaseVoiceLine, CancellationToken, Task<byte[]>> synthesize, Action<BaseVoiceProgress> report = null,
         CancellationToken cancellation = default, Action<BaseVoiceLine, Recording> publish = null)
     {
         await prepareGate.WaitAsync(cancellation).ConfigureAwait(false);
@@ -191,7 +194,7 @@ internal sealed class BaseVoiceCache
     }
 
     private async Task<BaseVoiceProgress> PrepareMissing(string voiceSignature, IReadOnlyList<BaseVoiceLine> lines,
-        Func<string, CancellationToken, Task<byte[]>> synthesize, Action<BaseVoiceProgress> report,
+        Func<BaseVoiceLine, CancellationToken, Task<byte[]>> synthesize, Action<BaseVoiceProgress> report,
         CancellationToken cancellation, Action<BaseVoiceLine, Recording> publish)
     {
         var directory = VoiceDirectory(voiceSignature);
@@ -216,7 +219,7 @@ internal sealed class BaseVoiceCache
             cancellation.ThrowIfCancellationRequested();
             try
             {
-                var bytes = await SynthesizeWithRetry(item.Line.Text, synthesize, cancellation).ConfigureAwait(false);
+                var bytes = await SynthesizeWithRetry(item.Line, synthesize, cancellation).ConfigureAwait(false);
                 using var stream = new MemoryStream(bytes ?? Array.Empty<byte>(), writable: false);
                 var audio = WavePcm.Read(stream);
                 Directory.CreateDirectory(directory);
@@ -248,14 +251,14 @@ internal sealed class BaseVoiceCache
         }
     }
 
-    private async Task<byte[]> SynthesizeWithRetry(string text, Func<string, CancellationToken, Task<byte[]>> synthesize,
+    private async Task<byte[]> SynthesizeWithRetry(BaseVoiceLine line, Func<BaseVoiceLine, CancellationToken, Task<byte[]>> synthesize,
         CancellationToken cancellation)
     {
         for (var attempt = 1; ; attempt++)
         {
             try
             {
-                return await synthesize(text, cancellation).ConfigureAwait(false);
+                return await synthesize(line, cancellation).ConfigureAwait(false);
             }
             catch (VoiceServiceException failure) when (failure.Failure == VoiceServiceFailure.TryAgain && attempt < MaxAttempts)
             {
@@ -306,9 +309,13 @@ internal sealed class BaseVoiceCache
 
     private string VoiceDirectory(string voiceSignature) => Path.Combine(root, Hash(voiceSignature));
 
-    private static string LinePath(string directory, BaseVoiceLine line) =>
-        Path.Combine(directory, RecordingCatalog.DefaultPosition(line.Scene) + "-" +
-            Hash(line.Position == null ? line.Text : line.Position + "\n" + line.Text) + ".wav");
+    private static string LinePath(string directory, BaseVoiceLine line)
+    {
+        var input = line.Position == null ? line.Text : line.Position + "\n" + line.Text;
+        if (!string.IsNullOrEmpty(line.Direction))
+            input += "\n" + BaseVoiceLine.FootballRole + "\n" + line.Direction;
+        return Path.Combine(directory, RecordingCatalog.DefaultPosition(line.Scene) + "-" + Hash(input) + ".wav");
+    }
 
     private static string Hash(string text) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text))).ToLowerInvariant();
 }

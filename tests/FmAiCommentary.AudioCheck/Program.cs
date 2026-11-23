@@ -2265,6 +2265,10 @@ if (!ChooseShootoutRecordings("EventTakePenalty", 30007, "Home").SequenceEqual(n
     throw new InvalidDataException("The deciding kick, reprieve and match point did not reach their own recordings.");
 
 var packagedLines = BaseVoiceCache.LoadPackagedLines();
+if (packagedLines.Any(line => string.IsNullOrWhiteSpace(line.Direction)) ||
+    packagedLines.Select(line => line.Direction).Distinct().Count() != packagedLines.Count)
+    throw new InvalidDataException("Every packaged line must have its own speech instruction.");
+
 var starterScenes = packagedLines.Select(line => line.Scene).ToHashSet();
 var requiredStarterScenes = new[]
 {
@@ -2296,6 +2300,8 @@ const string completedResponse = """
     {"event":"audio","audio":"AEA="}
     {"event":"final","is_final":true,"reason":"TTS_STREAM_FINAL_REASON_CLOSED"}
     """;
+var sampleDirection = packagedLines.Single(line => line.Scene == CommentaryScene.Goal).Direction;
+var expectedInstruction = "现场解说，进球时有明显的语气起伏。 " + sampleDirection;
 var speechStatus = System.Net.HttpStatusCode.OK;
 var speechResponse = completedResponse;
 using (var speechClient = new System.Net.Http.HttpClient(new TestHttpHandler(async request =>
@@ -2307,7 +2313,7 @@ using (var speechClient = new System.Net.Http.HttpClient(new TestHttpHandler(asy
         body["model_id"].GetValue<string>() != "doubao-seed-tts-3.0" ||
         body["language_code"].GetValue<string>() != "zh" ||
         body["voice_settings"]["speed"].GetValue<double>() != 1.2 ||
-        body["voice_settings"]["instructions"][0].GetValue<string>() != "现场解说，进球时有明显的语气起伏。" ||
+        body["voice_settings"]["instructions"][0].GetValue<string>() != expectedInstruction ||
         body["output_format"]["format"].GetValue<string>() != "pcm" ||
         body["output_format"]["sample_rate"].GetValue<int>() != 24000 ||
         body["text"].GetValue<string>() != "进了！<回放>&继续")
@@ -2316,7 +2322,7 @@ using (var speechClient = new System.Net.Http.HttpClient(new TestHttpHandler(asy
 })))
 {
     var speech = new DoubaoSpeechClient(speechClient);
-    var bytes = await speech.SynthesizeAsync(doubaoProfile, "进了！<回放>&继续", default);
+    var bytes = await speech.SynthesizeAsync(doubaoProfile, "进了！<回放>&继续", default, sampleDirection);
     using var speechFile = new MemoryStream(bytes);
     var speechAudio = WavePcm.Read(speechFile);
     if (speechAudio.SampleRate != 24000 || speechAudio.Channels != 1 || !speechAudio.Samples.SequenceEqual(audio.Samples))
@@ -2343,7 +2349,7 @@ using (var speechClient = new System.Net.Http.HttpClient(new TestHttpHandler(asy
         speechResponse = response;
         try
         {
-            await speech.SynthesizeAsync(doubaoProfile, "进了！<回放>&继续", default);
+            await speech.SynthesizeAsync(doubaoProfile, "进了！<回放>&继续", default, sampleDirection);
             throw new InvalidDataException("A rejected or incomplete Doubao reply was treated as a usable recording.");
         }
         catch (VoiceServiceException failure) when (failure.Failure == expectedFailure) { }
@@ -2388,6 +2394,13 @@ var cacheDirectory = Directory.CreateTempSubdirectory("fm-ai-voice-check-");
 try
 {
     var cache = new BaseVoiceCache(cacheDirectory.FullName, TimeSpan.Zero);
+    var oldRead = new BaseVoiceLine(CommentaryScene.Goal, "球进了！", Direction: "看到皮球过线后扬起。");
+    var changedRead = oldRead with { Direction = "先短促地报进球，再自然落下。" };
+    await cache.PrepareAsync("direction-cache", new[] { oldRead }, (_, _) =>
+        System.Threading.Tasks.Task.FromResult(wav.ToArray()));
+    if (cache.ReadAvailable("direction-cache", new[] { oldRead }).Count != 1 ||
+        cache.ReadAvailable("direction-cache", new[] { changedRead }).Count != 0)
+        throw new InvalidDataException("Changing only the speech instruction reused a recording with a different delivery.");
     var interruptionPoint = packagedLines.Count / 3;
     var baselineBytes = wav.ToArray();
     var fullLibraryRequests = 0;
@@ -2481,10 +2494,10 @@ try
         new BaseVoiceLine(CommentaryScene.CornerAwarded, "皮球出了底线，进攻一方赢得角球。"),
     };
     var attempts = 0;
-    var interrupted = await cache.PrepareAsync("voice-one", lines, (text, _) =>
+    var interrupted = await cache.PrepareAsync("voice-one", lines, (line, _) =>
     {
         attempts++;
-        return text == lines[0].Text
+        return line.Text == lines[0].Text
             ? System.Threading.Tasks.Task.FromResult(wav.ToArray())
             : System.Threading.Tasks.Task.FromException<byte[]>(new VoiceServiceException(VoiceServiceFailure.NoBalance));
     });
@@ -2493,9 +2506,9 @@ try
         throw new InvalidDataException("The voice cache did not preserve completed clips or stop after a balance error.");
 
     attempts = 0;
-    var resumed = await cache.PrepareAsync("voice-one", lines, (text, _) =>
+    var resumed = await cache.PrepareAsync("voice-one", lines, (line, _) =>
     {
-        if (text == lines[0].Text)
+        if (line.Text == lines[0].Text)
             throw new InvalidDataException("A prepared baseline line was submitted again.");
         attempts++;
         return attempts < 3
@@ -2508,9 +2521,9 @@ try
 
     var enteredSecondRequest = new System.Threading.Tasks.TaskCompletionSource<bool>();
     var secondRequest = new System.Threading.Tasks.TaskCompletionSource<byte[]>();
-    using var run = new BaseVoiceRun(cache, "voice-two", lines, (text, cancellation) =>
+    using var run = new BaseVoiceRun(cache, "voice-two", lines, (line, cancellation) =>
     {
-        if (text == lines[0].Text)
+        if (line.Text == lines[0].Text)
             return System.Threading.Tasks.Task.FromResult(wav.ToArray());
         enteredSecondRequest.SetResult(true);
         return secondRequest.Task.WaitAsync(cancellation);
@@ -2567,20 +2580,20 @@ try
     }));
     var recoveringSpeech = new DoubaoSpeechClient(disconnectedClient);
     var offline = await cache.PrepareAsync("actual-transport-check", lines,
-        (text, cancellation) => recoveringSpeech.SynthesizeAsync(doubaoProfile, text, cancellation));
+        (line, cancellation) => recoveringSpeech.SynthesizeAsync(doubaoProfile, line.Text, cancellation, line.Direction));
     if (offline.Failure != VoiceServiceFailure.TryAgain || offline.Ready != 1 ||
         !submittedSpeech.SequenceEqual(new[] { lines[0].Text, lines[1].Text, lines[1].Text, lines[1].Text }))
         throw new InvalidDataException("A transport failure did not preserve the earlier recording and bound the retries.");
     submittedSpeech.Clear();
     connected = true;
     var onlineAgain = await cache.PrepareAsync("actual-transport-check", lines,
-        (text, cancellation) => recoveringSpeech.SynthesizeAsync(doubaoProfile, text, cancellation));
+        (line, cancellation) => recoveringSpeech.SynthesizeAsync(doubaoProfile, line.Text, cancellation, line.Direction));
     if (onlineAgain.Failure != null || onlineAgain.Ready != 2 ||
         !submittedSpeech.SequenceEqual(new[] { lines[1].Text }))
         throw new InvalidDataException("Recovery sent an already prepared recording to the speech service again.");
     var completeRequest = new System.Threading.Tasks.TaskCompletionSource<byte[]>();
     var sharedRequests = 0;
-    System.Threading.Tasks.Task<byte[]> OneRequest(string _, System.Threading.CancellationToken cancellation)
+    System.Threading.Tasks.Task<byte[]> OneRequest(BaseVoiceLine _, System.Threading.CancellationToken cancellation)
     {
         sharedRequests++;
         return completeRequest.Task.WaitAsync(cancellation);
@@ -2637,7 +2650,7 @@ try
         new BaseVoiceLine(CommentaryScene.VarReview, "等待门线判定。", "goallinetechnology/sequence/wait"),
         new BaseVoiceLine(CommentaryScene.VarReview, "球没有完全越过门线。", "goallinetechnology/sequence/no-goal"),
     }).ToArray();
-    System.Threading.Tasks.Task<byte[]> VerdictAudio(string _, System.Threading.CancellationToken cancellation) =>
+    System.Threading.Tasks.Task<byte[]> VerdictAudio(BaseVoiceLine _, System.Threading.CancellationToken cancellation) =>
         System.Threading.Tasks.Task.FromResult(wav.ToArray());
     var weatherLines = new[]
     {

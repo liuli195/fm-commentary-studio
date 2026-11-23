@@ -20,7 +20,8 @@ internal sealed class DoubaoSpeechClient
 
     internal DoubaoSpeechClient(HttpClient http) => this.http = http;
 
-    internal async Task<byte[]> SynthesizeAsync(ModelChoice profile, string text, CancellationToken cancellation)
+    internal async Task<byte[]> SynthesizeAsync(ModelChoice profile, string text, CancellationToken cancellation,
+        string direction = "")
     {
         if (profile.Provider != Provider || profile.Model != Model ||
             !Regex.IsMatch(profile.Voice, @"\A[A-Za-z0-9_-]+\z") || string.IsNullOrWhiteSpace(text))
@@ -38,6 +39,9 @@ internal sealed class DoubaoSpeechClient
             throw new VoiceServiceException(VoiceServiceFailure.InvalidCredentials);
         }
         request.Headers.Add("X-Request-Id", Guid.NewGuid().ToString());
+        var instruction = profile.Style;
+        if (!string.IsNullOrWhiteSpace(direction))
+            instruction = (instruction.Length == 0 ? BaseVoiceLine.FootballRole : instruction) + " " + direction;
         request.Content = new StringContent(JsonSerializer.Serialize(new
         {
             text,
@@ -47,7 +51,7 @@ internal sealed class DoubaoSpeechClient
             voice_settings = new
             {
                 speed = 1.2,
-                instructions = profile.Style.Length == 0 ? Array.Empty<string>() : new[] { profile.Style },
+                instructions = instruction.Length == 0 ? Array.Empty<string>() : new[] { instruction },
             },
             enable_subtitle = false,
         }), Encoding.UTF8, "application/json");
