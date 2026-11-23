@@ -195,6 +195,7 @@ internal sealed class RecordingCatalog
         CommentaryScene.SubstitutionPreparation or CommentaryScene.HalfTimeSubstitution or CommentaryScene.EarlySubstitution or
             CommentaryScene.DoubleSubstitution or CommentaryScene.TripleSubstitution or CommentaryScene.LateSubstitutionProtecting or
             CommentaryScene.LateSubstitutionChasing => CommentaryScene.Substitution,
+        CommentaryScene.ShootoutAdvances or CommentaryScene.ShootoutTournamentWon => CommentaryScene.ShootoutWon,
         CommentaryScene.RefereeRedAfterWarning => CommentaryScene.RedCard,
         CommentaryScene.CloseOffside => CommentaryScene.OffsideFlag,
         _ => scene,

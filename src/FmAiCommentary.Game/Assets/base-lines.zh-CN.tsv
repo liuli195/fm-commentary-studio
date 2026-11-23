@@ -76,10 +76,14 @@ ShootoutMissed	这一脚没有罚进，点球大战形势变了。
 ShootoutWon	点球大战结束，他们拿到了胜利。
 Substitution	场边有换人调整。
 Injury	有球员受伤倒地，比赛节奏停了下来。
-TrophyLift	球员们聚到颁奖台边，准备举起奖杯。
 GoalReplay	来看刚才这个进球。
 RestartWithLead	哨声响起，比赛重新开始。
 HalfTimeLevel	上半场结束，双方进入中场休息。
 FullTimeSignoff	这场比赛的解说就到这里，下次见。
 FullTimeHomeComfortableWin	终场哨响！主队拿下这场比赛。
 FullTimeAwayComfortableWin	终场哨响！客队带走了胜利。
+IllegalGoal	这一球有违规在先，比分得维持原样。
+DisallowedGoal	裁判示意进球无效，比分不会改写。
+VarReview	复核确认犯规发生在禁区外，裁判没有判点球。	varreview/penalty-not-awarded
+ShootoutLost	他们在点球大战中落败，比赛就这样结束了。
+TrophyLift	冠军已经产生，祝贺他们拿下这座奖杯！	trophycelebration/beat-0

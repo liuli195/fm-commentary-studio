@@ -2270,12 +2270,14 @@ var requiredStarterScenes = new[]
 {
     CommentaryScene.Kickoff, CommentaryScene.ShortPass, CommentaryScene.Goal, CommentaryScene.GoalReplay,
     CommentaryScene.RedCard, CommentaryScene.PenaltyAwarded, CommentaryScene.VarGoalConfirmed,
-    CommentaryScene.VarGoalOverturnedOffside, CommentaryScene.ExtraTimeStart, CommentaryScene.ShootoutWon,
+    CommentaryScene.VarGoalOverturnedOffside, CommentaryScene.DisallowedGoal, CommentaryScene.IllegalGoal,
+    CommentaryScene.ExtraTimeStart, CommentaryScene.ShootoutWon, CommentaryScene.ShootoutLost,
     CommentaryScene.HalfTimeLevel, CommentaryScene.FullTimeSignoff,
 };
-if (packagedLines.Count != 85 || starterScenes.Count != packagedLines.Count || packagedLines.Sum(line => line.Text.Length) > 2000 ||
+if (packagedLines.Count != 89 || packagedLines.Sum(line => line.Text.Length) > 2000 ||
     requiredStarterScenes.Any(scene => !starterScenes.Contains(scene)) ||
-    packagedLines.Any(line => line.Position != null))
+    !packagedLines.Where(line => line.Position != null).Select(line => line.Position).ToHashSet()
+        .SetEquals(new[] { "varreview/penalty-not-awarded", "trophycelebration/beat-0" }))
     throw new InvalidDataException("The starter set must cover essential events and stay within the text budget without score-specific copies.");
 var doubaoProfile = new ModelChoice("sample", "豆包声音复刻", JsonNode.Parse("""
     {
@@ -2322,6 +2324,9 @@ using (var speechClient = new System.Net.Http.HttpClient(new TestHttpHandler(asy
         (400, "", VoiceServiceFailure.InvalidRequest),
         (200, "{\"code\":45000030,\"message\":\"requested resource not granted\"}\n", VoiceServiceFailure.InvalidRequest),
         (200, "{\"code\":55000000,\"message\":\"resource ID is mismatched with speaker related resource\"}\n", VoiceServiceFailure.InvalidRequest),
+        (200, "{\"code\":55000000,\"message\":\"quota exceeded for types: concurrency\"}\n", VoiceServiceFailure.TryAgain),
+        (200, "{\"code\":55000000,\"message\":\"insufficient credits\"}\n", VoiceServiceFailure.NoBalance),
+        (200, "{\"code\":55000000,\"message\":\"temporary service error\"}\n", VoiceServiceFailure.TryAgain),
         (200, "{\"code\":0,\"data\":\"???\"}\n", VoiceServiceFailure.InvalidAudio),
         (200, $"{{\"code\":0,\"data\":\"{simulatedAudio}\"}}\n", VoiceServiceFailure.TryAgain),
     })
@@ -2335,6 +2340,40 @@ using (var speechClient = new System.Net.Http.HttpClient(new TestHttpHandler(asy
         }
         catch (VoiceServiceException failure) when (failure.Failure == expectedFailure) { }
     }
+    var invalidKey = new ModelChoice("invalid", "示例", new JsonObject
+    {
+        ["provider"] = doubaoProfile.Provider,
+        ["model"] = doubaoProfile.Model,
+        ["voice"] = doubaoProfile.Voice,
+        ["apiKey"] = "sample\r\nkey",
+    });
+    try
+    {
+        await speech.SynthesizeAsync(invalidKey, "进了！", default);
+        throw new InvalidDataException("A voice service key containing a newline was accepted.");
+    }
+    catch (VoiceServiceException failure) when (failure.Failure == VoiceServiceFailure.InvalidCredentials) { }
+    var requestStarted = new System.Threading.Tasks.TaskCompletionSource();
+    using var cancel = new System.Threading.CancellationTokenSource();
+    var attemptsWhileCancelling = 0;
+    using var blockingHttp = new System.Net.Http.HttpClient(new TestHttpHandler(async (_, cancellation) =>
+    {
+        attemptsWhileCancelling++;
+        requestStarted.TrySetResult();
+        await System.Threading.Tasks.Task.Delay(System.Threading.Timeout.Infinite, cancellation);
+        throw new InvalidDataException("The blocked speech request unexpectedly completed.");
+    }));
+    var pendingRequest = new DoubaoSpeechClient(blockingHttp).SynthesizeAsync(doubaoProfile, "进了！", cancel.Token);
+    await requestStarted.Task.WaitAsync(TimeSpan.FromSeconds(3));
+    cancel.Cancel();
+    try
+    {
+        await pendingRequest.WaitAsync(TimeSpan.FromSeconds(3));
+        throw new InvalidDataException("Cancelling an in-flight speech request returned a recording.");
+    }
+    catch (OperationCanceledException) when (cancel.IsCancellationRequested) { }
+    if (attemptsWhileCancelling != 1)
+        throw new InvalidDataException("Cancelling a synthesis attempt started another request.");
     Console.WriteLine("Doubao speech: verified request, decoding, permission, quota and interruption with a simulated service.");
 }
 var cacheDirectory = Directory.CreateTempSubdirectory("fm-ai-voice-check-");
@@ -2407,10 +2446,24 @@ try
     if (completedLibrary != new BaseVoiceProgress(packagedLines.Count, packagedLines.Count))
         throw new InvalidDataException("Reopening a complete voice library did not report pure reuse.");
     var starterCatalog = cache.ReadAvailable(fullVoice, packagedLines);
+    var deniedGoalMatch = new MatchCommentary();
+    var offence = new MatchSnapshot(1200, 0, 0, MatchMode.Highlights, new[] { new MatchSignal(1, 1200, "EventGoalDisallowed") });
+    var deniedGoalCue = deniedGoalMatch.Observe(offence, 0, false, starterCatalog.HasRecording).Next;
+    if (deniedGoalCue?.Scene != CommentaryScene.DisallowedGoal ||
+        starterCatalog.Reserve(deniedGoalCue)?.Clip.Name != starterCatalog.Select(CommentaryScene.DisallowedGoal)?.Name)
+        throw new InvalidDataException("The game event for disallowing a goal did not play an appropriate starter recording.");
     if (!starterCatalog.HasRecording(new CommentaryCue(CommentaryScene.HeaderShot, "test", 0, 0)) ||
         starterCatalog.Select(CommentaryScene.HeaderShot)?.Name != starterCatalog.Select(CommentaryScene.Shot)?.Name ||
         starterCatalog.Select(CommentaryScene.LongRangeGoalReplay)?.Name != starterCatalog.Select(CommentaryScene.GoalReplay)?.Name ||
         starterCatalog.Select(CommentaryScene.VarGoalOverturnedOffside)?.Name == starterCatalog.Select(CommentaryScene.VarGoalConfirmed)?.Name ||
+        starterCatalog.Select(CommentaryScene.DisallowedGoal)?.Name == starterCatalog.Select(CommentaryScene.Goal)?.Name ||
+        starterCatalog.Reserve(new CommentaryCue(CommentaryScene.VarReview, "test", 0, 0,
+            "varreview/penalty-not-awarded", audioParts: new[] { "varreview/penalty-not-awarded" }, requiresParts: true)) == null ||
+        starterCatalog.Select(CommentaryScene.ShootoutAdvances)?.Name != starterCatalog.Select(CommentaryScene.ShootoutWon)?.Name ||
+        starterCatalog.Select(CommentaryScene.ShootoutTournamentWon)?.Name != starterCatalog.Select(CommentaryScene.ShootoutWon)?.Name ||
+        starterCatalog.Select(CommentaryScene.ShootoutLost)?.Name == starterCatalog.Select(CommentaryScene.ShootoutWon)?.Name ||
+        starterCatalog.Reserve(new CommentaryCue(CommentaryScene.TrophyLift, "test", 0, 0,
+            "trophycelebration/beat-0", audioParts: new[] { "trophycelebration/beat-0" }, requiresParts: true)) == null ||
         starterCatalog.HasRecording(new CommentaryCue(CommentaryScene.WeatherWindy, "test", 0, 0)))
         throw new InvalidDataException("The starter pool must share compatible speech without mixing outcomes or inventing weather.");
     Console.WriteLine($"Full baseline: preserved {interruptionPoint} recordings after interruption and resumed the remaining {resumedRequests}.");
@@ -2568,8 +2621,8 @@ try
     if (restoredLate.ForMatch("not-yet-available").Count != 1)
         throw new InvalidDataException("A delayed disk read replaced a newer complete voice.");
 
-    var genericVerdicts = packagedLines.Where(line => line.Scene is CommentaryScene.VarReview or
-        CommentaryScene.VarGoalOverturnedOffside).ToArray();
+    var genericVerdicts = packagedLines.Where(line => line.Position == null && line.Scene is
+        (CommentaryScene.VarReview or CommentaryScene.VarGoalOverturnedOffside)).ToArray();
     var verdictLines = genericVerdicts.Concat(new[]
     {
         new BaseVoiceLine(CommentaryScene.VarReview, "门线险情。", "goallinetechnology/not-goal"),
@@ -2929,13 +2982,17 @@ else foreach (var filename in args)
 
 sealed class TestHttpHandler : System.Net.Http.HttpMessageHandler
 {
-    private readonly Func<System.Net.Http.HttpRequestMessage, System.Threading.Tasks.Task<System.Net.Http.HttpResponseMessage>> send;
+    private readonly Func<System.Net.Http.HttpRequestMessage, System.Threading.CancellationToken,
+        System.Threading.Tasks.Task<System.Net.Http.HttpResponseMessage>> send;
 
     internal TestHttpHandler(Func<System.Net.Http.HttpRequestMessage,
+        System.Threading.Tasks.Task<System.Net.Http.HttpResponseMessage>> send) : this((request, _) => send(request)) { }
+
+    internal TestHttpHandler(Func<System.Net.Http.HttpRequestMessage, System.Threading.CancellationToken,
         System.Threading.Tasks.Task<System.Net.Http.HttpResponseMessage>> send) => this.send = send;
 
     protected override System.Threading.Tasks.Task<System.Net.Http.HttpResponseMessage> SendAsync(
-        System.Net.Http.HttpRequestMessage request, System.Threading.CancellationToken cancellationToken) => send(request);
+        System.Net.Http.HttpRequestMessage request, System.Threading.CancellationToken cancellationToken) => send(request, cancellationToken);
 }
 
 sealed class FirstChoiceRandom : Random
