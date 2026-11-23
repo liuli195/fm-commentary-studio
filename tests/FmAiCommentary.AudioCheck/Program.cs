@@ -1877,6 +1877,9 @@ var addedTimeCases = new[]
 {
     (1, 1, "Three additional minutes", CommentaryScene.AddedTimeLevel, "addedtime/minutes3"),
     (0, 1, "1 minute", CommentaryScene.AddedTimeOneGoal, "addedtime/minutes1"),
+    (3, 1, "裁判示意至少补时三分钟。", CommentaryScene.AddedTimeComfortable, "addedtime/minutes3"),
+    (0, 0, "至少补时２分钟", CommentaryScene.AddedTimeLevel, "addedtime/minutes2"),
+    (0, 0, "将补时十三分钟", CommentaryScene.AddedTimeLevel, (string)null),
     (3, 1, "10 minutes", CommentaryScene.AddedTimeComfortable, (string)null),
     (0, 0, "", CommentaryScene.AddedTimeLevel, (string)null),
 };

@@ -426,3 +426,15 @@ TrophyLift	世界杯奖杯举起来了！全队在颁奖台上欢呼。	trophyce
 TrophyLift	杯赛的奖杯举起来了！现场球迷都在为他们欢呼。	trophycelebration/beat-2/fa-cup
 TrophyLift	英超冠军举起了奖杯！一个赛季的努力终于有了结果。	trophycelebration/beat-2/premier-league
 TrophyLift	联赛冠军举杯了！这一刻属于拼了整个赛季的全队。	trophycelebration/beat-2/generic-league
+AddedTimeLevel	裁判示意，至少补时一分钟。	addedtime/minutes1
+AddedTimeLevel	裁判示意，至少补时两分钟。	addedtime/minutes2
+AddedTimeLevel	裁判示意，至少补时三分钟。	addedtime/minutes3
+AddedTimeLevel	补时牌亮了，至少还有四分钟。	addedtime/minutes4
+AddedTimeLevel	比赛进入补时，至少还要踢五分钟。	addedtime/minutes5
+AddedTimeLevel	裁判给了至少六分钟补时，比赛还没完。	addedtime/minutes6
+VarReview	裁判正在听视频裁判的意见，先等等最终判决。	varreview/consulting
+VarReview	刚才这一球可能越位，裁判要再看一下。	varreview/offside-doubt
+VarPenaltyReview	禁区边缘这个犯规要复核！裁判得确认位置。	varreview/penalty-doubt
+VarPenaltyReview	都踢到这个时候了！裁判还在确认犯规是不是在禁区里。	varreview/penalty-doubt/late
+VarPenaltyConfirmed	裁判指向点球点，视频复核确认是点球！	varpenaltyconfirmed/immediate
+VarPenaltyConfirmed	判了！比赛最后阶段，视频复核确认给点球！	varpenaltyconfirmed/late-immediate

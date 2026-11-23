@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text;
 using System.Text.RegularExpressions;
 
 namespace FmAiCommentary;
@@ -2259,13 +2260,23 @@ internal sealed class MatchCommentary
 
     private static string AddedTimePosition(string display)
     {
-        var minutes = Regex.Match(display, @"\b(\d+|one|two|three|four|five|six)\s+(?:additional\s+)?minutes?\b",
+        var minutes = Regex.Match(display.Normalize(NormalizationForm.FormKC),
+            @"\b(?<count>[0-9]+|one|two|three|four|five|six)\s+(?:additional\s+)?minutes?\b|(?<count>[0-9]+|[零〇一二两三四五六七八九十百千万]+)\s*分钟",
             RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
         if (!minutes.Success)
             return null;
-        var value = minutes.Groups[1].Value.ToLowerInvariant();
+        var value = minutes.Groups["count"].Value.ToLowerInvariant();
         if (!int.TryParse(value, out var count))
-            count = value switch { "one" => 1, "two" => 2, "three" => 3, "four" => 4, "five" => 5, "six" => 6, _ => 0 };
+            count = value switch
+            {
+                "one" or "一" => 1,
+                "two" or "二" or "两" => 2,
+                "three" or "三" => 3,
+                "four" or "四" => 4,
+                "five" or "五" => 5,
+                "six" or "六" => 6,
+                _ => 0,
+            };
         return count is >= 1 and <= 6 ? $"addedtime/minutes{count}" : null;
     }
 
