@@ -86,7 +86,12 @@ internal sealed class DoubaoSpeechClient
             switch (kind)
             {
                 case "final":
-                    if (!segment.TryGetProperty("is_final", out var finished) || finished.ValueKind != JsonValueKind.True ||
+                    if (!segment.TryGetProperty("is_final", out var finished) || finished.ValueKind != JsonValueKind.True)
+                        throw new VoiceServiceException(VoiceServiceFailure.InvalidAudio);
+                    var reason = ReadString(segment, "reason");
+                    if (reason == "TTS_STREAM_FINAL_REASON_FLUSHED")
+                        break;
+                    if (reason != "TTS_STREAM_FINAL_REASON_CLOSED" ||
                         samples.Length == 0 || samples.Length % sizeof(short) != 0)
                         throw new VoiceServiceException(VoiceServiceFailure.InvalidAudio);
                     return WavePcm.WrapMono16(samples, SampleRate);

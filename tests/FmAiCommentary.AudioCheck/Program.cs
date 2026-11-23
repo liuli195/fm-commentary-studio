@@ -2292,8 +2292,9 @@ string simulatedAudio = Convert.ToBase64String(new byte[] { 0, 128, 0, 64 });
 const string completedResponse = """
     {"event":"ready"}
     {"event":"audio","audio":"AIA="}
+    {"event":"final","is_final":true,"reason":"TTS_STREAM_FINAL_REASON_FLUSHED"}
     {"event":"audio","audio":"AEA="}
-    {"event":"final","is_final":true}
+    {"event":"final","is_final":true,"reason":"TTS_STREAM_FINAL_REASON_CLOSED"}
     """;
 var speechStatus = System.Net.HttpStatusCode.OK;
 var speechResponse = completedResponse;
@@ -2335,6 +2336,7 @@ using (var speechClient = new System.Net.Http.HttpClient(new TestHttpHandler(asy
         (200, "{\"event\":\"error\",\"error\":{\"code\":\"service_unavailable\"}}\n", VoiceServiceFailure.TryAgain),
         (200, "{\"event\":\"audio\",\"audio\":\"???\"}\n", VoiceServiceFailure.InvalidAudio),
         (200, $"{{\"event\":\"audio\",\"audio\":\"{simulatedAudio}\"}}\n", VoiceServiceFailure.TryAgain),
+        (200, $"{{\"event\":\"audio\",\"audio\":\"{simulatedAudio}\"}}\n{{\"event\":\"final\",\"is_final\":true}}\n", VoiceServiceFailure.InvalidAudio),
     })
     {
         speechStatus = (System.Net.HttpStatusCode)status;
