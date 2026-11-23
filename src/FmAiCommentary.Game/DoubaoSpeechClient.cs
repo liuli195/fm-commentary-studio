@@ -41,7 +41,7 @@ internal sealed class DoubaoSpeechClient
         request.Headers.Add("X-Request-Id", Guid.NewGuid().ToString());
         var instruction = profile.Style;
         if (!string.IsNullOrWhiteSpace(direction))
-            instruction = (instruction.Length == 0 ? BaseVoiceLine.FootballRole : instruction) + " " + direction;
+            instruction = BaseVoiceLine.FootballRole + (instruction.Length == 0 ? "" : " " + instruction) + " " + direction;
         request.Content = new StringContent(JsonSerializer.Serialize(new
         {
             text,

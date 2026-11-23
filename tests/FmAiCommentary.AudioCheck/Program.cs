@@ -2301,7 +2301,7 @@ const string completedResponse = """
     {"event":"final","is_final":true,"reason":"TTS_STREAM_FINAL_REASON_CLOSED"}
     """;
 var sampleDirection = packagedLines.Single(line => line.Scene == CommentaryScene.Goal).Direction;
-var expectedInstruction = "现场解说，进球时有明显的语气起伏。 " + sampleDirection;
+var expectedInstruction = BaseVoiceLine.FootballRole + " 现场解说，进球时有明显的语气起伏。 " + sampleDirection;
 var speechStatus = System.Net.HttpStatusCode.OK;
 var speechResponse = completedResponse;
 using (var speechClient = new System.Net.Http.HttpClient(new TestHttpHandler(async request =>
