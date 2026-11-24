@@ -2,9 +2,30 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Reflection.Metadata;
+using System.Reflection.PortableExecutable;
 using System.Text;
 using System.Text.Json.Nodes;
 using FmAiCommentary;
+
+if (args.Length == 2 && args[0] == "--check-game-settings")
+{
+    using var assembly = new PEReader(File.OpenRead(args[1]));
+    var metadata = assembly.GetMetadataReader();
+    foreach (var handle in metadata.MemberReferences)
+    {
+        var member = metadata.GetMemberReference(handle);
+        if (member.Parent.Kind != HandleKind.TypeReference ||
+            metadata.GetString(member.Name) is not ("op_Inequality" or "op_Equality"))
+            continue;
+        var declaringType = metadata.GetTypeReference((TypeReferenceHandle)member.Parent);
+        if (metadata.GetString(declaringType.Namespace) == "UnityEngine.UIElements" &&
+            metadata.GetString(declaringType.Name) == "FontDefinition")
+            throw new InvalidDataException("Settings must not use the game's font comparison operators for null checks.");
+    }
+    Console.WriteLine("Game settings: no native FontDefinition comparison operators in the compiled plugin.");
+    return;
+}
 
 var match = new MatchCommentary();
 var action = new MatchSnapshot(85, 0, 0, MatchMode.Highlights, new[]

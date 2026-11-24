@@ -30,6 +30,7 @@ public sealed class Plugin : BasePlugin
 public sealed class MatchPlaybackProbe : MonoBehaviour
 {
     private const float FadeDuration = 0.4f;
+    private const int SettingsChoicesPerPage = 5;
     private MatchCommentary commentary;
     private readonly RecordingCatalog recordings = new(new System.Random());
     private MatchVoiceLock voiceLock;
@@ -50,9 +51,23 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
     private PluginConfiguration configuration;
     private string configMessage;
     private bool panelOpen;
-    private bool panelInputFailed;
-    private ModelChoices? openDropdown;
-    private Vector2 choiceScroll;
+    private UIDocument settingsHost;
+    private VisualElement settingsPanel;
+    private Font settingsFont;
+    private FontDefinition settingsFontDefinition;
+    private Label settingsVoiceStatus;
+    private Label settingsSaveStatus;
+    private Label textField;
+    private Label voiceField;
+    private VisualElement textColumn;
+    private VisualElement voiceColumn;
+    private VisualElement choicesPanel;
+    private ModelChoices? expandedDropdown;
+    private readonly List<(Label Label, ModelChoice Choice)> visibleChoices = new();
+    private Label previousChoicePage;
+    private Label nextChoicePage;
+    private int choicePage;
+
     private AudioSource speaker;
     private AudioClip playingClip;
     private FMMatchUIComponent matchView;
@@ -202,17 +217,14 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
         try
         {
             var now = Time.unscaledTime;
-            if (!panelInputFailed)
+            try
             {
-                try
-                {
-                    ReadPanelKey();
-                }
-                catch (Exception)
-                {
-                    panelInputFailed = true;
-                    Record("当前游戏无法读取 F8，播报继续运行。");
-                }
+                UpdateSettingsPanel();
+            }
+            catch (Exception error)
+            {
+                CloseSettingsPanel();
+                Record($"无法打开解说设置：{error.GetType().Name}，可再次按 F8 重试。");
             }
             PublishReadVoice();
             UpdateFade(now);
@@ -314,89 +326,265 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
         completed.Dispose();
     }
 
-    private void ReadPanelKey()
+    private void UpdateSettingsPanel()
     {
         var keyboard = Keyboard.current;
-        if (keyboard == null)
-            return;
-        if (keyboard.f8Key.wasPressedThisFrame)
+        if (keyboard != null && keyboard.f8Key.wasPressedThisFrame)
         {
-            panelOpen = !panelOpen;
-            openDropdown = null;
             if (panelOpen)
+                CloseSettingsPanel();
+            else
+            {
                 LoadConfiguration(refreshVoice: true);
+                panelOpen = OpenSettingsPanel();
+            }
         }
-        else if (panelOpen && keyboard.escapeKey.wasPressedThisFrame)
-        {
-            panelOpen = false;
-            openDropdown = null;
-        }
-    }
+        else if (panelOpen && keyboard != null && keyboard.escapeKey.wasPressedThisFrame)
+            CloseSettingsPanel();
 
-    private void OnGUI()
-    {
         if (!panelOpen)
             return;
-
-        GUI.Box(new Rect(24, 72, 370, openDropdown.HasValue ? 360 : 155), "FM AI解说员");
-        GUI.Label(new Rect(36, 100, 348, 24), voiceMessage ?? $"已加载 {recordings.Count} 条本机测试录音");
-        GUI.Label(new Rect(36, 124, 348, 24), configMessage);
-        if (configuration == null)
+        if (settingsHost == null || settingsHost.WasCollected || settingsPanel.WasCollected || settingsPanel.panel == null)
+        {
+            CloseSettingsPanel();
             return;
+        }
 
-        DrawSelection(ModelChoices.Text, "写词", configuration.TextModels, configuration.ActiveTextModel, 152);
-        DrawSelection(ModelChoices.Voice, "配音", configuration.VoiceProfiles, configuration.ActiveVoiceProfile, 186);
+        SetSettingsText(settingsVoiceStatus, voiceMessage ?? $"已加载 {recordings.Count} 条本机测试录音");
+        SetSettingsText(settingsSaveStatus, configMessage);
+        var mouse = Mouse.current;
+        if (mouse == null || !mouse.leftButton.wasPressedThisFrame || configuration == null)
+            return;
+        var bounds = settingsHost.rootVisualElement.worldBound;
+        var cursor = mouse.position.ReadValue();
+        var point = new Vector2(bounds.x + cursor.x * bounds.width / Screen.width,
+            bounds.y + (Screen.height - cursor.y) * bounds.height / Screen.height);
+
+        if (textField.worldBound.Contains(point))
+            ToggleSettingsChoices(ModelChoices.Text);
+        else if (voiceField.worldBound.Contains(point))
+            ToggleSettingsChoices(ModelChoices.Voice);
+        else if (expandedDropdown.HasValue)
+            ClickSettingsChoice(point);
+    }
+
+    private bool OpenSettingsPanel()
+    {
+        var host = Resources.FindObjectsOfTypeAll<UIDocument>()
+            .Where(document => document != null && document.isActiveAndEnabled && document.rootVisualElement?.panel != null)
+            .OrderByDescending(document => document.sortingOrder)
+            .FirstOrDefault();
+        if (host == null)
+        {
+            Record("游戏界面尚未就绪，无法打开解说设置。");
+            return false;
+        }
+
+        settingsHost = host;
+        LoadSettingsFont();
+        settingsPanel = new VisualElement();
+        settingsPanel.style.position = Position.Absolute;
+        settingsPanel.style.left = 24;
+        settingsPanel.style.top = 70;
+        settingsPanel.style.width = 380;
+        settingsPanel.style.paddingLeft = 12;
+        settingsPanel.style.paddingRight = 12;
+        settingsPanel.style.paddingTop = 9;
+        settingsPanel.style.paddingBottom = 9;
+        settingsPanel.style.backgroundColor = new Color(0.07f, 0.08f, 0.10f);
+        settingsPanel.Add(SettingsLabel("FM AI解说员", 24));
+        settingsVoiceStatus = SettingsLabel("", 22);
+        settingsPanel.Add(settingsVoiceStatus);
+
+        var fields = new VisualElement();
+        fields.style.flexDirection = FlexDirection.Row;
+        fields.style.justifyContent = Justify.SpaceBetween;
+        textColumn = AddSettingsColumn(fields, "写词", out textField);
+        voiceColumn = AddSettingsColumn(fields, "配音", out voiceField);
+        settingsPanel.Add(fields);
+        settingsSaveStatus = SettingsLabel("", 22);
+        settingsPanel.Add(settingsSaveStatus);
+        UpdateSettingsSelections();
+        host.rootVisualElement.Add(settingsPanel);
+        Record("解说设置面板已打开。");
+        return true;
     }
 
     [HideFromIl2Cpp]
-    private void DrawSelection(ModelChoices kind, string label, IReadOnlyList<ModelChoice> choices, string selected, int y)
+    private VisualElement AddSettingsColumn(VisualElement row, string title, out Label field)
     {
-        var buttonText = label + " · 未选择";
-        foreach (var choice in choices)
-            if (choice.Id == selected)
-                buttonText = label + " · " + choice.Name;
+        var column = new VisualElement();
+        column.style.width = 172;
+        column.Add(SettingsLabel(title, 22));
+        field = SettingsRow("");
+        column.Add(field);
+        row.Add(column);
+        return column;
+    }
 
-        if (GUI.Button(new Rect(36, y, 346, 28), buttonText))
+    private void CloseSettingsPanel()
+    {
+        CloseSettingsChoices();
+        if (settingsPanel != null && !settingsPanel.WasCollected && settingsPanel.parent != null)
+            settingsPanel.RemoveFromHierarchy();
+        settingsPanel = null;
+        settingsHost = null;
+        panelOpen = false;
+    }
+
+    private void UpdateSettingsSelections()
+    {
+        var text = configuration?.SelectedTextModel?.Name ?? "未选择";
+        var voice = configuration?.SelectedVoice?.Name ?? "未选择";
+        SetSettingsText(textField, text + "  ▼");
+        SetSettingsText(voiceField, voice + "  ▼");
+    }
+
+    private void ToggleSettingsChoices(ModelChoices kind)
+    {
+        var alreadyOpen = expandedDropdown == kind;
+        CloseSettingsChoices();
+        if (!alreadyOpen)
+            ShowSettingsChoices(kind, 0);
+    }
+
+    private void CloseSettingsChoices()
+    {
+        if (choicesPanel != null && !choicesPanel.WasCollected)
+            choicesPanel.RemoveFromHierarchy();
+        choicesPanel = null;
+        expandedDropdown = null;
+        visibleChoices.Clear();
+        previousChoicePage = nextChoicePage = null;
+    }
+
+    private void ShowSettingsChoices(ModelChoices kind, int page)
+    {
+        expandedDropdown = kind;
+        choicePage = page;
+        choicesPanel = new VisualElement();
+        var choices = kind == ModelChoices.Text ? configuration.TextModels : configuration.VoiceProfiles;
+        var selected = kind == ModelChoices.Text ? configuration.ActiveTextModel : configuration.ActiveVoiceProfile;
+        var start = page * SettingsChoicesPerPage;
+        var end = Math.Min(start + SettingsChoicesPerPage, choices.Count);
+        for (var i = start; i < end; i++)
         {
-            openDropdown = openDropdown == kind ? null : kind;
-            choiceScroll = Vector2.zero;
+            var choice = choices[i];
+            var name = choices.Count(other => other.Name == choice.Name) == 1 ? choice.Name : $"{choice.Name}（{choice.Id}）";
+            var label = SettingsRow((selected == choice.Id ? "✓ " : "  ") + name);
+            choicesPanel.Add(label);
+            visibleChoices.Add((label, choice));
         }
-        if (openDropdown != kind)
-            return;
-
         if (choices.Count == 0)
+            choicesPanel.Add(SettingsLabel("请在配置文件中添加选项", 28));
+        if (page > 0)
         {
-            GUI.Label(new Rect(42, 225, 334, 24), "请先在配置文件中添加模型。");
+            previousChoicePage = SettingsRow("上一页");
+            choicesPanel.Add(previousChoicePage);
+        }
+        if (end < choices.Count)
+        {
+            nextChoicePage = SettingsRow("下一页");
+            choicesPanel.Add(nextChoicePage);
+        }
+        (kind == ModelChoices.Text ? textColumn : voiceColumn).Add(choicesPanel);
+    }
+
+    [HideFromIl2Cpp]
+    private void ClickSettingsChoice(Vector2 point)
+    {
+        var kind = expandedDropdown.Value;
+        foreach (var (label, choice) in visibleChoices)
+        {
+            if (!label.worldBound.Contains(point))
+                continue;
+            try
+            {
+                configuration = PluginConfiguration.Select(configPath, kind, choice.Id);
+                if (kind == ModelChoices.Voice)
+                    ReadSelectedVoice();
+                configMessage = "已保存当前选择。";
+                UpdateSettingsSelections();
+            }
+            catch (Exception)
+            {
+                configMessage = "选择未保存，请检查配置文件。";
+            }
+            CloseSettingsChoices();
             return;
         }
 
-        choiceScroll = GUI.BeginScrollView(new Rect(36, 224, 346, 194), choiceScroll,
-            new Rect(0, 0, 325, choices.Count * 30));
-        try
+        if (previousChoicePage?.worldBound.Contains(point) == true)
         {
-            for (var i = 0; i < choices.Count; i++)
+            CloseSettingsChoices();
+            ShowSettingsChoices(kind, choicePage - 1);
+        }
+        else if (nextChoicePage?.worldBound.Contains(point) == true)
+        {
+            CloseSettingsChoices();
+            ShowSettingsChoices(kind, choicePage + 1);
+        }
+        else if (!choicesPanel.worldBound.Contains(point))
+            CloseSettingsChoices();
+    }
+
+    [HideFromIl2Cpp]
+    private Label SettingsLabel(string text, int height)
+    {
+        var label = new Label(text);
+        label.style.height = height;
+        label.style.fontSize = 15;
+        label.style.color = Color.white;
+        if (settingsFontDefinition is not null)
+        {
+            try
             {
-                if (!GUI.Button(new Rect(0, i * 30, 325, 27), choices[i].Name))
-                    continue;
-                try
-                {
-                    configuration = PluginConfiguration.Select(configPath, kind, choices[i].Id);
-                    if (kind == ModelChoices.Voice)
-                        ReadSelectedVoice();
-                    configMessage = "已保存当前选择。";
-                }
-                catch (Exception)
-                {
-                    configMessage = "选择未保存，请检查配置文件。";
-                }
-                openDropdown = null;
-                break;
+                label.style.unityFontDefinition = settingsFontDefinition;
+            }
+            catch (Exception error)
+            {
+                settingsFontDefinition = null;
+                Record($"无法应用解说设置字体：{error.GetType().Name}。");
             }
         }
-        finally
+        return label;
+    }
+
+    [HideFromIl2Cpp]
+    private Label SettingsRow(string text)
+    {
+        var label = SettingsLabel(text, 32);
+        label.style.paddingLeft = 8;
+        label.style.paddingTop = 5;
+        label.style.marginBottom = 1;
+        label.style.backgroundColor = new Color(0.18f, 0.20f, 0.24f);
+        return label;
+    }
+
+    [HideFromIl2Cpp]
+    private void LoadSettingsFont()
+    {
+        if (settingsFont != null)
+            return;
+        try
         {
-            GUI.EndScrollView();
+            settingsFont = Font.CreateDynamicFontFromOSFont("Microsoft YaHei", 16);
+            if (settingsFont == null)
+                settingsFont = Font.CreateDynamicFontFromOSFont("SimHei", 16);
+            if (settingsFont != null)
+                settingsFontDefinition = FontDefinition.FromFont(settingsFont);
         }
+        catch (Exception error)
+        {
+            Record($"无法加载解说设置字体：{error.GetType().Name}，使用游戏默认字体。");
+        }
+    }
+
+    [HideFromIl2Cpp]
+    private static void SetSettingsText(Label label, string text)
+    {
+        if (label.text != text)
+            label.text = text;
     }
 
     private void Poll(float now)
@@ -870,6 +1058,9 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
 
     private void OnDestroy()
     {
+        CloseSettingsPanel();
+        if (settingsFont != null)
+            Destroy(settingsFont);
         readingVoice?.Dispose();
         readingVoice = null;
         speechHttp?.Dispose();

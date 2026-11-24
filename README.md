@@ -54,9 +54,12 @@ uv run --locked python -m src.fm_ai_commentary.replay .local/sample-kickoff.wav
 $env:FM27GameDir = 'D:/SteamLibrary/steamapps/common/Football Manager 27'
 dotnet build src/FmAiCommentary.Game/FmAiCommentary.Game.csproj -c Release
 dotnet run --project tests/FmAiCommentary.AudioCheck -- .local/sample-kickoff.wav
+dotnet run --project tests/FmAiCommentary.AudioCheck -- --check-game-settings src/FmAiCommentary.Game/bin/Release/net6.0/FmAiCommentary.dll
 ```
 
 产物在 `src/FmAiCommentary.Game/bin/Release/net6.0/FmAiCommentary.dll`。
+
+设置面板改动另做游戏内回归检查。按 F8 打开面板，确认标题、写词、配音和选项都显示中文。分别切换两项，关掉面板再打开，确认界面仍能显示并保留选择。上面的命令只能检查已知的字体调用问题，游戏内检查用于确认实际打开、显示和点击。
 
 1. 在未启用其他解说插件的测试环境，用 Steam（游戏平台）的「浏览本地文件」打开包含 `fm.exe` 的游戏目录。确认测试环境已准备好 BepInEx（游戏插件加载器），保留待改文件的备份。独立分发包是否能一步复制完成，随最后一票验收。
 2. 游戏接入样例准备好后，把自己构建的 `FmAiCommentary.dll`（插件程序）和本机生成的 `sample-kickoff.wav`（开球录音）放入游戏目录下的 `BepInEx/plugins/FM-AI-Commentary/`。开球样例不需要模型密钥。
