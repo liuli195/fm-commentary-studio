@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Xml;
 
 namespace FmAiCommentary;
 
@@ -24,7 +25,8 @@ internal sealed class SaveStatisticsSession
             ? Path.Combine(path, name) : null;
     }
 
-    internal static string Identify(IEnumerable<string> values, IEnumerable<string> browserLocations = null)
+    internal static string Identify(IEnumerable<string> values, IEnumerable<string> browserLocations = null,
+        IEnumerable<string> previousSavePaths = null)
     {
         var files = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -43,20 +45,66 @@ internal sealed class SaveStatisticsSession
                 names.Add(value);
         }
         // Some versions supply only the selected file name. Use only the locations supplied by their own file browser.
-        if (!hasAbsolutePath && names.Count == 1 && browserLocations != null)
+        if (!hasAbsolutePath && names.Count == 1)
         {
             var name = names.Single();
-            var locations = browserLocations.ToArray();
-            // The default location can rule out ambiguity but cannot stand in for the browser's current location.
-            if (locations.Length == 0 || ResolveInDirectory(locations[0], name) == null)
-                return null;
+            var locations = browserLocations?.ToArray() ?? Array.Empty<string>();
+            var preferred = locations.Length == 0 ? null : ResolveInDirectory(locations[0], name);
             foreach (var directory in locations)
             {
                 if (ResolveInDirectory(directory, name) is { } candidate)
                     files.Add(candidate);
             }
+            var matchedPreference = false;
+            if (name == Path.GetFileName(name) && previousSavePaths != null)
+            {
+                foreach (var path in previousSavePaths)
+                {
+                    if (string.IsNullOrWhiteSpace(path) || !Path.IsPathFullyQualified(path) || !File.Exists(path) ||
+                        !string.Equals(Path.GetFileName(path), name, StringComparison.OrdinalIgnoreCase))
+                        continue;
+                    files.Add(Path.GetFullPath(path));
+                    matchedPreference = true;
+                }
+            }
+            // The browser's default directory can disqualify a match but cannot supply a match on its own.
+            if (preferred == null && !matchedPreference)
+                return null;
         }
         return files.Count == 1 ? files.Single().ToUpperInvariant() : null;
+    }
+
+    internal static string[] ReadPreviousSavePaths(string preferencesRoot)
+    {
+        if (string.IsNullOrWhiteSpace(preferencesRoot) || !Directory.Exists(preferencesRoot))
+            return Array.Empty<string>();
+        try
+        {
+            var current = new DirectoryInfo(preferencesRoot).EnumerateDirectories("version *")
+                .Where(directory => (directory.Attributes & FileAttributes.ReparsePoint) == 0)
+                .Select(directory => (directory, version: int.TryParse(directory.Name["version ".Length..], out var version) ? version : -1))
+                .Where(candidate => candidate.version >= 0).OrderByDescending(candidate => candidate.version).FirstOrDefault().directory;
+            if (current == null)
+                return Array.Empty<string>();
+            var settings = new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, MaxCharactersInDocument = 8192, XmlResolver = null };
+            var paths = new List<string>();
+            foreach (var name in new[] { "last_saved_game.xml", "last_saved_career.xml", "last_saved_career_like.xml" })
+            {
+                var path = Path.Combine(current.FullName, name);
+                if (!File.Exists(path) || (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
+                    continue;
+                using var reader = XmlReader.Create(path, settings);
+                var doc = new XmlDocument { XmlResolver = null };
+                doc.Load(reader);
+                if (doc.SelectSingleNode("/record/string[@id='value']/@value")?.Value is { } value)
+                    paths.Add(value);
+            }
+            return paths.ToArray();
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or XmlException)
+        {
+            return Array.Empty<string>();
+        }
     }
 
     internal static bool IsRelativeSavePath(string value)

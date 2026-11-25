@@ -71,6 +71,13 @@ internal static class SaveLoadObserver
             }
             var browserLocations = ReadBrowserLocations();
             var identity = SaveStatisticsSession.Identify(values, browserLocations);
+            if (values.Any(value => SaveStatisticsSession.IsRelativeSavePath(value) && Path.GetFileName(value) == value))
+            {
+                var applicationData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+                var preferences = string.IsNullOrEmpty(applicationData) ? null : Path.Combine(applicationData,
+                    "Sports Interactive", "Football Manager 27", "Preferences");
+                identity = SaveStatisticsSession.Identify(values, browserLocations, SaveStatisticsSession.ReadPreviousSavePaths(preferences));
+            }
             session.Loading(identity, inWorld);
             if (identity == null)
             {

@@ -2433,6 +2433,28 @@ try
              SaveStatisticsSession.Identify(new[] { @"other.\a.fm" }, new[] { historyDirectory.FullName }) != null ||
              SaveStatisticsSession.Identify(new[] { @"other \a.fm" }, new[] { historyDirectory.FullName }) != null))
             throw new InvalidDataException("Windows path separators are allowed, while ambiguous directory aliases must be rejected.");
+        if (SaveStatisticsSession.Identify(new[] { "a.fm" }, new[] { historyDirectory.FullName }, new[] { duplicate }) != null ||
+            SaveStatisticsSession.Identify(new[] { "a.fm" }, Array.Empty<string>(), new[] { saveB }) != null ||
+            SaveStatisticsSession.Identify(new[] { "a.fm" }, Array.Empty<string>(), new[] { saveA, saveA }) != identityA)
+            throw new InvalidDataException("The game preference must match the current filename and agree with any other confirmed path.");
+        var preferences = Directory.CreateDirectory(Path.Combine(otherDirectory.FullName, "version 6"));
+        var preferenceFile = Path.Combine(preferences.FullName, "last_saved_game.xml");
+        try
+        {
+            new System.Xml.Linq.XElement("record", new System.Xml.Linq.XElement("string",
+                new System.Xml.Linq.XAttribute("id", "value"), new System.Xml.Linq.XAttribute("value", saveA))).Save(preferenceFile);
+            var knownSave = SaveStatisticsSession.ReadPreviousSavePaths(otherDirectory.FullName);
+            if (SaveStatisticsSession.Identify(new[] { "a.fm" }, Array.Empty<string>(), knownSave) != identityA)
+                throw new InvalidDataException("The installed game's preference format must resolve the matching current filename.");
+            File.WriteAllText(preferenceFile, "<!DOCTYPE record [<!ENTITY forbidden 'document type'>]><record>&forbidden;</record>");
+            if (SaveStatisticsSession.ReadPreviousSavePaths(otherDirectory.FullName).Length != 0)
+                throw new InvalidDataException("The preference reader must not resolve XML entities.");
+        }
+        finally
+        {
+            File.Delete(preferenceFile);
+            preferences.Delete();
+        }
     }
     finally
     {
