@@ -2450,6 +2450,18 @@ try
             var knownSave = SaveStatisticsSession.ReadPreviousSavePaths(otherDirectory.FullName);
             if (SaveStatisticsSession.Identify(new[] { "a.fm" }, Array.Empty<string>(), knownSave) != identityA)
                 throw new InvalidDataException("The installed game's preference format must resolve the matching current filename.");
+            var currentLoad = DateTime.UtcNow.AddMinutes(-1);
+            File.SetLastWriteTimeUtc(preferenceFile, currentLoad.AddSeconds(-10));
+            var delayedSelection = new SaveStatisticsSession();
+            delayedSelection.Loading(null, currentlyInWorld: false, resolveAfterLoad: () =>
+                SaveStatisticsSession.Identify(new[] { "a.fm" }, Array.Empty<string>(),
+                    SaveStatisticsSession.ReadPreviousSavePaths(otherDirectory.FullName, currentLoad)));
+            if (delayedSelection.Observe(inWorld: false, atMenu: true) ||
+                SaveStatisticsSession.ReadPreviousSavePaths(otherDirectory.FullName, currentLoad).Length != 0)
+                throw new InvalidDataException("A stale preference cannot resolve the pending load.");
+            File.SetLastWriteTimeUtc(preferenceFile, currentLoad.AddSeconds(10));
+            if (!delayedSelection.Observe(inWorld: true, atMenu: false) || delayedSelection.Active != identityA)
+                throw new InvalidDataException("The preference updated during loading must be read upon successful entry.");
             File.WriteAllText(preferenceFile, "<!DOCTYPE record [<!ENTITY forbidden 'document type'>]><record>&forbidden;</record>");
             if (SaveStatisticsSession.ReadPreviousSavePaths(otherDirectory.FullName).Length != 0)
                 throw new InvalidDataException("The preference reader must not resolve XML entities.");
@@ -2466,17 +2478,9 @@ try
         otherDirectory.Delete();
     }
     var loadSession = new SaveStatisticsSession();
-    var started = new DateTime(2026, 11, 25, 12, 0, 0, DateTimeKind.Utc);
-    var beforeLoad = started.AddMinutes(-1);
-    loadSession.Loading(identityA, currentlyInWorld: false, () =>
-        SaveStatisticsSession.ConfirmsFileRead(beforeLoad, beforeLoad, started, started.AddSeconds(5)));
-    if (!loadSession.Observe(inWorld: true, atMenu: false) || loadSession.Active != null ||
-        SaveStatisticsSession.ConfirmsFileRead(beforeLoad, started.AddSeconds(8), started, started.AddSeconds(5)))
-        throw new InvalidDataException("A stale or future file-read time cannot authorize a same-name preference fallback.");
-    loadSession.Loading(identityA, currentlyInWorld: false, () =>
-        SaveStatisticsSession.ConfirmsFileRead(beforeLoad, started.AddSeconds(1), started, started.AddSeconds(5)));
+    loadSession.Loading(identityA, currentlyInWorld: false);
     if (!loadSession.Observe(inWorld: true, atMenu: false) || loadSession.Active != identityA)
-        throw new InvalidDataException("A preference candidate read during successful loading may be bound.");
+        throw new InvalidDataException("A confirmed file may be bound after successful loading.");
     var roundTrip = new PlaybackRepetition();
     roundTrip.Played("shot", "normal-shot.wav");
     roundTrip.FinishMatch(9876);

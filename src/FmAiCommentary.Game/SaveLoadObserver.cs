@@ -108,23 +108,29 @@ internal static class SaveLoadObserver
                 values.Add(mappedSelection.Path);
             var browserLocations = ReadBrowserLocations();
             var identity = SaveStatisticsSession.Identify(values, browserLocations);
-            var browserIdentity = identity;
+            Func<string> resolveAfterLoad = null;
             if (values.Any(value => SaveStatisticsSession.IsRelativeSavePath(value) && Path.GetFileName(value) == value))
             {
                 var applicationData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
                 var preferences = string.IsNullOrEmpty(applicationData) ? null : Path.Combine(applicationData,
                     "Sports Interactive", "Football Manager 27", "Preferences");
-                identity = SaveStatisticsSession.Identify(values, browserLocations, SaveStatisticsSession.ReadPreviousSavePaths(preferences));
+                if (identity != null && SaveStatisticsSession.Identify(values, browserLocations,
+                    SaveStatisticsSession.ReadPreviousSavePaths(preferences)) != identity)
+                    identity = null;
+                resolveAfterLoad = () =>
+                {
+                    var updated = SaveStatisticsSession.ReadPreviousSavePaths(preferences, loadStarted);
+                    var resolved = SaveStatisticsSession.Identify(values, previousSavePaths: updated);
+                    if (resolved != null && SaveStatisticsSession.Identify(values, browserLocations, updated) != resolved)
+                        resolved = null;
+                    if (resolved != null)
+                        report?.Invoke("已从本次载入期间更新的游戏设置核实存档。");
+                    else
+                        report?.Invoke($"本次载入期间有 {updated.Length} 项游戏设置更新，未能核实唯一存档。");
+                    return resolved;
+                };
             }
-            if (identity != null && browserIdentity == null)
-            {
-                var candidate = identity;
-                var previousAccess = File.GetLastAccessTimeUtc(candidate);
-                session.Loading(candidate, inWorld, () => ConfirmPreferenceRead(candidate, previousAccess, loadStarted));
-                report?.Invoke("游戏设置找到同名存档，等待核对本次读档确实读取了该文件。未记录路径或存档名。");
-            }
-            else
-                session.Loading(identity, inWorld);
+            session.Loading(identity, inWorld, resolveAfterLoad);
             if (identity == null)
             {
                 var shape = fieldTypes.Count == 0 ? "无字段" : string.Join("、", fieldTypes.OrderBy(item => item.Key)
@@ -139,7 +145,7 @@ internal static class SaveLoadObserver
                     $"完整存档路径 {absolute} 项，其他存档路径格式 {rejected} 项；" +
                     $"游戏最近目录匹配 {probes.ElementAtOrDefault(0)} 项，默认目录匹配 {probes.ElementAtOrDefault(1)} 项。未记录任何路径或存档名。");
             }
-            else if (browserIdentity != null)
+            else
                 report?.Invoke("读档入口已核实唯一文件，等待游戏完成载入。未记录路径或存档名。");
         }
         catch (Exception error)
@@ -154,22 +160,6 @@ internal static class SaveLoadObserver
     {
         selectedFile = default;
         session?.Failed();
-    }
-
-    private static bool ConfirmPreferenceRead(string path, DateTime previousAccess, DateTime loadStarted)
-    {
-        try
-        {
-            var access = File.GetLastAccessTimeUtc(path);
-            var current = SaveStatisticsSession.ConfirmsFileRead(previousAccess, access, loadStarted, DateTime.UtcNow);
-            report?.Invoke(current ? "已确认本次载入时读取了设置中的同名文件。" :
-                "未取得本次载入读取该同名文件的证据，保留本次运行统计。");
-            return current;
-        }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
-        {
-            return false;
-        }
     }
 
     private static string[] ReadBrowserLocations()

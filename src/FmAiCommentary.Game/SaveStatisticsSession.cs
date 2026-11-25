@@ -11,7 +11,7 @@ internal sealed class SaveStatisticsSession
     private bool pending;
     private bool leftWorld;
     private string selected;
-    private Func<bool> confirmSelected;
+    private Func<string> resolveAfterLoad;
     internal string Active { get; private set; }
     internal long Generation { get; private set; }
 
@@ -78,7 +78,7 @@ internal sealed class SaveStatisticsSession
         return files.Count == 1 ? files.Single().ToUpperInvariant() : null;
     }
 
-    internal static string[] ReadPreviousSavePaths(string preferencesRoot)
+    internal static string[] ReadPreviousSavePaths(string preferencesRoot, DateTime? writtenSinceUtc = null)
     {
         if (string.IsNullOrWhiteSpace(preferencesRoot) || !Directory.Exists(preferencesRoot))
             return Array.Empty<string>();
@@ -97,6 +97,12 @@ internal sealed class SaveStatisticsSession
                 var path = Path.Combine(current.FullName, name);
                 if (!File.Exists(path) || (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
                     continue;
+                if (writtenSinceUtc is { } since)
+                {
+                    var written = File.GetLastWriteTimeUtc(path);
+                    if (written < since || written > DateTime.UtcNow)
+                        continue;
+                }
                 using var reader = XmlReader.Create(path, settings);
                 var doc = new XmlDocument { XmlResolver = null };
                 doc.Load(reader);
@@ -132,13 +138,10 @@ internal sealed class SaveStatisticsSession
         return candidate.StartsWith(root, StringComparison.OrdinalIgnoreCase) && File.Exists(candidate) ? candidate : null;
     }
 
-    internal static bool ConfirmsFileRead(DateTime previousAccessUtc, DateTime accessUtc, DateTime loadStartedUtc, DateTime nowUtc) =>
-        accessUtc > previousAccessUtc && accessUtc >= loadStartedUtc && accessUtc <= nowUtc;
-
-    internal void Loading(string identity, bool currentlyInWorld, Func<bool> confirm = null)
+    internal void Loading(string identity, bool currentlyInWorld, Func<string> resolveAfterLoad = null)
     {
         selected = identity;
-        confirmSelected = confirm;
+        this.resolveAfterLoad = resolveAfterLoad;
         pending = true;
         leftWorld = !currentlyInWorld;
     }
@@ -147,7 +150,7 @@ internal sealed class SaveStatisticsSession
     {
         pending = false;
         selected = null;
-        confirmSelected = null;
+        resolveAfterLoad = null;
     }
 
     internal bool Observe(bool inWorld, bool atMenu)
@@ -163,7 +166,7 @@ internal sealed class SaveStatisticsSession
         }
         if (!pending || !leftWorld)
             return false;
-        Active = selected != null && (confirmSelected == null || confirmSelected()) ? selected : null;
+        Active = selected ?? resolveAfterLoad?.Invoke();
         Generation++;
         Failed();
         return true;
