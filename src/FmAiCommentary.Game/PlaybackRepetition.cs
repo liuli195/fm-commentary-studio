@@ -17,7 +17,7 @@ internal sealed class PlaybackRepetition
     private const int RememberedMatchIds = 64;
     private readonly Queue<List<RepetitionPlay>> finished = new();
     private readonly Queue<long> recentMatchIds = new();
-    private readonly Dictionary<string, Queue<RepetitionPlay?>> appearances = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, List<RepetitionPlay?>> appearances = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, long> rotationMatches = new(StringComparer.Ordinal);
     private List<RepetitionPlay> current = new();
     private bool counted;
@@ -47,18 +47,47 @@ internal sealed class PlaybackRepetition
         BeginMatch();
     }
 
-    internal void Played(RecordingSelection selection, CommentaryScene scene = default)
+    internal bool Played(RecordingSelection selection, CommentaryScene scene = default)
     {
         var statements = selection.History.Where(part => !part.Position.StartsWith("names/", StringComparison.Ordinal))
             .Take(2).ToArray();
         var body = statements.Length == 1 && !statements[0].Position.StartsWith("named-fragments/", StringComparison.Ordinal)
             ? statements[0] : default;
         foreach (var matchPart in selection.History)
-            current.Add(new RepetitionPlay(matchPart.Position, matchPart.Name, matchPart == body, scene));
+            AppendPlay(new RepetitionPlay(matchPart.Position, matchPart.Name, matchPart == body, scene));
+        return IsRecordedMatch && statements.Length > 0;
     }
 
     internal void Played(string position, string statement) =>
-        current.Add(new RepetitionPlay(position, statement, IsBody: true));
+        AppendPlay(new RepetitionPlay(position, statement, IsBody: true));
+
+    private bool IsRecordedMatch => counted && finished.Count > 0 && ReferenceEquals(finished.Last(), current);
+
+    private void AppendPlay(RepetitionPlay play)
+    {
+        current.Add(play);
+        if (!IsRecordedMatch || !IsGeneralPlay(play))
+            return;
+        if (play.IsBody)
+        {
+            var repeated = current.Count(item => item.IsBody && string.Equals(item.Position, play.Position,
+                StringComparison.OrdinalIgnoreCase)) > 1;
+            if (repeated)
+                appearances[play.Position][^1] = null;
+            else
+                NoteAppearance(play.Position, play);
+        }
+        Revision++;
+    }
+
+    private void NoteAppearance(string position, RepetitionPlay? play)
+    {
+        if (!appearances.TryGetValue(position, out var history))
+            appearances.Add(position, history = new List<RepetitionPlay?>());
+        history.Add(play);
+        if (history.Count > CrossMatchWindow)
+            history.RemoveRange(0, history.Count - CrossMatchWindow);
+    }
 
     internal bool FinishMatch(long matchId = 0)
     {
@@ -76,14 +105,7 @@ internal sealed class PlaybackRepetition
         FinishedTotal++;
         finished.Enqueue(current);
         foreach (var group in current.Where(play => play.IsBody).GroupBy(play => play.Position, StringComparer.OrdinalIgnoreCase))
-        {
-            if (!appearances.TryGetValue(group.Key, out var history))
-                appearances.Add(group.Key, history = new Queue<RepetitionPlay?>());
-            // A match with several calls cannot count as one low-frequency appearance.
-            history.Enqueue(group.Count() == 1 ? group.First() : null);
-            while (history.Count > CrossMatchWindow)
-                history.Dequeue();
-        }
+            NoteAppearance(group.Key, group.Count() == 1 ? group.First() : null);
         Revision++;
         while (finished.Count > Window)
             finished.Dequeue();
@@ -137,7 +159,7 @@ internal sealed class PlaybackRepetition
         foreach (var id in (state.RecentMatchIds ?? Array.Empty<long>()).Where(id => id > 0).Distinct().TakeLast(RememberedMatchIds))
             recentMatchIds.Enqueue(id);
         foreach (var (position, history) in state.Appearances)
-            appearances[position] = new Queue<RepetitionPlay?>(history.TakeLast(CrossMatchWindow));
+            appearances[position] = history.TakeLast(CrossMatchWindow).ToList();
         foreach (var (voice, match) in state.RotationMatches)
             if (match >= 0 && match <= FinishedTotal)
                 rotationMatches.Add(voice, match);
@@ -161,7 +183,7 @@ internal sealed class PlaybackRepetition
         foreach (var match in finished.TakeLast(Window))
             snapshot.finished.Enqueue(new List<RepetitionPlay>(match));
         foreach (var (position, history) in appearances)
-            snapshot.appearances.Add(position, new Queue<RepetitionPlay?>(history.TakeLast(CrossMatchWindow)));
+            snapshot.appearances.Add(position, history.TakeLast(CrossMatchWindow).ToList());
         return snapshot;
     }
 

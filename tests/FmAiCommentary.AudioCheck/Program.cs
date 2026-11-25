@@ -2353,6 +2353,10 @@ try
         history.Played(new RecordingSelection(null, new[]
             { ("names/player/private-sample", "private-name.wav", ""), ("shot", "same-shot.wav", "") }), CommentaryScene.Shot);
         history.FinishMatch(100 + completed);
+        var beforeSignoff = history.Revision;
+        if (!history.Played(new RecordingSelection(null, new[] { ("fulltimesignoff", "goodnight.wav", "") }),
+                CommentaryScene.FullTimeSignoff) || history.Revision == beforeSignoff)
+            throw new InvalidDataException("A closing line played after the terminal signal must update the completed match.");
         history.BeginMatch();
     }
     history.MarkRotated("voice-a");
@@ -2366,7 +2370,8 @@ try
     var reconstructed = new PlaybackRepetition();
     reconstructed.Restore(reopened.Read("test/save-a"));
     if (reconstructed.Measure("shot") is not { Matches: 5, Appeared: 5, AverageRepeats: 0 } ||
-        reconstructed.RotationCandidates(1.2, 1) is not [{ RepeatedStatement: "same-shot.wav" }] ||
+        !reconstructed.RotationCandidates(1.2, 1).Select(item => item.RepeatedStatement).ToHashSet()
+            .SetEquals(new[] { "same-shot.wav", "goodnight.wav" }) ||
         reconstructed.CanRotate("voice-a", 1) || !reconstructed.CanRotate("voice-b", 1))
         throw new InvalidDataException("Completed matches, cross-match observations and the last rotation must survive restart.");
     if (reconstructed.FinishMatch(105) || reconstructed.FinishedTotal != 6)
@@ -2428,6 +2433,14 @@ finally
 }
 
 var missingAudio = new MissingAudio();
+var adaptiveRetry = new AdaptiveRetry();
+if (!adaptiveRetry.MayAttempt(0) || adaptiveRetry.Failed(0) || adaptiveRetry.MayAttempt(29) ||
+    !adaptiveRetry.MayAttempt(30) || adaptiveRetry.Failed(30) || !adaptiveRetry.MayAttempt(60) ||
+    !adaptiveRetry.Failed(60) || adaptiveRetry.MayAttempt(3600))
+    throw new InvalidDataException("A failing adaptive job must pause permanently after three batches until it is reset.");
+adaptiveRetry.Reset();
+if (!adaptiveRetry.MayAttempt(60))
+    throw new InvalidDataException("Changing configuration must allow a fresh adaptive attempt.");
 var detectedAbsence = new MatchCommentary(reportMissing: cue => missingAudio.Record("test-voice", cue));
 foreach (var clock in new[] { 600, 800 })
     detectedAbsence.Observe(new MatchSnapshot(clock, 0, 0, MatchMode.Highlights,

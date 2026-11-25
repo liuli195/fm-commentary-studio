@@ -46,15 +46,20 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
     private (string Key, long Revision, int Window, double Target, int CrossWindow, double Share, int Gap) lastRepeatPlan;
     private readonly CancellationTokenSource adaptiveStop = new();
     private TextModelClient adaptiveWriter;
-    private Task<PreparedAdaptiveAudio> adaptiveJob;
+    private Task<(PreparedAdaptiveAudio Audio, BaseVoiceLine? Draft, Exception Failure)> adaptiveJob;
+    private (string Voice, string Position, string Retired, long Configuration) adaptiveDraftKey;
+    private BaseVoiceLine? adaptiveDraft;
+    private PreparedAdaptiveAudio adaptivePrepared;
     private MissingRecording adaptiveRequest;
     private bool adaptiveIsRepeat;
     private bool adaptiveIsRotation;
     private string adaptiveRetired;
     private string adaptiveSupersededStarter;
     private long adaptiveStatisticsGeneration;
+    private long adaptiveConfigurationGeneration;
+    private long configurationGeneration;
     private string adaptiveVoiceSignature;
-    private float nextAdaptiveAttempt;
+    private readonly AdaptiveRetry adaptiveRetry = new();
     private BaseVoiceCache baseVoiceCache;
     private IReadOnlyList<BaseVoiceLine> baseVoiceLines;
     private string requestedVoiceSignature;
@@ -309,6 +314,10 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
     {
         adaptivePaused = false;
         adaptiveVoiceMessage = null;
+        configurationGeneration++;
+        adaptiveRetry.Reset();
+        adaptiveDraft = null;
+        adaptivePrepared = null;
         repetition.Window = configuration?.RepeatWindowMatches ?? 5;
         repetition.CrossMatchWindow = configuration?.CrossMatchWindow ?? 6;
         baseVoiceCache.SetGeneralCapacity((configuration?.VoiceLibraryCapacityMb ??
@@ -1138,8 +1147,8 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
         {
             playingSelection = selection;
             activeRecordings.MarkPlayed(selection);
-            if (recordRepetition)
-                repetition.Played(selection, cue.Scene);
+            if (recordRepetition && repetition.Played(selection, cue.Scene))
+                SaveRepetition();
             foreach (var part in selection.History)
                 BaseVoiceCache.MarkNamePlayed(part.NamePath);
             commentary.MarkPlaybackStarted(cue, now, selection.History.Any(part =>
@@ -1468,37 +1477,17 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
             Exception failure = adaptiveJob.Exception?.GetBaseException();
             if (adaptiveJob.IsCompletedSuccessfully)
             {
-                var prepared = adaptiveJob.Result;
-                var line = prepared.Line;
-                if (adaptiveRetired != null && (commentary.HasQueuedRecording(line.Position, adaptiveRetired) ||
-                    (speaker != null && speaker.isPlaying && playingSelection?.History.Any(part =>
-                        part.Name == adaptiveRetired && string.Equals(part.Position, line.Position,
-                            StringComparison.OrdinalIgnoreCase)) == true)))
-                    return;
+                var (completedAudio, completedDraft, serviceFailure) = adaptiveJob.Result;
+                failure = serviceFailure;
+                if (adaptiveConfigurationGeneration == configurationGeneration)
+                {
+                    adaptiveDraft = completedDraft;
+                    adaptivePrepared = completedAudio;
+                }
                 try
                 {
-                    var recording = baseVoiceCache.TryCommitAdaptive(adaptiveVoiceSignature, prepared,
-                        adaptiveRetired, adaptiveStop.Token, adaptiveSupersededStarter);
-                    if (recording == null)
+                    if (completedAudio != null && !TryPublishAdaptive(completedAudio))
                         return;
-                    adaptiveVoiceMessage = null;
-                    if (adaptiveVoiceSignature == requestedVoiceSignature && requestedVoiceLibrary != null &&
-                        !requestedVoiceLibrary.ContainsRecording(line.Position, recording.Name))
-                    {
-                        requestedVoiceLibrary.RemoveAdaptive(line.Position, adaptiveRetired);
-                        requestedVoiceLibrary.Add(line.Scene, recording, line.Position);
-                    }
-                    voiceLock.PublishRecording(adaptiveVoiceSignature, line, recording, adaptiveRetired);
-                    if (adaptiveIsRepeat)
-                        repeatBacklog.Complete(adaptiveRequest.VoiceKey, adaptiveRequest.Position);
-                    else
-                        missingAudio.Complete(adaptiveRequest);
-                    if (adaptiveIsRotation && adaptiveStatisticsGeneration == statisticsSession.Generation)
-                    {
-                        repetition.MarkRotated(adaptiveRequest.VoiceKey);
-                        SaveRepetition();
-                    }
-                    Record($"{(adaptiveIsRotation ? "换新" : "补录")}已就绪：{line.Scene}，{line.Position}");
                 }
                 catch (Exception error) when (error is IOException or UnauthorizedAccessException or
                     VoiceServiceException or InvalidDataException)
@@ -1506,9 +1495,9 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
                     failure = error;
                 }
             }
-            if (failure != null)
+            adaptiveJob = null;
+            if (failure != null && adaptiveConfigurationGeneration == configurationGeneration)
             {
-                nextAdaptiveAttempt = now + 30;
                 var pauseReason = failure switch
                 {
                     VoiceServiceException { Failure: VoiceServiceFailure.Capacity } => "通用语音库空间不足。",
@@ -1520,6 +1509,8 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
                     InvalidDataException or System.Text.Json.JsonException => "写词服务未返回可用台词。",
                     _ => null,
                 };
+                if (adaptiveRetry.Failed(now) && pauseReason == null)
+                    pauseReason = "补录多次失败，请检查服务后重新选择模型或重启游戏。";
                 adaptivePaused = pauseReason != null;
                 var message = adaptivePaused ? $"已暂停通用补录。{pauseReason}已有录音继续使用。" :
                     "通用补录暂未完成，原有录音继续使用。";
@@ -1527,12 +1518,11 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
                     Record(message);
                 adaptiveVoiceMessage = message;
             }
-            adaptiveJob = null;
         }
         var textProfile = configuration?.SelectedTextModel;
         if (adaptivePaused || !voiceGenerationEnabled || configuration?.Enabled != true || readingVoice != null ||
             string.IsNullOrWhiteSpace(textProfile?.Model) || string.IsNullOrWhiteSpace(textProfile.Endpoint) ||
-            now < nextAdaptiveAttempt || requestedVoiceSignature == null)
+            !adaptiveRetry.MayAttempt(now) || requestedVoiceSignature == null)
             return;
         var signature = requestedVoiceSignature;
         var key = BaseVoiceCache.VoiceKey(signature);
@@ -1553,15 +1543,78 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
         adaptiveRetired = retired;
         adaptiveSupersededStarter = repeating?.SupersededStarter;
         adaptiveStatisticsGeneration = statisticsSession.Generation;
+        adaptiveConfigurationGeneration = configurationGeneration;
         adaptiveVoiceSignature = signature;
         var cancellation = adaptiveStop.Token;
         var starterTexts = baseVoiceLines.Where(line => string.Equals(request.Position,
                 line.Position ?? RecordingCatalog.DefaultPosition(line.Scene), StringComparison.OrdinalIgnoreCase))
             .Select(line => line.Text).ToArray();
-        adaptiveJob = Task.Run(() => AdaptiveRecordingRun.DraftAsync(baseVoiceCache, signature, request,
-            (item, known, token) => AdaptiveLineWriter.WriteAsync(adaptiveWriter, textProfile, item.Scene, item.Position, token, known),
-            (line, token) => speech.SynthesizeAsync(voiceProfile, line.Text, token, line.Direction, line.Delivery),
-            cancellation, starterTexts, retired), cancellation);
+        var draftKey = (signature, request.Position, retired, configurationGeneration);
+        var draft = draftKey == adaptiveDraftKey ? adaptiveDraft : null;
+        var prepared = draftKey == adaptiveDraftKey ? adaptivePrepared : null;
+        adaptiveDraftKey = draftKey;
+        adaptiveJob = Task.Run(async () =>
+        {
+            try
+            {
+                if (prepared == null)
+                {
+                    if (draft == null)
+                        draft = await AdaptiveRecordingRun.WriteAsync(baseVoiceCache, signature, request,
+                            (item, known, token) => AdaptiveLineWriter.WriteAsync(adaptiveWriter, textProfile, item.Scene, item.Position, token, known),
+                            cancellation, starterTexts, retired).ConfigureAwait(false);
+                    else
+                        baseVoiceCache.EnsureAdaptiveCapacity(signature, request.Position, retired);
+                    prepared = await baseVoiceCache.PrepareAdaptiveAudio(draft.Value,
+                        (line, token) => speech.SynthesizeAsync(voiceProfile, line.Text, token, line.Direction, line.Delivery),
+                        cancellation).ConfigureAwait(false);
+                }
+                return (prepared, draft, (Exception)null);
+            }
+            catch (Exception error)
+            {
+                return (prepared, draft, error);
+            }
+        }, cancellation);
+    }
+
+    [HideFromIl2Cpp]
+    private bool TryPublishAdaptive(PreparedAdaptiveAudio prepared)
+    {
+        var line = prepared.Line;
+        if (adaptiveRetired != null && (commentary.HasQueuedRecording(line.Position, adaptiveRetired) ||
+            (speaker != null && speaker.isPlaying && playingSelection?.History.Any(part =>
+                part.Name == adaptiveRetired && string.Equals(part.Position, line.Position, StringComparison.OrdinalIgnoreCase)) == true)))
+            return false;
+        var recording = baseVoiceCache.TryCommitAdaptive(adaptiveVoiceSignature, prepared,
+            adaptiveRetired, adaptiveStop.Token, adaptiveSupersededStarter);
+        if (recording == null)
+            return false;
+        if (adaptiveConfigurationGeneration == configurationGeneration)
+        {
+            adaptiveVoiceMessage = null;
+            adaptiveRetry.Reset();
+            adaptiveDraft = null;
+            adaptivePrepared = null;
+        }
+        if (adaptiveVoiceSignature == requestedVoiceSignature && requestedVoiceLibrary != null &&
+            !requestedVoiceLibrary.ContainsRecording(line.Position, recording.Name))
+        {
+            requestedVoiceLibrary.RemoveAdaptive(line.Position, adaptiveRetired);
+            requestedVoiceLibrary.Add(line.Scene, recording, line.Position);
+        }
+        voiceLock.PublishRecording(adaptiveVoiceSignature, line, recording, adaptiveRetired);
+        if (adaptiveIsRepeat && adaptiveStatisticsGeneration == statisticsSession.Generation)
+            repeatBacklog.Complete(adaptiveRequest.VoiceKey, adaptiveRequest.Position);
+        if (!adaptiveIsRepeat)
+            missingAudio.Complete(adaptiveRequest);
+        if (adaptiveIsRotation && adaptiveStatisticsGeneration == statisticsSession.Generation)
+        {
+            repetition.MarkRotated(adaptiveRequest.VoiceKey);
+            SaveRepetition();
+        }
+        Record($"{(adaptiveIsRotation ? "换新" : "补录")}已就绪：{line.Scene}，{line.Position}");
+        return true;
     }
 
     [HideFromIl2Cpp]

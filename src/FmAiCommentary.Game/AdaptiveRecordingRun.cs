@@ -30,6 +30,15 @@ internal static class AdaptiveRecordingRun
         Func<BaseVoiceLine, CancellationToken, Task<byte[]>> synthesize, CancellationToken cancellation,
         IEnumerable<string> existingStatements = null, string retired = null)
     {
+        var line = await WriteAsync(cache, voiceSignature, request, write, cancellation, existingStatements, retired)
+            .ConfigureAwait(false);
+        return await cache.PrepareAdaptiveAudio(line, synthesize, cancellation).ConfigureAwait(false);
+    }
+
+    internal static async Task<BaseVoiceLine> WriteAsync(BaseVoiceCache cache, string voiceSignature, MissingRecording request,
+        Func<MissingRecording, IReadOnlyList<string>, CancellationToken, Task<BaseVoiceLine>> write,
+        CancellationToken cancellation, IEnumerable<string> existingStatements, string retired)
+    {
         cache.EnsureAdaptiveCapacity(voiceSignature, request.Position, retired);
         var known = (existingStatements ?? Array.Empty<string>())
             .Concat(cache.ReadAdaptiveStatements(voiceSignature, request.Position, cancellation))
@@ -41,9 +50,30 @@ internal static class AdaptiveRecordingRun
         var normalized = Normalize(line.Text);
         if (known.Any(statement => Normalize(statement) == normalized))
             throw new InvalidDataException("写词结果与已有录音重复。");
-        return await cache.PrepareAdaptiveAudio(line, synthesize, cancellation).ConfigureAwait(false);
+        return line;
     }
 
     private static string Normalize(string value) => string.Join(" ",
         value.Normalize(NormalizationForm.FormKC).Split((char[])null, StringSplitOptions.RemoveEmptyEntries));
+}
+
+internal sealed class AdaptiveRetry
+{
+    private const int Limit = 3;
+    private int failures;
+    private float nextAttempt;
+
+    internal bool MayAttempt(float now) => failures < Limit && now >= nextAttempt;
+
+    internal bool Failed(float now)
+    {
+        nextAttempt = now + 30;
+        return ++failures >= Limit;
+    }
+
+    internal void Reset()
+    {
+        failures = 0;
+        nextAttempt = 0;
+    }
 }
