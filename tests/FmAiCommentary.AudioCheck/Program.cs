@@ -2411,6 +2411,25 @@ try
         SaveStatisticsSession.FileEntryPath("relative", "a.fm") != null ||
         SaveStatisticsSession.FileEntryPath(historyDirectory.FullName, "../a.fm") != null)
         throw new InvalidDataException("A selected file browser entry must identify its own save directly.");
+    var otherDirectory = Directory.CreateDirectory(Path.Combine(historyDirectory.FullName, "other"));
+    try
+    {
+        var duplicate = Path.Combine(otherDirectory.FullName, "a.fm");
+        if (SaveStatisticsSession.Identify(new[] { "comment", "a.fm" }, new[] { historyDirectory.FullName, historyDirectory.FullName }) != identityA ||
+            SaveStatisticsSession.Identify(new[] { "../a.fm" }, new[] { otherDirectory.FullName }) != null ||
+            SaveStatisticsSession.Identify(new[] { "a.fm" }, new[] { otherDirectory.FullName, historyDirectory.FullName }) != null ||
+            SaveStatisticsSession.Identify(new[] { "a.fm", "b.fm" }, new[] { historyDirectory.FullName }) != null)
+            throw new InvalidDataException("Only the selected leaf file name should use known browser directories.");
+        File.WriteAllText(duplicate, "independent save");
+        if (SaveStatisticsSession.Identify(new[] { "a.fm" }, new[] { historyDirectory.FullName, otherDirectory.FullName }) != null ||
+            SaveStatisticsSession.Identify(new[] { saveA, "a.fm" }, new[] { otherDirectory.FullName }) != identityA)
+            throw new InvalidDataException("Two different matching files must remain ambiguous unless the game supplied an exact path.");
+    }
+    finally
+    {
+        foreach (var file in otherDirectory.GetFiles()) file.Delete();
+        otherDirectory.Delete();
+    }
     var loadSession = new SaveStatisticsSession();
     loadSession.Loading(identityA, currentlyInWorld: false);
     if (loadSession.Observe(inWorld: false, atMenu: true) || loadSession.Active != null ||

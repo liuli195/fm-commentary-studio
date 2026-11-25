@@ -69,7 +69,8 @@ internal static class SaveLoadObserver
                     }
                 }
             }
-            var identity = SaveStatisticsSession.Identify(values);
+            var browserLocations = ReadBrowserLocations();
+            var identity = SaveStatisticsSession.Identify(values, browserLocations);
             session.Loading(identity, inWorld);
             if (identity == null)
             {
@@ -78,8 +79,10 @@ internal static class SaveLoadObserver
                 var names = values.Count(value => ClassifyPath(value) == "仅存档名");
                 var absolute = values.Count(value => ClassifyPath(value) == "完整存档路径");
                 report?.Invoke($"读档入口未取得唯一标识：字段 {shape}；仅存档名 {names} 项，完整存档路径 {absolute} 项；" +
-                    $"文件浏览器最近位置类型：{LastSavePathShape()}。未记录任何路径或存档名。");
+                    $"文件浏览器可用目录 {browserLocations.Count(Directory.Exists)} 项。未记录任何路径或存档名。");
             }
+            else
+                report?.Invoke("读档入口已核实唯一文件，等待游戏完成载入。未记录路径或存档名。");
         }
         catch (Exception error)
         {
@@ -91,15 +94,16 @@ internal static class SaveLoadObserver
 
     private static void CaptureError() => session?.Failed();
 
-    private static string LastSavePathShape()
+    private static string[] ReadBrowserLocations()
     {
         try
         {
-            return FileBrowserHandler.Exists() ? ClassifyPath(FileBrowserHandler.Instance.LastSavePath) : "未就绪";
+            return FileBrowserHandler.Exists() && FileBrowserHandler.Instance is { } browser
+                ? new[] { browser.LastSavePath, browser.DefaultSavePath } : Array.Empty<string>();
         }
         catch (Exception)
         {
-            return "无法读取";
+            return Array.Empty<string>();
         }
     }
 
