@@ -2294,6 +2294,13 @@ if (nextRepeat is not { Scene: CommentaryScene.Shot, Position: "shot", Remaining
 repeatBacklog.Complete("voice-a", "shot");
 if (repeatBacklog.Next("voice-a") != null)
     throw new InvalidDataException("Each successfully published recording must count against the planned batch.");
+var blockedAddition = new RepetitionPlanItem(CommentaryScene.Shot, "shot", 1, 2);
+var allowedReplacement = new RepetitionPlanItem(CommentaryScene.Foul, "foul", 1, 0, Rotation: true, Retired: "old-foul.wav");
+repeatBacklog.Replace("voice-a", new[] { blockedAddition, allowedReplacement });
+bool SpaceAllows(RepetitionPlanItem item) => item.Position != "shot" || item.Retired != null;
+if (repeatBacklog.Next("voice-a", SpaceAllows) != allowedReplacement || repeatBacklog.Next("voice-a") != blockedAddition ||
+    repeatBacklog.Next("voice-a", _ => false) != null)
+    throw new InvalidDataException("A full library must skip a blocked addition without losing it or delaying an eligible replacement.");
 
 var rotationHistory = new PlaybackRepetition();
 for (var game = 0; game <= 10; game++)
@@ -2542,6 +2549,9 @@ if (missingAudio.Record("test-voice", missingParts))
 var firstMissing = missingAudio.Next("test-voice");
 if (firstMissing is not { Encounters: 2 } || missingAudio.Next("other-voice") != null)
     throw new InvalidDataException("Only the matching voice may pick up a recorded absence.");
+if (missingAudio.Next("test-voice", position => position != "importantchallenge") != null ||
+    missingAudio.Next("test-voice") != firstMissing)
+    throw new InvalidDataException("A missing position suspended for capacity must stay registered and be eligible again when the restriction is cleared.");
 var adaptiveFolder = Directory.CreateTempSubdirectory("fm-ai-adaptive-check-");
 try
 {
@@ -2630,16 +2640,37 @@ try
     var separateNameLibrary = Path.Combine(adaptiveFolder.FullName, "shared-names", BaseVoiceCache.VoiceKey("test-voice"));
     Directory.CreateDirectory(separateNameLibrary);
     File.WriteAllBytes(Path.Combine(separateNameLibrary, "sample-name.wav"), new byte[waveBytes.Length * 3]);
+    var capacity = new AdaptiveCapacity();
+    var capacityProfile = ("test-voice", "writer-endpoint", "writer-model");
+    capacity.Reset("test-voice", "writer-endpoint", "writer-model");
+    var capacityWrites = 0;
+    var capacitySpeech = 0;
+    var overflow = await AdaptiveRecordingRun.DraftAsync(adaptiveCache, "test-voice", firstMissing.Value,
+        (request, _, _) =>
+        {
+            capacityWrites++;
+            return Task.FromResult(new BaseVoiceLine(request.Scene, "新一句稍长的说法。", request.Position, "自然。"));
+        }, (_, _) =>
+        {
+            capacitySpeech++;
+            return Task.FromResult(WavePcm.WrapMono16(new MemoryStream(new byte[] { 1, 0, 2, 0 }), 24000));
+        }, default);
     try
     {
-        await AdaptiveRecordingRun.PrepareAsync(adaptiveCache, "test-voice", firstMissing.Value,
-            (request, _, _) => Task.FromResult(new BaseVoiceLine(request.Scene, "新一句稍长的说法。", request.Position, "自然。")),
-            (_, _) => Task.FromResult(WavePcm.WrapMono16(new MemoryStream(new byte[] { 1, 0, 2, 0 }), 24000)), default);
+        adaptiveCache.TryCommitAdaptive("test-voice", overflow, null, default);
         throw new InvalidOperationException("A recording exceeding the remaining capacity was accepted.");
     }
-    catch (VoiceServiceException error) when (error.Failure == VoiceServiceFailure.Capacity) { }
+    catch (VoiceServiceException error) when (error.Failure == VoiceServiceFailure.Capacity)
+    {
+        // Settings can reopen before the background result is observed.
+        capacity.Reset("test-voice", "writer-endpoint", "writer-model");
+        if (!capacity.Defer(capacityProfile, overflow.Line.Position, null, overflow))
+            throw new InvalidDataException("A same-profile result must remain eligible for reuse after settings reload.");
+    }
     if (Directory.GetFiles(indexFolder, "*.wav").Length != 1 ||
-        !File.ReadAllBytes(wavePath).SequenceEqual(waveBytes))
+        !File.ReadAllBytes(wavePath).SequenceEqual(waveBytes) || capacity.Allows(overflow.Line.Position, null) ||
+        capacity.Allows("another-missing-position", null) ||
+        !capacity.Allows(overflow.Line.Position, prepared.Recording.Name))
         throw new InvalidDataException("Exceeding the limit after synthesis must leave the existing audio intact.");
     var secondAdaptive = await AdaptiveRecordingRun.PrepareAsync(adaptiveCache, "test-voice", firstMissing.Value,
         (request, _, _) => Task.FromResult(new BaseVoiceLine(request.Scene, "又一次把球断下来了。", request.Position, "自然。")),
@@ -2751,6 +2782,21 @@ try
         afterStandbyRestart.RecordingCount(replaced.Line.Position) != 3 ||
         afterStandbyRestart.IsRegularCandidate(replaced.Line.Position, starterRecording.Name))
         throw new InvalidDataException("A restarted library must retain a promoted starter's backing audio and standby rule.");
+    adaptiveCache.SetGeneralCapacity(waveBytes.Length * 4 + overflow.Bytes.Length);
+    capacity.Reset("test-voice", "writer-endpoint", "writer-model");
+    var deferredAudio = capacity.Waiting(overflow.Line.Position, null);
+    capacity.Reset("test-voice", "writer-endpoint", "writer-model");
+    if (!capacity.Allows(overflow.Line.Position, null) || deferredAudio != overflow ||
+        adaptiveCache.TryCommitAdaptive("test-voice", deferredAudio, null, default) == null || capacityWrites != 1 || capacitySpeech != 1)
+        throw new InvalidDataException("Reloading the same model configuration must save held audio without calling the services again.");
+    capacity.Complete(capacityProfile, overflow.Line.Position, null);
+    if (capacity.Waiting(overflow.Line.Position, null) != null)
+        throw new InvalidDataException("A same-profile success after settings reload must clear its held recording.");
+    capacity.Defer(capacityProfile, overflow.Line.Position, starterRecording.Name, overflow);
+    capacity.Reset("other-voice", "writer-endpoint", "writer-model");
+    if (capacity.Defer(capacityProfile, overflow.Line.Position, starterRecording.Name, overflow) ||
+        capacity.Waiting(overflow.Line.Position, starterRecording.Name) != null || capacity.HasBlocked)
+        throw new InvalidDataException("Changing the voice must discard audio and capacity restrictions from the old profile.");
 }
 finally
 {

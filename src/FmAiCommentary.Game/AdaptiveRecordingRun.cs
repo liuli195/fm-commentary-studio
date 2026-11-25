@@ -78,3 +78,47 @@ internal sealed class AdaptiveRetry
         nextAttempt = 0;
     }
 }
+
+internal sealed class AdaptiveCapacity
+{
+    private readonly HashSet<(string Position, string Retired)> blocked = new();
+    private readonly Dictionary<(string Position, string Retired), PreparedAdaptiveAudio> waiting = new();
+    private (string Voice, string Endpoint, string Model) profile;
+    private bool pauseAdditions;
+
+    internal bool HasBlocked => blocked.Count > 0;
+
+    internal void Reset(string voice, string endpoint, string model)
+    {
+        blocked.Clear();
+        pauseAdditions = false;
+        var next = (voice, endpoint, model);
+        if (profile != next)
+            waiting.Clear();
+        profile = next;
+    }
+
+    internal bool Allows(string position, string retired) => (!pauseAdditions || retired != null) &&
+        !blocked.Contains((position, retired));
+
+    internal bool Defer((string Voice, string Endpoint, string Model) jobProfile, string position, string retired,
+        PreparedAdaptiveAudio audio)
+    {
+        if (jobProfile != profile)
+            return false;
+        blocked.Add((position, retired));
+        if (audio != null)
+            waiting[(position, retired)] = audio;
+        if (retired == null)
+            pauseAdditions = true;
+        return true;
+    }
+
+    internal PreparedAdaptiveAudio Waiting(string position, string retired) => waiting.GetValueOrDefault((position, retired));
+
+    internal void Complete((string Voice, string Endpoint, string Model) jobProfile, string position, string retired)
+    {
+        if (jobProfile == profile)
+            waiting.Remove((position, retired));
+    }
+}

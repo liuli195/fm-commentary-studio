@@ -249,7 +249,15 @@ internal sealed class RepeatBacklog
         items.AddRange(plan);
     }
 
-    internal RepetitionPlanItem? Next(string voice) => voiceKey == voice && items.Count > 0 ? items[0] : null;
+    internal RepetitionPlanItem? Next(string voice, Func<RepetitionPlanItem, bool> allowed = null)
+    {
+        if (voiceKey != voice)
+            return null;
+        foreach (var item in items)
+            if (allowed == null || allowed(item))
+                return item;
+        return null;
+    }
 
     internal void Complete(string voice, string position)
     {

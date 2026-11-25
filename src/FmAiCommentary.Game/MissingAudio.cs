@@ -12,7 +12,8 @@ internal sealed class MissingAudio
 
     internal IReadOnlyCollection<MissingRecording> Entries => entries.Values;
 
-    internal MissingRecording? Next(string voiceKey) => entries.Values.Where(entry => entry.VoiceKey == voiceKey)
+    internal MissingRecording? Next(string voiceKey, Func<string, bool> allowed = null) => entries.Values
+        .Where(entry => entry.VoiceKey == voiceKey && (allowed == null || allowed(entry.Position)))
         .OrderByDescending(entry => MatchCommentary.Priority(entry.Scene) >= 85)
         .ThenByDescending(entry => entry.Encounters).ThenBy(entry => entry.Position, StringComparer.Ordinal)
         .Select(entry => (MissingRecording?)entry).FirstOrDefault();

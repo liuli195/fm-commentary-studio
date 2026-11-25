@@ -32,6 +32,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
 {
     private const float FadeDuration = 0.4f;
     private const int SettingsChoicesPerPage = 5;
+    private const string AdaptiveCapacityMessage = "语音库空间不足，部分补录暂缓。腾出空间后重新载入配置即可重试。";
     private MatchCommentary commentary;
     private readonly RecordingCatalog recordings = new(new System.Random());
     private MatchVoiceLock voiceLock;
@@ -59,7 +60,9 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
     private long adaptiveConfigurationGeneration;
     private long configurationGeneration;
     private string adaptiveVoiceSignature;
+    private (string Voice, string Endpoint, string Model) adaptiveJobProfile;
     private readonly AdaptiveRetry adaptiveRetry = new();
+    private readonly AdaptiveCapacity adaptiveCapacity = new();
     private BaseVoiceCache baseVoiceCache;
     private IReadOnlyList<BaseVoiceLine> baseVoiceLines;
     private string requestedVoiceSignature;
@@ -316,6 +319,8 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
         adaptiveVoiceMessage = null;
         configurationGeneration++;
         adaptiveRetry.Reset();
+        adaptiveCapacity.Reset(configuration?.SelectedVoice?.VoiceSignature, configuration?.SelectedTextModel?.Endpoint,
+            configuration?.SelectedTextModel?.Model);
         adaptiveDraft = null;
         adaptivePrepared = null;
     }
@@ -1483,9 +1488,11 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
             if (!adaptiveJob.IsCompleted)
                 return;
             Exception failure = adaptiveJob.Exception?.GetBaseException();
+            PreparedAdaptiveAudio finishedAudio = null;
             if (adaptiveJob.IsCompletedSuccessfully)
             {
                 var (completedAudio, completedDraft, serviceFailure) = adaptiveJob.Result;
+                finishedAudio = completedAudio;
                 failure = serviceFailure;
                 if (adaptiveConfigurationGeneration == configurationGeneration)
                 {
@@ -1504,11 +1511,21 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
                 }
             }
             adaptiveJob = null;
+            if (failure is VoiceServiceException { Failure: VoiceServiceFailure.Capacity } &&
+                adaptiveCapacity.Defer(adaptiveJobProfile, adaptiveRequest.Position, adaptiveRetired, finishedAudio))
+            {
+                adaptiveRetry.Reset();
+                adaptiveDraft = null;
+                adaptivePrepared = null;
+                if (adaptiveVoiceMessage != AdaptiveCapacityMessage)
+                    Record(AdaptiveCapacityMessage);
+                adaptiveVoiceMessage = AdaptiveCapacityMessage;
+                return;
+            }
             if (failure != null && adaptiveConfigurationGeneration == configurationGeneration)
             {
                 var pauseReason = failure switch
                 {
-                    VoiceServiceException { Failure: VoiceServiceFailure.Capacity } => "通用语音库空间不足。",
                     VoiceServiceException { Failure: VoiceServiceFailure.NoBalance } => "配音服务额度不足。",
                     VoiceServiceException { Failure: VoiceServiceFailure.InvalidCredentials } => "请检查配音密钥。",
                     VoiceServiceException { Failure: VoiceServiceFailure.InvalidRequest } => "请检查配音配置。",
@@ -1538,10 +1555,11 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
             return;
         if (!adaptiveRetry.HasFailures)
         {
-            var missing = missingAudio.Next(key);
+            var missing = missingAudio.Next(key, position => adaptiveCapacity.Allows(position, null));
             if (!missing.HasValue && !UpdateRepeatPlan(key))
                 return;
-            var repeating = missing.HasValue ? null : repeatBacklog.Next(key);
+            var repeating = missing.HasValue ? null : repeatBacklog.Next(key,
+                item => adaptiveCapacity.Allows(item.Position, item.Retired));
             if (!missing.HasValue && !repeating.HasValue)
                 return;
             adaptiveRequest = missing ?? new MissingRecording(key, repeating.Value.Scene, repeating.Value.Position, 0);
@@ -1556,6 +1574,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
         var voiceProfile = requestedVoiceChoice;
         adaptiveConfigurationGeneration = configurationGeneration;
         adaptiveVoiceSignature = signature;
+        adaptiveJobProfile = (signature, textProfile.Endpoint, textProfile.Model);
         var cancellation = adaptiveStop.Token;
         var starterTexts = baseVoiceLines.Where(line => string.Equals(request.Position,
                 line.Position ?? RecordingCatalog.DefaultPosition(line.Scene), StringComparison.OrdinalIgnoreCase))
@@ -1563,6 +1582,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
         var draftKey = (signature, request.Position, retired, configurationGeneration);
         var draft = draftKey == adaptiveDraftKey ? adaptiveDraft : null;
         var prepared = draftKey == adaptiveDraftKey ? adaptivePrepared : null;
+        prepared ??= adaptiveCapacity.Waiting(request.Position, retired);
         adaptiveDraftKey = draftKey;
         adaptiveJob = Task.Run(async () =>
         {
@@ -1601,9 +1621,10 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
             adaptiveRetired, adaptiveStop.Token, adaptiveSupersededStarter);
         if (recording == null)
             return false;
+        adaptiveCapacity.Complete(adaptiveJobProfile, line.Position, adaptiveRetired);
         if (adaptiveConfigurationGeneration == configurationGeneration)
         {
-            adaptiveVoiceMessage = null;
+            adaptiveVoiceMessage = adaptiveCapacity.HasBlocked ? AdaptiveCapacityMessage : null;
             adaptiveRetry.Reset();
             adaptiveDraft = null;
             adaptivePrepared = null;
