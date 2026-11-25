@@ -2591,6 +2591,7 @@ try
         throw new InvalidOperationException("A starter or unknown clip was accepted for replacement.");
     }
     catch (VoiceServiceException error) when (error.Failure == VoiceServiceFailure.Capacity) { }
+    var oldIndex = File.ReadAllBytes(wavePath + ".adaptive.json");
     var replaced = await AdaptiveRecordingRun.PrepareAsync(adaptiveCache, "test-voice", firstMissing.Value, WriteReplacement,
         (_, _) => Task.FromResult(waveBytes), default, retired: prepared.Recording.Name);
     var resultingClips = new BaseVoiceCache(adaptiveFolder.FullName).ReadAdaptive("test-voice");
@@ -2599,6 +2600,26 @@ try
             .SetEquals(new[] { secondAdaptive.Recording.Name, replaced.Recording.Name }) ||
         Directory.GetFiles(indexFolder, "*.wav").Sum(file => new FileInfo(file).Length) != waveBytes.Length * 2)
         throw new InvalidDataException("An indexed replacement at capacity must survive restart and retire only the nominated clip.");
+
+    var newPath = Path.Combine(indexFolder, replaced.Recording.Name);
+    var replacementIndex = File.ReadAllBytes(newPath + ".adaptive.json");
+    File.WriteAllBytes(wavePath, waveBytes);
+    File.WriteAllBytes(wavePath + ".adaptive.json", oldIndex);
+    File.Delete(newPath);
+    var shutDownBeforeAudio = new BaseVoiceCache(adaptiveFolder.FullName).ReadAdaptive("test-voice");
+    if (!shutDownBeforeAudio.Select(item => item.Recording.Name).ToHashSet()
+        .SetEquals(new[] { secondAdaptive.Recording.Name, prepared.Recording.Name }))
+        throw new InvalidDataException("Restarting before the replacement audio is committed must preserve the prior recording.");
+    File.WriteAllBytes(newPath, new byte[] { 1, 2, 3 });
+    if (new BaseVoiceCache(adaptiveFolder.FullName).ReadAdaptive("test-voice").Count != 2 || !File.Exists(wavePath) ||
+        File.Exists(newPath))
+        throw new InvalidDataException("A damaged replacement file cannot cause startup to discard the good previous recording.");
+    File.WriteAllBytes(newPath, waveBytes);
+    File.WriteAllBytes(newPath + ".adaptive.json", replacementIndex);
+    var shutDownAfterAudio = new BaseVoiceCache(adaptiveFolder.FullName).ReadAdaptive("test-voice");
+    if (File.Exists(wavePath) || !shutDownAfterAudio.Select(item => item.Recording.Name).ToHashSet()
+        .SetEquals(new[] { secondAdaptive.Recording.Name, replaced.Recording.Name }))
+        throw new InvalidDataException("Restarting after a valid replacement is committed must reclaim the retired file.");
 
     var rotationLock = new MatchVoiceLock(new RecordingCatalog(new Random(0)));
     rotationLock.Offer("test-voice", adaptiveCatalog, complete: true);
