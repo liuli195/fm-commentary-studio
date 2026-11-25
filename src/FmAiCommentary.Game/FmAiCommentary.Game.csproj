@@ -11,7 +11,7 @@
 
   <ItemGroup>
     <EmbeddedResource Include="Assets/base-lines.zh-CN.tsv" LogicalName="FmAiCommentary.BaseLines.zh-CN" WithCulture="false" />
-    <Reference Include="BepInEx.Core;BepInEx.Unity.IL2CPP;Il2CppInterop.Runtime">
+    <Reference Include="BepInEx.Core;BepInEx.Unity.IL2CPP;Il2CppInterop.Runtime;0Harmony">
       <HintPath>$(FM27GameDir)/BepInEx/core/%(Identity).dll</HintPath>
       <Private>false</Private>
     </Reference>

@@ -302,6 +302,7 @@ internal sealed class MatchCommentary
         CommentaryScene.GreatMoveReplay };
     private static readonly string[] WeatherQualifiedActions = { "Tackle", "Run", "Pass", "Cross", "Shot", "Save", "Block", "Clear" };
     private readonly Action<CommentaryCue, string> reportSkip;
+    private readonly Action<CommentaryCue> reportMissing;
     private readonly GoalScoreContext goalContext = new();
     private readonly MatchFlowContext matchFlow = new();
     private readonly PenaltyShootout shootout = new();
@@ -396,13 +397,17 @@ internal sealed class MatchCommentary
     private double? refereeCalledPlayerAt;
     private double? penaltyTakenAt;
 
-    internal MatchCommentary(Action<CommentaryCue, string> reportSkip = null, Random nameRandom = null)
+    internal MatchCommentary(Action<CommentaryCue, string> reportSkip = null, Random nameRandom = null,
+        Action<CommentaryCue> reportMissing = null)
     {
         this.reportSkip = reportSkip;
+        this.reportMissing = reportMissing;
         this.nameRandom = nameRandom ?? Random.Shared;
     }
 
     internal void ClearRecentForm() => recentLeagueResults.Clear();
+
+    internal bool HasFinished => finalWhistleClaimed || shootout.IsDecided;
 
     internal void Reset()
     {
@@ -1063,7 +1068,7 @@ internal sealed class MatchCommentary
                 currentFromGoalReplay = true;
                 return new CommentaryDecision(cue);
             }
-            reportSkip?.Invoke(cue, "缺少适用录音");
+            ReportMissing(cue);
         }
         if (enteredReplay && !goalUnderReview && recentGoal != null && now - recentGoal.QueuedAt < 45 &&
             Math.Abs((long)frame.Clock - recentGoal.Clock) <= 96)
@@ -1111,7 +1116,7 @@ internal sealed class MatchCommentary
                 currentFromGoalReplay = true;
                 return new CommentaryDecision(cue);
             }
-            reportSkip?.Invoke(cue, "缺少适用录音");
+            ReportMissing(cue);
         }
         if (goalUnderReview && !playing)
             return TakeNext(now, false, cue => IsGoalReview(cue.Scene));
@@ -1581,6 +1586,9 @@ internal sealed class MatchCommentary
     private static bool IsGoalReview(CommentaryScene? scene) =>
         scene is CommentaryScene.VarPreReview or CommentaryScene.PostGoalVarReview;
 
+    internal bool HasQueuedRecording(string position, string name) =>
+        pending.Any(cue => cue.Recordings?.References(cue, position, name) == true);
+
     private void Queue(CommentaryCue cue, Func<CommentaryCue, bool> hasRecording)
     {
         if (IsShotOutcome(cue.Scene))
@@ -1618,11 +1626,7 @@ internal sealed class MatchCommentary
                 Math.Abs((long)item.Clock - cue.Clock) > 60, "进球结束前一轮待播");
         else if (IsShotOutcome(cue.Scene))
             DiscardPending(item => IsShotAction(item.Scene), "已收到射门结果");
-        if (!hasRecording(cue))
-        {
-            reportSkip?.Invoke(cue, "缺少适用录音");
-            return;
-        }
+        CommentaryCue supersededMiss = null;
         if (IsMissResult(cue.Scene))
         {
             bool SameMiss(CommentaryCue item) => item.Clock == cue.Clock && IsMissResult(item.Scene);
@@ -1634,15 +1638,27 @@ internal sealed class MatchCommentary
                 reportSkip?.Invoke(cue, "同一次射偏已有播报");
                 return;
             }
-            if (queued != null)
-                DiscardPending(SameMiss, "已有更具体的射偏播报");
+            supersededMiss = queued;
         }
+        if (!hasRecording(cue))
+        {
+            ReportMissing(cue);
+            return;
+        }
+        if (supersededMiss != null)
+            DiscardPending(item => item.Clock == cue.Clock && IsMissResult(item.Scene), "已有更具体的射偏播报");
         if (pending.Count == QueueCapacity)
         {
             reportSkip?.Invoke(pending[0], "待播队列已满");
             pending.RemoveAt(0);
         }
         pending.Add(cue);
+    }
+
+    private void ReportMissing(CommentaryCue cue)
+    {
+        reportSkip?.Invoke(cue, "缺少适用录音");
+        reportMissing?.Invoke(cue);
     }
 
     private void PublishDeferredVerdict(double now, bool playing, Func<CommentaryCue, bool> hasRecording)
@@ -2555,7 +2571,7 @@ internal sealed class MatchCommentary
         _ => 4,
     };
 
-    private static int Priority(CommentaryScene scene) => scene switch
+    internal static int Priority(CommentaryScene scene) => scene switch
     {
         CommentaryScene.NamedFixtureIntroduction => 3,
         CommentaryScene.MatchIntroduction => 2,

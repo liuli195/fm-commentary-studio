@@ -9,12 +9,16 @@ internal sealed class Recording
     internal string Name { get; }
     internal WavePcm Audio { get; }
     internal string NamePath { get; }
+    internal bool Adaptive { get; }
+    internal string SupersededStarter { get; }
 
-    internal Recording(string name, WavePcm audio, string namePath = null)
+    internal Recording(string name, WavePcm audio, string namePath = null, bool adaptive = false, string supersededStarter = null)
     {
         Name = name;
         Audio = audio;
         NamePath = namePath;
+        Adaptive = adaptive;
+        SupersededStarter = supersededStarter;
     }
 }
 
@@ -87,6 +91,32 @@ internal sealed class RecordingCatalog
     internal bool ContainsRecording(string position, string name) =>
         byPosition.TryGetValue(position, out var clips) && clips.Exists(clip => clip.Name == name);
 
+    internal int RecordingCount(string position) => byPosition.TryGetValue(position, out var clips)
+        ? clips.Count(clip => !IsStandby(clips, clip)) : 0;
+
+    internal bool IsRegularCandidate(string position, string name) => byPosition.TryGetValue(position, out var clips) &&
+        clips.Exists(clip => clip.Name == name && !IsStandby(clips, clip));
+
+    internal bool IsAdaptive(string position, string name) => byPosition.TryGetValue(position, out var clips) &&
+        clips.Exists(clip => clip.Name == name && clip.Adaptive);
+
+    internal string SupersededStarter(string position, string name) => byPosition.TryGetValue(position, out var clips)
+        ? clips.Find(clip => clip.Name == name)?.SupersededStarter : null;
+
+    private static bool IsStandby(List<Recording> clips, Recording clip) => !clip.Adaptive &&
+        clips.Exists(replacement => replacement.SupersededStarter == clip.Name);
+
+    internal void RemoveAdaptive(string position, string name)
+    {
+        if (name != null && byPosition.TryGetValue(position, out var clips))
+            Count -= clips.RemoveAll(clip => clip.Name == name && clip.Adaptive);
+    }
+
+    internal bool References(CommentaryCue cue, string position, string name) => ContainsRecording(position, name) &&
+        (string.Equals(ResolvePosition(cue.Scene, cue.AudioPosition), position, StringComparison.OrdinalIgnoreCase) ||
+         cue.AudioParts?.Contains(position, StringComparer.OrdinalIgnoreCase) == true ||
+         string.Equals(cue.SharedBodyNamePosition, position, StringComparison.OrdinalIgnoreCase));
+
     internal Recording Select(CommentaryCue cue)
     {
         var selection = Reserve(cue);
@@ -137,22 +167,57 @@ internal sealed class RecordingCatalog
     internal void MarkPlayed(RecordingSelection selection)
     {
         foreach (var (position, name, _) in selection.History)
+            RememberPlayed(position, name);
+    }
+
+    private void RememberPlayed(string position, string name)
+    {
+        if (!positionHistory.TryGetValue(position, out var recentInScene))
         {
-            if (!positionHistory.TryGetValue(position, out var recentInScene))
-            {
-                recentInScene = new Queue<string>();
-                positionHistory.Add(position, recentInScene);
-            }
-            Remember(recent, name, GlobalHistory);
-            Remember(recentInScene, name, SceneHistory);
+            recentInScene = new Queue<string>();
+            positionHistory.Add(position, recentInScene);
         }
+        Remember(recent, name, GlobalHistory);
+        Remember(recentInScene, name, SceneHistory);
+    }
+
+    internal double PredictRepeats(IReadOnlyList<List<RepetitionPlay>> matches, string position, int additional)
+    {
+        var repeats = 0;
+        const int trials = 8;
+        for (var trial = 0; trial < trials; trial++)
+        {
+            var simulation = new RecordingCatalog(new Random(trial));
+            var virtualPool = new List<Recording>(byPosition[position]);
+            simulation.byPosition.Add(position, virtualPool);
+            var format = virtualPool[0].Audio;
+            for (var index = 0; index < additional; index++)
+                virtualPool.Add(new Recording("\u0001" + index, format));
+            foreach (var match in matches)
+            {
+                var used = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var play in match)
+                {
+                    var statement = play.Statement;
+                    if (play.IsBody && string.Equals(position, play.Position, StringComparison.OrdinalIgnoreCase))
+                    {
+                        statement = simulation.Choose(position).Name;
+                        if (!used.Add(statement))
+                            repeats++;
+                    }
+                    simulation.RememberPlayed(play.Position, statement);
+                }
+            }
+        }
+        return (double)repeats / (trials * matches.Count);
     }
 
     private (int Channels, int SampleRate)? CompatibleFormat(IReadOnlyList<string> parts)
     {
         if (parts == null || parts.Count == 0 || !byPosition.TryGetValue(parts[0], out var first))
             return null;
-        foreach (var format in first.Select(recording => (recording.Audio.Channels, recording.Audio.SampleRate)).Distinct())
+        foreach (var format in first.OrderBy(recording => IsStandby(first, recording))
+            .Select(recording => (recording.Audio.Channels, recording.Audio.SampleRate)).Distinct())
             if (parts.All(position => byPosition.TryGetValue(position, out var recordings) &&
                                       recordings.Exists(recording => (recording.Audio.Channels, recording.Audio.SampleRate) == format)))
                 return format;
@@ -164,12 +229,17 @@ internal sealed class RecordingCatalog
 
     private Recording Choose(string selectedPosition, Predicate<WavePcm> compatible = null)
     {
-        if (!byPosition.TryGetValue(selectedPosition, out var recordings) || recordings.Count == 0)
+        if (!byPosition.TryGetValue(selectedPosition, out var pool) || pool.Count == 0)
             return null;
-        if (compatible != null)
-            recordings = recordings.FindAll(recording => compatible(recording.Audio));
+        var recordings = compatible == null ? pool : pool.FindAll(recording => compatible(recording.Audio));
         if (recordings.Count == 0)
             return null;
+        if (pool.Exists(clip => clip.SupersededStarter != null))
+        {
+            var ordinary = recordings.FindAll(clip => !IsStandby(pool, clip));
+            if (ordinary.Count > 0)
+                recordings = ordinary;
+        }
         var avoid = new HashSet<string>(recent, StringComparer.OrdinalIgnoreCase);
         if (positionHistory.TryGetValue(selectedPosition, out var recentInScene))
             avoid.UnionWith(recentInScene);
@@ -270,6 +340,8 @@ internal sealed class MatchVoiceLock
     private string remembered;
     private long matchId;
 
+    internal string ActiveVoiceKey => lockedVoice == null ? null : LibraryKey(lockedVoice);
+
     internal MatchVoiceLock(RecordingCatalog testRecordings, Action<string> remember = null)
     {
         this.testRecordings = testRecordings;
@@ -361,13 +433,25 @@ internal sealed class MatchVoiceLock
     private static string LibraryKey(string voice) => voice.StartsWith("restored:", StringComparison.Ordinal)
         ? voice["restored:".Length..] : BaseVoiceCache.VoiceKey(voice);
 
-    internal void PublishRecording(string signature, BaseVoiceLine line, Recording recording)
+    internal void PublishRecording(string signature, BaseVoiceLine line, Recording recording, string retired = null)
     {
-        if (signature != null)
-            PublishRecordingByKey(BaseVoiceCache.VoiceKey(signature), line, recording);
+        if (signature == null)
+            return;
+        var key = BaseVoiceCache.VoiceKey(signature);
+        if (recording.Adaptive)
+        {
+            foreach (var (library, entry) in available)
+            {
+                if (LibraryKey(library) != key || entry.Catalog.ContainsRecording(line.Position, recording.Name))
+                    continue;
+                entry.Catalog.RemoveAdaptive(line.Position, retired);
+                entry.Catalog.Add(line.Scene, recording, line.Position);
+            }
+        }
+        PublishRecordingByKey(key, line, recording, retired);
     }
 
-    private void PublishRecordingByKey(string key, BaseVoiceLine line, Recording recording)
+    private void PublishRecordingByKey(string key, BaseVoiceLine line, Recording recording, string retired = null)
     {
         var position = line.Position ?? RecordingCatalog.DefaultPosition(line.Scene);
         if (lockedVoice == null || LibraryKey(lockedVoice) != key ||
@@ -379,6 +463,7 @@ internal sealed class MatchVoiceLock
             locked = locked.Snapshot();
             versionInUse = false;
         }
+        locked.RemoveAdaptive(position, retired);
         locked.Add(line.Scene, recording, line.Position);
     }
 

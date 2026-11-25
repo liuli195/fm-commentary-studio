@@ -15,6 +15,7 @@ internal sealed class PenaltyShootout
     private bool firstAdvantage;
     private bool trophyAnnounced;
     internal bool Started { get; private set; }
+    internal bool IsDecided => decided;
 
     internal void Reset()
     {

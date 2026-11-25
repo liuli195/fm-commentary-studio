@@ -6,6 +6,7 @@ using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
@@ -26,7 +27,7 @@ internal readonly record struct BaseVoiceLine(CommentaryScene Scene, string Text
     internal const string CommentaryBackground = "你是足球解说员，请保持激情和快速的解说风格。";
 }
 
-internal enum VoiceServiceFailure { TryAgain, InvalidCredentials, NoBalance, InvalidRequest, InvalidAudio, Storage }
+internal enum VoiceServiceFailure { TryAgain, InvalidCredentials, NoBalance, InvalidRequest, InvalidAudio, Storage, Capacity }
 
 internal sealed class VoiceServiceException : Exception
 {
@@ -43,13 +44,16 @@ internal sealed class BaseVoiceRun : IDisposable
     internal Task Completion { get; }
 
     internal BaseVoiceRun(BaseVoiceCache cache, string voiceSignature, IReadOnlyList<BaseVoiceLine> lines,
-        Func<BaseVoiceLine, CancellationToken, Task<byte[]>> synthesize = null)
+        Func<BaseVoiceLine, CancellationToken, Task<byte[]>> synthesize = null, bool includeAdaptive = false)
     {
         Completion = Task.Run(async () =>
         {
             var token = stop.Token;
             try
             {
+                if (includeAdaptive)
+                    foreach (var item in cache.ReadAdaptive(voiceSignature, token))
+                        recordings.Enqueue(item);
                 if (synthesize != null)
                 {
                     await cache.PrepareAsync(voiceSignature, lines, synthesize, reports.Enqueue, token,
@@ -96,9 +100,11 @@ internal sealed class BaseVoiceRun : IDisposable
 }
 
 internal readonly record struct BaseVoiceProgress(int Ready, int Total, VoiceServiceFailure? Failure = null, int Generated = 0);
+internal sealed record PreparedAdaptiveAudio(BaseVoiceLine Line, byte[] Bytes, WavePcm Audio);
 
 internal sealed class BaseVoiceCache
 {
+    private const string AdaptiveSuffix = ".adaptive.json";
     private const int MaxAttempts = 3;
     private static readonly JsonSerializerOptions DeliveryFormat = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
     private readonly string root;
@@ -107,6 +113,7 @@ internal sealed class BaseVoiceCache
     private readonly bool boundedNames;
     private readonly HashSet<string> protectedNames = new(StringComparer.OrdinalIgnoreCase);
     private long nameCapacity = 64_000_000;
+    private long generalCapacity = PluginConfiguration.DefaultVoiceLibraryCapacityMb * 1_000_000L;
 
     internal BaseVoiceCache(string root, TimeSpan? retryDelay = null, bool boundedNames = false)
     {
@@ -136,6 +143,28 @@ internal sealed class BaseVoiceCache
     {
         lock (protectedNames)
             nameCapacity = bytes;
+    }
+
+    internal void SetGeneralCapacity(long bytes) => Interlocked.Exchange(ref generalCapacity, bytes);
+
+    internal void EnsureAdaptiveCapacity(string signature, string position, string retired) =>
+        EnsureGeneralCapacity(FindRetirableAdaptive(signature, position, retired), 46);
+
+    private void EnsureGeneralCapacity(string replacedPath, long bytes)
+    {
+        var available = Interlocked.Read(ref generalCapacity);
+        if (Directory.Exists(root))
+        {
+            var directories = new DirectoryInfo(root).EnumerateDirectories()
+                .Where(folder => (folder.Attributes & FileAttributes.ReparsePoint) == 0 &&
+                    Regex.IsMatch(folder.Name, "\\A[0-9a-f]{64}\\z"));
+            available -= directories.SelectMany(folder => folder.EnumerateFiles("*.wav"))
+                .Where(file => (file.Attributes & FileAttributes.ReparsePoint) == 0 &&
+                    !string.Equals(file.FullName, replacedPath, StringComparison.OrdinalIgnoreCase))
+                .Sum(file => file.Length);
+        }
+        if (available < bytes)
+            throw new VoiceServiceException(VoiceServiceFailure.Capacity);
     }
 
     internal static void MarkNamePlayed(string path)
@@ -203,7 +232,7 @@ internal sealed class BaseVoiceCache
         }
     }
 
-    internal (string Key, RecordingCatalog Catalog)? ReadLastVoice(IReadOnlyList<BaseVoiceLine> lines)
+    internal (string Key, RecordingCatalog Catalog, bool StarterComplete)? ReadLastVoice(IReadOnlyList<BaseVoiceLine> lines)
     {
         try
         {
@@ -213,7 +242,10 @@ internal sealed class BaseVoiceCache
             var catalog = new RecordingCatalog(Random.Shared, shareStarterRecordings: true);
             ReadDirectory(Path.Combine(root, key), lines,
                 (line, recording) => catalog.Add(line.Scene, recording, line.Position), CancellationToken.None);
-            return (key, catalog);
+            var starterComplete = catalog.Count == lines.Count;
+            foreach (var (line, recording) in ReadAdaptiveByKey(key, default))
+                catalog.Add(line.Scene, recording, line.Position);
+            return (key, catalog, starterComplete);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
@@ -228,6 +260,141 @@ internal sealed class BaseVoiceCache
     internal void ReadAvailableByKey(string key, IReadOnlyList<BaseVoiceLine> lines,
         Action<BaseVoiceLine, Recording> read, CancellationToken cancellation = default) =>
         ReadDirectory(Path.Combine(root, key), lines, read, cancellation);
+
+    internal async Task<PreparedAdaptiveAudio> PrepareAdaptiveAudio(BaseVoiceLine line,
+        Func<BaseVoiceLine, CancellationToken, Task<byte[]>> synthesize, CancellationToken cancellation)
+    {
+        var bytes = await SynthesizeWithRetry(line, synthesize, cancellation).ConfigureAwait(false);
+        using var stream = new MemoryStream(bytes ?? Array.Empty<byte>(), writable: false);
+        try { return new PreparedAdaptiveAudio(line, bytes, WavePcm.Read(stream)); }
+        catch (InvalidDataException) { throw new VoiceServiceException(VoiceServiceFailure.InvalidAudio); }
+    }
+
+    internal Recording TryCommitAdaptive(string voiceSignature, PreparedAdaptiveAudio prepared, string retired,
+        CancellationToken cancellation, string supersededStarter = null)
+    {
+        if (!prepareGate.Wait(0, cancellation))
+            return null;
+        try
+        {
+            var line = prepared.Line;
+            var directory = VoiceDirectory(voiceSignature);
+            var path = LinePath(directory, line);
+            var oldPath = FindRetirableAdaptive(voiceSignature, line.Position, retired);
+            EnsureGeneralCapacity(oldPath, prepared.Bytes.LongLength);
+            if (File.Exists(path) || File.Exists(path + AdaptiveSuffix))
+                throw new InvalidDataException("通用录音文件已存在。");
+            Directory.CreateDirectory(directory);
+            var created = false;
+            try
+            {
+                using (var file = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                {
+                    created = true;
+                    file.Write(prepared.Bytes);
+                }
+                var index = path + AdaptiveSuffix;
+                var temporary = index + "." + Guid.NewGuid().ToString("N") + ".tmp";
+                try
+                {
+                    var metadata = JsonSerializer.SerializeToNode(line).AsObject();
+                    if (supersededStarter != null)
+                        metadata["SupersededStarter"] = supersededStarter;
+                    File.WriteAllText(temporary, metadata.ToJsonString());
+                    File.Move(temporary, index);
+                }
+                finally { TryDelete(temporary); }
+                cancellation.ThrowIfCancellationRequested();
+                if (oldPath != null)
+                    File.Delete(oldPath);
+            }
+            catch
+            {
+                TryDelete(path + AdaptiveSuffix);
+                if (created)
+                    TryDelete(path);
+                throw;
+            }
+            if (oldPath != null)
+                TryDelete(oldPath + AdaptiveSuffix);
+            return new Recording(Path.GetFileName(path), prepared.Audio, adaptive: true, supersededStarter: supersededStarter);
+        }
+        finally
+        {
+            prepareGate.Release();
+        }
+    }
+
+    private string FindRetirableAdaptive(string voiceSignature, string position, string retired)
+    {
+        if (retired == null)
+            return null;
+        var item = ReadAdaptiveIndex(VoiceKey(voiceSignature), default).FirstOrDefault(candidate =>
+            string.Equals(candidate.Line.Position, position, StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(Path.GetFileName(candidate.Path), retired, StringComparison.Ordinal));
+        if (item.Path == null ||
+            (File.GetAttributes(item.Path) & (FileAttributes.ReadOnly | FileAttributes.ReparsePoint)) != 0 ||
+            (File.GetAttributes(Path.GetDirectoryName(item.Path)) & FileAttributes.ReparsePoint) != 0)
+            throw new VoiceServiceException(VoiceServiceFailure.Capacity);
+        return Path.GetFullPath(item.Path);
+    }
+
+    internal IReadOnlyList<(BaseVoiceLine Line, Recording Recording)> ReadAdaptive(string voiceSignature,
+        CancellationToken cancellation = default) => ReadAdaptiveByKey(VoiceKey(voiceSignature), cancellation);
+
+    internal string[] ReadAdaptiveStatements(string voiceSignature, string position, CancellationToken cancellation) =>
+        ReadAdaptiveIndex(VoiceKey(voiceSignature), cancellation)
+            .Where(item => string.Equals(item.Line.Position, position, StringComparison.OrdinalIgnoreCase))
+            .Select(item => item.Line.Text).ToArray();
+
+    private (BaseVoiceLine Line, Recording Recording)[] ReadAdaptiveByKey(string key, CancellationToken cancellation) =>
+        ReadAdaptiveIndex(key, cancellation).Select(item => (item.Line, item.Path, item.SupersededStarter, Audio: Read(item.Path)))
+            .Where(item => item.Audio != null).Select(item => (item.Line,
+                new Recording(Path.GetFileName(item.Path), item.Audio, adaptive: true,
+                    supersededStarter: item.SupersededStarter))).ToArray();
+
+    private IReadOnlyList<(BaseVoiceLine Line, string Path, string SupersededStarter)> ReadAdaptiveIndex(string key, CancellationToken cancellation)
+    {
+        var directory = Path.Combine(root, key);
+        var recordings = new List<(BaseVoiceLine, string, string)>();
+        string[] indexes;
+        try
+        {
+            indexes = Directory.GetFiles(directory, "*" + AdaptiveSuffix);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            return recordings;
+        }
+        foreach (var index in indexes)
+        {
+            cancellation.ThrowIfCancellationRequested();
+            try
+            {
+                using var input = File.OpenRead(index);
+                if (input.Length > 8192)
+                    continue;
+                using var metadata = JsonDocument.Parse(input);
+                var line = metadata.RootElement.Deserialize<BaseVoiceLine>();
+                if (string.IsNullOrWhiteSpace(line.Text) || string.IsNullOrWhiteSpace(line.Direction) ||
+                    string.IsNullOrWhiteSpace(line.Position) || !line.Delivery.IsValid ||
+                    !Enum.IsDefined(typeof(CommentaryScene), line.Scene))
+                    continue;
+                var path = LinePath(directory, line);
+                if (string.Equals(path + AdaptiveSuffix, index, StringComparison.OrdinalIgnoreCase) && File.Exists(path))
+                {
+                    var starter = metadata.RootElement.TryGetProperty("SupersededStarter", out var stored) &&
+                        stored.ValueKind == JsonValueKind.String ? stored.GetString() : null;
+                    recordings.Add((line, path, starter));
+                }
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException)
+            {
+                // The starter library and other valid adaptive recordings are still usable.
+            }
+        }
+        return recordings;
+    }
 
     private void ReadDirectory(string directory, IReadOnlyList<BaseVoiceLine> lines,
         Action<BaseVoiceLine, Recording> read, CancellationToken cancellation)
@@ -293,9 +460,13 @@ internal sealed class BaseVoiceCache
             cancellation.ThrowIfCancellationRequested();
             try
             {
+                if (!boundedNames)
+                    EnsureGeneralCapacity(Path.GetFullPath(item.Path), 46);
                 var bytes = await SynthesizeWithRetry(item.Line, synthesize, cancellation).ConfigureAwait(false);
                 using var stream = new MemoryStream(bytes ?? Array.Empty<byte>(), writable: false);
                 var audio = WavePcm.Read(stream);
+                if (!boundedNames)
+                    EnsureGeneralCapacity(Path.GetFullPath(item.Path), bytes.LongLength);
                 Directory.CreateDirectory(directory);
                 await Store(item.Path, bytes, cancellation).ConfigureAwait(false);
                 publish?.Invoke(item.Line, FromFile(item.Path, audio));

@@ -2244,6 +2244,392 @@ if (match.Observe(noHalftimeRecording, 0, false, cue => cue.Scene == CommentaryS
     throw new InvalidDataException("A halftime line for a different score context was selected.");
 Console.WriteLine("Reference routing: verified distinct passing and halftime scenes and rejected mismatched audio.");
 
+var repeatHistory = new PlaybackRepetition();
+repeatHistory.Played(new RecordingSelection(null, new[] { ("names/player/a", "name-a", ""), ("shot", "line-a", "") }));
+repeatHistory.Played(new RecordingSelection(null, new[] { ("names/player/b", "name-b", ""), ("shot", "line-a", "") }));
+repeatHistory.Played("shot", "line-b");
+repeatHistory.FinishMatch();
+repeatHistory.FinishMatch();
+repeatHistory.BeginMatch();
+repeatHistory.Played("pass", "other");
+repeatHistory.FinishMatch();
+if (repeatHistory.Measure("shot") is not { Matches: 2, Appeared: 1, MaxPlays: 3, AverageRepeats: 0.5 })
+    throw new InvalidDataException("The same match must finish once and a match without shots must count as zero.");
+repeatHistory.BeginMatch();
+repeatHistory.Played("shot", "line-a");
+repeatHistory.Played("shot", "line-a");
+repeatHistory.BeginMatch();
+if (repeatHistory.Measure("shot").Matches != 2)
+    throw new InvalidDataException("Leaving an unfinished match must not add it to completed repeat statistics.");
+for (var index = 0; index < 4; index++)
+{
+    repeatHistory.FinishMatch();
+    repeatHistory.BeginMatch();
+}
+if (repeatHistory.Measure("shot") is not { Matches: 5, Appeared: 0, AverageRepeats: 0 })
+    throw new InvalidDataException("The oldest match must leave the rolling five-match window.");
+repeatHistory.Window = 2;
+if (repeatHistory.Measure("shot").Matches != 2)
+    throw new InvalidDataException("A shorter configured window must immediately change the measured sample size.");
+var repetitionCatalog = new RecordingCatalog(new Random(0));
+repetitionCatalog.Add(CommentaryScene.Shot, "only-shot.wav", stoppageAudio);
+var planningHistory = new PlaybackRepetition();
+for (var game = 0; game < 2; game++)
+{
+    for (var eventIndex = 0; eventIndex < 3; eventIndex++)
+        planningHistory.Played("shot", "only-shot.wav");
+    planningHistory.FinishMatch();
+    planningHistory.BeginMatch();
+}
+if (planningHistory.AdditionsNeeded("shot", repetitionCatalog, target: 1.2) != 1 ||
+    planningHistory.AdditionsNeeded("shot", repetitionCatalog, target: 1.2, alreadyPreparing: 1) != 0 ||
+    planningHistory.AdditionsNeeded("unobserved", repetitionCatalog, target: 1.2) != 0)
+    throw new InvalidDataException("Prediction must plan the minimum needed using the same selector and count pending clips.");
+var repeatBacklog = new RepeatBacklog();
+repeatBacklog.Replace("voice-a", planningHistory.Plan(repetitionCatalog, 1.2));
+var nextRepeat = repeatBacklog.Next("voice-a");
+if (nextRepeat is not { Scene: CommentaryScene.Shot, Position: "shot", Remaining: 1 } ||
+    repeatBacklog.Next("voice-b") != null)
+    throw new InvalidDataException("Only the active voice may use an over-target position's planned batch.");
+repeatBacklog.Complete("voice-a", "shot");
+if (repeatBacklog.Next("voice-a") != null)
+    throw new InvalidDataException("Each successfully published recording must count against the planned batch.");
+
+var rotationHistory = new PlaybackRepetition();
+for (var game = 0; game <= 10; game++)
+{
+    if (game % 2 == 0)
+        rotationHistory.Played("shot", "same-line.wav");
+    rotationHistory.Played("pass", "same-pass.wav");
+    rotationHistory.Played("pass", "same-pass.wav");
+    rotationHistory.FinishMatch();
+    rotationHistory.BeginMatch();
+    if (game < 10 && rotationHistory.RotationCandidates(1.2, 1).Length != 0)
+        throw new InvalidDataException("Rotation needs the configured number of actual appearances.");
+}
+if (rotationHistory.Snapshot().RotationCandidates(1.2, 1) is not
+    [{ Position: "shot", RepeatedStatement: "same-line.wav", Share: 1 }])
+    throw new InvalidDataException("A low-frequency line can qualify across gaps. A frequent line must not qualify.");
+var rotationCatalog = new RecordingCatalog(new Random(0));
+rotationCatalog.Add(CommentaryScene.Shot, new Recording("same-line.wav", stoppageAudio, adaptive: true));
+if (rotationHistory.PlanRotations(rotationCatalog, 1.2, 1).ToArray() is not [{ Rotation: true, Retired: null }])
+    throw new InvalidDataException("The sole existing line must be kept when low-frequency coverage grows to two lines.");
+rotationCatalog.Add(CommentaryScene.Shot, "other-line.wav", stoppageAudio);
+if (rotationHistory.PlanRotations(rotationCatalog, 1.2, 1).ToArray() is not [{ Rotation: true, Retired: "same-line.wav" }])
+    throw new InvalidDataException("A frequently repeated adaptive line should be replaced when an alternative exists.");
+var baselineRotation = new RecordingCatalog(new Random(0));
+var alternateFormat = WavePcm.Read(new MemoryStream(WavePcm.WrapMono16(new MemoryStream(new byte[] { 1, 0 }), 48000)));
+baselineRotation.Add(CommentaryScene.Shot, "same-line.wav", stoppageAudio);
+baselineRotation.Add(CommentaryScene.Shot, "other-line.wav", alternateFormat);
+if (rotationHistory.PlanRotations(baselineRotation, 1.2, 1).ToArray() is not
+    [{ Rotation: true, Retired: null, SupersededStarter: "same-line.wav" }])
+    throw new InvalidDataException("A recurring starter must be moved to standby instead of being deleted.");
+baselineRotation.Add(CommentaryScene.Shot,
+    new Recording("new-line.wav", alternateFormat, adaptive: true, supersededStarter: "same-line.wav"));
+if (baselineRotation.RecordingCount("shot") != 2 || rotationHistory.PlanRotations(baselineRotation, 1.2, 1).Any() ||
+    Enumerable.Range(0, 12).Any(_ => baselineRotation.Select(CommentaryScene.Shot)?.Name == "same-line.wav"))
+    throw new InvalidDataException("A standby starter should be skipped by ordinary selection and subsequent rotation.");
+baselineRotation.Add(CommentaryScene.Shot, "player.wav", stoppageAudio, "names/player/demo");
+var onlyStarterFits = new CommentaryCue(CommentaryScene.Shot, "demo", 0, 0, requiresParts: true,
+    sharedBodyNamePosition: "names/player/demo");
+if (baselineRotation.Select(onlyStarterFits)?.Name != "player.wav + same-line.wav")
+    throw new InvalidDataException("A standby starter should still be selectable if it is the only compatible recording.");
+rotationHistory.Played("shot", "new-line.wav");
+rotationHistory.FinishMatch();
+if (rotationHistory.RotationCandidates(1.2, 1).Length != 0 ||
+    rotationHistory.RotationCandidates(1.2, 0.8) is not [{ Position: "shot" }])
+    throw new InvalidDataException("A changed line must break a unanimous sample. A lower configured threshold may still qualify.");
+rotationHistory.Clear();
+if (rotationHistory.RotationCandidates(1.2, 0.8).Length != 0)
+    throw new InvalidDataException("Leaving a save must clear that save's in-memory rotation history.");
+
+var historyDirectory = Directory.CreateTempSubdirectory("fm-repetition-");
+try
+{
+    var store = new RepetitionStore(historyDirectory.FullName);
+    var history = new PlaybackRepetition();
+    for (var completed = 0; completed < 6; completed++)
+    {
+        history.Played(new RecordingSelection(null, new[]
+            { ("names/player/private-sample", "private-name.wav", ""), ("shot", "same-shot.wav", "") }), CommentaryScene.Shot);
+        history.FinishMatch(100 + completed);
+        history.BeginMatch();
+    }
+    history.MarkRotated("voice-a");
+    history.Played("shot", "unfinished.wav");
+    store.Write("test/save-a", history.Export());
+    var otherCareer = new PlaybackRepetition();
+    otherCareer.Played("shot", "separate.wav");
+    otherCareer.FinishMatch();
+    store.Write("test/save-b", otherCareer.Export());
+    var reopened = new RepetitionStore(historyDirectory.FullName);
+    var reconstructed = new PlaybackRepetition();
+    reconstructed.Restore(reopened.Read("test/save-a"));
+    if (reconstructed.Measure("shot") is not { Matches: 5, Appeared: 5, AverageRepeats: 0 } ||
+        reconstructed.RotationCandidates(1.2, 1) is not [{ RepeatedStatement: "same-shot.wav" }] ||
+        reconstructed.CanRotate("voice-a", 1) || !reconstructed.CanRotate("voice-b", 1))
+        throw new InvalidDataException("Completed matches, cross-match observations and the last rotation must survive restart.");
+    if (reconstructed.FinishMatch(105) || reconstructed.FinishedTotal != 6)
+        throw new InvalidDataException("Replaying a completed match after a restart must not count it twice.");
+    reconstructed.BeginMatch();
+    reconstructed.FinishMatch(106);
+    if (!reconstructed.CanRotate("voice-a", 1))
+        throw new InvalidDataException("One completed match after restart must release the default rotation gap.");
+    var beforeSwitch = reconstructed.Revision;
+    reconstructed.Restore(reopened.Read("test/save-b"));
+    if (reconstructed.CompletedMatches != 1 || reconstructed.RotationCandidates(1.2, 1).Length != 0 ||
+        reconstructed.Revision == beforeSwitch || !reconstructed.CanRotate("voice-a", 1) || reopened.Read(null) != null)
+        throw new InvalidDataException("Switching saves must not reuse another save's evidence, rotation gap or in-flight plan.");
+    var files = historyDirectory.GetFiles();
+    if (files.Length != 2 || files.Any(file => file.Extension != ".json" || file.Name.Length != 69 ||
+        File.ReadAllText(file.FullName).Contains("private-name", StringComparison.Ordinal) ||
+        File.ReadAllText(file.FullName).Contains("unfinished", StringComparison.Ordinal)))
+        throw new InvalidDataException("Only completed general recordings should be stored, under an opaque save key.");
+    var pathA = Path.Combine(historyDirectory.FullName, BaseVoiceCache.VoiceKey("test/save-a") + ".json");
+    File.WriteAllText(pathA, "{");
+    if (reopened.Read("test/save-a") != null || reopened.Read("test/save-b") == null)
+        throw new InvalidDataException("A corrupt history must not affect another save.");
+
+    var saveA = Path.Combine(historyDirectory.FullName, "a.fm");
+    var saveB = Path.Combine(historyDirectory.FullName, "b.fm");
+    File.WriteAllText(saveA, "original a");
+    File.WriteAllText(saveB, "original b");
+    var identityA = SaveStatisticsSession.Identify(new[] { saveA, saveA, "old.fm", historyDirectory.FullName });
+    var identityB = SaveStatisticsSession.Identify(new[] { saveB });
+    if (identityA == null || identityB == null || identityA == identityB ||
+        SaveStatisticsSession.Identify(new[] { saveA, saveB }) != null ||
+        SaveStatisticsSession.Identify(new[] { "a.fm", historyDirectory.FullName }) != null)
+        throw new InvalidDataException("A load record must identify one existing absolute save path.");
+    var loadSession = new SaveStatisticsSession();
+    loadSession.Loading(identityA, currentlyInWorld: false);
+    if (loadSession.Observe(inWorld: false, atMenu: true) || loadSession.Active != null ||
+        !loadSession.Observe(inWorld: true, atMenu: false) || loadSession.Active != identityA)
+        throw new InvalidDataException("A selected save may only activate when the game enters the world.");
+    loadSession.Loading(identityB, currentlyInWorld: true);
+    if (loadSession.Observe(inWorld: true, atMenu: false) || loadSession.Active != identityA)
+        throw new InvalidDataException("An in-world selection must wait for the actual world to change.");
+    loadSession.Failed();
+    if (loadSession.Observe(inWorld: true, atMenu: false) || loadSession.Active != identityA)
+        throw new InvalidDataException("A failed load must not activate the new save.");
+    var generation = loadSession.Generation;
+    loadSession.Loading(identityB, currentlyInWorld: true);
+    loadSession.Observe(inWorld: false, atMenu: false);
+    if (!loadSession.Observe(inWorld: true, atMenu: false) || loadSession.Active != identityB ||
+        loadSession.Generation == generation || !loadSession.Observe(inWorld: false, atMenu: true) ||
+        loadSession.Active != null || loadSession.Observe(inWorld: true, atMenu: false) ||
+        File.ReadAllText(saveA) != "original a" || File.ReadAllText(saveB) != "original b")
+        throw new InvalidDataException("A successful switch must isolate the two saves and leave their files unchanged.");
+}
+finally
+{
+    foreach (var file in historyDirectory.GetFiles())
+        file.Delete();
+    historyDirectory.Delete();
+}
+
+var missingAudio = new MissingAudio();
+var detectedAbsence = new MatchCommentary(reportMissing: cue => missingAudio.Record("test-voice", cue));
+foreach (var clock in new[] { 600, 800 })
+    detectedAbsence.Observe(new MatchSnapshot(clock, 0, 0, MatchMode.Highlights,
+        new[] { new MatchSignal(clock, clock, "EventKeyChallenge") }), clock, false, _ => false);
+detectedAbsence.Observe(new MatchSnapshot(900, 0, 0, MatchMode.Idle,
+    new[] { new MatchSignal(900, 900, "EventKeyChallenge") }), 900, false, _ => false);
+detectedAbsence.Observe(new MatchSnapshot(1000, 0, 0, MatchMode.Highlights,
+    new[] { new MatchSignal(1000, 1000, "EventKeyChallenge") }), 1000, false, _ => true);
+if (missingAudio.Entries.Single() is not { VoiceKey: "test-voice", Scene: CommentaryScene.ImportantChallenge,
+        Position: "importantchallenge", Encounters: 2 })
+    throw new InvalidDataException("The same eligible missing scene must be counted twice as one voice-specific entry.");
+var missingParts = new CommentaryCue(CommentaryScene.NamedScoreline, "test", 600, 0,
+    audioParts: new[] { "names/team/test", "named-fragments/number/2" }, requiresParts: true);
+if (missingAudio.Record("test-voice", missingParts))
+    throw new InvalidDataException("Several missing audio pieces must not become a single generic recording request.");
+var firstMissing = missingAudio.Next("test-voice");
+if (firstMissing is not { Encounters: 2 } || missingAudio.Next("other-voice") != null)
+    throw new InvalidDataException("Only the matching voice may pick up a recorded absence.");
+var adaptiveFolder = Directory.CreateTempSubdirectory("fm-ai-adaptive-check-");
+try
+{
+    var adaptiveCache = new BaseVoiceCache(adaptiveFolder.FullName, TimeSpan.Zero);
+    var synthesisCalls = 0;
+    try
+    {
+        await AdaptiveRecordingRun.PrepareAsync(adaptiveCache, "test-voice", firstMissing.Value,
+            (request, _, _) => Task.FromResult(AdaptiveLineWriter.Parse(request.Scene, request.Position, "{}")),
+            (_, _) =>
+            {
+                synthesisCalls++;
+                throw new InvalidOperationException("Invalid wording reached the speech service.");
+            }, default);
+        throw new InvalidOperationException("Incomplete writing unexpectedly succeeded.");
+    }
+    catch (InvalidDataException) { }
+    try
+    {
+        await AdaptiveRecordingRun.PrepareAsync(adaptiveCache, "test-voice", firstMissing.Value,
+            (request, _, _) => Task.FromResult(new BaseVoiceLine(request.Scene, " 已有台词。 ", request.Position, "自然地报出。")),
+            (_, _) =>
+            {
+                synthesisCalls++;
+                throw new InvalidOperationException("A duplicate line reached the speech service.");
+            }, default, existingStatements: new[] { "已有台词。" });
+        throw new InvalidOperationException("Duplicate writing unexpectedly succeeded.");
+    }
+    catch (InvalidDataException) { }
+    var prepared = await AdaptiveRecordingRun.PrepareAsync(adaptiveCache, "test-voice", firstMissing.Value,
+        (missing, _, _) => Task.FromResult(new BaseVoiceLine(missing.Scene, "这一脚把球断了下来！", missing.Position,
+            "球权突然易手，利落而有精神。")),
+        (_, _) =>
+        {
+            synthesisCalls++;
+            return Task.FromResult(WavePcm.WrapMono16(new MemoryStream(new byte[] { 1, 0 }), 24000));
+        }, default);
+    if (synthesisCalls != 1 || prepared.Recording == null || !missingAudio.Complete(firstMissing.Value) ||
+        missingAudio.Next("test-voice") != null)
+        throw new InvalidDataException("Repeated absences must produce only one recording and clear the same pending item.");
+    var adaptiveCatalog = new RecordingCatalog(new Random(0));
+    adaptiveCatalog.Add(prepared.Line.Scene, prepared.Recording, prepared.Line.Position);
+    var nextEvent = new MatchSnapshot(1100, 0, 0, MatchMode.Highlights,
+        new[] { new MatchSignal(1100, 1100, "EventKeyChallenge") });
+    if (detectedAbsence.Observe(nextEvent, 1100, false, adaptiveCatalog.HasRecording).Next is not { } resolved ||
+        adaptiveCatalog.Select(resolved)?.Name != prepared.Recording.Name)
+        throw new InvalidDataException("A later event in the same match must use the recording after successful preparation.");
+    var reopenedAdaptive = new RecordingCatalog(new Random(0));
+    using (var reopenedRun = new BaseVoiceRun(new BaseVoiceCache(adaptiveFolder.FullName), "test-voice",
+        Array.Empty<BaseVoiceLine>(), includeAdaptive: true))
+    {
+        await reopenedRun.Completion;
+        var reopenedProgress = reopenedRun.DrainInto(reopenedAdaptive);
+        if (reopenedProgress is not { Ready: 0, Generated: 0 } ||
+            reopenedAdaptive.Select(CommentaryScene.ImportantChallenge)?.Name != prepared.Recording.Name)
+            throw new InvalidDataException("A restarted player must find saved adaptive audio without counting it as starter audio.");
+    }
+    var otherAdaptiveVoice = new BaseVoiceCache(adaptiveFolder.FullName).ReadAdaptive("other-voice");
+    if (otherAdaptiveVoice.Count != 0)
+        throw new InvalidDataException("A different voice must not read the saved adaptive recording.");
+    var indexFolder = Path.Combine(adaptiveFolder.FullName, BaseVoiceCache.VoiceKey("test-voice"));
+    File.WriteAllText(Path.Combine(indexFolder, "invalid.adaptive.json"), "{");
+    adaptiveCache.RememberLastVoice("test-voice");
+    var restoredAdaptive = new BaseVoiceCache(adaptiveFolder.FullName).ReadLastVoice(Array.Empty<BaseVoiceLine>());
+    if (restoredAdaptive is not { StarterComplete: true, Catalog.Count: 1 } ||
+        restoredAdaptive?.Catalog.Select(CommentaryScene.ImportantChallenge)?.Name != prepared.Recording.Name)
+        throw new InvalidDataException("A damaged adaptive index must not interrupt other valid recordings or starter readiness.");
+    var wavePath = Path.Combine(indexFolder, prepared.Recording.Name);
+    var waveBytes = File.ReadAllBytes(wavePath);
+    adaptiveCache.SetGeneralCapacity(waveBytes.Length);
+    var draftsWhenFull = 0;
+    try
+    {
+        await AdaptiveRecordingRun.PrepareAsync(adaptiveCache, "test-voice", firstMissing.Value,
+            (_, _, _) =>
+            {
+                draftsWhenFull++;
+                throw new InvalidOperationException("The full library still asked for a draft.");
+            }, (_, _) => throw new InvalidOperationException("The full library still asked for speech."), default);
+        throw new InvalidOperationException("A full library unexpectedly accepted new audio.");
+    }
+    catch (VoiceServiceException error) when (error.Failure == VoiceServiceFailure.Capacity) { }
+    if (draftsWhenFull != 0 || !File.ReadAllBytes(wavePath).SequenceEqual(waveBytes))
+        throw new InvalidDataException("The full library must keep the existing file without incurring a model call.");
+    adaptiveCache.SetGeneralCapacity(waveBytes.Length * 2);
+    var separateNameLibrary = Path.Combine(adaptiveFolder.FullName, "shared-names", BaseVoiceCache.VoiceKey("test-voice"));
+    Directory.CreateDirectory(separateNameLibrary);
+    File.WriteAllBytes(Path.Combine(separateNameLibrary, "sample-name.wav"), new byte[waveBytes.Length * 3]);
+    try
+    {
+        await AdaptiveRecordingRun.PrepareAsync(adaptiveCache, "test-voice", firstMissing.Value,
+            (request, _, _) => Task.FromResult(new BaseVoiceLine(request.Scene, "新一句稍长的说法。", request.Position, "自然。")),
+            (_, _) => Task.FromResult(WavePcm.WrapMono16(new MemoryStream(new byte[] { 1, 0, 2, 0 }), 24000)), default);
+        throw new InvalidOperationException("A recording exceeding the remaining capacity was accepted.");
+    }
+    catch (VoiceServiceException error) when (error.Failure == VoiceServiceFailure.Capacity) { }
+    if (Directory.GetFiles(indexFolder, "*.wav").Length != 1 ||
+        !File.ReadAllBytes(wavePath).SequenceEqual(waveBytes))
+        throw new InvalidDataException("Exceeding the limit after synthesis must leave the existing audio intact.");
+    var secondAdaptive = await AdaptiveRecordingRun.PrepareAsync(adaptiveCache, "test-voice", firstMissing.Value,
+        (request, _, _) => Task.FromResult(new BaseVoiceLine(request.Scene, "又一次把球断下来了。", request.Position, "自然。")),
+        (_, _) => Task.FromResult(waveBytes), default);
+    if (secondAdaptive.Recording == null || Directory.GetFiles(indexFolder, "*.wav").Length != 2)
+        throw new InvalidDataException("An audio file fitting the remaining bytes must not be blocked by the separate name library.");
+
+    Task<BaseVoiceLine> WriteReplacement(MissingRecording request, IReadOnlyList<string> _, CancellationToken __) =>
+        Task.FromResult(new BaseVoiceLine(request.Scene, "看准这一下，球权换人了！", request.Position, "自然。"));
+    try
+    {
+        await AdaptiveRecordingRun.PrepareAsync(adaptiveCache, "test-voice", firstMissing.Value, WriteReplacement,
+            (_, _) => Task.FromResult(new byte[12]), default, retired: prepared.Recording.Name);
+        throw new InvalidOperationException("Invalid replacement audio was accepted.");
+    }
+    catch (VoiceServiceException error) when (error.Failure == VoiceServiceFailure.InvalidAudio) { }
+    try
+    {
+        await AdaptiveRecordingRun.PrepareAsync(adaptiveCache, "test-voice", firstMissing.Value, WriteReplacement,
+            (_, _) => Task.FromResult(WavePcm.WrapMono16(new MemoryStream(new byte[] { 1, 0, 2, 0 }), 24000)),
+            default, retired: prepared.Recording.Name);
+        throw new InvalidOperationException("A replacement larger than its available space was accepted.");
+    }
+    catch (VoiceServiceException error) when (error.Failure == VoiceServiceFailure.Capacity) { }
+    if (!File.ReadAllBytes(wavePath).SequenceEqual(waveBytes) || adaptiveCache.ReadAdaptive("test-voice").Count != 2)
+        throw new InvalidDataException("A failed replacement must keep the old file and its index readable.");
+    try
+    {
+        await AdaptiveRecordingRun.PrepareAsync(adaptiveCache, "test-voice", firstMissing.Value, WriteReplacement,
+            (_, _) => throw new InvalidOperationException("A clip without an adaptive index must never be replaced."),
+            default, retired: "starter.wav");
+        throw new InvalidOperationException("A starter or unknown clip was accepted for replacement.");
+    }
+    catch (VoiceServiceException error) when (error.Failure == VoiceServiceFailure.Capacity) { }
+    var replaced = await AdaptiveRecordingRun.PrepareAsync(adaptiveCache, "test-voice", firstMissing.Value, WriteReplacement,
+        (_, _) => Task.FromResult(waveBytes), default, retired: prepared.Recording.Name);
+    var resultingClips = new BaseVoiceCache(adaptiveFolder.FullName).ReadAdaptive("test-voice");
+    if (File.Exists(wavePath) || File.Exists(wavePath + ".adaptive.json") ||
+        !resultingClips.Select(item => item.Recording.Name).ToHashSet()
+            .SetEquals(new[] { secondAdaptive.Recording.Name, replaced.Recording.Name }) ||
+        Directory.GetFiles(indexFolder, "*.wav").Sum(file => new FileInfo(file).Length) != waveBytes.Length * 2)
+        throw new InvalidDataException("An indexed replacement at capacity must survive restart and retire only the nominated clip.");
+
+    var rotationLock = new MatchVoiceLock(new RecordingCatalog(new Random(0)));
+    rotationLock.Offer("test-voice", adaptiveCatalog, complete: true);
+    var queue = new MatchCommentary();
+    bool HasQueuedAudio(CommentaryCue cue) => rotationLock.ForCue(cue, "test-voice").HasRecording(cue);
+    var queuedSnapshot = new MatchSnapshot(1500, 0, 0, MatchMode.Highlights,
+        new[] { new MatchSignal(1500, 1500, "EventKeyChallenge") });
+    queue.Observe(queuedSnapshot, 1500, true, HasQueuedAudio);
+    if (!queue.HasQueuedRecording(prepared.Line.Position, prepared.Recording.Name) ||
+        queue.HasQueuedRecording("shot", prepared.Recording.Name))
+        throw new InvalidDataException("Only the matching pending cue should protect its candidate from replacement.");
+    queue.Observe(queuedSnapshot, 1501, false, HasQueuedAudio);
+    if (queue.HasQueuedRecording(prepared.Line.Position, prepared.Recording.Name))
+        throw new InvalidDataException("Completing a pending cue must let the rotation release its queue protection.");
+    rotationLock.PublishRecording("test-voice", replaced.Line, replaced.Recording, prepared.Recording.Name);
+    if (rotationLock.ForMatch("test-voice").ContainsRecording(prepared.Line.Position, prepared.Recording.Name) ||
+        !rotationLock.ForMatch("test-voice").ContainsRecording(replaced.Line.Position, replaced.Recording.Name))
+        throw new InvalidDataException("Future cues should see the new adaptive audio and never select the retired one.");
+
+    adaptiveCache.SetGeneralCapacity(waveBytes.Length * 4);
+    var starterLine = new BaseVoiceLine(replaced.Line.Scene, "打底录音。", replaced.Line.Position, "自然。");
+    Recording starterRecording = null;
+    await adaptiveCache.PrepareAsync("test-voice", new[] { starterLine }, (_, _) => Task.FromResult(waveBytes),
+        publish: (_, clip) => starterRecording = clip);
+    var starterPath = Path.Combine(indexFolder, starterRecording.Name);
+    var promoteLine = new BaseVoiceLine(replaced.Line.Scene, "比赛到了变化的时候！", replaced.Line.Position, "自然。");
+    var standbyUpdate = await adaptiveCache.PrepareAdaptiveAudio(promoteLine, (_, _) => Task.FromResult(waveBytes), default);
+    adaptiveCache.TryCommitAdaptive("test-voice", standbyUpdate, null, default, starterRecording.Name);
+    var afterStandbyRestart = new RecordingCatalog(new Random(0));
+    var reopenedCache = new BaseVoiceCache(adaptiveFolder.FullName);
+    reopenedCache.ReadAvailable("test-voice", new[] { starterLine },
+        (line, clip) => afterStandbyRestart.Add(line.Scene, clip, line.Position));
+    foreach (var (line, clip) in reopenedCache.ReadAdaptive("test-voice"))
+        afterStandbyRestart.Add(line.Scene, clip, line.Position);
+    if (!File.Exists(starterPath) || afterStandbyRestart.Count != 4 ||
+        afterStandbyRestart.RecordingCount(replaced.Line.Position) != 3 ||
+        afterStandbyRestart.IsRegularCandidate(replaced.Line.Position, starterRecording.Name))
+        throw new InvalidDataException("A restarted library must retain a promoted starter's backing audio and standby rule.");
+}
+finally
+{
+    adaptiveFolder.Delete(recursive: true);
+}
+
 var skipped = new System.Collections.Generic.List<(CommentaryScene Scene, string Reason)>();
 var traceableMatch = new MatchCommentary((cue, reason) => skipped.Add((cue.Scene, reason)));
 if (traceableMatch.Observe(firstPass, 0, false, _ => false).Next != null ||
@@ -2409,10 +2795,14 @@ try
             throw new InvalidDataException("A rejected choice changed the file.");
     }
     expectedConfig["nameLibraryCapacityMb"] = 96;
+    expectedConfig["crossMatchWindow"] = 8;
+    expectedConfig["crossMatchRepeatRatio"] = 0.875;
+    expectedConfig["crossMatchRotationGap"] = 2;
     File.WriteAllText(configPath, expectedConfig.ToJsonString());
-    if (PluginConfiguration.Select(configPath, ModelChoices.Text, "a").NameLibraryCapacityMb != 96 ||
-        PluginConfiguration.Load(configPath).NameLibraryCapacityMb != 96)
-        throw new InvalidDataException("The selected name library capacity must survive model changes.");
+    PluginConfiguration.Select(configPath, ModelChoices.Text, "a");
+    if (PluginConfiguration.Load(configPath) is not
+        { NameLibraryCapacityMb: 96, CrossMatchWindow: 8, CrossMatchRepeatRatio: 0.875, CrossMatchRotationGap: 2 })
+        throw new InvalidDataException("Capacity and rotation settings must survive model changes.");
     Console.WriteLine("Configuration: verified loading, saving a single choice and preserving the rest.");
 }
 finally
@@ -2480,6 +2870,66 @@ if (!ChooseShootoutRecordings("EventTakePenalty", 30007, "Home").SequenceEqual(n
     throw new InvalidDataException("The deciding kick, reprieve and match point did not reach their own recordings.");
 
 var packagedLines = BaseVoiceCache.LoadPackagedLines();
+var modelGoal = AdaptiveLineWriter.Parse(CommentaryScene.Goal, "goal", """
+    {"text":"进了！全场一下子沸腾了！","direction":"看到球进了，兴奋地跟上现场欢呼。","parameters":{"speed":1.15,"volume":1.05}}
+    """);
+var modelDecision = AdaptiveLineWriter.Parse(CommentaryScene.DisallowedGoal, "disallowedgoal", """
+    {"text":"等等，这球不算！裁判已经给了手势。","direction":"从刚才的兴奋收回来，听起来意外但清楚。","parameters":{}}
+    """);
+if (modelGoal.Scene != CommentaryScene.Goal || modelGoal.Text != "进了！全场一下子沸腾了！" ||
+    modelGoal.Position != "goal" || modelGoal.Direction == modelDecision.Direction ||
+    modelGoal.Delivery != new VoiceDelivery(Speed: 1.15, Volume: 1.05) || modelDecision.Delivery != default)
+    throw new InvalidDataException("Writing must preserve the separate statement, scene direction and delivery parameters.");
+foreach (var invalid in new[]
+{
+    """{"text":"进了！","direction":"激动。"}""",
+    """{"text":"进了！","direction":17,"parameters":{}}""",
+    """{"text":"进了！","direction":"激动。","parameters":{"speed":4}}""",
+    """{"text":"{球员}传给{球员}了！","direction":"自然。","parameters":{}}""",
+})
+{
+    try
+    {
+        AdaptiveLineWriter.Parse(CommentaryScene.Goal, "goal", invalid);
+        throw new InvalidOperationException("Incomplete or unsafe delivery data reached speech synthesis.");
+    }
+    catch (InvalidDataException) { }
+}
+var draftProfile = new ModelChoice("sample-writer", "示例写词", new JsonObject
+{
+    ["endpoint"] = "https://example.invalid/chat/completions",
+    ["model"] = "sample-model",
+});
+using (var draftHttp = new System.Net.Http.HttpClient(new TestHttpHandler(async request =>
+{
+    var payload = JsonNode.Parse(await request.Content.ReadAsStringAsync());
+    var system = payload["messages"][0]["content"].GetValue<string>();
+    var prompt = payload["messages"][1]["content"].GetValue<string>();
+    if (!system.Contains("text、direction、parameters", StringComparison.Ordinal) ||
+        !system.Contains("扑救", StringComparison.Ordinal) || !system.Contains("改判", StringComparison.Ordinal) ||
+        !prompt.Contains("ImportantChallenge", StringComparison.Ordinal))
+        throw new InvalidDataException("The writer must receive the same delivery template and the requested scene.");
+    var response = System.Text.Json.JsonSerializer.Serialize(new
+    {
+        choices = new[]
+        {
+            new
+            {
+                message = new { content = """{"text":"这一下抢得漂亮！","direction":"利落地报出球权转换。","parameters":{"speed":1.12}}""" },
+            },
+        },
+    });
+    return new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK)
+    {
+        Content = new System.Net.Http.StringContent(response),
+    };
+})))
+{
+    var line = await AdaptiveLineWriter.WriteAsync(new TextModelClient(draftHttp), draftProfile,
+        CommentaryScene.ImportantChallenge, "importantchallenge", default);
+    if (line.Text != "这一下抢得漂亮！" || line.Delivery.Speed != 1.12 || line.Position != "importantchallenge")
+        throw new InvalidDataException("A structured model reply must reach the requested recording position.");
+}
 if (packagedLines.Any(line => string.IsNullOrWhiteSpace(line.Direction)) ||
     packagedLines.Select(line => line.Direction).Distinct().Count() != packagedLines.Count)
     throw new InvalidDataException("Every packaged line must have its own speech instruction.");

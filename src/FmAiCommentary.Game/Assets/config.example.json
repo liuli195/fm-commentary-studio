@@ -1,6 +1,12 @@
 {
   "enabled": true,
   "nameLibraryCapacityMb": 64,
+  "voiceLibraryCapacityMb": 256,
+  "repeatWindowMatches": 5,
+  "averageRepeatsTarget": 1.2,
+  "crossMatchWindow": 6,
+  "crossMatchRepeatRatio": 1.0,
+  "crossMatchRotationGap": 1,
   "activeTextModel": "",
   "activeVoiceProfile": "",
   "textModels": [

@@ -36,9 +36,16 @@ internal sealed class ModelChoice
 internal sealed class PluginConfiguration
 {
     internal const int DefaultNameLibraryCapacityMb = 64;
+    internal const int DefaultVoiceLibraryCapacityMb = 256;
     private static readonly JsonSerializerOptions Formatting = new() { WriteIndented = true };
     internal bool Enabled { get; }
     internal int NameLibraryCapacityMb { get; }
+    internal int VoiceLibraryCapacityMb { get; }
+    internal int RepeatWindowMatches { get; }
+    internal double AverageRepeatsTarget { get; }
+    internal int CrossMatchWindow { get; }
+    internal double CrossMatchRepeatRatio { get; }
+    internal int CrossMatchRotationGap { get; }
     internal IReadOnlyList<ModelChoice> TextModels { get; }
     internal IReadOnlyList<ModelChoice> VoiceProfiles { get; }
     internal string ActiveTextModel { get; }
@@ -50,8 +57,23 @@ internal sealed class PluginConfiguration
     {
         Enabled = root["enabled"]?.GetValue<bool>() ?? true;
         NameLibraryCapacityMb = root["nameLibraryCapacityMb"]?.GetValue<int>() ?? DefaultNameLibraryCapacityMb;
+        VoiceLibraryCapacityMb = root["voiceLibraryCapacityMb"]?.GetValue<int>() ?? DefaultVoiceLibraryCapacityMb;
+        RepeatWindowMatches = root["repeatWindowMatches"]?.GetValue<int>() ?? 5;
+        AverageRepeatsTarget = root["averageRepeatsTarget"]?.GetValue<double>() ?? 1.2;
+        CrossMatchWindow = root["crossMatchWindow"]?.GetValue<int>() ?? 6;
+        CrossMatchRepeatRatio = root["crossMatchRepeatRatio"]?.GetValue<double>() ?? 1;
+        CrossMatchRotationGap = root["crossMatchRotationGap"]?.GetValue<int>() ?? 1;
         if (NameLibraryCapacityMb <= 0)
             throw new InvalidDataException("名称库容量必须大于零。");
+        if (VoiceLibraryCapacityMb <= 0)
+            throw new InvalidDataException("通用语音库容量必须大于零。");
+        if (RepeatWindowMatches <= 0)
+            throw new InvalidDataException("重复统计的比赛场数必须大于零。");
+        if (!double.IsFinite(AverageRepeatsTarget) || AverageRepeatsTarget <= 0)
+            throw new InvalidDataException("场均重复目标必须大于零。");
+        if (CrossMatchWindow < 2 || !double.IsFinite(CrossMatchRepeatRatio) ||
+            CrossMatchRepeatRatio <= 0 || CrossMatchRepeatRatio > 1 || CrossMatchRotationGap < 1)
+            throw new InvalidDataException("跨场观察至少两场，重复比例须大于零且不超过 1，换新间隔至少一场。");
         TextModels = ReadChoices(root["textModels"]);
         VoiceProfiles = ReadChoices(root["voiceProfiles"]);
         ActiveTextModel = root["activeTextModel"]?.GetValue<string>() ?? "";
