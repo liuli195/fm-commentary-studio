@@ -2603,6 +2603,14 @@ try
 
     var newPath = Path.Combine(indexFolder, replaced.Recording.Name);
     var replacementIndex = File.ReadAllBytes(newPath + ".adaptive.json");
+    var abandonedWave = newPath + $".adaptive-{int.MaxValue}-{Guid.NewGuid():N}.tmp";
+    var abandonedIndex = abandonedWave + ".json";
+    var liveTemporary = newPath + $".adaptive-{Environment.ProcessId}-{Guid.NewGuid():N}.tmp";
+    var unrelatedTemporary = Path.Combine(indexFolder, "unrelated.tmp");
+    File.WriteAllBytes(abandonedWave, waveBytes);
+    File.WriteAllBytes(abandonedIndex, replacementIndex);
+    File.WriteAllBytes(liveTemporary, waveBytes);
+    File.WriteAllBytes(unrelatedTemporary, waveBytes);
     File.WriteAllBytes(wavePath, waveBytes);
     File.WriteAllBytes(wavePath + ".adaptive.json", oldIndex);
     File.Delete(newPath);
@@ -2610,6 +2618,8 @@ try
     if (!shutDownBeforeAudio.Select(item => item.Recording.Name).ToHashSet()
         .SetEquals(new[] { secondAdaptive.Recording.Name, prepared.Recording.Name }))
         throw new InvalidDataException("Restarting before the replacement audio is committed must preserve the prior recording.");
+    if (File.Exists(abandonedWave) || File.Exists(abandonedIndex) || !File.Exists(liveTemporary) || !File.Exists(unrelatedTemporary))
+        throw new InvalidDataException("Startup should reclaim only recognized staging files left by an exited process.");
     File.WriteAllBytes(newPath, new byte[] { 1, 2, 3 });
     if (new BaseVoiceCache(adaptiveFolder.FullName).ReadAdaptive("test-voice").Count != 2 || !File.Exists(wavePath) ||
         File.Exists(newPath))

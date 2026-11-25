@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Security.Cryptography;
@@ -105,6 +106,9 @@ internal sealed record PreparedAdaptiveAudio(BaseVoiceLine Line, byte[] Bytes, W
 internal sealed class BaseVoiceCache
 {
     private const string AdaptiveSuffix = ".adaptive.json";
+    private static readonly Regex AdaptiveTemporary = new(
+        @"\A[a-z0-9]+-[0-9a-f]{64}\.wav\.adaptive-(?<owner>[0-9]+)-[0-9a-f]{32}\.tmp(?:\.json)?\z",
+        RegexOptions.CultureInvariant);
     private const int MaxAttempts = 3;
     private static readonly JsonSerializerOptions DeliveryFormat = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
     private readonly string root;
@@ -286,7 +290,7 @@ internal sealed class BaseVoiceCache
                 throw new InvalidDataException("通用录音文件已存在。");
             Directory.CreateDirectory(directory);
             var index = path + AdaptiveSuffix;
-            var temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            var temporary = path + ".adaptive-" + Environment.ProcessId + "-" + Guid.NewGuid().ToString("N") + ".tmp";
             var indexed = false;
             var installed = false;
             try
@@ -367,6 +371,7 @@ internal sealed class BaseVoiceCache
         prepareGate.Wait(cancellation);
         try
         {
+            CleanAdaptiveTemporaryFiles(key, cancellation);
             var index = ReadAdaptiveIndex(key, cancellation);
             var decoded = index.Select(item => (Index: item, Audio: Read(item.Path))).ToArray();
             var removed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -404,6 +409,42 @@ internal sealed class BaseVoiceCache
         {
             prepareGate.Release();
         }
+    }
+
+    private void CleanAdaptiveTemporaryFiles(string key, CancellationToken cancellation)
+    {
+        var directory = Path.Combine(root, key);
+        try
+        {
+            if (!Directory.Exists(directory) || (File.GetAttributes(directory) & FileAttributes.ReparsePoint) != 0)
+                return;
+            foreach (var candidate in new DirectoryInfo(directory).EnumerateFiles("*.adaptive-*.tmp*"))
+            {
+                cancellation.ThrowIfCancellationRequested();
+                var match = AdaptiveTemporary.Match(candidate.Name);
+                if (match.Success && (candidate.Attributes & FileAttributes.ReparsePoint) == 0 &&
+                    int.TryParse(match.Groups["owner"].Value, out var owner) && CanCleanOwner(owner))
+                    TryDelete(candidate.FullName);
+            }
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            // A locked temporary file has no effect on the playable recordings.
+        }
+    }
+
+    private static bool CanCleanOwner(int owner)
+    {
+        if (owner == Environment.ProcessId)
+            return false;
+        try
+        {
+            using var process = Process.GetProcessById(owner);
+            return process.HasExited;
+        }
+        catch (ArgumentException) { return true; }
+        catch (InvalidOperationException) { return false; }
+        catch (System.ComponentModel.Win32Exception) { return false; }
     }
 
     private IReadOnlyList<(BaseVoiceLine Line, string Path, string SupersededStarter, string RetiredAdaptive)>
