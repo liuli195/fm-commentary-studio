@@ -35,7 +35,7 @@ internal sealed class TextModelClient
             },
         });
         request.Content = new StringContent(payload, Encoding.UTF8, "application/json");
-        using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellation).ConfigureAwait(false);
+        using var response = await http.SendAsync(request, cancellation).ConfigureAwait(false);
         if (!response.IsSuccessStatusCode)
             throw new HttpRequestException($"写词服务返回错误 {(int)response.StatusCode}。", null, response.StatusCode);
         using var body = await response.Content.ReadAsStreamAsync(cancellation).ConfigureAwait(false);

@@ -3082,6 +3082,19 @@ using (var draftHttp = new System.Net.Http.HttpClient(new TestHttpHandler(async 
     if (line.Text != "这一下抢得漂亮！" || line.Delivery.Speed != 1.12 || line.Position != "importantchallenge")
         throw new InvalidDataException("A structured model reply must reach the requested recording position.");
 }
+using (var oversizedHttp = new System.Net.Http.HttpClient(new TestHttpHandler(request =>
+    Task.FromResult(new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK)
+    {
+        Content = new System.Net.Http.StringContent(new string('x', 2048)),
+    }))) { MaxResponseContentBufferSize = 1024 })
+{
+    try
+    {
+        await new TextModelClient(oversizedHttp).WriteAsync(draftProfile, "示例要求", "示例任务");
+        throw new InvalidOperationException("An oversized writer response was accepted.");
+    }
+    catch (System.Net.Http.HttpRequestException) { }
+}
 if (packagedLines.Any(line => string.IsNullOrWhiteSpace(line.Direction)) ||
     packagedLines.Select(line => line.Direction).Distinct().Count() != packagedLines.Count)
     throw new InvalidDataException("Every packaged line must have its own speech instruction.");
