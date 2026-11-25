@@ -2643,6 +2643,107 @@ finally
     adaptiveFolder.Delete(recursive: true);
 }
 
+var comparisonFolder = Directory.CreateTempSubdirectory("fm-adaptive-comparison-");
+try
+{
+    const string voice = "comparison-voice";
+    var passPosition = RecordingCatalog.DefaultPosition(CommentaryScene.ForwardPass);
+    var challengePosition = RecordingCatalog.DefaultPosition(CommentaryScene.ImportantChallenge);
+    var seedCache = new BaseVoiceCache(comparisonFolder.FullName);
+    var challenge = new MissingRecording(BaseVoiceCache.VoiceKey(voice), CommentaryScene.ImportantChallenge, challengePosition, 1);
+    var pass = new MissingRecording(challenge.VoiceKey, CommentaryScene.ForwardPass, passPosition, 0);
+    var writes = 0;
+    var clips = 0;
+    var chars = 0;
+    Task<byte[]> MockSpeech(BaseVoiceLine line, CancellationToken _)
+    {
+        clips++;
+        chars += line.Text.Length;
+        return Task.FromResult(WavePcm.WrapMono16(new MemoryStream(new byte[] { (byte)clips, 0 }), 24000));
+    }
+    Task<BaseVoiceLine> MockWriter(MissingRecording request, IReadOnlyList<string> known, CancellationToken _)
+    {
+        writes++;
+        var statement = request.Position == passPosition
+            ? new[] { "这一下传得挺有想法。", "一脚送向前场，看看能不能接上！", "球交了出去，进攻接着往前走。" }
+                .First(text => !known.Contains(text))
+            : "卡得真准！一下就把球权抢过来了。";
+        return Task.FromResult(new BaseVoiceLine(request.Scene, statement, request.Position, "现场解说，利落自然。"));
+    }
+    RecordingCatalog ReadComparisonCatalog(BaseVoiceCache cache, bool includeAdaptive)
+    {
+        var catalog = new RecordingCatalog(new Random(0));
+        catalog.Add(CommentaryScene.ForwardPass, "starter-pass.wav", stoppageAudio, passPosition);
+        if (includeAdaptive)
+            foreach (var (line, recording) in cache.ReadAdaptive(voice))
+                catalog.Add(line.Scene, recording, line.Position);
+        return catalog;
+    }
+    (PlaybackRepetition Repetition, int Played, int Missing) ReplayComparison(RecordingCatalog catalog)
+    {
+        var history = new PlaybackRepetition();
+        var missing = 0;
+        var played = 0;
+        for (var game = 0; game < 5; game++)
+        {
+            var playback = new MatchCommentary(reportMissing: cue =>
+            {
+                if (cue.Scene == CommentaryScene.ImportantChallenge)
+                    missing++;
+            });
+            for (var phase = 0; phase < 5; phase++)
+            {
+                var clock = 200 + phase * 500;
+                var signal = new MatchSignal(phase + 1, clock, phase == 4 ? "EventKeyChallenge" : "EventPassShortForward");
+                var frame = new MatchSnapshot(clock, 0, 0, MatchMode.Highlights, new[] { signal });
+                var cue = playback.Observe(frame, phase * 20, false, catalog.HasRecording).Next;
+                if (cue != null && catalog.Reserve(cue) is { } choice)
+                {
+                    played++;
+                    catalog.MarkPlayed(choice);
+                    history.Played(choice, cue.Scene);
+                }
+            }
+            history.FinishMatch(game + 1);
+            history.BeginMatch();
+        }
+        return (history, played, missing);
+    }
+
+    await AdaptiveRecordingRun.PrepareAsync(seedCache, voice, pass, MockWriter, MockSpeech, default);
+    await AdaptiveRecordingRun.PrepareAsync(seedCache, voice, challenge, MockWriter, MockSpeech, default);
+    var baselineCatalog = ReadComparisonCatalog(seedCache, includeAdaptive: false);
+    var baselineOnly = ReplayComparison(baselineCatalog);
+    var reopenComparison = new BaseVoiceCache(comparisonFolder.FullName);
+    var reusedCatalog = ReadComparisonCatalog(reopenComparison, includeAdaptive: true);
+    var beforeReplay = (writes, clips, chars);
+    var reused = ReplayComparison(reusedCatalog);
+    var baselinePlan = baselineOnly.Repetition.AdditionsNeeded(passPosition, baselineCatalog, 1.2);
+    var reusePlan = reused.Repetition.AdditionsNeeded(passPosition, reusedCatalog, 1.2);
+    if ((writes, clips, chars) != beforeReplay || baselinePlan != 3 || reusePlan != 2)
+        throw new InvalidDataException($"Replay must reuse stored audio and predict smaller batches. " +
+            $"Plans {baselinePlan}/{reusePlan}, played {baselineOnly.Played}/{reused.Played}, " +
+            $"observed {baselineOnly.Repetition.Measure(passPosition)}/{reused.Repetition.Measure(passPosition)}.");
+    for (var added = 0; added < reusePlan; added++)
+        await AdaptiveRecordingRun.PrepareAsync(reopenComparison, voice, pass, MockWriter, MockSpeech, default);
+    var extended = ReplayComparison(ReadComparisonCatalog(reopenComparison, includeAdaptive: true));
+    var basisRepeats = baselineOnly.Repetition.Measure(passPosition).AverageRepeats;
+    var reuseRepeats = reused.Repetition.Measure(passPosition).AverageRepeats;
+    var extraRepeats = extended.Repetition.Measure(passPosition).AverageRepeats;
+    if ((baselineOnly.Played, baselineOnly.Missing, basisRepeats) != (20, 5, 3.0) ||
+        (reused.Played, reused.Missing, reuseRepeats) != (25, 0, 2.0) ||
+        (extended.Played, extended.Missing) != (25, 0) || extraRepeats >= 1.2 ||
+        writes - beforeReplay.writes != reusePlan || clips - beforeReplay.clips != reusePlan)
+        throw new InvalidDataException($"The same game events must show less repetition and fewer missing calls. " +
+            $"Observed {basisRepeats}/{reuseRepeats}/{extraRepeats}.");
+    Console.WriteLine($"Adaptive replay: 25 events per run, missing {baselineOnly.Missing}/{reused.Missing}/{extended.Missing}, " +
+        $"average pass repeats {basisRepeats}/{reuseRepeats}/{extraRepeats}. Added {chars - beforeReplay.chars} mock speech characters.");
+}
+finally
+{
+    comparisonFolder.Delete(recursive: true);
+}
+
 var skipped = new System.Collections.Generic.List<(CommentaryScene Scene, string Reason)>();
 var traceableMatch = new MatchCommentary((cue, reason) => skipped.Add((cue.Scene, reason)));
 if (traceableMatch.Observe(firstPass, 0, false, _ => false).Next != null ||
