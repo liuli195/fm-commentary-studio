@@ -1630,6 +1630,9 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
     [HideFromIl2Cpp]
     private bool TryPublishAdaptive(PreparedAdaptiveAudio prepared)
     {
+        // Apply the disk snapshot before a replacement, so a queued read cannot restore the retired clip.
+        if (readingPreviousVoice != null || readingVoice != null && adaptiveVoiceSignature == requestedVoiceSignature)
+            return false;
         var line = prepared.Line;
         if (adaptiveRetired != null && (commentary.HasQueuedRecording(line.Position, adaptiveRetired) ||
             (speaker != null && speaker.isPlaying && playingSelection?.History.Any(part =>

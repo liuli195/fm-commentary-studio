@@ -83,7 +83,9 @@ internal sealed class BaseVoiceRun : IDisposable
             latest = report;
         while (recordings.TryDequeue(out var item))
         {
-            catalog.Add(item.Line.Scene, item.Recording, item.Line.Position);
+            var position = item.Line.Position ?? RecordingCatalog.DefaultPosition(item.Line.Scene);
+            if (!catalog.ContainsRecording(position, item.Recording.Name))
+                catalog.Add(item.Line.Scene, item.Recording, position);
             published?.Invoke(item.Line, item.Recording);
         }
         return latest;

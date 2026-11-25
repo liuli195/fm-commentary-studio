@@ -2635,6 +2635,14 @@ try
             reopenedAdaptive.Select(CommentaryScene.ImportantChallenge)?.Name != prepared.Recording.Name)
             throw new InvalidDataException("A restarted player must find saved adaptive audio without counting it as starter audio.");
     }
+    using (var repeatedRead = new BaseVoiceRun(new BaseVoiceCache(adaptiveFolder.FullName), "test-voice",
+        Array.Empty<BaseVoiceLine>(), includeAdaptive: true))
+    {
+        await repeatedRead.Completion;
+        repeatedRead.DrainInto(reopenedAdaptive);
+        if (reopenedAdaptive.Count != 1 || reopenedAdaptive.RecordingCount(prepared.Line.Position) != 1)
+            throw new InvalidDataException("Reading a recording already published to the current library must not create a duplicate candidate.");
+    }
     var otherAdaptiveVoice = new BaseVoiceCache(adaptiveFolder.FullName).ReadAdaptive("other-voice");
     if (otherAdaptiveVoice.Count != 0)
         throw new InvalidDataException("A different voice must not read the saved adaptive recording.");
