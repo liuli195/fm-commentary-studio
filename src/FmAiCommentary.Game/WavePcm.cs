@@ -36,6 +36,62 @@ internal sealed class WavePcm
         return new WavePcm(parts[0].Channels, parts[0].SampleRate, samples);
     }
 
+    internal static WavePcm JoinSpeech(IReadOnlyList<WavePcm> parts)
+    {
+        var channels = parts[0].Channels;
+        var rate = parts[0].SampleRate;
+        var padding = Math.Max(1, rate / 110);
+        var fade = rate / 125;
+        var search = (int)Math.Min(int.MaxValue, (long)rate * 6 / 5);
+        var sections = parts.Select(part => part.SpeechSection(padding, search)).ToArray();
+        var samples = new float[sections.Sum(section => section.Count) * channels];
+        var written = 0;
+        for (var index = 0; index < parts.Count; index++)
+        {
+            var (start, count) = sections[index];
+            var next = parts[index].Samples;
+            var overlap = index == 0 ? 0 : Math.Min(fade, Math.Min(sections[index - 1].Count / 2, count / 2));
+            for (var frame = 0; frame < overlap; frame++)
+            {
+                var blend = (frame + 1f) / (overlap + 1);
+                for (var channel = 0; channel < channels; channel++)
+                {
+                    var destination = (written - overlap + frame) * channels + channel;
+                    samples[destination] = samples[destination] * (1 - blend) + next[(start + frame) * channels + channel] * blend;
+                }
+            }
+            Array.Copy(next, (start + overlap) * channels, samples, written * channels, (count - overlap) * channels);
+            written += count - overlap;
+        }
+        Array.Resize(ref samples, written * channels);
+        return new WavePcm(channels, rate, samples);
+    }
+
+    private (int Start, int Count) SpeechSection(int padding, int search)
+    {
+        var frames = Samples.Length / Channels;
+        var limit = Math.Min(frames, search);
+        var first = 0;
+        while (first < limit && IsQuiet(first))
+            first++;
+        var last = frames - 1;
+        while (last >= frames - limit && IsQuiet(last))
+            last--;
+        if (first < limit && last >= frames - limit && last < first)
+            return (0, frames);
+        var start = first < limit ? Math.Max(0, first - padding) : 0;
+        var end = last >= frames - limit ? Math.Min(frames, last + padding + 1) : frames;
+        return (start, end - start);
+    }
+
+    private bool IsQuiet(int frame)
+    {
+        for (var channel = 0; channel < Channels; channel++)
+            if (Math.Abs(Samples[frame * Channels + channel]) >= 0.012f)
+                return false;
+        return true;
+    }
+
     internal static byte[] WrapMono16(MemoryStream samples, int sampleRate)
     {
         var size = checked((int)samples.Length);

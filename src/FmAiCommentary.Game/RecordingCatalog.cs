@@ -8,15 +8,17 @@ internal sealed class Recording
 {
     internal string Name { get; }
     internal WavePcm Audio { get; }
+    internal string NamePath { get; }
 
-    internal Recording(string name, WavePcm audio)
+    internal Recording(string name, WavePcm audio, string namePath = null)
     {
         Name = name;
         Audio = audio;
+        NamePath = namePath;
     }
 }
 
-internal sealed record RecordingSelection(Recording Clip, (string Position, string Name)[] History);
+internal sealed record RecordingSelection(Recording Clip, (string Position, string Name, string NamePath)[] History);
 
 internal sealed class RecordingCatalog
 {
@@ -54,17 +56,36 @@ internal sealed class RecordingCatalog
             byPosition.Add(position, new List<Recording>());
     }
 
-    internal void Add(CommentaryScene scene, string name, WavePcm audio, string position = null)
+    internal void Add(CommentaryScene scene, string name, WavePcm audio, string position = null, string namePath = null) =>
+        Add(scene, new Recording(name, audio, namePath), position);
+
+    internal void Add(CommentaryScene scene, Recording recording, string position = null)
     {
         position ??= DefaultPosition(scene);
         RegisterPosition(position);
-        byPosition[position].Add(new Recording(name, audio));
+        byPosition[position].Add(recording);
         Count++;
     }
 
+    internal void RemoveNames()
+    {
+        foreach (var position in byPosition.Keys.Where(position => position.StartsWith("names/", StringComparison.Ordinal)).ToArray())
+        {
+            Count -= byPosition[position].Count;
+            byPosition.Remove(position);
+        }
+    }
+
     internal bool HasRecording(CommentaryCue cue) =>
-        CompatibleFormat(cue.AudioParts) != null ||
-        !cue.RequiresParts && byPosition.TryGetValue(ResolvePosition(cue.Scene, cue.AudioPosition), out var recordings) && recordings.Count > 0;
+        (cue.SharedBodyNamePosition == null
+            ? CompatibleFormat(cue.AudioParts) != null
+            : CompatibleFormat(new[] { cue.SharedBodyNamePosition, ResolvePosition(cue.Scene, cue.AudioPosition) }) != null) ||
+        !cue.RequiresParts && HasRecordingAt(ResolvePosition(cue.Scene, cue.AudioPosition));
+
+    internal bool HasRecordingAt(string position) => byPosition.TryGetValue(position, out var recordings) && recordings.Count > 0;
+
+    internal bool ContainsRecording(string position, string name) =>
+        byPosition.TryGetValue(position, out var clips) && clips.Exists(clip => clip.Name == name);
 
     internal Recording Select(CommentaryCue cue)
     {
@@ -75,26 +96,47 @@ internal sealed class RecordingCatalog
         return selection.Clip;
     }
 
-    internal RecordingSelection Reserve(CommentaryCue cue)
+    internal RecordingSelection Reserve(CommentaryCue cue, bool allowSharedBodyName = true)
     {
-        if (CompatibleFormat(cue.AudioParts) is not { } format)
-        {
-            if (cue.RequiresParts)
-                return null;
-            var position = ResolvePosition(cue.Scene, cue.AudioPosition);
-            var recording = Choose(position);
-            return recording == null ? null : new RecordingSelection(recording, new[] { (position, recording.Name) });
-        }
+        if (cue.SharedBodyNamePosition != null || CompatibleFormat(cue.AudioParts) is not { } format)
+            return ReserveBody(cue, allowSharedBodyName);
         var parts = cue.AudioParts.Select(position => (Position: position, Clip: Choose(position, audio =>
             (audio.Channels, audio.SampleRate) == format))).ToArray();
         var name = string.Join(" + ", parts.Select(part => part.Clip.Name));
-        var clip = parts.Length == 1 ? parts[0].Clip : new Recording(name, WavePcm.Join(parts.Select(part => part.Clip.Audio).ToArray()));
-        return new RecordingSelection(clip, parts.Select(part => (part.Position, part.Clip.Name)).ToArray());
+        var clip = parts[0].Clip;
+        if (parts.Length > 1)
+        {
+            var audio = parts.Select(part => part.Clip.Audio).ToArray();
+            var spokenName = NameVoiceLibrary.IsPlayerPhrase(cue.AudioParts) ||
+                parts.Any(part => part.Position.StartsWith("names/", StringComparison.Ordinal));
+            clip = new Recording(name, spokenName ? WavePcm.JoinSpeech(audio) : WavePcm.Join(audio));
+        }
+        return new RecordingSelection(clip, parts.Select(part => (part.Position, part.Clip.Name, part.Clip.NamePath)).ToArray());
+    }
+
+    private RecordingSelection ReserveBody(CommentaryCue cue, bool allowSharedBodyName)
+    {
+        var position = ResolvePosition(cue.Scene, cue.AudioPosition);
+        var namePosition = allowSharedBodyName ? cue.SharedBodyNamePosition : null;
+        var format = cue.RequiresParts && namePosition != null ? CompatibleFormat(new[] { namePosition, position }) : null;
+        if (cue.RequiresParts && format == null)
+            return null;
+        var body = Choose(position, format == null ? null : audio => (audio.Channels, audio.SampleRate) == format.Value);
+        if (body == null)
+            return null;
+        var bodyHistory = (position, body.Name, body.NamePath);
+        var name = namePosition == null ? null : Choose(namePosition,
+            audio => audio.Channels == body.Audio.Channels && audio.SampleRate == body.Audio.SampleRate);
+        if (name == null)
+            return new RecordingSelection(body, new[] { bodyHistory });
+        var combined = WavePcm.JoinSpeech(new[] { name.Audio, body.Audio });
+        var clip = new Recording($"{name.Name} + {body.Name}", combined);
+        return new RecordingSelection(clip, new[] { (namePosition, name.Name, name.NamePath), bodyHistory });
     }
 
     internal void MarkPlayed(RecordingSelection selection)
     {
-        foreach (var (position, name) in selection.History)
+        foreach (var (position, name, _) in selection.History)
         {
             if (!positionHistory.TryGetValue(position, out var recentInScene))
             {
@@ -126,6 +168,8 @@ internal sealed class RecordingCatalog
             return null;
         if (compatible != null)
             recordings = recordings.FindAll(recording => compatible(recording.Audio));
+        if (recordings.Count == 0)
+            return null;
         var avoid = new HashSet<string>(recent, StringComparer.OrdinalIgnoreCase);
         if (positionHistory.TryGetValue(selectedPosition, out var recentInScene))
             avoid.UnionWith(recentInScene);
@@ -192,6 +236,9 @@ internal sealed class RecordingCatalog
             CommentaryScene.ThroughBallGoalReplay or CommentaryScene.LongPassGoalReplay => CommentaryScene.GoalReplay,
         CommentaryScene.BlockedShot => CommentaryScene.ShotBlockedSequence,
         CommentaryScene.PassRunsOutForThrowIn => CommentaryScene.ThrowInAwarded,
+        CommentaryScene.FirstHalfLateCorner or CommentaryScene.LateCornerEqualiser or CommentaryScene.LateCornerTakeLead
+            => CommentaryScene.CornerAwarded,
+        CommentaryScene.GoalKickAfterMiss => CommentaryScene.GoalKickAwarded,
         CommentaryScene.SubstitutionPreparation or CommentaryScene.HalfTimeSubstitution or CommentaryScene.EarlySubstitution or
             CommentaryScene.DoubleSubstitution or CommentaryScene.TripleSubstitution or CommentaryScene.LateSubstitutionProtecting or
             CommentaryScene.LateSubstitutionChasing => CommentaryScene.Substitution,
@@ -217,6 +264,8 @@ internal sealed class MatchVoiceLock
     private readonly Dictionary<string, (RecordingCatalog Catalog, bool Complete)> available = new(StringComparer.Ordinal);
     private readonly Action<string> remember;
     private RecordingCatalog locked;
+    private string lockedVoice;
+    private bool versionInUse;
     private string previous;
     private string remembered;
     private long matchId;
@@ -246,19 +295,27 @@ internal sealed class MatchVoiceLock
 
     internal RecordingCatalog ForMatch(string requested)
     {
+        versionInUse = true;
         if (locked != null)
             return locked;
         if (string.IsNullOrEmpty(requested))
             return locked = testRecordings.Snapshot();
         var hasRequested = available.TryGetValue(requested, out var candidate) && candidate.Catalog.Count > 0;
-        if (hasRequested && (candidate.Complete || previous == requested))
+        if (hasRequested && PrefersRequested(requested, candidate))
         {
             return LockVoice(requested, candidate);
         }
         if (previous != null && available.TryGetValue(previous, out var existing) && existing.Catalog.Count > 0)
+        {
+            lockedVoice = previous;
             return locked = existing.Catalog.Snapshot();
+        }
         if (!hasRequested)
+        {
+            if (testRecordings.Count == 0)
+                lockedVoice = requested;
             return locked = testRecordings.Snapshot();
+        }
         return LockVoice(requested, candidate);
     }
 
@@ -270,10 +327,73 @@ internal sealed class MatchVoiceLock
             remembered = requested;
         }
         previous = requested;
+        lockedVoice = requested;
         return locked = candidate.Catalog.Snapshot();
     }
 
-    internal void ResetMatch() => locked = null;
+    internal RecordingCatalog ForCue(CommentaryCue cue, string requested) =>
+        cue.Recordings ??= ForMatch(requested);
+
+    internal void ReadFallbackParts(string requested, BaseVoiceCache cache, IReadOnlyList<BaseVoiceLine> lines)
+    {
+        if (locked == null && available.TryGetValue(requested, out var candidate) && candidate.Catalog.Count > 0 &&
+            PrefersRequested(requested, candidate))
+            return;
+        var voice = locked == null ? previous : lockedVoice;
+        if (voice == null || !available.TryGetValue(voice, out var fallback))
+            return;
+        var key = LibraryKey(voice);
+        if (key == BaseVoiceCache.VoiceKey(requested))
+            return;
+        var missing = lines.Where(line => !fallback.Catalog.HasRecordingAt(line.Position)).Distinct().ToArray();
+        cache.ReadAvailableByKey(key, missing, (line, recording) =>
+        {
+            if (recording.NamePath != null)
+                cache.ProtectNamePath(recording.NamePath);
+            fallback.Catalog.Add(line.Scene, recording, line.Position);
+            PublishRecordingByKey(key, line, recording);
+        });
+    }
+
+    private bool PrefersRequested(string requested, (RecordingCatalog Catalog, bool Complete) candidate) =>
+        candidate.Complete || previous == requested;
+
+    private static string LibraryKey(string voice) => voice.StartsWith("restored:", StringComparison.Ordinal)
+        ? voice["restored:".Length..] : BaseVoiceCache.VoiceKey(voice);
+
+    internal void PublishRecording(string signature, BaseVoiceLine line, Recording recording)
+    {
+        if (signature != null)
+            PublishRecordingByKey(BaseVoiceCache.VoiceKey(signature), line, recording);
+    }
+
+    private void PublishRecordingByKey(string key, BaseVoiceLine line, Recording recording)
+    {
+        var position = line.Position ?? RecordingCatalog.DefaultPosition(line.Scene);
+        if (lockedVoice == null || LibraryKey(lockedVoice) != key ||
+            locked.ContainsRecording(position, recording.Name))
+            return;
+        if (versionInUse)
+        {
+            // Queued events keep their candidates. Both versions share the actual playback history.
+            locked = locked.Snapshot();
+            versionInUse = false;
+        }
+        locked.Add(line.Scene, recording, line.Position);
+    }
+
+    internal void ResetMatch()
+    {
+        locked = null;
+        lockedVoice = null;
+        versionInUse = false;
+    }
+
+    internal void ReleaseNames()
+    {
+        foreach (var voice in available.Values)
+            voice.Catalog.RemoveNames();
+    }
 
     internal bool ObserveMatch(long id, bool startsAgain)
     {

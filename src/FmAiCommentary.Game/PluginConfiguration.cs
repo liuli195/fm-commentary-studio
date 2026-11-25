@@ -35,8 +35,10 @@ internal sealed class ModelChoice
 
 internal sealed class PluginConfiguration
 {
+    internal const int DefaultNameLibraryCapacityMb = 64;
     private static readonly JsonSerializerOptions Formatting = new() { WriteIndented = true };
     internal bool Enabled { get; }
+    internal int NameLibraryCapacityMb { get; }
     internal IReadOnlyList<ModelChoice> TextModels { get; }
     internal IReadOnlyList<ModelChoice> VoiceProfiles { get; }
     internal string ActiveTextModel { get; }
@@ -47,6 +49,9 @@ internal sealed class PluginConfiguration
     private PluginConfiguration(JsonObject root)
     {
         Enabled = root["enabled"]?.GetValue<bool>() ?? true;
+        NameLibraryCapacityMb = root["nameLibraryCapacityMb"]?.GetValue<int>() ?? DefaultNameLibraryCapacityMb;
+        if (NameLibraryCapacityMb <= 0)
+            throw new InvalidDataException("名称库容量必须大于零。");
         TextModels = ReadChoices(root["textModels"]);
         VoiceProfiles = ReadChoices(root["voiceProfiles"]);
         ActiveTextModel = root["activeTextModel"]?.GetValue<string>() ?? "";

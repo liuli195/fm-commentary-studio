@@ -15,7 +15,7 @@
       <HintPath>$(FM27GameDir)/BepInEx/core/%(Identity).dll</HintPath>
       <Private>false</Private>
     </Reference>
-    <Reference Include="FM.Match;FM.UI;SI.Core;SI.Match;SI.MatchTypes;Il2Cppmscorlib;Unity.InputSystem;UnityEngine.CoreModule;UnityEngine.AudioModule;UnityEngine.IMGUIModule;UnityEngine.UIElementsModule;UnityEngine.TextRenderingModule">
+    <Reference Include="FM.Match;FM.UI;SI.Core;SI.Match;SI.MatchTypes;SI.Marshalling;Il2Cppmscorlib;Unity.InputSystem;UnityEngine.CoreModule;UnityEngine.AudioModule;UnityEngine.IMGUIModule;UnityEngine.UIElementsModule;UnityEngine.TextRenderingModule">
       <HintPath>$(FM27GameDir)/BepInEx/interop/%(Identity).dll</HintPath>
       <Private>false</Private>
     </Reference>

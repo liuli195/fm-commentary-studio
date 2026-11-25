@@ -167,9 +167,31 @@ internal readonly record struct LeagueFixture(int TeamId, int CompetitionId, int
 
 internal readonly record struct PlayerNameAudio(string Possession, string Attack, string Goal);
 
-internal sealed record FixtureNameAudio(string Home, string Away, string Connector)
+internal sealed record FixtureNameAudio(string Home, string Away, string Connector, string Competition = null)
 {
     internal string Team(string side) => side == "Home" ? Home : side == "Away" ? Away : null;
+
+    internal string[] Bind(string template) => CommentaryTemplate.Bind(template, fragment => fragment switch
+    {
+        "{主队}" => Home,
+        "{客队}" => Away,
+        "{赛事}" => Competition,
+        "对阵" => Connector,
+        "欢迎收看" => "named-fragments/intro-welcome",
+        "，本场由" => "named-fragments/intro-fixture",
+        _ => null,
+    });
+}
+
+internal static class CommentaryTemplate
+{
+    private static readonly Regex Slots = new("(\\{[^{}]+\\})", RegexOptions.CultureInvariant);
+
+    internal static string[] Bind(string template, Func<string, string> recordingPosition)
+    {
+        var parts = Slots.Split(template).Where(part => part.Length > 0).Select(recordingPosition).ToArray();
+        return parts.Length > 0 && parts.All(part => !string.IsNullOrEmpty(part)) ? parts : null;
+    }
 }
 
 internal sealed class MatchSnapshot
@@ -228,10 +250,12 @@ internal sealed class CommentaryCue
     internal double QueuedAt { get; }
     internal string AudioPosition { get; }
     internal IReadOnlyList<string> AudioParts { get; }
+    internal string SharedBodyNamePosition { get; }
     internal bool RequiresParts { get; }
+    internal RecordingCatalog Recordings { get; set; }
 
     internal CommentaryCue(CommentaryScene scene, string source, int clock, double queuedAt, string audioPosition = null,
-        IReadOnlyList<string> audioParts = null, bool requiresParts = false)
+        IReadOnlyList<string> audioParts = null, bool requiresParts = false, string sharedBodyNamePosition = null)
     {
         Scene = scene;
         Source = source;
@@ -239,6 +263,7 @@ internal sealed class CommentaryCue
         QueuedAt = queuedAt;
         AudioPosition = audioPosition;
         AudioParts = audioParts;
+        SharedBodyNamePosition = sharedBodyNamePosition;
         RequiresParts = requiresParts;
     }
 }
@@ -286,6 +311,7 @@ internal sealed class MatchCommentary
     private bool currentFromGoalReplay;
     private bool openingClaimed;
     private bool introductionStarted;
+    private bool namedIntroductionQueued;
     private bool aggregateIntroPlayed;
     private string lastScoringTeam;
     private bool trophyStarted;
@@ -299,6 +325,9 @@ internal sealed class MatchCommentary
     private int? unmatchedScoreClock;
     private MatchSignal? unmatchedGoal;
     private CommentaryScene unmatchedGoalScene;
+    private string unmatchedScoringTeam;
+    private string unmatchedScorer;
+    private bool conflictingScorer;
     private (string Kind, string Team, int Clock)? activeSetPiece;
     private (string Kind, string Team)? unmatchedGoalSetPiece;
     private string recentGoalSetPiece;
@@ -316,6 +345,8 @@ internal sealed class MatchCommentary
     private int? lastReviewQuestionClock;
     private int? lastRunClock;
     private int? lastShotClock;
+    private int? lastShotOutcomeClock;
+    private int? lastHalfSummaryClock;
     private int? lastKeyChallengeClock;
     private int? lastVolleyClock;
     private int? lastCrossClock;
@@ -330,6 +361,7 @@ internal sealed class MatchCommentary
     private int? lastMissClock;
     private int? lastInterceptionClock;
     private readonly Dictionary<string, int> forcedOffByTeam = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, int> reportedInjuryReplacementByTeam = new(StringComparer.Ordinal);
     private double? lastFairPlayReturnAt;
     private double? lastPlayerNameAt;
     private int? lastPassClock;
@@ -382,6 +414,7 @@ internal sealed class MatchCommentary
         goalReplayMarkers.Clear();
         openingClaimed = false;
         introductionStarted = false;
+        namedIntroductionQueued = false;
         aggregateIntroPlayed = false;
         lastScoringTeam = null;
         trophyStarted = false;
@@ -399,6 +432,7 @@ internal sealed class MatchCommentary
         shootout.Reset();
         unmatchedScoreClock = null;
         unmatchedGoal = null;
+        ClearScorerCandidates();
         activeSetPiece = null;
         unmatchedGoalSetPiece = null;
         recentGoalSetPiece = null;
@@ -416,6 +450,8 @@ internal sealed class MatchCommentary
         lastReviewQuestionClock = null;
         lastRunClock = null;
         lastShotClock = null;
+        lastShotOutcomeClock = null;
+        lastHalfSummaryClock = null;
         lastKeyChallengeClock = null;
         lastVolleyClock = null;
         lastCrossClock = lastThroughBallClock = lastLongPassClock = lastKeeperReboundClock = null;
@@ -424,6 +460,7 @@ internal sealed class MatchCommentary
         lastMissClock = null;
         lastInterceptionClock = null;
         forcedOffByTeam.Clear();
+        reportedInjuryReplacementByTeam.Clear();
         lastFairPlayReturnAt = null;
         lastPlayerNameAt = null;
         lastPassClock = null;
@@ -455,9 +492,14 @@ internal sealed class MatchCommentary
         penaltyTakenAt = null;
     }
 
-    internal void MarkPlaybackStarted(CommentaryCue cue, double now)
+    internal bool CanPlaySharedBodyName(CommentaryCue cue, double now) =>
+        IsScoredGoal(cue.Scene) || lastPlayerNameAt == null || now - lastPlayerNameAt >= 5;
+
+    internal void MarkPlaybackStarted(CommentaryCue cue, double now, bool namedPlayer = false)
     {
         lastPlaybackStarted = now;
+        if (namedPlayer)
+            lastPlayerNameAt = now;
         if (IsMissResult(cue.Scene))
             lastPlayedMissClock = cue.Clock;
         if (IsHalftimeScene(cue.Scene))
@@ -466,10 +508,10 @@ internal sealed class MatchCommentary
             lastGoalPlayback = now;
         if (IsStateOfPlay(cue.Scene))
             lastStateOfPlayPlayback = now;
-        if (IsBuildUp(cue.Scene) && cue.AudioParts?.Count != 1)
+        if (IsBuildUp(cue.Scene) && !NameVoiceLibrary.IsPlayerPhrase(cue.AudioParts))
         {
             lastBuildUpPlayback = now;
-            DiscardPending(candidate => IsBuildUp(candidate.Scene) && candidate.AudioParts?.Count != 1, "已播放同组组织解说");
+            DiscardPending(candidate => IsBuildUp(candidate.Scene) && !NameVoiceLibrary.IsPlayerPhrase(candidate.AudioParts), "已播放同组组织解说");
         }
     }
 
@@ -507,13 +549,26 @@ internal sealed class MatchCommentary
         if (!openingClaimed && frame.Mode != MatchMode.Replay && frame.Clock == 0 && frame.LineupVisible &&
             frame.HomeGoals == 0 && frame.AwayGoals == 0)
         {
-            if (!introductionStarted)
+            var startIntroduction = !introductionStarted;
+            introductionStarted = true;
+            if (!namedIntroductionQueued && frame.Names is { } names)
             {
-                introductionStarted = true;
-                Queue(new CommentaryCue(CommentaryScene.MatchIntroduction, "lineup", 0, now), hasRecording);
-                if (frame.Names is { Home.Length: > 0, Away.Length: > 0, Connector.Length: > 0 } names)
-                    Queue(new CommentaryCue(CommentaryScene.NamedFixtureIntroduction, "lineup-names", 0, now,
-                        audioParts: new[] { names.Home, names.Connector, names.Away }, requiresParts: true), hasRecording);
+                var introduction = new CommentaryCue(CommentaryScene.NamedFixtureIntroduction, "lineup-names", 0, now,
+                    audioParts: names.Bind("欢迎收看{赛事}，本场由{主队}对阵{客队}"), requiresParts: true);
+                if (!hasRecording(introduction))
+                    introduction = new CommentaryCue(CommentaryScene.NamedFixtureIntroduction, "lineup-names", 0, now,
+                        audioParts: names.Bind("{主队}对阵{客队}"), requiresParts: true);
+                if (hasRecording(introduction))
+                {
+                    namedIntroductionQueued = true;
+                    DiscardPending(cue => cue.Scene == CommentaryScene.MatchIntroduction, "已有带名赛前介绍");
+                    Queue(introduction, hasRecording);
+                }
+            }
+            if (startIntroduction)
+            {
+                if (!namedIntroductionQueued)
+                    Queue(new CommentaryCue(CommentaryScene.MatchIntroduction, "lineup", 0, now), hasRecording);
                 Queue(new CommentaryCue(MatchIntroduction.CompetitionScene(frame), "lineup", 0, now), hasRecording);
                 if (MatchIntroduction.FinalPosition(frame) is { } finalPosition)
                     Queue(ExactPositionCue(CommentaryScene.DynamicIntroductionFlavour, "lineup-final", 0, now, finalPosition), hasRecording);
@@ -588,6 +643,8 @@ internal sealed class MatchCommentary
             .Select(signal => signal.Clock).ToHashSet();
         var keyChallenges = frame.Signals.Where(signal => signal.Code == "EventKeyChallenge")
             .Select(signal => signal.Clock).ToHashSet();
+        var headedClearances = frame.Signals.Where(signal => IsHeadedClearance(signal.Code))
+            .Select(signal => signal.Clock).ToHashSet();
         foreach (var signal in frame.Signals.OrderBy(signal => signal.Clock)
                      .ThenBy(signal => IsFreeKickAward(signal.Code) ? 1 : 0))
         {
@@ -609,6 +666,8 @@ internal sealed class MatchCommentary
                 QueueHalftime(frame, signal, now, hasRecording);
                 continue;
             }
+            if (signal.Code == "EventTeamHadBetterOfHalfWinning" && signal.Clock is >= 11250 and < 12000)
+                lastHalfSummaryClock = signal.Clock;
             if (HandleVideoReview(signal, frame, now, hasRecording))
                 continue;
             if (TrackGoalReplayMarker(signal, frame, now))
@@ -642,6 +701,7 @@ internal sealed class MatchCommentary
                     continue;
                 if (unmatchedGoal?.Clock != signal.Clock)
                 {
+                    ClearScorerCandidates();
                     unmatchedGoalSetPiece = activeSetPiece is { } piece && piece.Team == signal.Team &&
                         WithinWindow(signal.Clock, piece.Clock, 24) ? (piece.Kind, piece.Team) : null;
                     unmatchedGoalWoodwork = activeWoodwork is { } woodwork && woodwork.Team == signal.Team &&
@@ -649,6 +709,20 @@ internal sealed class MatchCommentary
                     activeSetPiece = null;
                     activeWoodwork = null;
                 }
+                if (signal.Team is "Home" or "Away")
+                {
+                    if (unmatchedScoringTeam != null && unmatchedScoringTeam != signal.Team)
+                        conflictingScorer = true;
+                    unmatchedScoringTeam = signal.Team;
+                    if (signal.NameAudio.Goal is { } scorerName)
+                    {
+                        if (unmatchedScorer != null && unmatchedScorer != scorerName)
+                            conflictingScorer = true;
+                        unmatchedScorer = scorerName;
+                    }
+                }
+                if (scoringScene == CommentaryScene.OwnGoal)
+                    conflictingScorer = true;
                 if (unmatchedGoal?.Clock != signal.Clock || IsExplicitGoal(scoringScene.Value) ||
                     !IsExplicitGoal(unmatchedGoalScene))
                 {
@@ -692,6 +766,9 @@ internal sealed class MatchCommentary
             if (keyChallenges.Contains(signal.Clock) && scene is CommentaryScene.Tackle or CommentaryScene.Interception or
                     CommentaryScene.RunStopped or CommentaryScene.PassInterceptedSequence or CommentaryScene.AttackingMoveStopped)
                 scene = CommentaryScene.ImportantChallenge;
+            if (headedClearances.Contains(signal.Clock) && scene is CommentaryScene.CrossDefended or CommentaryScene.Interception or
+                CommentaryScene.PassInterceptedSequence or CommentaryScene.ImportantChallenge)
+                continue;
             if (scene == CommentaryScene.ImportantChallenge)
             {
                 if (lastKeyChallengeClock == signal.Clock)
@@ -778,8 +855,12 @@ internal sealed class MatchCommentary
                     continue;
                 openingClaimed = true;
             }
+            var addedMinutes = scene.Value is CommentaryScene.AddedTimeLevel or CommentaryScene.AddedTimeOneGoal or
+                CommentaryScene.AddedTimeComfortable ? ReadAddedTimeMinutes(signal.DisplayText) : null;
             var audioPosition = scene.Value switch
             {
+                CommentaryScene.PassInterceptedSequence when signal.Code == NameVoiceLibrary.InterceptionEvent &&
+                    hasRecording(ExactPositionCue(scene.Value, signal.Code, signal.Clock, now, "interception")) => "interception",
                 CommentaryScene.DangerousAttack => "dangerousattack/alert",
                 CommentaryScene.Woodwork => WoodworkPosition(signal.Code),
                 CommentaryScene.ShotMissSequence => signal.Code.Contains("Just", StringComparison.Ordinal) ||
@@ -804,13 +885,22 @@ internal sealed class MatchCommentary
                 CommentaryScene.AggregateHalfTime or CommentaryScene.AggregateRestart when frame.Aggregate is { } aggregate
                     => AggregateCommentary.Position(scene.Value, aggregate,
                         scene == CommentaryScene.AggregateRestart && !secondHalfRestart ? lastScoringTeam : null),
-                CommentaryScene.AddedTimeLevel or CommentaryScene.AddedTimeOneGoal or CommentaryScene.AddedTimeComfortable
-                    => AddedTimePosition(signal.DisplayText),
+                _ when addedMinutes is >= 1 and <= 6 => $"addedtime/minutes{addedMinutes}",
                 _ when signal.Clock >= 21250 => LateSavePosition(scene.Value, signal, frame, now),
                 _ => null,
             };
-            var parts = LiveNameParts(scene.Value, signal, frame, now, hasRecording);
-            Queue(new CommentaryCue(scene.Value, signal.Code, signal.Clock, now, audioPosition, parts), hasRecording);
+            if (IsPenaltySetup(scene.Value) &&
+                !hasRecording(new CommentaryCue(scene.Value, signal.Code, signal.Clock, now, audioPosition)) &&
+                hasRecording(ExactPositionCue(scene.Value, signal.Code, signal.Clock, now, NameVoiceLibrary.PenaltyFragment.Position)))
+                audioPosition = NameVoiceLibrary.PenaltyFragment.Position;
+            string sharedBodyName = null;
+            var parts = addedMinutes.HasValue ? CommentaryNumbers.Minutes(addedMinutes.Value) :
+                LiveNameParts(scene.Value, signal, frame, now, audioPosition, hasRecording, out sharedBodyName);
+            if (addedMinutes.HasValue && audioPosition != null && hasRecording(new CommentaryCue(scene.Value,
+                signal.Code, signal.Clock, now, audioParts: new[] { audioPosition }, requiresParts: true)))
+                parts = null;
+            Queue(new CommentaryCue(scene.Value, signal.Code, signal.Clock, now, audioPosition, parts,
+                sharedBodyNamePosition: sharedBodyName), hasRecording);
             if (scene == CommentaryScene.Kickoff)
                 QueueRecentForm(frame, now, hasRecording);
         }
@@ -852,9 +942,11 @@ internal sealed class MatchCommentary
             // Resolve the confirmed outcome after collecting ordinary signals so they can't displace it.
             var position = unmatchedGoalScene == CommentaryScene.ShotGoalSequence && goal.Clock >= 18750
                 ? "lateshotgoalsequence" : null;
-            var namedGoal = unmatchedGoalScene != CommentaryScene.OwnGoal && !string.IsNullOrEmpty(goal.NameAudio.Goal)
-                ? new[] { goal.NameAudio.Goal, "named-shot-short/" + RecordingCatalog.DefaultPosition(unmatchedGoalScene) } : null;
-            recentGoal = new CommentaryCue(unmatchedGoalScene, goal.Code, goal.Clock, now, position, namedGoal);
+            var goalName = recentGoalTeamKnown && !conflictingScorer && unmatchedScoringTeam == scoringTeam
+                ? unmatchedScorer : null;
+            ClearScorerCandidates();
+            recentGoal = new CommentaryCue(unmatchedGoalScene, goal.Code, goal.Clock, now, position,
+                sharedBodyNamePosition: goalName);
             var confirmedByReview = videoConfirmedGoal is { } confirmed && confirmed.ScoreTotal == scoreTotal &&
                 Math.Abs((long)confirmed.Clock - goal.Clock) <= 60;
             recentGoalReviewAt = confirmedByReview ? videoConfirmedGoal?.ObservedAt : null;
@@ -880,8 +972,14 @@ internal sealed class MatchCommentary
                 var tail = frame.HomeGoals == frame.AwayGoals
                     ? $"scorelines/level/score_{frame.HomeGoals}_{frame.AwayGoals}"
                     : $"scorelines/lead/score_{Math.Max(frame.HomeGoals, frame.AwayGoals)}_{Math.Min(frame.HomeGoals, frame.AwayGoals)}";
-                Queue(new CommentaryCue(CommentaryScene.NamedScoreline, GoalScoreContext.Source, context.Clock, now,
-                    audioParts: new[] { teamAudio, tail }, requiresParts: true), hasRecording);
+                var namedScore = new CommentaryCue(CommentaryScene.NamedScoreline, GoalScoreContext.Source, context.Clock, now,
+                    audioParts: new[] { teamAudio, tail }, requiresParts: true);
+                if (hasRecording(namedScore))
+                    Queue(namedScore, hasRecording);
+                else if (CommentaryNumbers.Score(teamAudio, Math.Max(frame.HomeGoals, frame.AwayGoals),
+                    Math.Min(frame.HomeGoals, frame.AwayGoals)) is { } scoreParts)
+                    Queue(new CommentaryCue(CommentaryScene.NamedScoreline, GoalScoreContext.Source, context.Clock, now,
+                        audioParts: scoreParts, requiresParts: true), hasRecording);
             }
         }
         if (matchFlow.ObserveQuietInterval(frame.Clock))
@@ -1326,8 +1424,13 @@ internal sealed class MatchCommentary
         var scoreScene = FullTimeScene(frame.HomeGoals, frame.AwayGoals);
         if (scoreScene == CommentaryScene.FullTimeLevel && MatchClosing.CombinedDraw(frame) is { } combined)
         {
-            Queue(new CommentaryCue(combined, signal.Code, signal.Clock, now), hasRecording);
-            return;
+            var exactClosing = ExactPositionCue(combined, signal.Code, signal.Clock, now,
+                RecordingCatalog.DefaultPosition(combined));
+            if (hasRecording(exactClosing))
+            {
+                Queue(exactClosing, hasRecording);
+                return;
+            }
         }
         Queue(new CommentaryCue(scoreScene, signal.Code, signal.Clock, now), hasRecording);
         Queue(new CommentaryCue(MatchClosing.Signoff(frame), signal.Code, signal.Clock, now), hasRecording);
@@ -1344,28 +1447,45 @@ internal sealed class MatchCommentary
             $"recentform/{side}/{previous.Result}"), hasRecording);
     }
 
+    private static bool CanPrependName(CommentaryScene scene, MatchSignal signal, double now, string position,
+        string name, Func<CommentaryCue, bool> hasRecording) =>
+        !string.IsNullOrEmpty(name) && hasRecording(new CommentaryCue(scene, signal.Code, signal.Clock, now,
+            position, requiresParts: true, sharedBodyNamePosition: name));
+
     private string[] LiveNameParts(CommentaryScene scene, MatchSignal signal, MatchSnapshot frame, double now,
-        Func<CommentaryCue, bool> hasRecording)
+        string position, Func<CommentaryCue, bool> hasRecording, out string sharedBodyName)
     {
+        sharedBodyName = null;
         if (scene == CommentaryScene.CornerAwarded && frame.MatchesCompetition("PremierLeague") &&
             frame.Names?.Team(signal.Team) is { Length: > 0 } team && nameRandom.Next(5) == 0)
             return new[] { team, "gameplay-team-tails/corner" };
         var penalty = IsPenaltySetup(scene);
-        if (!penalty && now - lastPlayerNameAt < 5)
-            return null;
         var name = IsShotAction(scene) ? signal.NameAudio.Attack : signal.NameAudio.Possession;
         if (string.IsNullOrEmpty(name))
             return null;
-        if (!penalty && !IsShotAction(scene) && !IsRoutinePass(scene) &&
-            scene is not (CommentaryScene.WaitOnBall or CommentaryScene.WaitUnderPressure or CommentaryScene.Run or
-                          CommentaryScene.RunAtPace or CommentaryScene.Dribble or CommentaryScene.CutsInside or
-                          CommentaryScene.ReachesByline or CommentaryScene.PassBackToKeeper or CommentaryScene.HeaderBackToKeeper))
+        if (!penalty)
+        {
+            var namedInterception = signal.Code == NameVoiceLibrary.InterceptionEvent &&
+                (scene == CommentaryScene.Interception || scene == CommentaryScene.PassInterceptedSequence && position == "interception");
+            if ((IsShotAction(scene) || scene is CommentaryScene.Run or CommentaryScene.RunAtPace or CommentaryScene.Dribble ||
+                namedInterception) &&
+                CanPrependName(scene, signal, now, position, name, hasRecording))
+                sharedBodyName = name;
             return null;
-        var parts = new[] { name };
+        }
+        if (position != NameVoiceLibrary.PenaltyFragment.Position)
+            return null;
+        var parts = NameVoiceLibrary.BindPenalty(name);
         if (!hasRecording(new CommentaryCue(scene, signal.Code, signal.Clock, now, audioParts: parts, requiresParts: true)))
             return null;
-        lastPlayerNameAt = now;
         return parts;
+    }
+
+    private void ClearScorerCandidates()
+    {
+        unmatchedScoringTeam = null;
+        unmatchedScorer = null;
+        conflictingScorer = false;
     }
 
     private void DiscardUnconfirmedGoal()
@@ -1373,6 +1493,7 @@ internal sealed class MatchCommentary
         unmatchedScoreClock = null;
         goalContext.ClearPending();
         unmatchedGoal = null;
+        ClearScorerCandidates();
         recentGoal = null;
         unmatchedGoalSetPiece = null;
         recentGoalSetPiece = null;
@@ -1462,8 +1583,20 @@ internal sealed class MatchCommentary
 
     private void Queue(CommentaryCue cue, Func<CommentaryCue, bool> hasRecording)
     {
+        if (IsShotOutcome(cue.Scene))
+        {
+            if (!lastShotOutcomeClock.HasValue || cue.Clock > lastShotOutcomeClock.Value)
+                lastShotOutcomeClock = cue.Clock;
+            DiscardPending(item => IsAttackWarning(item.Scene) && item.Clock <= cue.Clock,
+                "射门已有结果，取消进攻提醒");
+        }
+        else if (IsAttackWarning(cue.Scene) && lastShotOutcomeClock is int outcome && WithinWindow(outcome, cue.Clock, 8))
+        {
+            reportSkip?.Invoke(cue, "射门已有结果，取消进攻提醒");
+            return;
+        }
         if ((IsStateOfPlay(cue.Scene) && cue.QueuedAt - lastStateOfPlayPlayback < 15) ||
-            (cue.Scene != CommentaryScene.PassingSequence && IsBuildUp(cue.Scene) && cue.AudioParts?.Count != 1 &&
+            (cue.Scene != CommentaryScene.PassingSequence && IsBuildUp(cue.Scene) && !NameVoiceLibrary.IsPlayerPhrase(cue.AudioParts) &&
              cue.QueuedAt - lastBuildUpPlayback < 9) ||
             (IsImmediate(cue.Scene) && cue.QueuedAt - lastPlaybackStarted < MinimumPlaybackGap))
         {
@@ -1569,6 +1702,9 @@ internal sealed class MatchCommentary
         CommentaryScene.ImportantChallenge or CommentaryScene.AttackingMoveStopped or
         CommentaryScene.CloseOffside or CommentaryScene.ThrowInAwarded or CommentaryScene.CornerAwarded or CommentaryScene.GoalKickAwarded or
         CommentaryScene.GoalKickAfterMiss or CommentaryScene.KeeperClaim;
+
+    private static bool IsAttackWarning(CommentaryScene scene) =>
+        scene is CommentaryScene.DangerousAttack or CommentaryScene.FindsAGap;
 
     private static bool IsShotOutcome(CommentaryScene? scene) => IsScoredGoal(scene) || IsMissResult(scene) || scene is
         CommentaryScene.IllegalGoal or CommentaryScene.DisallowedGoal or
@@ -1718,14 +1854,17 @@ internal sealed class MatchCommentary
     private static bool IsKeeperClaim(string code) => code is "EventGoalieCatchBall" or "EventGoalkeeperPunch" or
         "EventKeeperPunchesBallAway" or "EventPerfectGoalieSmotherAtFeet";
 
+    private static bool IsHeadedClearance(string code) =>
+        code is "EventHeadClear" or "EventHeaderClearance" or "EventWinsBallInAirAndClears" or "EventHeadsUpfield";
+
     private static bool IsClearance(string code) => code.Contains("Clearance", StringComparison.Ordinal) ||
         code.Contains("ClearBall", StringComparison.Ordinal) || code.Contains("ClearedBall", StringComparison.Ordinal) ||
-        code is "EventHeadClear" or "EventWinsBallInAirAndClears" or "EventHeadsUpfield";
+        IsHeadedClearance(code);
 
     private CommentaryScene? Classify(MatchSignal signal, MatchSnapshot frame) => signal.Code switch
     {
         _ when MatchSignal.IsKickoff(signal.Code) => KickoffScene(signal, frame),
-        "EventDefaultShot" or "EventShotLowDrive" => CommentaryScene.Shot,
+        "EventDefaultShot" or "EventShotLowDrive" or "EventShotBanana" => CommentaryScene.Shot,
         "EventShotVolley" or "EventShotVolleyLeftFoot" or "EventShotVolleyRightFoot" => CommentaryScene.VolleyShot,
         "EventShotHalfVolley" => CommentaryScene.HalfVolleyShot,
         "EventGoodSaveHeld" or "EventGoalkeeperHeld" => CommentaryScene.HeldSave,
@@ -1762,6 +1901,7 @@ internal sealed class MatchCommentary
         "EventRestartOffside" when !WithinWindow(signal.Clock, lastOffsideFlagClock, 500) => CommentaryScene.OffsideFlag,
         "EventCloseOffsideCall" => CommentaryScene.CloseOffside,
         "EventYellowCard" => CommentaryScene.YellowCard,
+        "EventPlayerBookedMissesNextMatch" => null,
         "EventBookedForPersistentFouling" => CommentaryScene.PersistentFoulingCard,
         "EventBookedForAbusingOfficial" => CommentaryScene.DissentCard,
         "EventPlayerDoneForDiving" => CommentaryScene.SimulationCard,
@@ -1808,7 +1948,7 @@ internal sealed class MatchCommentary
         "EventGoalkeeperThrowPass" => CommentaryScene.GoalkeeperDistribution,
         _ when IsKeeperClaim(signal.Code) => WithinWindow(signal.Clock, lastCrossClock, 8)
             ? CommentaryScene.ClaimAfterCross : CommentaryScene.KeeperClaim,
-        "EventHeadClear" or "EventWinsBallInAirAndClears" or "EventHeadsUpfield" => CommentaryScene.HeadedClearance,
+        _ when IsHeadedClearance(signal.Code) => CommentaryScene.HeadedClearance,
         "EventPickUpFreeBall" => CommentaryScene.LooseBallRecovery,
         "EventLooseBallInArea" => CommentaryScene.LooseBall,
         "EventPoorGoalKick" => CommentaryScene.PoorGoalKick,
@@ -1816,6 +1956,7 @@ internal sealed class MatchCommentary
         "EventKeyChallenge" => CommentaryScene.ImportantChallenge,
         "EventPlayerTimeWastingByFakingInjury" => null,
         "EventPlayerInjuredForcedOff" => NoteForcedOffInjury(signal),
+        "EventReplacingInjuredPlayer" => ConfirmInjurySubstitution(signal),
         _ when signal.Code.Contains("OnFieldTreatment", StringComparison.Ordinal) => CommentaryScene.OnFieldTreatment,
         "EventThrowReturnPossessionAfterInjury" => CommentaryScene.FairPlayReturn,
         "EventPlayerPutsBallOutOfPlayForInjury" or "EventPlayerPutsBallOutOfPlayForInjuryToOwnPlayer" or
@@ -2096,16 +2237,32 @@ internal sealed class MatchCommentary
         };
     }
 
-    private CommentaryScene SubstitutionScene(MatchSignal signal, MatchSnapshot frame)
+    private bool ConsumeForcedOffInjury(MatchSignal signal)
     {
         var team = signal.Team is "Home" or "Away" ? signal.Team : "";
         if (!forcedOffByTeam.TryGetValue(team, out var injuryClock) || !WithinWindow(signal.Clock, injuryClock, 1500))
         {
             team = "";
         }
-        if (forcedOffByTeam.TryGetValue(team, out injuryClock) && WithinWindow(signal.Clock, injuryClock, 1500))
+        return forcedOffByTeam.TryGetValue(team, out injuryClock) &&
+            WithinWindow(signal.Clock, injuryClock, 1500) && forcedOffByTeam.Remove(team);
+    }
+
+    private CommentaryScene? ConfirmInjurySubstitution(MatchSignal signal)
+    {
+        if (!ConsumeForcedOffInjury(signal) && signal.Team is "Home" or "Away" &&
+            reportedInjuryReplacementByTeam.TryGetValue(signal.Team, out var reportedClock) &&
+            WithinWindow(signal.Clock, reportedClock, 1))
+            return null;
+        return CommentaryScene.InjurySubstitution;
+    }
+
+    private CommentaryScene SubstitutionScene(MatchSignal signal, MatchSnapshot frame)
+    {
+        if (ConsumeForcedOffInjury(signal))
         {
-            forcedOffByTeam.Remove(team);
+            if (signal.Team is "Home" or "Away")
+                reportedInjuryReplacementByTeam[signal.Team] = signal.Clock;
             return CommentaryScene.InjurySubstitution;
         }
         if (signal.Clock is >= 11250 and <= 13125)
@@ -2183,6 +2340,9 @@ internal sealed class MatchCommentary
     {
         var clock = signal.Clock;
         var goalClock = unmatchedGoal?.Clock ?? recentGoal?.Clock;
+        if (!secondHalfStarted && WithinWindow(clock, lastHalfSummaryClock, 150) &&
+            (!goalClock.HasValue || goalClock.Value <= lastHalfSummaryClock.Value))
+            secondHalfStarted = true;
         if (!secondHalfStarted && clock >= 12000 &&
             ((clock <= 13125 && (!goalClock.HasValue || (long)clock - goalClock.Value > 625)) ||
              signal.DisplayText.Contains("second half", StringComparison.OrdinalIgnoreCase) ||
@@ -2258,7 +2418,7 @@ internal sealed class MatchCommentary
         _ => CommentaryScene.AddedTimeComfortable,
     };
 
-    private static string AddedTimePosition(string display)
+    private static int? ReadAddedTimeMinutes(string display)
     {
         var minutes = Regex.Match(display.Normalize(NormalizationForm.FormKC),
             @"\b(?<count>[0-9]+|one|two|three|four|five|six)\s+(?:additional\s+)?minutes?\b|(?<count>[0-9]+|[零〇一二两三四五六七八九十百千万]+)\s*分钟",
@@ -2269,15 +2429,15 @@ internal sealed class MatchCommentary
         if (!int.TryParse(value, out var count))
             count = value switch
             {
-                "one" or "一" => 1,
-                "two" or "二" or "两" => 2,
-                "three" or "三" => 3,
-                "four" or "四" => 4,
-                "five" or "五" => 5,
-                "six" or "六" => 6,
-                _ => 0,
+                "one" => 1,
+                "two" => 2,
+                "three" => 3,
+                "four" => 4,
+                "five" => 5,
+                "six" => 6,
+                _ => CommentaryNumbers.ReadChinese(value),
             };
-        return count is >= 1 and <= 6 ? $"addedtime/minutes{count}" : null;
+        return count is >= 1 and <= 99 ? count : null;
     }
 
     private CommentaryScene AwardCorner(MatchSignal signal, MatchSnapshot frame)
@@ -2318,9 +2478,8 @@ internal sealed class MatchCommentary
             _ when code.StartsWith("EventPassShort", StringComparison.Ordinal) => CommentaryScene.ShortPass,
             "EventGoalieCatchBall" or "EventGoalkeeperPunch" or "EventKeeperPunchesBallAway" or
                 "EventPerfectGoalieSmotherAtFeet" => CommentaryScene.KeeperClaim,
-            _ when code.Contains("Clearance", StringComparison.Ordinal) || code.Contains("ClearBall", StringComparison.Ordinal) ||
-                   code.Contains("ClearedBall", StringComparison.Ordinal) => CommentaryScene.Clearance,
-            "EventHeadClear" or "EventWinsBallInAirAndClears" or "EventHeadsUpfield" => CommentaryScene.HeadedClearance,
+            _ when IsHeadedClearance(code) => CommentaryScene.HeadedClearance,
+            _ when IsClearance(code) => CommentaryScene.Clearance,
             _ when IsInterception(code) => CommentaryScene.CrossDefended,
             _ => null,
         };
@@ -2398,6 +2557,7 @@ internal sealed class MatchCommentary
 
     private static int Priority(CommentaryScene scene) => scene switch
     {
+        CommentaryScene.NamedFixtureIntroduction => 3,
         CommentaryScene.MatchIntroduction => 2,
         _ when MatchIntroduction.IsLineupScene(scene) => 1,
         _ when IsScoredGoal(scene) => 100,

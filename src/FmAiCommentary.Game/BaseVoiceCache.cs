@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Collections.Concurrent;
 using System.IO;
+using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -70,13 +71,16 @@ internal sealed class BaseVoiceRun : IDisposable
         });
     }
 
-    internal BaseVoiceProgress? DrainInto(RecordingCatalog catalog)
+    internal BaseVoiceProgress? DrainInto(RecordingCatalog catalog, Action<BaseVoiceLine, Recording> published = null)
     {
         BaseVoiceProgress? latest = null;
         while (reports.TryDequeue(out var report))
             latest = report;
         while (recordings.TryDequeue(out var item))
-            catalog.Add(item.Line.Scene, item.Recording.Name, item.Recording.Audio, item.Line.Position);
+        {
+            catalog.Add(item.Line.Scene, item.Recording, item.Line.Position);
+            published?.Invoke(item.Line, item.Recording);
+        }
         return latest;
     }
 
@@ -100,11 +104,52 @@ internal sealed class BaseVoiceCache
     private readonly string root;
     private readonly TimeSpan retryDelay;
     private readonly SemaphoreSlim prepareGate = new(1);
+    private readonly bool boundedNames;
+    private readonly HashSet<string> protectedNames = new(StringComparer.OrdinalIgnoreCase);
+    private long nameCapacity = 64_000_000;
 
-    internal BaseVoiceCache(string root, TimeSpan? retryDelay = null)
+    internal BaseVoiceCache(string root, TimeSpan? retryDelay = null, bool boundedNames = false)
     {
         this.root = root;
         this.retryDelay = retryDelay ?? TimeSpan.FromSeconds(1);
+        this.boundedNames = boundedNames;
+    }
+
+    internal void ProtectName(string signature, BaseVoiceLine line)
+    {
+        ProtectNamePath(LinePath(VoiceDirectory(signature), line));
+    }
+
+    internal void ProtectNamePath(string path)
+    {
+        lock (protectedNames)
+            protectedNames.Add(path);
+    }
+
+    internal void ReleaseNames()
+    {
+        lock (protectedNames)
+            protectedNames.Clear();
+    }
+
+    internal void SetNameCapacity(long bytes)
+    {
+        lock (protectedNames)
+            nameCapacity = bytes;
+    }
+
+    internal static void MarkNamePlayed(string path)
+    {
+        if (path == null)
+            return;
+        try
+        {
+            File.SetLastWriteTimeUtc(path, DateTime.UtcNow);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            // Playback already succeeded. A missing timestamp must not interrupt it.
+        }
     }
 
     internal static IReadOnlyList<BaseVoiceLine> LoadPackagedLines()
@@ -134,7 +179,7 @@ internal sealed class BaseVoiceCache
     internal RecordingCatalog ReadAvailable(string voiceSignature, IReadOnlyList<BaseVoiceLine> lines)
     {
         var recordings = new RecordingCatalog(Random.Shared, shareStarterRecordings: true);
-        ReadAvailable(voiceSignature, lines, (line, recording) => recordings.Add(line.Scene, recording.Name, recording.Audio, line.Position));
+        ReadAvailable(voiceSignature, lines, (line, recording) => recordings.Add(line.Scene, recording, line.Position));
         return recordings;
     }
 
@@ -145,7 +190,7 @@ internal sealed class BaseVoiceCache
         try
         {
             Directory.CreateDirectory(root);
-            File.WriteAllText(temporary, Hash(signature));
+            File.WriteAllText(temporary, VoiceKey(signature));
             File.Move(temporary, path, overwrite: true);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
@@ -167,7 +212,7 @@ internal sealed class BaseVoiceCache
                 return null;
             var catalog = new RecordingCatalog(Random.Shared, shareStarterRecordings: true);
             ReadDirectory(Path.Combine(root, key), lines,
-                (line, recording) => catalog.Add(line.Scene, recording.Name, recording.Audio, line.Position), CancellationToken.None);
+                (line, recording) => catalog.Add(line.Scene, recording, line.Position), CancellationToken.None);
             return (key, catalog);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
@@ -178,18 +223,33 @@ internal sealed class BaseVoiceCache
 
     internal void ReadAvailable(string voiceSignature, IReadOnlyList<BaseVoiceLine> lines,
         Action<BaseVoiceLine, Recording> read, CancellationToken cancellation = default) =>
-        ReadDirectory(VoiceDirectory(voiceSignature), lines, read, cancellation);
+        ReadAvailableByKey(VoiceKey(voiceSignature), lines, read, cancellation);
 
-    private static void ReadDirectory(string directory, IReadOnlyList<BaseVoiceLine> lines,
+    internal void ReadAvailableByKey(string key, IReadOnlyList<BaseVoiceLine> lines,
+        Action<BaseVoiceLine, Recording> read, CancellationToken cancellation = default) =>
+        ReadDirectory(Path.Combine(root, key), lines, read, cancellation);
+
+    private void ReadDirectory(string directory, IReadOnlyList<BaseVoiceLine> lines,
         Action<BaseVoiceLine, Recording> read, CancellationToken cancellation)
     {
         foreach (var line in lines)
         {
             cancellation.ThrowIfCancellationRequested();
-            var path = LinePath(directory, line);
-            if (Read(path) is { } audio)
-                read(line, new Recording(Path.GetFileName(path), audio));
+            if (ReadExisting(directory, line) is { } recording)
+                read(line, recording);
         }
+    }
+
+    private Recording ReadExisting(string directory, BaseVoiceLine line)
+    {
+        var path = LinePath(directory, line);
+        if (Read(path) is { } audio)
+            return FromFile(path, audio);
+        if (!boundedNames || line.Delivery != NameVoiceLibrary.PlayerDelivery ||
+            line.Position?.StartsWith("names/player/", StringComparison.Ordinal) != true)
+            return null;
+        var legacy = LinePath(directory, line with { Delivery = default });
+        return Read(legacy) is { } previous ? FromFile(legacy, previous) : null;
     }
 
     internal async Task<BaseVoiceProgress> PrepareAsync(string voiceSignature, IReadOnlyList<BaseVoiceLine> lines,
@@ -218,10 +278,10 @@ internal sealed class BaseVoiceCache
         {
             cancellation.ThrowIfCancellationRequested();
             var path = LinePath(directory, line);
-            if (Read(path) is { } audio)
+            if (ReadExisting(directory, line) is { } recording)
             {
                 ready++;
-                publish?.Invoke(line, new Recording(Path.GetFileName(path), audio));
+                publish?.Invoke(line, recording);
             }
             else
                 missing.Add((line, path));
@@ -238,7 +298,7 @@ internal sealed class BaseVoiceCache
                 var audio = WavePcm.Read(stream);
                 Directory.CreateDirectory(directory);
                 await Store(item.Path, bytes, cancellation).ConfigureAwait(false);
-                publish?.Invoke(item.Line, new Recording(Path.GetFileName(item.Path), audio));
+                publish?.Invoke(item.Line, FromFile(item.Path, audio));
             }
             catch (VoiceServiceException failure)
             {
@@ -281,18 +341,71 @@ internal sealed class BaseVoiceCache
         }
     }
 
-    private static async Task Store(string path, byte[] bytes, CancellationToken cancellation)
+    private Recording FromFile(string path, WavePcm audio) => new(Path.GetFileName(path), audio, boundedNames ? path : null);
+
+    private async Task Store(string path, byte[] bytes, CancellationToken cancellation)
     {
         var temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {
             await File.WriteAllBytesAsync(temporary, bytes, cancellation).ConfigureAwait(false);
             cancellation.ThrowIfCancellationRequested();
-            File.Move(temporary, path, overwrite: true);
+            if (boundedNames)
+                StoreName(temporary, path, bytes.LongLength);
+            else
+                File.Move(temporary, path, overwrite: true);
         }
         finally
         {
             TryDelete(temporary);
+        }
+    }
+
+    private void StoreName(string temporary, string path, long bytes)
+    {
+        lock (protectedNames)
+        {
+            var stored = new DirectoryInfo(root).EnumerateDirectories()
+                .Where(folder => (folder.Attributes & FileAttributes.ReparsePoint) == 0)
+                .SelectMany(folder => folder.EnumerateFiles())
+                .Where(file => (file.Attributes & FileAttributes.ReparsePoint) == 0 &&
+                    file.Extension is ".wav" or ".evicted" &&
+                    !string.Equals(file.FullName, path, StringComparison.OrdinalIgnoreCase))
+                .ToArray();
+            var excess = stored.Sum(file => file.Length) + bytes - nameCapacity;
+            var evict = new List<FileInfo>();
+            foreach (var file in stored.Where(file => file.Extension == ".wav" &&
+                         (file.Attributes & FileAttributes.ReadOnly) == 0 && !protectedNames.Contains(file.FullName))
+                .OrderBy(file => file.LastWriteTimeUtc).ThenBy(file => file.FullName, StringComparer.Ordinal))
+            {
+                if (excess <= 0)
+                    break;
+                evict.Add(file);
+                excess -= file.Length;
+            }
+            if (excess > 0)
+                throw new IOException("名称库没有足够的可清理空间。");
+
+            var staged = new List<(string Original, string Backup)>();
+            try
+            {
+                foreach (var file in evict)
+                {
+                    var original = file.FullName;
+                    var backup = original + "." + Guid.NewGuid().ToString("N") + ".evicted";
+                    File.Move(original, backup);
+                    staged.Add((original, backup));
+                }
+                File.Move(temporary, path, overwrite: true);
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                foreach (var (original, backup) in staged)
+                    File.Move(backup, original);
+                throw;
+            }
+            foreach (var (_, backup) in staged)
+                TryDelete(backup);
         }
     }
 
@@ -321,7 +434,9 @@ internal sealed class BaseVoiceCache
         }
     }
 
-    private string VoiceDirectory(string voiceSignature) => Path.Combine(root, Hash(voiceSignature));
+    private string VoiceDirectory(string voiceSignature) => Path.Combine(root, VoiceKey(voiceSignature));
+
+    internal static string VoiceKey(string voiceSignature) => Hash(voiceSignature);
 
     private static string LinePath(string directory, BaseVoiceLine line)
     {

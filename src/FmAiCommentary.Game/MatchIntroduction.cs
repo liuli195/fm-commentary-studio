@@ -75,6 +75,14 @@ internal static class MatchIntroduction
         bool Contains(string marker) => value.Contains(marker, StringComparison.OrdinalIgnoreCase);
     }
 
+    internal static bool IsTeamNewsMarker(string value) => !string.IsNullOrEmpty(value) &&
+        (value.Contains("teamnews", StringComparison.OrdinalIgnoreCase) ||
+         value.Contains("team-news", StringComparison.OrdinalIgnoreCase) ||
+         value.Contains("matchpreview", StringComparison.OrdinalIgnoreCase) ||
+         value.Contains("fixturepreview", StringComparison.OrdinalIgnoreCase) ||
+         value.Contains("matchdetails", StringComparison.OrdinalIgnoreCase) ||
+         value.Contains("pre-match", StringComparison.OrdinalIgnoreCase));
+
     internal static CommentaryScene CompetitionScene(MatchSnapshot frame)
     {
         if (Any("ClubWorldCup", "Club World Cup")) return CommentaryScene.ClubWorldCupIntroduction;

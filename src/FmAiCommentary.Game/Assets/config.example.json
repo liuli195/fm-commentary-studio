@@ -1,5 +1,6 @@
 {
   "enabled": true,
+  "nameLibraryCapacityMb": 64,
   "activeTextModel": "",
   "activeVoiceProfile": "",
   "textModels": [
