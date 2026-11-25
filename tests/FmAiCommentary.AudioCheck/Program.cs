@@ -2439,12 +2439,21 @@ try
             throw new InvalidDataException("Windows path separators are allowed, while ambiguous directory aliases must be rejected.");
         var localized = Path.Combine(otherDirectory.FullName, "球队 名称.fm");
         File.WriteAllText(localized, "localized sample");
+        var listedName = SaveStatisticsSession.SplitRecordPath(new[] { "球队 名称", "", ".fm" });
+        var ambiguousName = SaveStatisticsSession.SplitRecordPath(new[] { "a", "", ".fm" });
         if (SaveStatisticsSession.SplitRecordPath(new[] { "球队 名称", ".fm", otherDirectory.FullName }) != localized ||
             SaveStatisticsSession.SplitRecordPath(new[] { historyDirectory.FullName, ".fm", "a" }) != saveA ||
             SaveStatisticsSession.SplitRecordPath(new[] { otherDirectory.FullName, "a", ".fm" }) != duplicate ||
             SaveStatisticsSession.SplitRecordPath(new[] { "not-present", ".fm", otherDirectory.FullName }) != null ||
             SaveStatisticsSession.SplitRecordPath(new[] { "../a", ".fm", otherDirectory.FullName }) != null ||
             SaveStatisticsSession.SplitRecordPath(new[] { historyDirectory.FullName, ".fm", otherDirectory.FullName }) != null ||
+            listedName != "球队 名称.fm" ||
+            SaveStatisticsSession.Identify(new[] { listedName }, new[] { otherDirectory.FullName, historyDirectory.FullName }) !=
+                SaveStatisticsSession.Identify(new[] { localized }) ||
+            SaveStatisticsSession.Identify(new[] { listedName }, new[] { historyDirectory.FullName, otherDirectory.FullName }) != null ||
+            SaveStatisticsSession.Identify(new[] { ambiguousName }, new[] { historyDirectory.FullName, otherDirectory.FullName }) != null ||
+            SaveStatisticsSession.SplitRecordPath(new[] { "a", "relative-dir", ".fm" }) != null ||
+            SaveStatisticsSession.SplitRecordPath(new[] { "../a", "", ".fm" }) != null ||
             SaveStatisticsSession.Identify(new[] { ".fm", localized }, new[] { historyDirectory.FullName }) !=
                 SaveStatisticsSession.Identify(new[] { localized }) ||
             SaveStatisticsSession.Identify(new[] { localized, saveA }) != null)

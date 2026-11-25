@@ -31,17 +31,17 @@ internal sealed class SaveStatisticsSession
     {
         if (values.Count != 3 || values.Count(value => string.Equals(value, ".fm", StringComparison.OrdinalIgnoreCase)) != 1)
             return null;
-        var directories = values.Where(value => !string.IsNullOrWhiteSpace(value) && Path.IsPathFullyQualified(value) &&
-            Directory.Exists(value)).ToArray();
-        if (directories.Length != 1)
+        var extension = values.Single(value => string.Equals(value, ".fm", StringComparison.OrdinalIgnoreCase));
+        var locations = values.Where(value => value == string.Empty || value != null && Path.IsPathFullyQualified(value)).ToArray();
+        if (locations.Length != 1)
             return null;
-        var directory = directories[0];
-        var name = values.FirstOrDefault(value => value != directory &&
-            !string.Equals(value, ".fm", StringComparison.OrdinalIgnoreCase));
+        var directory = locations[0];
+        var name = values.Single(value => value != directory && value != extension);
         if (string.IsNullOrWhiteSpace(name) || Path.GetFileName(name) != name ||
             name != name.TrimEnd(' ', '.') || name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
             return null;
-        return ResolveInDirectory(directory, name + values.First(value => string.Equals(value, ".fm", StringComparison.OrdinalIgnoreCase)));
+        // The local saves list leaves the directory empty and uses the file browser's current location.
+        return directory.Length == 0 ? name + extension : ResolveInDirectory(directory, name + extension);
     }
 
     internal static string Identify(IEnumerable<string> values, IEnumerable<string> browserLocations = null)
