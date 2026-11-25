@@ -134,7 +134,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
         playbackLog = new PlaybackLog(Path.Combine(directory, "probe.log"), reportLogFailure);
         playbackLog.Write("插件已加载", overwrite: true);
         repetitionStore = new RepetitionStore(Path.Combine(directory, "repetition-history"));
-        try { SaveLoadObserver.Install(statisticsSession); }
+        try { SaveLoadObserver.Install(statisticsSession, Record); }
         catch (Exception) { Record("当前游戏版本无法确认读档来源，解说统计暂存于本次运行。"); }
         baseVoiceCache = new BaseVoiceCache(Path.Combine(directory, "voice-cache"));
         nameLibrary = new NameVoiceLibrary(Path.Combine(directory, "voice-cache"));

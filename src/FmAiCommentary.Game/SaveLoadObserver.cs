@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
+using System.Linq;
 using HarmonyLib;
 using FM.UI;
 
@@ -9,8 +11,9 @@ internal static class SaveLoadObserver
 {
     private const string Owner = "fm-ai-commentary.save-stats";
     private static SaveStatisticsSession session;
+    private static Action<string> report;
 
-    internal static void Install(SaveStatisticsSession statistics)
+    internal static void Install(SaveStatisticsSession statistics, Action<string> reportLoad)
     {
         var type = typeof(LoadGameHandlerModule);
         var harmony = new Harmony(Owner);
@@ -21,6 +24,7 @@ internal static class SaveLoadObserver
             harmony.Patch(load, prefix: new HarmonyMethod(typeof(SaveLoadObserver), nameof(CaptureLoad)));
             harmony.Patch(failure, prefix: new HarmonyMethod(typeof(SaveLoadObserver), nameof(CaptureError)));
             session = statistics;
+            report = reportLoad;
         }
         catch
         {
@@ -29,7 +33,11 @@ internal static class SaveLoadObserver
         }
     }
 
-    internal static void Detach() => session = null;
+    internal static void Detach()
+    {
+        session = null;
+        report = null;
+    }
 
     private static void CaptureLoad(SI.Core.Record __0)
     {
@@ -41,12 +49,15 @@ internal static class SaveLoadObserver
         {
             inWorld = MultiplayerManager.Exists() && MultiplayerManager.Instance.GameState is GameState.GameWorld or GameState.Match;
             var values = new List<string>();
+            var fieldTypes = new Dictionary<string, int>(StringComparer.Ordinal);
             if (__0 != null)
             {
                 foreach (var entry in __0)
                 {
                     var value = entry.Value;
-                    switch (value?.DataType?.FullName)
+                    var type = value?.DataType?.FullName ?? "空";
+                    fieldTypes[type] = fieldTypes.TryGetValue(type, out var count) ? count + 1 : 1;
+                    switch (type)
                     {
                         case "System.String":
                             values.Add(value.AsString());
@@ -58,14 +69,47 @@ internal static class SaveLoadObserver
                     }
                 }
             }
-            session.Loading(SaveStatisticsSession.Identify(values), inWorld);
+            var identity = SaveStatisticsSession.Identify(values);
+            session.Loading(identity, inWorld);
+            if (identity == null)
+            {
+                var shape = fieldTypes.Count == 0 ? "无字段" : string.Join("、", fieldTypes.OrderBy(item => item.Key)
+                    .Select(item => $"{item.Key}×{item.Value}"));
+                var names = values.Count(value => ClassifyPath(value) == "仅存档名");
+                var absolute = values.Count(value => ClassifyPath(value) == "完整存档路径");
+                report?.Invoke($"读档入口未取得唯一标识：字段 {shape}；仅存档名 {names} 项，完整存档路径 {absolute} 项；" +
+                    $"文件浏览器最近位置类型：{LastSavePathShape()}。未记录任何路径或存档名。");
+            }
         }
-        catch (Exception)
+        catch (Exception error)
         {
             // A game version with a different record shape must never interrupt its load.
             session.Loading(null, inWorld);
+            report?.Invoke($"读档入口无法读取字段：{error.GetType().Name}。未记录任何路径或存档名。");
         }
     }
 
     private static void CaptureError() => session?.Failed();
+
+    private static string LastSavePathShape()
+    {
+        try
+        {
+            return FileBrowserHandler.Exists() ? ClassifyPath(FileBrowserHandler.Instance.LastSavePath) : "未就绪";
+        }
+        catch (Exception)
+        {
+            return "无法读取";
+        }
+    }
+
+    private static string ClassifyPath(string value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+            return "空";
+        var absolute = Path.IsPathFullyQualified(value);
+        if (string.Equals(Path.GetExtension(value), ".fm", StringComparison.OrdinalIgnoreCase))
+            return absolute ? "完整存档路径" : "仅存档名";
+        return absolute ? "其他绝对位置" : "其他值";
+    }
 }
