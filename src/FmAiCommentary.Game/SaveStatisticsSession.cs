@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using System.Xml;
 
 namespace FmAiCommentary;
 
@@ -11,7 +10,6 @@ internal sealed class SaveStatisticsSession
     private bool pending;
     private bool leftWorld;
     private string selected;
-    private Func<string> resolveAfterLoad;
     internal string Active { get; private set; }
     internal long Generation { get; private set; }
 
@@ -29,15 +27,32 @@ internal sealed class SaveStatisticsSession
             ? Path.Combine(path, name) : null;
     }
 
-    internal static string Identify(IEnumerable<string> values, IEnumerable<string> browserLocations = null,
-        IEnumerable<string> previousSavePaths = null)
+    internal static string SplitRecordPath(IReadOnlyList<string> values)
+    {
+        if (values.Count != 3 || values.Count(value => string.Equals(value, ".fm", StringComparison.OrdinalIgnoreCase)) != 1)
+            return null;
+        var directories = values.Where(value => !string.IsNullOrWhiteSpace(value) && Path.IsPathFullyQualified(value) &&
+            Directory.Exists(value)).ToArray();
+        if (directories.Length != 1)
+            return null;
+        var directory = directories[0];
+        var name = values.FirstOrDefault(value => value != directory &&
+            !string.Equals(value, ".fm", StringComparison.OrdinalIgnoreCase));
+        if (string.IsNullOrWhiteSpace(name) || Path.GetFileName(name) != name ||
+            name != name.TrimEnd(' ', '.') || name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
+            return null;
+        return ResolveInDirectory(directory, name + values.First(value => string.Equals(value, ".fm", StringComparison.OrdinalIgnoreCase)));
+    }
+
+    internal static string Identify(IEnumerable<string> values, IEnumerable<string> browserLocations = null)
     {
         var files = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var hasAbsolutePath = false;
         foreach (var value in values)
         {
-            if (string.IsNullOrWhiteSpace(value) || !string.Equals(Path.GetExtension(value), ".fm", StringComparison.OrdinalIgnoreCase))
+            if (string.IsNullOrWhiteSpace(value) || string.Equals(value, ".fm", StringComparison.OrdinalIgnoreCase) ||
+                !string.Equals(Path.GetExtension(value), ".fm", StringComparison.OrdinalIgnoreCase))
                 continue;
             if (Path.IsPathFullyQualified(value))
             {
@@ -59,62 +74,11 @@ internal sealed class SaveStatisticsSession
                 if (ResolveInDirectory(directory, name) is { } candidate)
                     files.Add(candidate);
             }
-            var matchedPreference = false;
-            if (name == Path.GetFileName(name) && previousSavePaths != null)
-            {
-                foreach (var path in previousSavePaths)
-                {
-                    if (string.IsNullOrWhiteSpace(path) || !Path.IsPathFullyQualified(path) || !File.Exists(path) ||
-                        !MatchesSelectedFileName(name, path))
-                        continue;
-                    files.Add(Path.GetFullPath(path));
-                    matchedPreference = true;
-                }
-            }
             // The browser's default directory can disqualify a match but cannot supply a match on its own.
-            if (preferred == null && !matchedPreference)
+            if (preferred == null)
                 return null;
         }
         return files.Count == 1 ? files.Single().ToUpperInvariant() : null;
-    }
-
-    internal static string[] ReadPreviousSavePaths(string preferencesRoot, DateTime? writtenSinceUtc = null)
-    {
-        if (string.IsNullOrWhiteSpace(preferencesRoot) || !Directory.Exists(preferencesRoot))
-            return Array.Empty<string>();
-        try
-        {
-            var current = new DirectoryInfo(preferencesRoot).EnumerateDirectories("version *")
-                .Where(directory => (directory.Attributes & FileAttributes.ReparsePoint) == 0)
-                .Select(directory => (directory, version: int.TryParse(directory.Name["version ".Length..], out var version) ? version : -1))
-                .Where(candidate => candidate.version >= 0).OrderByDescending(candidate => candidate.version).FirstOrDefault().directory;
-            if (current == null)
-                return Array.Empty<string>();
-            var settings = new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, MaxCharactersInDocument = 8192, XmlResolver = null };
-            var paths = new List<string>();
-            foreach (var name in new[] { "last_saved_game.xml", "last_saved_career.xml", "last_saved_career_like.xml" })
-            {
-                var path = Path.Combine(current.FullName, name);
-                if (!File.Exists(path) || (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
-                    continue;
-                if (writtenSinceUtc is { } since)
-                {
-                    var written = File.GetLastWriteTimeUtc(path);
-                    if (written < since || written > DateTime.UtcNow)
-                        continue;
-                }
-                using var reader = XmlReader.Create(path, settings);
-                var doc = new XmlDocument { XmlResolver = null };
-                doc.Load(reader);
-                if (doc.SelectSingleNode("/record/string[@id='value']/@value")?.Value is { } value)
-                    paths.Add(value);
-            }
-            return paths.ToArray();
-        }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or XmlException)
-        {
-            return Array.Empty<string>();
-        }
     }
 
     internal static bool IsRelativeSavePath(string value)
@@ -138,10 +102,9 @@ internal sealed class SaveStatisticsSession
         return candidate.StartsWith(root, StringComparison.OrdinalIgnoreCase) && File.Exists(candidate) ? candidate : null;
     }
 
-    internal void Loading(string identity, bool currentlyInWorld, Func<string> resolveAfterLoad = null)
+    internal void Loading(string identity, bool currentlyInWorld)
     {
         selected = identity;
-        this.resolveAfterLoad = resolveAfterLoad;
         pending = true;
         leftWorld = !currentlyInWorld;
     }
@@ -150,7 +113,6 @@ internal sealed class SaveStatisticsSession
     {
         pending = false;
         selected = null;
-        resolveAfterLoad = null;
     }
 
     internal bool Observe(bool inWorld, bool atMenu)
@@ -166,7 +128,7 @@ internal sealed class SaveStatisticsSession
         }
         if (!pending || !leftWorld)
             return false;
-        Active = selected ?? resolveAfterLoad?.Invoke();
+        Active = selected;
         Generation++;
         Failed();
         return true;

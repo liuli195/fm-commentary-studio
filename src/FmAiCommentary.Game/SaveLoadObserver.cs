@@ -76,7 +76,6 @@ internal static class SaveLoadObserver
             return;
         // On uncertainty, wait for a world transition before abandoning the old statistics.
         var inWorld = true;
-        var loadStarted = DateTime.UtcNow;
         var mappedSelection = selectedFile;
         selectedFile = default;
         try
@@ -103,34 +102,14 @@ internal static class SaveLoadObserver
                     }
                 }
             }
+            if (SaveStatisticsSession.SplitRecordPath(values) is { } splitPath)
+                values.Add(splitPath);
             if (__0 != null && mappedSelection.Record != null && mappedSelection.Record.Pointer == __0.Pointer &&
                 values.Any(value => SaveStatisticsSession.MatchesSelectedFileName(value, mappedSelection.Path)))
                 values.Add(mappedSelection.Path);
             var browserLocations = ReadBrowserLocations();
             var identity = SaveStatisticsSession.Identify(values, browserLocations);
-            Func<string> resolveAfterLoad = null;
-            if (values.Any(value => SaveStatisticsSession.IsRelativeSavePath(value) && Path.GetFileName(value) == value))
-            {
-                var applicationData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-                var preferences = string.IsNullOrEmpty(applicationData) ? null : Path.Combine(applicationData,
-                    "Sports Interactive", "Football Manager 27", "Preferences");
-                if (identity != null && SaveStatisticsSession.Identify(values, browserLocations,
-                    SaveStatisticsSession.ReadPreviousSavePaths(preferences)) != identity)
-                    identity = null;
-                resolveAfterLoad = () =>
-                {
-                    var updated = SaveStatisticsSession.ReadPreviousSavePaths(preferences, loadStarted);
-                    var resolved = SaveStatisticsSession.Identify(values, previousSavePaths: updated);
-                    if (resolved != null && SaveStatisticsSession.Identify(values, browserLocations, updated) != resolved)
-                        resolved = null;
-                    if (resolved != null)
-                        report?.Invoke("已从本次载入期间更新的游戏设置核实存档。");
-                    else
-                        report?.Invoke($"本次载入期间有 {updated.Length} 项游戏设置更新，未能核实唯一存档。");
-                    return resolved;
-                };
-            }
-            session.Loading(identity, inWorld, resolveAfterLoad);
+            session.Loading(identity, inWorld);
             if (identity == null)
             {
                 var shape = fieldTypes.Count == 0 ? "无字段" : string.Join("、", fieldTypes.OrderBy(item => item.Key)
@@ -179,6 +158,8 @@ internal static class SaveLoadObserver
     {
         if (string.IsNullOrWhiteSpace(value))
             return "空";
+        if (string.Equals(value, ".fm", StringComparison.OrdinalIgnoreCase))
+            return "存档扩展名";
         var absolute = Path.IsPathFullyQualified(value);
         if (string.Equals(Path.GetExtension(value), ".fm", StringComparison.OrdinalIgnoreCase))
         {
