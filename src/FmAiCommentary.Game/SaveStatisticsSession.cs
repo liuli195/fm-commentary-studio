@@ -15,6 +15,9 @@ internal sealed class SaveStatisticsSession
     internal string Active { get; private set; }
     internal long Generation { get; private set; }
 
+    internal static bool MatchesSelectedFileName(string value, string mappedPath) => IsRelativeSavePath(value) &&
+        Path.GetFileName(value) == value && string.Equals(value, Path.GetFileName(mappedPath), StringComparison.OrdinalIgnoreCase);
+
     internal static string FileEntryPath(string path, string name)
     {
         if (string.IsNullOrWhiteSpace(path) || !Path.IsPathFullyQualified(path))
@@ -62,7 +65,7 @@ internal sealed class SaveStatisticsSession
                 foreach (var path in previousSavePaths)
                 {
                     if (string.IsNullOrWhiteSpace(path) || !Path.IsPathFullyQualified(path) || !File.Exists(path) ||
-                        !string.Equals(Path.GetFileName(path), name, StringComparison.OrdinalIgnoreCase))
+                        !MatchesSelectedFileName(name, path))
                         continue;
                     files.Add(Path.GetFullPath(path));
                     matchedPreference = true;

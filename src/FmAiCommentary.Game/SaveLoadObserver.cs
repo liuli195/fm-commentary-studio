@@ -12,6 +12,7 @@ internal static class SaveLoadObserver
     private const string Owner = "fm-ai-commentary.save-stats";
     private static SaveStatisticsSession session;
     private static Action<string> report;
+    private static (SI.Core.Record Record, string Path) selectedFile;
 
     internal static void Install(SaveStatisticsSession statistics, Action<string> reportLoad)
     {
@@ -31,12 +32,42 @@ internal static class SaveLoadObserver
             harmony.UnpatchSelf();
             throw;
         }
+        try
+        {
+            var mapped = AccessTools.Method(typeof(MapFileBrowserEntryToSaveReferenceEventContext),
+                nameof(MapFileBrowserEntryToSaveReferenceEventContext.FillEvent), new[] { typeof(MapFileBrowserEntryToSaveReferenceEvent) });
+            if (mapped != null)
+                harmony.Patch(mapped, postfix: new HarmonyMethod(typeof(SaveLoadObserver), nameof(CaptureSelectedFile)));
+        }
+        catch (Exception)
+        {
+            // The extra file-browser source is optional on game versions whose primary load source works alone.
+        }
     }
 
     internal static void Detach()
     {
         session = null;
         report = null;
+        selectedFile = default;
+    }
+
+    private static void CaptureSelectedFile(MapFileBrowserEntryToSaveReferenceEventContext __instance,
+        MapFileBrowserEntryToSaveReferenceEvent __0)
+    {
+        if (session == null)
+            return;
+        selectedFile = default;
+        try
+        {
+            var path = SaveStatisticsSession.Identify(new[] { __instance?.m_filePath });
+            if (path != null && __0?.SaveGameRecord is { } selected)
+                selectedFile = (selected, path);
+        }
+        catch (Exception)
+        {
+            // Reading optional selection information must leave the game's own path intact.
+        }
     }
 
     private static void CaptureLoad(SI.Core.Record __0)
@@ -46,6 +77,8 @@ internal static class SaveLoadObserver
         // On uncertainty, wait for a world transition before abandoning the old statistics.
         var inWorld = true;
         var loadStarted = DateTime.UtcNow;
+        var mappedSelection = selectedFile;
+        selectedFile = default;
         try
         {
             inWorld = MultiplayerManager.Exists() && MultiplayerManager.Instance.GameState is GameState.GameWorld or GameState.Match;
@@ -70,6 +103,9 @@ internal static class SaveLoadObserver
                     }
                 }
             }
+            if (__0 != null && mappedSelection.Record != null && mappedSelection.Record.Pointer == __0.Pointer &&
+                values.Any(value => SaveStatisticsSession.MatchesSelectedFileName(value, mappedSelection.Path)))
+                values.Add(mappedSelection.Path);
             var browserLocations = ReadBrowserLocations();
             var identity = SaveStatisticsSession.Identify(values, browserLocations);
             var browserIdentity = identity;
@@ -114,7 +150,11 @@ internal static class SaveLoadObserver
         }
     }
 
-    private static void CaptureError() => session?.Failed();
+    private static void CaptureError()
+    {
+        selectedFile = default;
+        session?.Failed();
+    }
 
     private static bool ConfirmPreferenceRead(string path, DateTime previousAccess, DateTime loadStarted)
     {

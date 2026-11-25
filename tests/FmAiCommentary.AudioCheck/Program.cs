@@ -2411,6 +2411,10 @@ try
         SaveStatisticsSession.FileEntryPath("relative", "a.fm") != null ||
         SaveStatisticsSession.FileEntryPath(historyDirectory.FullName, "../a.fm") != null)
         throw new InvalidDataException("A selected file browser entry must identify its own save directly.");
+    if (!SaveStatisticsSession.MatchesSelectedFileName("a.fm", saveA) ||
+        SaveStatisticsSession.MatchesSelectedFileName("b.fm", saveA) ||
+        SaveStatisticsSession.MatchesSelectedFileName("another/a.fm", saveA))
+        throw new InvalidDataException("A selected file mapped by the game can only corroborate the name in the actual read record.");
     var otherDirectory = Directory.CreateDirectory(Path.Combine(historyDirectory.FullName, "other"));
     try
     {
@@ -2473,6 +2477,19 @@ try
         SaveStatisticsSession.ConfirmsFileRead(beforeLoad, started.AddSeconds(1), started, started.AddSeconds(5)));
     if (!loadSession.Observe(inWorld: true, atMenu: false) || loadSession.Active != identityA)
         throw new InvalidDataException("A preference candidate read during successful loading may be bound.");
+    var roundTrip = new PlaybackRepetition();
+    roundTrip.Played("shot", "normal-shot.wav");
+    roundTrip.FinishMatch(9876);
+    store.Write(loadSession.Active, roundTrip.Export());
+    var restarted = new SaveStatisticsSession();
+    restarted.Loading(identityA, currentlyInWorld: false);
+    if (!restarted.Observe(inWorld: true, atMenu: false))
+        throw new InvalidDataException("A restarted plugin did not accept its confirmed save selection.");
+    var readAfterRestart = new PlaybackRepetition();
+    readAfterRestart.Restore(new RepetitionStore(historyDirectory.FullName).Read(restarted.Active));
+    if (readAfterRestart.Measure("shot") is not { Matches: 1, Appeared: 1 } || readAfterRestart.FinishMatch(9876) ||
+        new RepetitionStore(historyDirectory.FullName).Read(identityB) != null)
+        throw new InvalidDataException("Playback statistics must survive a full simulated relaunch and remain isolated from other saves.");
     loadSession.Observe(inWorld: false, atMenu: true);
     loadSession.Loading(identityA, currentlyInWorld: false);
     if (loadSession.Observe(inWorld: false, atMenu: true) || loadSession.Active != null ||
