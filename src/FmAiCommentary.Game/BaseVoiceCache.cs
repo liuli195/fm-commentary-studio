@@ -336,7 +336,8 @@ internal sealed class BaseVoiceCache
             finally { TryDelete(temporary); }
             if (oldPath != null)
                 TryDelete(oldPath + AdaptiveSuffix);
-            return new Recording(Path.GetFileName(path), prepared.Audio, adaptive: true, supersededStarter: supersededStarter);
+            return new Recording(Path.GetFileName(path), prepared.Audio, adaptive: true,
+                supersededStarter: supersededStarter, text: prepared.Line.Text);
         }
         finally
         {
@@ -405,7 +406,7 @@ internal sealed class BaseVoiceCache
             }
             return decoded.Where(item => item.Audio != null && !removed.Contains(item.Index.Path)).Select(item => (item.Index.Line,
                 new Recording(Path.GetFileName(item.Index.Path), item.Audio, adaptive: true,
-                    supersededStarter: item.Index.SupersededStarter))).ToArray();
+                    supersededStarter: item.Index.SupersededStarter, text: item.Index.Line.Text))).ToArray();
         }
         finally
         {
@@ -508,12 +509,12 @@ internal sealed class BaseVoiceCache
     {
         var path = LinePath(directory, line);
         if (Read(path) is { } audio)
-            return FromFile(path, audio);
+            return FromFile(path, audio, line.Text);
         if (!boundedNames || line.Delivery != NameVoiceLibrary.PlayerDelivery ||
             line.Position?.StartsWith("names/player/", StringComparison.Ordinal) != true)
             return null;
         var legacy = LinePath(directory, line with { Delivery = default });
-        return Read(legacy) is { } previous ? FromFile(legacy, previous) : null;
+        return Read(legacy) is { } previous ? FromFile(legacy, previous, line.Text) : null;
     }
 
     internal async Task<BaseVoiceProgress> PrepareAsync(string voiceSignature, IReadOnlyList<BaseVoiceLine> lines,
@@ -566,7 +567,7 @@ internal sealed class BaseVoiceCache
                     EnsureGeneralCapacity(Path.GetFullPath(item.Path), bytes.LongLength);
                 Directory.CreateDirectory(directory);
                 await Store(item.Path, bytes, cancellation).ConfigureAwait(false);
-                publish?.Invoke(item.Line, FromFile(item.Path, audio));
+                publish?.Invoke(item.Line, FromFile(item.Path, audio, item.Line.Text));
             }
             catch (VoiceServiceException failure)
             {
@@ -610,7 +611,8 @@ internal sealed class BaseVoiceCache
         }
     }
 
-    private Recording FromFile(string path, WavePcm audio) => new(Path.GetFileName(path), audio, boundedNames ? path : null);
+    private Recording FromFile(string path, WavePcm audio, string text) =>
+        new(Path.GetFileName(path), audio, boundedNames ? path : null, text: text);
 
     private async Task Store(string path, byte[] bytes, CancellationToken cancellation)
     {

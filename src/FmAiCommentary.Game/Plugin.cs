@@ -115,6 +115,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
     private AudioSource speaker;
     private AudioClip playingClip;
     private RecordingSelection playingSelection;
+    private readonly RecentCommentary recentCommentary = new();
     private FMMatchUIComponent matchView;
     private bool competitionReadFailed;
     private bool lineupVisible;
@@ -138,7 +139,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
     internal void Startup(string directory, Action<string> reportLogFailure)
     {
         playbackLog = new PlaybackLog(Path.Combine(directory, "probe.log"), reportLogFailure);
-        playbackLog.Write("插件已加载", overwrite: true);
+        playbackLog.Write(FormattableString.Invariant($"插件已加载，{DateTimeOffset.UtcNow:O}"));
         repetitionStore = new RepetitionStore(Path.Combine(directory, "repetition-history"));
         try { SaveLoadObserver.Install(statisticsSession, Record); }
         catch (Exception) { Record("当前游戏版本无法确认读档来源，解说统计暂存于本次运行。"); }
@@ -277,6 +278,8 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
         try
         {
             var now = Time.unscaledTime;
+            if (speaker != null && !speaker.isPlaying)
+                recentCommentary.MarkEnded(now);
             try
             {
                 UpdateSettingsPanel();
@@ -794,6 +797,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
     [HideFromIl2Cpp]
     private void ClearMatchPresentationData()
     {
+        recentCommentary.Clear();
         repetition.BeginMatch();
         aggregateScore = null;
         nextAggregateScan = 0;
@@ -820,6 +824,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
         if (decision.StopCurrent && speaker != null && speaker.isPlaying)
         {
             speaker.Stop();
+            recentCommentary.MarkEnded(now);
             fadeStarted = -1f;
             Record("按比赛信号停止当前播报。");
         }
@@ -1110,6 +1115,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
         if (now - fadeStarted >= FadeDuration)
         {
             speaker.Stop();
+            recentCommentary.MarkEnded(now);
             fadeStarted = -1f;
         }
     }
@@ -1123,7 +1129,17 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
     [HideFromIl2Cpp]
     private bool Play(CommentaryCue cue, RecordingCatalog activeRecordings, float now, bool recordRepetition)
     {
-        var selection = activeRecordings.Reserve(cue, commentary.CanPlaySharedBodyName(cue, now));
+        var selection = recentCommentary.Reserve(activeRecordings, cue, commentary.CanPlaySharedBodyName(cue, now),
+            now, out var rejected);
+        if (rejected != null)
+        {
+            var gap = recentCommentary.EndedAt is double ended
+                ? FormattableString.Invariant($"间隔 {now - ended:F3} 秒")
+                : "同句仍在播";
+            var action = selection == null ? "跳过，无替代" : "改播 " + selection.Clip.Name;
+            Record(FormattableString.Invariant(
+                $"相邻同句已拦截：{DateTimeOffset.UtcNow:O}，{cue.Scene}，{cue.AudioPosition ?? RecordingCatalog.DefaultPosition(cue.Scene)}，{cue.Source}，{cue.Clock}，{rejected.Name}，{gap}，{action}"));
+        }
         if (selection == null)
             return false;
         var recording = selection.Clip;
@@ -1158,6 +1174,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
             if (speaker.isPlaying)
                 Record($"打断：{playingClip.name}，改播 {recording.Name}");
             speaker.Stop();
+            recentCommentary.MarkEnded(now);
             speaker.clip = null;
             Destroy(playingClip);
         }
@@ -1171,6 +1188,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
         if (speaker.isPlaying)
         {
             playingSelection = selection;
+            recentCommentary.MarkStarted(selection);
             activeRecordings.MarkPlayed(selection);
             if (recordRepetition && repetition.Played(selection, cue.Scene))
                 SaveRepetition();

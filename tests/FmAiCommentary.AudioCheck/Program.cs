@@ -3955,6 +3955,75 @@ if (catalog.Select(CommentaryScene.RightPass).Name != "right.wav" ||
     catalog.Select(CommentaryScene.HalfTimeLevel) != null)
     throw new InvalidDataException("An unrelated scenario's recording was selected.");
 Console.WriteLine("Recording selection: verified recent avoidance and independent scene pools.");
+var quickCatalog = new RecordingCatalog(new FirstChoiceRandom());
+var recentSpeech = new RecentCommentary();
+var running = new CommentaryCue(CommentaryScene.Run, "EventRunPastOpponent", 4763, 0);
+quickCatalog.Add(CommentaryScene.Run, new Recording("run-a.wav", audio, text: "前面有空档！"));
+quickCatalog.Add(CommentaryScene.Dribble, new Recording("other-position.wav", audio, text: "前面有空档。"));
+var initialRunLine = recentSpeech.Reserve(quickCatalog, running, true, 0, out var initialDuplicate);
+if (initialRunLine?.Clip.Name != "run-a.wav" || initialDuplicate != null)
+    throw new InvalidDataException("The first line should be eligible.");
+recentSpeech.MarkStarted(initialRunLine);
+var secondRun = new CommentaryCue(CommentaryScene.Run, "EventRunPastOpponent", 4772, 2.25);
+if (recentSpeech.Reserve(quickCatalog, secondRun, true, 2.25, out var repeatedRun) != null || repeatedRun?.Name != "run-a.wav")
+    throw new InvalidDataException("A line still playing must not interrupt itself.");
+recentSpeech.MarkEnded(2.5);
+recentSpeech.MarkEnded(3);
+var dribbleCue = new CommentaryCue(CommentaryScene.Dribble, "EventCreateSpaceWithSkillMove", 4776, 3);
+if (recentSpeech.Reserve(quickCatalog, dribbleCue, true, 3, out var repeatedElsewhere) != null ||
+    repeatedElsewhere?.Name != "other-position.wav")
+    throw new InvalidDataException("A copy of the same spoken words in another position cannot evade the guard.");
+quickCatalog.Add(CommentaryScene.Dribble, "new-line.wav", audio);
+var different = recentSpeech.Reserve(quickCatalog, dribbleCue, true, 3, out var replacedLine);
+if (different?.Clip.Name != "new-line.wav" || replacedLine?.Name != "other-position.wav")
+    throw new InvalidDataException("A different line should still be available.");
+if (recentSpeech.Reserve(quickCatalog, secondRun, true, 3.5, out _) != null ||
+    recentSpeech.Reserve(quickCatalog, secondRun, true, 3.501, out _)?.Clip.Name != "run-a.wav")
+    throw new InvalidDataException("The one-second window must start at actual playback end and not extend after skips.");
+recentSpeech.MarkStarted(different);
+if (recentSpeech.Reserve(quickCatalog, secondRun, true, 3.4, out _)?.Clip.Name != "run-a.wav")
+    throw new InvalidDataException("An intervening line must release the older line.");
+recentSpeech.MarkStarted(initialRunLine);
+recentSpeech.Clear();
+if (recentSpeech.Reserve(quickCatalog, secondRun, true, 2.25, out _)?.Clip.Name != "run-a.wav")
+    throw new InvalidDataException("The new match should not inherit the previous match's short-term guard.");
+
+quickCatalog.Add(CommentaryScene.Run, new Recording("player-a.wav", audio, text: "佩德里！"), "names/player/a");
+quickCatalog.Add(CommentaryScene.Run, "player-b.wav", audio, "names/player/b");
+var namedA = new CommentaryCue(CommentaryScene.Run, "run", 1, 0, sharedBodyNamePosition: "names/player/a");
+var namedB = new CommentaryCue(CommentaryScene.Run, "run", 2, 0, sharedBodyNamePosition: "names/player/b");
+var firstNamed = recentSpeech.Reserve(quickCatalog, namedA, true, 4, out _);
+recentSpeech.MarkStarted(firstNamed);
+if (firstNamed.History.Length != 2 ||
+    recentSpeech.Reserve(quickCatalog, namedA, true, 4, out _) != null ||
+    recentSpeech.Reserve(quickCatalog, namedB, true, 4, out _)?.History[0].Name != "player-b.wav" ||
+    recentSpeech.Reserve(quickCatalog, namedA, false, 4, out var unnamedRepeat) != null || unnamedRepeat?.Name != "run-a.wav")
+    throw new InvalidDataException("An adjacent unnamed copy of the same body must be blocked without suppressing a different player.");
+recentSpeech.MarkEnded(5);
+if (recentSpeech.Reserve(quickCatalog, secondRun, true, 6, out _) != null ||
+    recentSpeech.Reserve(quickCatalog, secondRun, true, 6.01, out _)?.Clip.Name != "run-a.wav")
+    throw new InvalidDataException("Mixed naming must use the same one-second boundary.");
+recentSpeech.MarkStarted(initialRunLine);
+if (recentSpeech.Reserve(quickCatalog, namedA, true, 7, out var namedRepeat) != null ||
+    namedRepeat?.Name != "player-a.wav + run-a.wav")
+    throw new InvalidDataException("The named recording must also be blocked after the same unnamed body.");
+recentSpeech.MarkStarted(firstNamed);
+quickCatalog.Add(CommentaryScene.RightPass, new Recording("whole-line.wav", audio, text: "佩德里，前面有空档！"));
+var wholeLine = new CommentaryCue(CommentaryScene.RightPass, "different-event", 4, 0);
+if (recentSpeech.Reserve(quickCatalog, wholeLine, true, 4, out var rejectedWhole)?.Clip != null ||
+    rejectedWhole?.Name != "whole-line.wav")
+    throw new InvalidDataException("Matching spoken words must be recognized regardless of how the sentence was recorded.");
+var namedParts = new CommentaryCue(CommentaryScene.Run, "run", 3, 0,
+    audioParts: new[] { "names/player/a", "run" }, requiresParts: true);
+quickCatalog.Add(CommentaryScene.Run, new Recording("run-alt.wav", audio, text: "带球冲起来了！"));
+var alternateUnnamed = recentSpeech.Reserve(quickCatalog, secondRun, true, 4.1, out var rejectedUnnamed);
+if (alternateUnnamed?.Clip.Name != "run-alt.wav" || rejectedUnnamed?.Name != "run-a.wav")
+    throw new InvalidDataException("A blocked unnamed body should select a genuinely different line.");
+recentSpeech.MarkStarted(initialRunLine);
+var alternateNamed = recentSpeech.Reserve(quickCatalog, namedParts, true, 4.1, out var rejectedNamed);
+if (alternateNamed?.Clip.Name != "player-a.wav + run-alt.wav" || rejectedNamed?.Name != "player-a.wav + run-a.wav")
+    throw new InvalidDataException("A multipart line should keep the player and use an eligible different body.");
+Console.WriteLine("Short playback repetition: verified timing, alternatives, interruption, match reset and name playback.");
 var reservations = new RecordingCatalog(new FirstChoiceRandom());
 reservations.Add(CommentaryScene.LeftPass, "first.wav", audio);
 reservations.Add(CommentaryScene.LeftPass, "second.wav", audio);
@@ -4852,16 +4921,34 @@ try
 {
     var logWarnings = new List<string>();
     var blockedLog = new PlaybackLog(loggingDirectory.FullName, logWarnings.Add);
-    blockedLog.Write("插件已加载", overwrite: true);
+    blockedLog.Write("插件已加载");
     blockedLog.Write("已开播");
     if (logWarnings.Count != 1)
         throw new InvalidDataException("An unavailable playback log should report one warning without interrupting playback.");
     var workingLog = new PlaybackLog(logPath, logWarnings.Add);
-    workingLog.Write("旧内容");
-    workingLog.Write("插件已加载", overwrite: true);
+    workingLog.Write("插件已加载，第一次");
     workingLog.Write("已开播");
-    if (!File.ReadAllLines(logPath).SequenceEqual(new[] { "插件已加载", "已开播" }) || logWarnings.Count != 1)
-        throw new InvalidDataException("A writable playback log did not record the new session correctly.");
+    workingLog.Write("相邻同句已拦截");
+    var reopenedLog = new PlaybackLog(logPath, logWarnings.Add);
+    reopenedLog.Write("插件已加载，第二次");
+    reopenedLog.Write("已开播");
+    var expectedLog = new[] { "插件已加载，第一次", "已开播", "相邻同句已拦截", "插件已加载，第二次", "已开播" };
+    if (!File.ReadAllLines(logPath).SequenceEqual(expectedLog) || logWarnings.Count != 1)
+        throw new InvalidDataException("The shared log must preserve playback and blocked repeats across sessions.");
+
+    var oldLines = new[] { new string('旧', 45), "已开播：球员名", "相邻同句已拦截：跳过" };
+    var cappedBytes = System.Text.Encoding.UTF8.GetByteCount(string.Join(Environment.NewLine, oldLines) + Environment.NewLine);
+    File.Delete(logPath);
+    var cappedLog = new PlaybackLog(logPath, logWarnings.Add, cappedBytes);
+    foreach (var line in oldLines)
+        cappedLog.Write(line);
+    if (!File.ReadAllLines(logPath).SequenceEqual(oldLines))
+        throw new InvalidDataException("A full log should retain all entries until the next write would exceed the limit.");
+    new PlaybackLog(logPath, logWarnings.Add, cappedBytes).Write("插件已加载，另一次");
+    var recentLines = new[] { oldLines[1], oldLines[2], "插件已加载，另一次" };
+    if (new FileInfo(logPath).Length > cappedBytes ||
+        !File.ReadAllLines(logPath).SequenceEqual(recentLines) || logWarnings.Count != 1)
+        throw new InvalidDataException("Trimming a shared log after reopening must preserve recent, complete UTF-8 lines.");
 }
 finally
 {
