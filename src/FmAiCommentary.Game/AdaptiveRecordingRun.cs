@@ -63,6 +63,7 @@ internal sealed class AdaptiveRetry
     private int failures;
     private float nextAttempt;
 
+    internal bool HasFailures => failures > 0;
     internal bool MayAttempt(float now) => failures < Limit && now >= nextAttempt;
 
     internal bool Failed(float now)

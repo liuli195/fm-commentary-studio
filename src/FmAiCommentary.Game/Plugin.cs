@@ -310,7 +310,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
     }
 
     [HideFromIl2Cpp]
-    private void ReadSelectedVoice(bool refresh = false)
+    private void ResetAdaptiveConfiguration()
     {
         adaptivePaused = false;
         adaptiveVoiceMessage = null;
@@ -318,6 +318,12 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
         adaptiveRetry.Reset();
         adaptiveDraft = null;
         adaptivePrepared = null;
+    }
+
+    [HideFromIl2Cpp]
+    private void ReadSelectedVoice(bool refresh = false)
+    {
+        ResetAdaptiveConfiguration();
         repetition.Window = configuration?.RepeatWindowMatches ?? 5;
         repetition.CrossMatchWindow = configuration?.CrossMatchWindow ?? 6;
         baseVoiceCache.SetGeneralCapacity((configuration?.VoiceLibraryCapacityMb ??
@@ -584,6 +590,8 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
                 configuration = PluginConfiguration.Select(configPath, kind, choice.Id);
                 if (kind == ModelChoices.Voice)
                     ReadSelectedVoice();
+                else
+                    ResetAdaptiveConfiguration();
                 configMessage = "已保存当前选择。";
                 UpdateSettingsSelections();
             }
@@ -1528,21 +1536,24 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
         var key = BaseVoiceCache.VoiceKey(signature);
         if (voiceLock.ActiveVoiceKey is { } activeKey && activeKey != key)
             return;
-        var missing = missingAudio.Next(key);
-        if (!missing.HasValue && !UpdateRepeatPlan(key))
-            return;
-        var repeating = missing.HasValue ? null : repeatBacklog.Next(key);
-        if (!missing.HasValue && !repeating.HasValue)
-            return;
-        var request = missing ?? new MissingRecording(key, repeating.Value.Scene, repeating.Value.Position, 0);
+        if (!adaptiveRetry.HasFailures)
+        {
+            var missing = missingAudio.Next(key);
+            if (!missing.HasValue && !UpdateRepeatPlan(key))
+                return;
+            var repeating = missing.HasValue ? null : repeatBacklog.Next(key);
+            if (!missing.HasValue && !repeating.HasValue)
+                return;
+            adaptiveRequest = missing ?? new MissingRecording(key, repeating.Value.Scene, repeating.Value.Position, 0);
+            adaptiveIsRepeat = repeating.HasValue;
+            adaptiveIsRotation = repeating?.Rotation == true;
+            adaptiveRetired = repeating?.Retired;
+            adaptiveSupersededStarter = repeating?.SupersededStarter;
+            adaptiveStatisticsGeneration = statisticsSession.Generation;
+        }
+        var request = adaptiveRequest;
+        var retired = adaptiveRetired;
         var voiceProfile = requestedVoiceChoice;
-        adaptiveRequest = request;
-        adaptiveIsRepeat = repeating.HasValue;
-        adaptiveIsRotation = repeating?.Rotation == true;
-        var retired = repeating?.Retired;
-        adaptiveRetired = retired;
-        adaptiveSupersededStarter = repeating?.SupersededStarter;
-        adaptiveStatisticsGeneration = statisticsSession.Generation;
         adaptiveConfigurationGeneration = configurationGeneration;
         adaptiveVoiceSignature = signature;
         var cancellation = adaptiveStop.Token;
