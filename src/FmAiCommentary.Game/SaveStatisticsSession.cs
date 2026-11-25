@@ -11,6 +11,7 @@ internal sealed class SaveStatisticsSession
     private bool pending;
     private bool leftWorld;
     private string selected;
+    private Func<bool> confirmSelected;
     internal string Active { get; private set; }
     internal long Generation { get; private set; }
 
@@ -128,9 +129,13 @@ internal sealed class SaveStatisticsSession
         return candidate.StartsWith(root, StringComparison.OrdinalIgnoreCase) && File.Exists(candidate) ? candidate : null;
     }
 
-    internal void Loading(string identity, bool currentlyInWorld)
+    internal static bool ConfirmsFileRead(DateTime previousAccessUtc, DateTime accessUtc, DateTime loadStartedUtc, DateTime nowUtc) =>
+        accessUtc > previousAccessUtc && accessUtc >= loadStartedUtc && accessUtc <= nowUtc;
+
+    internal void Loading(string identity, bool currentlyInWorld, Func<bool> confirm = null)
     {
         selected = identity;
+        confirmSelected = confirm;
         pending = true;
         leftWorld = !currentlyInWorld;
     }
@@ -139,6 +144,7 @@ internal sealed class SaveStatisticsSession
     {
         pending = false;
         selected = null;
+        confirmSelected = null;
     }
 
     internal bool Observe(bool inWorld, bool atMenu)
@@ -154,7 +160,7 @@ internal sealed class SaveStatisticsSession
         }
         if (!pending || !leftWorld)
             return false;
-        Active = selected;
+        Active = selected != null && (confirmSelected == null || confirmSelected()) ? selected : null;
         Generation++;
         Failed();
         return true;

@@ -2462,6 +2462,18 @@ try
         otherDirectory.Delete();
     }
     var loadSession = new SaveStatisticsSession();
+    var started = new DateTime(2026, 11, 25, 12, 0, 0, DateTimeKind.Utc);
+    var beforeLoad = started.AddMinutes(-1);
+    loadSession.Loading(identityA, currentlyInWorld: false, () =>
+        SaveStatisticsSession.ConfirmsFileRead(beforeLoad, beforeLoad, started, started.AddSeconds(5)));
+    if (!loadSession.Observe(inWorld: true, atMenu: false) || loadSession.Active != null ||
+        SaveStatisticsSession.ConfirmsFileRead(beforeLoad, started.AddSeconds(8), started, started.AddSeconds(5)))
+        throw new InvalidDataException("A stale or future file-read time cannot authorize a same-name preference fallback.");
+    loadSession.Loading(identityA, currentlyInWorld: false, () =>
+        SaveStatisticsSession.ConfirmsFileRead(beforeLoad, started.AddSeconds(1), started, started.AddSeconds(5)));
+    if (!loadSession.Observe(inWorld: true, atMenu: false) || loadSession.Active != identityA)
+        throw new InvalidDataException("A preference candidate read during successful loading may be bound.");
+    loadSession.Observe(inWorld: false, atMenu: true);
     loadSession.Loading(identityA, currentlyInWorld: false);
     if (loadSession.Observe(inWorld: false, atMenu: true) || loadSession.Active != null ||
         !loadSession.Observe(inWorld: true, atMenu: false) || loadSession.Active != identityA)
