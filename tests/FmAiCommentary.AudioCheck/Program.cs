@@ -3159,6 +3159,32 @@ using (var draftHttp = new System.Net.Http.HttpClient(new TestHttpHandler(async 
     if (line.Text != "这一下抢得漂亮！" || line.Delivery.Speed != 1.12 || line.Position != "importantchallenge")
         throw new InvalidDataException("A structured model reply must reach the requested recording position.");
 }
+var goalLinePrompts = new List<string>();
+using (var goalLineHttp = new System.Net.Http.HttpClient(new TestHttpHandler(async request =>
+{
+    var payload = JsonNode.Parse(await request.Content.ReadAsStringAsync());
+    goalLinePrompts.Add(payload["messages"][1]["content"].GetValue<string>());
+    var reply = System.Text.Json.JsonSerializer.Serialize(new
+    {
+        choices = new[] { new { message = new { content = """{"text":"来看门线画面。","direction":"语气集中在门线判罚。","parameters":{}}""" } } },
+    });
+    return new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK)
+    {
+        Content = new System.Net.Http.StringContent(reply),
+    };
+})))
+{
+    var writer = new TextModelClient(goalLineHttp);
+    await AdaptiveLineWriter.WriteAsync(writer, draftProfile, CommentaryScene.VarReview, "goallinetechnology/not-goal", default);
+    await AdaptiveLineWriter.WriteAsync(writer, draftProfile, CommentaryScene.VarReview, "goallinetechnology/sequence/wait", default);
+    await AdaptiveLineWriter.WriteAsync(writer, draftProfile, CommentaryScene.VarGoalOverturnedOffside,
+        "goallinetechnology/sequence/no-goal", default);
+    if (goalLinePrompts.Count != 3 || !goalLinePrompts[0].Contains("待确认", StringComparison.Ordinal) ||
+        !goalLinePrompts[1].Contains("暂不宣布结果", StringComparison.Ordinal) ||
+        !goalLinePrompts[2].Contains("没有整体过线，进球无效", StringComparison.Ordinal) ||
+        goalLinePrompts[2].Contains(nameof(CommentaryScene.VarGoalOverturnedOffside), StringComparison.Ordinal))
+        throw new InvalidDataException("Each goal-line segment must receive its own facts without misidentifying the decision as offside.");
+}
 using (var oversizedHttp = new System.Net.Http.HttpClient(new TestHttpHandler(request =>
     Task.FromResult(new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK)
     {
@@ -3260,24 +3286,39 @@ try
     var chainMissing = new MissingAudio();
     var liveChain = new MatchCommentary(reportMissing: cue => chainMissing.Record(chainLock.ActiveVoiceKey, cue));
     bool HasChainRecording(CommentaryCue cue) => chainLock.ForCue(cue, selectedSignature).HasRecording(cue);
-    liveChain.Observe(new MatchSnapshot(400, 0, 0, MatchMode.Highlights,
-        new[] { new MatchSignal(1, 400, "EventKeyChallenge") }), 0, false, HasChainRecording);
-    var pending = chainMissing.Next(BaseVoiceCache.VoiceKey(selectedSignature));
-    if (!pending.HasValue)
-        throw new InvalidDataException("The missing event did not produce a request for online-style preparation.");
+    chainLock.ObserveMatch(1, startsAgain: false);
+    var chainVoiceKey = BaseVoiceCache.VoiceKey(selectedSignature);
+    if (liveChain.Observe(new MatchSnapshot(400, 0, 0, MatchMode.Highlights,
+            new[] { new MatchSignal(1, 400, "EventKeyChallenge") }), 0, false, HasChainRecording).Next != null ||
+        chainMissing.Next(chainVoiceKey) is not { Encounters: 1 })
+        throw new InvalidDataException("The first eligible event must register the absent scene without claiming playback.");
+    liveChain.Observe(new MatchSnapshot(600, 0, 0, MatchMode.Highlights,
+        new[] { new MatchSignal(2, 600, "EventKeyChallenge") }), 10, false, HasChainRecording);
+    var pending = chainMissing.Next(chainVoiceKey);
+    if (pending is not { Encounters: 2 } || chainMissing.Entries.Count != 1)
+        throw new InvalidDataException("The second missing event must update the same entry without scheduling a second draft.");
     var liveCache = new BaseVoiceCache(modelChainFolder.FullName);
     var newAudio = await AdaptiveRecordingRun.DraftAsync(liveCache, selectedSignature, pending.Value,
         (item, known, token) => AdaptiveLineWriter.WriteAsync(writer, draftProfile, item.Scene, item.Position, token, known),
         (line, token) => voiceClient.SynthesizeAsync(doubaoProfile, line.Text, token, line.Direction, line.Delivery), default);
     var committed = liveCache.TryCommitAdaptive(selectedSignature, newAudio, null, default);
     chainLock.PublishRecording(selectedSignature, newAudio.Line, committed);
+    chainMissing.Complete(pending.Value);
     var playedCue = liveChain.Observe(new MatchSnapshot(800, 0, 0, MatchMode.Highlights,
-        new[] { new MatchSignal(2, 800, "EventKeyChallenge") }), 20, false, HasChainRecording).Next;
+        new[] { new MatchSignal(3, 800, "EventKeyChallenge") }), 20, false, HasChainRecording).Next;
     if (!requestOrder.SequenceEqual(new[] { "text", "speech" }) || playedCue == null ||
         chainLock.ForCue(playedCue, selectedSignature).Select(playedCue)?.Name != committed.Name ||
         new BaseVoiceCache(modelChainFolder.FullName).ReadAdaptive(selectedSignature).Single().Recording.Name != committed.Name)
         throw new InvalidDataException("A missing live event must run through both clients, then play the saved recording in the same match.");
-    Console.WriteLine("Adaptive model chain: one simulated text request and one simulated speech request produced reusable audio for the next event.");
+    if (!chainLock.ObserveMatch(2, startsAgain: false))
+        throw new InvalidDataException("A new fixture must release the voice selection from the previous match.");
+    liveChain.Reset();
+    var followingCue = liveChain.Observe(new MatchSnapshot(400, 0, 0, MatchMode.Highlights,
+        new[] { new MatchSignal(1, 400, "EventKeyChallenge") }), 30, false, HasChainRecording).Next;
+    if (followingCue == null || chainLock.ForCue(followingCue, selectedSignature).Select(followingCue)?.Name != committed.Name ||
+        chainMissing.Next(chainVoiceKey) != null || !requestOrder.SequenceEqual(new[] { "text", "speech" }))
+        throw new InvalidDataException("The next fixture must play the same published recording without registering a new absence or calling either model.");
+    Console.WriteLine("Adaptive model chain: two missing events produced one simulated request per model, then both matches selected the same recording.");
 }
 finally
 {

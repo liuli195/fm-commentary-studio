@@ -30,8 +30,15 @@ parameters 为对象；可写 speed（0.5 至 2）、volume（0.5 至 2）或 pi
     {
         var existing = existingStatements == null || existingStatements.Count == 0 ? "" :
             $"\n已有表述（只作避重参考）：{JsonSerializer.Serialize(existingStatements)}";
+        var situation = position switch
+        {
+            "goallinetechnology/not-goal" => "门线复核开始。球是否越过球门线还待确认，先交代疑问。",
+            "goallinetechnology/sequence/wait" => "门线复核正在等待结果。短句承接上文，暂不宣布结果。",
+            "goallinetechnology/sequence/no-goal" => "门线复核已确认球没有整体过线，进球无效。不得解说成越位或犯规。",
+            _ => scene.ToString(),
+        };
         var result = await client.WriteAsync(profile, Instructions,
-            $"场景：{scene}。选音位置：{position}。写一条适合此位置的原创解说。{existing}", cancellation).ConfigureAwait(false);
+            $"场景：{situation}\n选音位置：{position}。写一条适合此位置的原创解说。{existing}", cancellation).ConfigureAwait(false);
         return Parse(scene, position, result);
     }
 
