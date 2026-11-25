@@ -2849,6 +2849,7 @@ try
     var writes = 0;
     var clips = 0;
     var chars = 0;
+    const int comparisonMatches = 6;
     Task<byte[]> MockSpeech(BaseVoiceLine line, CancellationToken _)
     {
         clips++;
@@ -2861,7 +2862,8 @@ try
         var statement = request.Position == passPosition
             ? new[] { "这一下传得挺有想法。", "一脚送向前场，看看能不能接上！", "球交了出去，进攻接着往前走。" }
                 .First(text => !known.Contains(text))
-            : "卡得真准！一下就把球权抢过来了。";
+            : new[] { "卡得真准！一下就把球权抢过来了。", "硬是抢下来了！这一下真漂亮。" }
+                .First(text => !known.Contains(text));
         return Task.FromResult(new BaseVoiceLine(request.Scene, statement, request.Position, "现场解说，利落自然。"));
     }
     RecordingCatalog ReadComparisonCatalog(BaseVoiceCache cache, bool includeAdaptive)
@@ -2878,7 +2880,7 @@ try
         var history = new PlaybackRepetition();
         var missing = 0;
         var played = 0;
-        for (var game = 0; game < 5; game++)
+        for (var game = 0; game < comparisonMatches; game++)
         {
             var playback = new MatchCommentary(reportMissing: cue =>
             {
@@ -2920,18 +2922,35 @@ try
             $"observed {baselineOnly.Repetition.Measure(passPosition)}/{reused.Repetition.Measure(passPosition)}.");
     for (var added = 0; added < reusePlan; added++)
         await AdaptiveRecordingRun.PrepareAsync(reopenComparison, voice, pass, MockWriter, MockSpeech, default);
+    var rotations = reused.Repetition.PlanRotations(reusedCatalog, 1.2, 1).ToArray();
+    if (baselineOnly.Repetition.RotationCandidates(1.2, 0).Length != 0 ||
+        reused.Repetition.RotationCandidates(1.2, 1) is not [{ Share: 1 }] ||
+        rotations is not [{ Scene: CommentaryScene.ImportantChallenge, Remaining: 1, Rotation: true,
+            Retired: null, SupersededStarter: null }] || rotations[0].Position != challengePosition)
+        throw new InvalidDataException("Six appearances of the same low-frequency recording must add a second option.");
+    var rotation = rotations[0];
+    var rotationRequest = new MissingRecording(challenge.VoiceKey, rotation.Scene, rotation.Position, 0);
+    await AdaptiveRecordingRun.PrepareAsync(reopenComparison, voice, rotationRequest, MockWriter, MockSpeech, default);
     var extended = ReplayComparison(ReadComparisonCatalog(reopenComparison, includeAdaptive: true));
     var basisRepeats = baselineOnly.Repetition.Measure(passPosition).AverageRepeats;
     var reuseRepeats = reused.Repetition.Measure(passPosition).AverageRepeats;
     var extraRepeats = extended.Repetition.Measure(passPosition).AverageRepeats;
-    if ((baselineOnly.Played, baselineOnly.Missing, basisRepeats) != (20, 5, 3.0) ||
-        (reused.Played, reused.Missing, reuseRepeats) != (25, 0, 2.0) ||
-        (extended.Played, extended.Missing) != (25, 0) || extraRepeats >= 1.2 ||
-        writes - beforeReplay.writes != reusePlan || clips - beforeReplay.clips != reusePlan)
+    var crossMatch = extended.Repetition.RotationCandidates(1.2, 0);
+    if ((baselineOnly.Played, baselineOnly.Missing, basisRepeats) != (24, 6, 3.0) ||
+        (reused.Played, reused.Missing, reuseRepeats) != (30, 0, 2.0) ||
+        (extended.Played, extended.Missing, extraRepeats) != (30, 0, 1.0))
         throw new InvalidDataException($"The same game events must show less repetition and fewer missing calls. " +
-            $"Observed {basisRepeats}/{reuseRepeats}/{extraRepeats}.");
-    Console.WriteLine($"Adaptive replay: 25 events per run, missing {baselineOnly.Missing}/{reused.Missing}/{extended.Missing}, " +
-        $"average pass repeats {basisRepeats}/{reuseRepeats}/{extraRepeats}. Added {chars - beforeReplay.chars} mock speech characters.");
+            $"Played {baselineOnly.Played}/{reused.Played}/{extended.Played}, " +
+            $"missing {baselineOnly.Missing}/{reused.Missing}/{extended.Missing}, " +
+            $"repeats {basisRepeats}/{reuseRepeats}/{extraRepeats}.");
+    if (crossMatch is not [{ Share: 0.5 }] || crossMatch[0].Position != challengePosition)
+        throw new InvalidDataException("The two challenge recordings must play in three matches each.");
+    var addedUsage = (Writes: writes - beforeReplay.writes, Clips: clips - beforeReplay.clips, Characters: chars - beforeReplay.chars);
+    if (addedUsage != (reusePlan + 1, reusePlan + 1, 43))
+        throw new InvalidDataException($"Unexpected added draft requests, speech requests or characters: {addedUsage}.");
+    Console.WriteLine($"Adaptive replay: 30 events per run, missing {baselineOnly.Missing}/{reused.Missing}/{extended.Missing}, " +
+        $"average pass repeats {basisRepeats}/{reuseRepeats}/{extraRepeats}, dominant challenge share 100%/{crossMatch[0].Share:P0}. " +
+        $"Added {addedUsage.Characters} mock speech characters.");
 }
 finally
 {
