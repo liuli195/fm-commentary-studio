@@ -77,9 +77,14 @@ internal static class SaveLoadObserver
                 var shape = fieldTypes.Count == 0 ? "无字段" : string.Join("、", fieldTypes.OrderBy(item => item.Key)
                     .Select(item => $"{item.Key}×{item.Value}"));
                 var names = values.Count(value => ClassifyPath(value) == "仅存档名");
+                var relativePaths = values.Count(value => ClassifyPath(value) == "包含目录的相对路径");
                 var absolute = values.Count(value => ClassifyPath(value) == "完整存档路径");
-                report?.Invoke($"读档入口未取得唯一标识：字段 {shape}；仅存档名 {names} 项，完整存档路径 {absolute} 项；" +
-                    $"文件浏览器可用目录 {browserLocations.Count(Directory.Exists)} 项。未记录任何路径或存档名。");
+                var rejected = values.Count(value => ClassifyPath(value) == "其他存档路径格式");
+                var probes = browserLocations.Select(directory => values.Count(value =>
+                    SaveStatisticsSession.ResolveInDirectory(directory, value) != null)).ToArray();
+                report?.Invoke($"读档入口未取得唯一标识：字段 {shape}；仅存档名 {names} 项，包含目录的相对路径 {relativePaths} 项，" +
+                    $"完整存档路径 {absolute} 项，其他存档路径格式 {rejected} 项；" +
+                    $"游戏最近目录匹配 {probes.ElementAtOrDefault(0)} 项，默认目录匹配 {probes.ElementAtOrDefault(1)} 项。未记录任何路径或存档名。");
             }
             else
                 report?.Invoke("读档入口已核实唯一文件，等待游戏完成载入。未记录路径或存档名。");
@@ -113,7 +118,13 @@ internal static class SaveLoadObserver
             return "空";
         var absolute = Path.IsPathFullyQualified(value);
         if (string.Equals(Path.GetExtension(value), ".fm", StringComparison.OrdinalIgnoreCase))
-            return absolute ? "完整存档路径" : "仅存档名";
+        {
+            if (absolute)
+                return "完整存档路径";
+            if (!SaveStatisticsSession.IsRelativeSavePath(value))
+                return "其他存档路径格式";
+            return value == Path.GetFileName(value) ? "仅存档名" : "包含目录的相对路径";
+        }
         return absolute ? "其他绝对位置" : "其他值";
     }
 }

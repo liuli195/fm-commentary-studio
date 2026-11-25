@@ -39,7 +39,7 @@ internal sealed class SaveStatisticsSession
                 if (File.Exists(value))
                     files.Add(Path.GetFullPath(value));
             }
-            else if (!Path.IsPathRooted(value) && Path.GetFileName(value) == value)
+            else if (IsRelativeSavePath(value))
                 names.Add(value);
         }
         // Some versions supply only the selected file name. Use only the locations supplied by their own file browser.
@@ -59,12 +59,25 @@ internal sealed class SaveStatisticsSession
         return files.Count == 1 ? files.Single().ToUpperInvariant() : null;
     }
 
-    private static string ResolveInDirectory(string directory, string name)
+    internal static bool IsRelativeSavePath(string value)
     {
-        if (string.IsNullOrWhiteSpace(directory) || !Path.IsPathFullyQualified(directory) || !Directory.Exists(directory))
+        if (string.IsNullOrWhiteSpace(value) || Path.IsPathRooted(value) ||
+            !string.Equals(Path.GetExtension(value), ".fm", StringComparison.OrdinalIgnoreCase))
+            return false;
+        return value.Split(new[] { '/', '\\' }).All(segment => segment == "." ||
+            segment.Length > 0 && segment == segment.TrimEnd(' ', '.') && segment.IndexOfAny(Path.GetInvalidFileNameChars()) < 0);
+    }
+
+    internal static string ResolveInDirectory(string directory, string relativeSavePath)
+    {
+        if (string.IsNullOrWhiteSpace(directory) || !Path.IsPathFullyQualified(directory) || !Directory.Exists(directory) ||
+            !IsRelativeSavePath(relativeSavePath))
             return null;
-        var candidate = Path.Combine(directory, name);
-        return File.Exists(candidate) ? Path.GetFullPath(candidate) : null;
+        var candidate = Path.GetFullPath(relativeSavePath, directory);
+        var root = Path.GetFullPath(directory);
+        if (!Path.EndsInDirectorySeparator(root))
+            root += Path.DirectorySeparatorChar;
+        return candidate.StartsWith(root, StringComparison.OrdinalIgnoreCase) && File.Exists(candidate) ? candidate : null;
     }
 
     internal void Loading(string identity, bool currentlyInWorld)

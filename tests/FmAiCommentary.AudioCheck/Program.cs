@@ -2424,6 +2424,15 @@ try
         if (SaveStatisticsSession.Identify(new[] { "a.fm" }, new[] { historyDirectory.FullName, otherDirectory.FullName }) != null ||
             SaveStatisticsSession.Identify(new[] { saveA, "a.fm" }, new[] { otherDirectory.FullName }) != identityA)
             throw new InvalidDataException("Two different matching files must remain ambiguous unless the game supplied an exact path.");
+        var explicitSubfolder = SaveStatisticsSession.Identify(new[] { "other/a.fm" }, new[] { historyDirectory.FullName });
+        if (explicitSubfolder != SaveStatisticsSession.Identify(new[] { duplicate }) ||
+            SaveStatisticsSession.Identify(new[] { "other/../a.fm" }, new[] { historyDirectory.FullName }) != null)
+            throw new InvalidDataException("A relative path must stay under the game directory and retain its declared folder.");
+        if (OperatingSystem.IsWindows() &&
+            (SaveStatisticsSession.Identify(new[] { @"other\a.fm" }, new[] { historyDirectory.FullName }) != explicitSubfolder ||
+             SaveStatisticsSession.Identify(new[] { @"other.\a.fm" }, new[] { historyDirectory.FullName }) != null ||
+             SaveStatisticsSession.Identify(new[] { @"other \a.fm" }, new[] { historyDirectory.FullName }) != null))
+            throw new InvalidDataException("Windows path separators are allowed, while ambiguous directory aliases must be rejected.");
     }
     finally
     {
