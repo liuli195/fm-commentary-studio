@@ -3050,6 +3050,7 @@ var draftProfile = new ModelChoice("sample-writer", "示例写词", new JsonObje
 {
     ["endpoint"] = "https://example.invalid/chat/completions",
     ["model"] = "sample-model",
+    ["apiKey"] = "text-sample-only",
 });
 using (var draftHttp = new System.Net.Http.HttpClient(new TestHttpHandler(async request =>
 {
@@ -3116,6 +3117,82 @@ const string completedResponse = """
     {"event":"audio","audio":"AEA="}
     {"event":"final","is_final":true,"reason":"TTS_STREAM_FINAL_REASON_CLOSED"}
     """;
+var modelChainFolder = Directory.CreateTempSubdirectory("fm-model-chain-");
+try
+{
+    const string chainText = "这一下抢得漂亮！球权转过来了！";
+    const string chainDirection = "球权突然易手，带点惊喜，语气利落。";
+    var requestOrder = new List<string>();
+    using var chainHttp = new System.Net.Http.HttpClient(new TestHttpHandler(async request =>
+    {
+        var body = JsonNode.Parse(await request.Content.ReadAsStringAsync());
+        string response;
+        if (request.RequestUri.Host == "example.invalid")
+        {
+            requestOrder.Add("text");
+            if (request.Headers.Authorization?.Parameter != "text-sample-only" ||
+                body["model"].GetValue<string>() != "sample-model" ||
+                !body["messages"][1]["content"].GetValue<string>().Contains("importantchallenge", StringComparison.Ordinal))
+                throw new InvalidDataException("The configured writer must receive the specific missing commentary position.");
+            var completion = System.Text.Json.JsonSerializer.Serialize(new
+            {
+                text = chainText,
+                direction = chainDirection,
+                parameters = new { speed = 1.12, volume = 1.04 },
+            });
+            response = System.Text.Json.JsonSerializer.Serialize(new { choices = new[] { new { message = new { content = completion } } } });
+        }
+        else
+        {
+            requestOrder.Add("speech");
+            if (request.RequestUri.AbsolutePath != "/api/v3/text-to-speech/S_TestCommentary/streaming" ||
+                request.Headers.GetValues("X-Api-Key").Single() != "speech-sample-only" ||
+                body["text"].GetValue<string>() != chainText ||
+                body["voice_settings"]["instructions"][0].GetValue<string>() != BaseVoiceLine.CommentaryBackground + " " + chainDirection ||
+                body["voice_settings"]["speed"].GetValue<double>() != 1.12 ||
+                body["voice_settings"]["volume"].GetValue<double>() != 1.04 || body["voice_settings"]["pitch"] != null)
+                throw new InvalidDataException("The returned text, direction and numeric settings must reach the speech request separately.");
+            response = completedResponse;
+        }
+        return new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK)
+        {
+            Content = new System.Net.Http.StringContent(response),
+        };
+    }));
+    var writer = new TextModelClient(chainHttp);
+    var voiceClient = new DoubaoSpeechClient(chainHttp);
+    var selectedSignature = doubaoProfile.VoiceSignature;
+    var chainCatalog = new RecordingCatalog(new Random(0));
+    var chainLock = new MatchVoiceLock(new RecordingCatalog(new Random(0)));
+    chainLock.Offer(selectedSignature, chainCatalog, complete: true);
+    // A starter at another position ensures the same voice is already used in this match.
+    chainCatalog.Add(CommentaryScene.Shot, "ready-shot.wav", stoppageAudio);
+    var chainMissing = new MissingAudio();
+    var liveChain = new MatchCommentary(reportMissing: cue => chainMissing.Record(chainLock.ActiveVoiceKey, cue));
+    bool HasChainRecording(CommentaryCue cue) => chainLock.ForCue(cue, selectedSignature).HasRecording(cue);
+    liveChain.Observe(new MatchSnapshot(400, 0, 0, MatchMode.Highlights,
+        new[] { new MatchSignal(1, 400, "EventKeyChallenge") }), 0, false, HasChainRecording);
+    var pending = chainMissing.Next(BaseVoiceCache.VoiceKey(selectedSignature));
+    if (!pending.HasValue)
+        throw new InvalidDataException("The missing event did not produce a request for online-style preparation.");
+    var liveCache = new BaseVoiceCache(modelChainFolder.FullName);
+    var newAudio = await AdaptiveRecordingRun.DraftAsync(liveCache, selectedSignature, pending.Value,
+        (item, known, token) => AdaptiveLineWriter.WriteAsync(writer, draftProfile, item.Scene, item.Position, token, known),
+        (line, token) => voiceClient.SynthesizeAsync(doubaoProfile, line.Text, token, line.Direction, line.Delivery), default);
+    var committed = liveCache.TryCommitAdaptive(selectedSignature, newAudio, null, default);
+    chainLock.PublishRecording(selectedSignature, newAudio.Line, committed);
+    var playedCue = liveChain.Observe(new MatchSnapshot(800, 0, 0, MatchMode.Highlights,
+        new[] { new MatchSignal(2, 800, "EventKeyChallenge") }), 20, false, HasChainRecording).Next;
+    if (!requestOrder.SequenceEqual(new[] { "text", "speech" }) || playedCue == null ||
+        chainLock.ForCue(playedCue, selectedSignature).Select(playedCue)?.Name != committed.Name ||
+        new BaseVoiceCache(modelChainFolder.FullName).ReadAdaptive(selectedSignature).Single().Recording.Name != committed.Name)
+        throw new InvalidDataException("A missing live event must run through both clients, then play the saved recording in the same match.");
+    Console.WriteLine("Adaptive model chain: one simulated text request and one simulated speech request produced reusable audio for the next event.");
+}
+finally
+{
+    modelChainFolder.Delete(recursive: true);
+}
 var sampleDelivery = packagedLines.Single(line => line.Scene == CommentaryScene.Goal);
 var sampleDirection = sampleDelivery.Direction;
 var expectedInstruction = "你是足球解说员，请保持激情和快速的解说风格。 " + sampleDirection;
