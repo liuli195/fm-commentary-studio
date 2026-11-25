@@ -44,8 +44,19 @@ internal static class SaveLoadObserver
             if (__0 != null)
             {
                 foreach (var entry in __0)
-                    if (entry.Value?.DataType?.FullName == "System.String")
-                        values.Add(entry.Value.AsString());
+                {
+                    var value = entry.Value;
+                    switch (value?.DataType?.FullName)
+                    {
+                        case "System.String":
+                            values.Add(value.AsString());
+                            break;
+                        case "FM.UI.FileBrowserEntryReference":
+                            if (value.Get()?.TryCast<FileBrowserEntryReference>() is { IsFile: true } selected)
+                                values.Add(SaveStatisticsSession.FileEntryPath(selected.Path, selected.Name));
+                            break;
+                    }
+                }
             }
             session.Loading(SaveStatisticsSession.Identify(values), inWorld);
         }

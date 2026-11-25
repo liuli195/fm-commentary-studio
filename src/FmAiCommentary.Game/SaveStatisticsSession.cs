@@ -13,6 +13,17 @@ internal sealed class SaveStatisticsSession
     internal string Active { get; private set; }
     internal long Generation { get; private set; }
 
+    internal static string FileEntryPath(string path, string name)
+    {
+        if (string.IsNullOrWhiteSpace(path) || !Path.IsPathFullyQualified(path))
+            return null;
+        if (string.Equals(Path.GetExtension(path), ".fm", StringComparison.OrdinalIgnoreCase))
+            return path;
+        return !string.IsNullOrWhiteSpace(name) && Path.GetFileName(name) == name &&
+            string.Equals(Path.GetExtension(name), ".fm", StringComparison.OrdinalIgnoreCase)
+            ? Path.Combine(path, name) : null;
+    }
+
     internal static string Identify(IEnumerable<string> values)
     {
         var files = new HashSet<string>(StringComparer.OrdinalIgnoreCase);

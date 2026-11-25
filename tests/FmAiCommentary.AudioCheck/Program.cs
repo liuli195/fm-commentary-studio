@@ -2405,6 +2405,12 @@ try
         SaveStatisticsSession.Identify(new[] { saveA, saveB }) != null ||
         SaveStatisticsSession.Identify(new[] { "a.fm", historyDirectory.FullName }) != null)
         throw new InvalidDataException("A load record must identify one existing absolute save path.");
+    var selectedFile = SaveStatisticsSession.FileEntryPath(historyDirectory.FullName, "a.fm");
+    if (SaveStatisticsSession.Identify(new[] { selectedFile }) != identityA ||
+        SaveStatisticsSession.FileEntryPath(saveA, null) != saveA ||
+        SaveStatisticsSession.FileEntryPath("relative", "a.fm") != null ||
+        SaveStatisticsSession.FileEntryPath(historyDirectory.FullName, "../a.fm") != null)
+        throw new InvalidDataException("A selected file browser entry must identify its own save directly.");
     var loadSession = new SaveStatisticsSession();
     loadSession.Loading(identityA, currentlyInWorld: false);
     if (loadSession.Observe(inWorld: false, atMenu: true) || loadSession.Active != null ||
