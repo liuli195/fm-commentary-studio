@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using HarmonyLib;
+using FM.GamePlugin;
 using FM.UI;
 
 namespace FmAiCommentary;
@@ -42,6 +43,16 @@ internal static class SaveLoadObserver
         catch (Exception)
         {
             // The extra file-browser source is optional on game versions whose primary load source works alone.
+        }
+        try
+        {
+            var receive = AccessTools.Method(typeof(GameReceiver), nameof(GameReceiver.SendEvent));
+            if (receive != null)
+                harmony.Patch(receive, prefix: new HarmonyMethod(typeof(SaveLoadObserver), nameof(CaptureLoadedSave)));
+        }
+        catch (Exception)
+        {
+            // The world transition remains available on versions with a different game event entry point.
         }
     }
 
@@ -139,6 +150,12 @@ internal static class SaveLoadObserver
     {
         selectedFile = default;
         session?.Failed();
+    }
+
+    private static void CaptureLoadedSave(uint __0)
+    {
+        if (__0 == (uint)InteropEventIDs.EventFmxLoadedSaveGame)
+            session?.ConfirmLoaded();
     }
 
     private static string[] ReadBrowserLocations()

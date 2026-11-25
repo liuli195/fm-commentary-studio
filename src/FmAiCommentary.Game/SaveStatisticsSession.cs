@@ -11,6 +11,7 @@ internal sealed class SaveStatisticsSession
     private bool leftWorld;
     private string selected;
     internal string Active { get; private set; }
+    internal string WritableIdentity => pending ? null : Active;
     internal long Generation { get; private set; }
 
     internal static bool MatchesSelectedFileName(string value, string mappedPath) => IsRelativeSavePath(value) &&
@@ -113,6 +114,12 @@ internal sealed class SaveStatisticsSession
     {
         pending = false;
         selected = null;
+    }
+
+    internal void ConfirmLoaded()
+    {
+        if (pending)
+            leftWorld = true;
     }
 
     internal bool Observe(bool inWorld, bool atMenu)

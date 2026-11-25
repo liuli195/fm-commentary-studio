@@ -843,9 +843,9 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
 
     private void SaveRepetition()
     {
-        if (statisticsSession.Active == null)
+        if (statisticsSession.WritableIdentity is not { } identity)
             return;
-        try { repetitionStore.Write(statisticsSession.Active, repetition.Export()); }
+        try { repetitionStore.Write(identity, repetition.Export()); }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
             Record("本次未能保存解说统计，播放继续。");

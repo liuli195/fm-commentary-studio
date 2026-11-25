@@ -2487,10 +2487,11 @@ try
         !loadSession.Observe(inWorld: true, atMenu: false) || loadSession.Active != identityA)
         throw new InvalidDataException("A selected save may only activate when the game enters the world.");
     loadSession.Loading(identityB, currentlyInWorld: true);
-    if (loadSession.Observe(inWorld: true, atMenu: false) || loadSession.Active != identityA)
+    if (loadSession.Observe(inWorld: true, atMenu: false) || loadSession.Active != identityA || loadSession.WritableIdentity != null)
         throw new InvalidDataException("An in-world selection must wait for the actual world to change.");
+    loadSession.ConfirmLoaded();
     loadSession.Failed();
-    if (loadSession.Observe(inWorld: true, atMenu: false) || loadSession.Active != identityA)
+    if (loadSession.Observe(inWorld: true, atMenu: false) || loadSession.WritableIdentity != identityA)
         throw new InvalidDataException("A failed load must not activate the new save.");
     var generation = loadSession.Generation;
     loadSession.Loading(identityB, currentlyInWorld: true);
@@ -2500,6 +2501,12 @@ try
         loadSession.Active != null || loadSession.Observe(inWorld: true, atMenu: false) ||
         File.ReadAllText(saveA) != "original a" || File.ReadAllText(saveB) != "original b")
         throw new InvalidDataException("A successful switch must isolate the two saves and leave their files unchanged.");
+    loadSession.Loading(identityA, currentlyInWorld: false);
+    loadSession.Observe(inWorld: true, atMenu: false);
+    loadSession.Loading(identityB, currentlyInWorld: true);
+    loadSession.ConfirmLoaded();
+    if (!loadSession.Observe(inWorld: true, atMenu: false) || loadSession.WritableIdentity != identityB)
+        throw new InvalidDataException("An in-world load can complete on the game's successful load notification.");
 }
 finally
 {
