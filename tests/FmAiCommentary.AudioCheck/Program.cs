@@ -2285,6 +2285,11 @@ if (planningHistory.AdditionsNeeded("shot", repetitionCatalog, target: 1.2) != 1
     planningHistory.AdditionsNeeded("shot", repetitionCatalog, target: 1.2, alreadyPreparing: 1) != 0 ||
     planningHistory.AdditionsNeeded("unobserved", repetitionCatalog, target: 1.2) != 0)
     throw new InvalidDataException("Prediction must plan the minimum needed using the same selector and count pending clips.");
+var planningAfterNewAudio = repetitionCatalog.Snapshot();
+planningAfterNewAudio.Add(CommentaryScene.Shot, "new-shot.wav", stoppageAudio);
+if (planningHistory.Plan(planningAfterNewAudio, 1.2).Length != 0 ||
+    planningHistory.Plan(repetitionCatalog, 1.2).Length != 1)
+    throw new InvalidDataException("New audio can make a repeat plan unnecessary even before another match finishes.");
 var repeatBacklog = new RepeatBacklog();
 repeatBacklog.Replace("voice-a", planningHistory.Plan(repetitionCatalog, 1.2));
 var nextRepeat = repeatBacklog.Next("voice-a");
@@ -2301,6 +2306,9 @@ bool SpaceAllows(RepetitionPlanItem item) => item.Position != "shot" || item.Ret
 if (repeatBacklog.Next("voice-a", SpaceAllows) != allowedReplacement || repeatBacklog.Next("voice-a") != blockedAddition ||
     repeatBacklog.Next("voice-a", _ => false) != null)
     throw new InvalidDataException("A full library must skip a blocked addition without losing it or delaying an eligible replacement.");
+if (!repeatBacklog.RotatePositions("voice-a").SetEquals(new[] { "foul" }) ||
+    repeatBacklog.RotatePositions("voice-b").Count != 0)
+    throw new InvalidDataException("Inventory replanning can continue only uncompleted rotations of the current batch and voice.");
 
 var rotationHistory = new PlaybackRepetition();
 for (var game = 0; game <= 10; game++)
@@ -2557,6 +2565,24 @@ try
 {
     var adaptiveCache = new BaseVoiceCache(adaptiveFolder.FullName, TimeSpan.Zero);
     var synthesisCalls = 0;
+    using (var canceledAfterWriting = new CancellationTokenSource())
+    {
+        try
+        {
+            await AdaptiveRecordingRun.DraftAsync(adaptiveCache, "test-voice", firstMissing.Value,
+                (request, _, _) =>
+                {
+                    canceledAfterWriting.Cancel();
+                    return Task.FromResult(new BaseVoiceLine(request.Scene, "漂亮的抢断！", request.Position, "利落。"));
+                }, (_, _) =>
+                {
+                    synthesisCalls++;
+                    throw new InvalidOperationException("A canceled writing task reached the speech service.");
+                }, canceledAfterWriting.Token);
+            throw new InvalidOperationException("A canceled draft continued after writing finished.");
+        }
+        catch (OperationCanceledException) when (canceledAfterWriting.IsCancellationRequested) { }
+    }
     try
     {
         await AdaptiveRecordingRun.PrepareAsync(adaptiveCache, "test-voice", firstMissing.Value,

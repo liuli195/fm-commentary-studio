@@ -39,6 +39,7 @@ internal static class AdaptiveRecordingRun
         Func<MissingRecording, IReadOnlyList<string>, CancellationToken, Task<BaseVoiceLine>> write,
         CancellationToken cancellation, IEnumerable<string> existingStatements, string retired)
     {
+        cancellation.ThrowIfCancellationRequested();
         cache.EnsureAdaptiveCapacity(voiceSignature, request.Position, retired);
         var known = (existingStatements ?? Array.Empty<string>())
             .Concat(cache.ReadAdaptiveStatements(voiceSignature, request.Position, cancellation))

@@ -259,6 +259,10 @@ internal sealed class RepeatBacklog
         return null;
     }
 
+    internal HashSet<string> RotatePositions(string voice) => voiceKey == voice
+        ? items.Where(item => item.Rotation).Select(item => item.Position).ToHashSet(StringComparer.OrdinalIgnoreCase)
+        : new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
     internal void Complete(string voice, string position)
     {
         if (voiceKey != voice)

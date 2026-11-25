@@ -43,11 +43,14 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
     private bool reportedStatisticsStateFailure;
     private readonly RepeatBacklog repeatBacklog = new();
     private Task<RepetitionPlanItem[]> repeatPlanning;
-    private (string Key, long Revision, int Window, double Target, int CrossWindow, double Share, int Gap) repeatPlanInput;
-    private (string Key, long Revision, int Window, double Target, int CrossWindow, double Share, int Gap) lastRepeatPlan;
+    private (string Key, long Revision, long Inventory, int Window, double Target, int CrossWindow, double Share, int Gap) repeatPlanInput;
+    private (string Key, long Revision, long Inventory, int Window, double Target, int CrossWindow, double Share, int Gap) lastRepeatPlan;
+    private long adaptiveInventoryRevision;
     private readonly CancellationTokenSource adaptiveStop = new();
     private TextModelClient adaptiveWriter;
     private Task<(PreparedAdaptiveAudio Audio, BaseVoiceLine? Draft, Exception Failure)> adaptiveJob;
+    private CancellationTokenSource adaptiveJobStop;
+    private (bool Enabled, string Voice, string VoiceCredential, string Endpoint, string Model, string TextCredential) adaptiveRequestSettings;
     private (string Voice, string Position, string Retired, long Configuration) adaptiveDraftKey;
     private BaseVoiceLine? adaptiveDraft;
     private PreparedAdaptiveAudio adaptivePrepared;
@@ -317,12 +320,20 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
     {
         adaptivePaused = false;
         adaptiveVoiceMessage = null;
-        configurationGeneration++;
         adaptiveRetry.Reset();
-        adaptiveCapacity.Reset(configuration?.SelectedVoice?.VoiceSignature, configuration?.SelectedTextModel?.Endpoint,
-            configuration?.SelectedTextModel?.Model);
-        adaptiveDraft = null;
-        adaptivePrepared = null;
+        var voice = configuration?.SelectedVoice;
+        var writer = configuration?.SelectedTextModel;
+        var requestSettings = (configuration?.Enabled == true, voice?.VoiceSignature, voice?.ApiKey,
+            writer?.Endpoint, writer?.Model, writer?.ApiKey);
+        if (adaptiveRequestSettings != requestSettings)
+        {
+            configurationGeneration++;
+            adaptiveJobStop?.Cancel();
+            adaptiveDraft = null;
+            adaptivePrepared = null;
+        }
+        adaptiveRequestSettings = requestSettings;
+        adaptiveCapacity.Reset(voice?.VoiceSignature, writer?.Endpoint, writer?.Model);
     }
 
     [HideFromIl2Cpp]
@@ -357,6 +368,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
         }
         voiceMessage = generate ? "正在后台准备打底语音。" : "正在读取本机打底语音。";
         Record(voiceMessage);
+        adaptiveInventoryRevision++;
         requestedVoiceLibrary = new RecordingCatalog(System.Random.Shared, shareStarterRecordings: true);
         readingVoice = new BaseVoiceRun(baseVoiceCache, signature, baseVoiceLines,
             generate ? (line, cancellation) => speech.SynthesizeAsync(choice, line.Text, cancellation, line.Direction, line.Delivery) : null,
@@ -1489,7 +1501,8 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
                 return;
             Exception failure = adaptiveJob.Exception?.GetBaseException();
             PreparedAdaptiveAudio finishedAudio = null;
-            if (adaptiveJob.IsCompletedSuccessfully)
+            var canceled = adaptiveJobStop?.IsCancellationRequested == true;
+            if (!canceled && adaptiveJob.IsCompletedSuccessfully)
             {
                 var (completedAudio, completedDraft, serviceFailure) = adaptiveJob.Result;
                 finishedAudio = completedAudio;
@@ -1511,6 +1524,10 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
                 }
             }
             adaptiveJob = null;
+            adaptiveJobStop?.Dispose();
+            adaptiveJobStop = null;
+            if (canceled)
+                failure = null;
             if (failure is VoiceServiceException { Failure: VoiceServiceFailure.Capacity } &&
                 adaptiveCapacity.Defer(adaptiveJobProfile, adaptiveRequest.Position, adaptiveRetired, finishedAudio))
             {
@@ -1575,7 +1592,8 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
         adaptiveConfigurationGeneration = configurationGeneration;
         adaptiveVoiceSignature = signature;
         adaptiveJobProfile = (signature, textProfile.Endpoint, textProfile.Model);
-        var cancellation = adaptiveStop.Token;
+        adaptiveJobStop = CancellationTokenSource.CreateLinkedTokenSource(adaptiveStop.Token);
+        var cancellation = adaptiveJobStop.Token;
         var starterTexts = baseVoiceLines.Where(line => string.Equals(request.Position,
                 line.Position ?? RecordingCatalog.DefaultPosition(line.Scene), StringComparison.OrdinalIgnoreCase))
             .Select(line => line.Text).ToArray();
@@ -1634,12 +1652,13 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
         {
             requestedVoiceLibrary.RemoveAdaptive(line.Position, adaptiveRetired);
             requestedVoiceLibrary.Add(line.Scene, recording, line.Position);
+            if (!adaptiveIsRepeat || adaptiveStatisticsGeneration != statisticsSession.Generation)
+                adaptiveInventoryRevision++;
         }
         voiceLock.PublishRecording(adaptiveVoiceSignature, line, recording, adaptiveRetired);
         if (adaptiveIsRepeat && adaptiveStatisticsGeneration == statisticsSession.Generation)
             repeatBacklog.Complete(adaptiveRequest.VoiceKey, adaptiveRequest.Position);
-        if (!adaptiveIsRepeat)
-            missingAudio.Complete(adaptiveRequest);
+        missingAudio.Complete(adaptiveRequest);
         if (adaptiveIsRotation && adaptiveStatisticsGeneration == statisticsSession.Generation)
         {
             repetition.MarkRotated(adaptiveRequest.VoiceKey);
@@ -1652,7 +1671,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
     [HideFromIl2Cpp]
     private bool UpdateRepeatPlan(string key)
     {
-        var input = (key, repetition.Revision, repetition.Window, configuration.AverageRepeatsTarget,
+        var input = (key, repetition.Revision, Inventory: adaptiveInventoryRevision, repetition.Window, configuration.AverageRepeatsTarget,
             configuration.CrossMatchWindow, configuration.CrossMatchRepeatRatio, configuration.CrossMatchRotationGap);
         if (repeatPlanning != null)
         {
@@ -1679,9 +1698,14 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
         var target = configuration.AverageRepeatsTarget;
         var share = configuration.CrossMatchRepeatRatio;
         var canRotate = repetition.CanRotate(key, configuration.CrossMatchRotationGap);
+        var priorInventoryInput = input;
+        priorInventoryInput.Inventory = lastRepeatPlan.Inventory;
+        var pendingRotations = !canRotate && priorInventoryInput == lastRepeatPlan ? repeatBacklog.RotatePositions(key) : null;
         repeatPlanInput = input;
         repeatPlanning = Task.Run(() => recorded.Plan(catalog, target)
-            .Concat(canRotate ? recorded.PlanRotations(catalog, target, share) : Array.Empty<RepetitionPlanItem>())
+            .Concat(canRotate || pendingRotations?.Count > 0
+                ? recorded.PlanRotations(catalog, target, share).Where(item => canRotate || pendingRotations.Contains(item.Position))
+                : Array.Empty<RepetitionPlanItem>())
             .ToArray(), adaptiveStop.Token);
         return false;
     }
@@ -1752,6 +1776,8 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
     {
         SaveLoadObserver.Detach();
         adaptiveStop.Cancel();
+        adaptiveJobStop?.Dispose();
+        adaptiveJobStop = null;
         adaptiveStop.Dispose();
         CloseSettingsPanel();
         if (settingsFont != null)

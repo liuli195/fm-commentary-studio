@@ -596,6 +596,7 @@ internal sealed class BaseVoiceCache
     {
         for (var attempt = 1; ; attempt++)
         {
+            cancellation.ThrowIfCancellationRequested();
             try
             {
                 return await synthesize(line, cancellation).ConfigureAwait(false);
