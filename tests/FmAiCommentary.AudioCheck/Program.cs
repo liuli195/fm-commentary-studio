@@ -3267,13 +3267,16 @@ using (var draftHttp = new System.Net.Http.HttpClient(new TestHttpHandler(async 
     var payload = JsonNode.Parse(await request.Content.ReadAsStringAsync());
     var prompt = payload["messages"][0]["content"].GetValue<string>();
     var styleAt = prompt.IndexOf("【解说风格】", StringComparison.Ordinal);
-    var sceneAt = prompt.IndexOf("【场景描述】", StringComparison.Ordinal);
+    var sceneAt = prompt.IndexOf("\n\n【场景描述】\n\n", StringComparison.Ordinal);
     var previousAt = prompt.IndexOf("【已有台词】", StringComparison.Ordinal);
     var outputAt = prompt.IndexOf("【输出规范】", StringComparison.Ordinal);
     if (payload["messages"].AsArray().Count != 1 ||
         payload["messages"][0]["role"].GetValue<string>() != "user" ||
         styleAt != 0 || sceneAt <= styleAt || outputAt <= sceneAt ||
         !prompt.Contains("把兴奋推到最高", StringComparison.Ordinal) ||
+        !prompt[..sceneAt].Contains("根据【场景描述】给出的动作、细节和结果", StringComparison.Ordinal) ||
+        !prompt[outputAt..].Contains("把【场景描述】中给出的关键动作和有辨识度的细节写进正文", StringComparison.Ordinal) ||
+        prompt.Contains("当前镜头", StringComparison.Ordinal) ||
         prompt.Contains("ImportantChallenge", StringComparison.Ordinal) ||
         previousAt >= 0 && (previousAt <= sceneAt || outputAt <= previousAt))
         throw new InvalidDataException("The writer must receive the same delivery template and the requested scene.");
@@ -3303,12 +3306,14 @@ using (var draftHttp = new System.Net.Http.HttpClient(new TestHttpHandler(async 
     await AdaptiveLineWriter.WriteAsync(writer, draftProfile, CommentaryScene.Goal, "goal", default);
     await AdaptiveLineWriter.WriteAsync(writer, draftProfile, CommentaryScene.Woodwork, "woodwork/bar", default);
     await AdaptiveLineWriter.WriteAsync(writer, draftProfile, CommentaryScene.FirstTimeCross, "cross", default);
+    await AdaptiveLineWriter.WriteAsync(writer, draftProfile, CommentaryScene.OneTwoPass, "onetwopass", default);
     if (!capturedWritingPrompts[0].Contains("争夺球权", StringComparison.Ordinal) ||
         !capturedWritingPrompts[0].Contains("【已有台词】\n\n- 这一下拼得真凶！", StringComparison.Ordinal) ||
         capturedWritingPrompts.Skip(1).Any(prompt => prompt.Contains("【已有台词】", StringComparison.Ordinal)) ||
         !capturedWritingPrompts[1].Contains("进球已确认", StringComparison.Ordinal) ||
         !capturedWritingPrompts[2].Contains("击中了横梁", StringComparison.Ordinal) ||
-        !capturedWritingPrompts[3].Contains("把球传向球门前", StringComparison.Ordinal))
+        !capturedWritingPrompts[3].Contains("把球传向球门前", StringComparison.Ordinal) ||
+        !capturedWritingPrompts[4].Contains("把球交给队友，随即向前跑，队友把球回给他", StringComparison.Ordinal))
         throw new InvalidDataException("The captured prompt must contain the facts for its scene and only attach existing lines when supplied.");
 }
 var goalLinePrompts = new List<string>();
@@ -3339,7 +3344,7 @@ using (var goalLineHttp = new System.Net.Http.HttpClient(new TestHttpHandler(asy
 }
 if (args.Contains("--prompt-samples", StringComparer.Ordinal))
 {
-    var titles = new[] { "关键对抗（有旧台词）", "确认进球", "射门中横梁", "共用传中", "门线复核开始", "门线复核等待", "门线复核进球无效" };
+    var titles = new[] { "关键对抗（有旧台词）", "确认进球", "射门中横梁", "共用传中", "二过一", "门线复核开始", "门线复核等待", "门线复核进球无效" };
     Console.WriteLine("BEGIN WRITING PROMPTS");
     foreach (var (title, prompt) in titles.Zip(capturedWritingPrompts.Concat(goalLinePrompts)))
         Console.WriteLine($"## {title}\n\n```text\n{prompt}\n```\n");
