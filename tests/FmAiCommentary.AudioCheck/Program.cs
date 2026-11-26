@@ -2285,6 +2285,14 @@ if (planningHistory.AdditionsNeeded("shot", repetitionCatalog, target: 1.2) != 1
     planningHistory.AdditionsNeeded("shot", repetitionCatalog, target: 1.2, alreadyPreparing: 1) != 0 ||
     planningHistory.AdditionsNeeded("unobserved", repetitionCatalog, target: 1.2) != 0)
     throw new InvalidDataException("Prediction must plan the minimum needed using the same selector and count pending clips.");
+var frequentShotHistory = new PlaybackRepetition();
+for (var eventIndex = 0; eventIndex < 25; eventIndex++)
+    frequentShotHistory.Played("shot", "only-shot.wav");
+frequentShotHistory.FinishMatch();
+if (frequentShotHistory.Plan(repetitionCatalog, 1.2) is not
+    [{ Position: "shot", AverageRepeats: 24, Remaining: 27 }] ||
+    frequentShotHistory.AdditionsNeeded("shot", repetitionCatalog, target: 1.2, alreadyPreparing: 26) != 1)
+    throw new InvalidDataException("A high-repeat scene must stay in the plan when reaching the target needs more variants than single-match plays.");
 var planningAfterNewAudio = repetitionCatalog.Snapshot();
 planningAfterNewAudio.Add(CommentaryScene.Shot, "new-shot.wav", stoppageAudio);
 if (planningHistory.Plan(planningAfterNewAudio, 1.2).Length != 0 ||

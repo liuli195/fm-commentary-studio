@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
 
 namespace FmAiCommentary;
 
@@ -165,16 +166,20 @@ internal sealed class PlaybackRepetition
                 rotationMatches.Add(voice, match);
     }
 
-    internal int AdditionsNeeded(string position, RecordingCatalog catalog, double target, int alreadyPreparing = 0)
+    internal int AdditionsNeeded(string position, RecordingCatalog catalog, double target, int alreadyPreparing = 0,
+        CancellationToken cancellation = default)
     {
         var sample = Measure(position);
         if (sample.AverageRepeats < target || !catalog.HasRecordingAt(position))
             return 0;
         var matches = finished.TakeLast(Window).ToArray();
-        for (var alternatives = alreadyPreparing; alternatives <= sample.MaxPlays; alternatives++)
+        // Recent-play avoidance can still select a repeat after the pool outgrows one match's play count.
+        for (var alternatives = alreadyPreparing; ; alternatives = checked(alternatives + 1))
+        {
+            cancellation.ThrowIfCancellationRequested();
             if (catalog.PredictRepeats(matches, position, alternatives) < target)
                 return alternatives - alreadyPreparing;
-        return 0;
+        }
     }
 
     internal PlaybackRepetition Snapshot()
@@ -223,13 +228,14 @@ internal sealed class PlaybackRepetition
         }
     }
 
-    internal RepetitionPlanItem[] Plan(RecordingCatalog catalog, double target) => finished
+    internal RepetitionPlanItem[] Plan(RecordingCatalog catalog, double target,
+        CancellationToken cancellation = default) => finished
         .TakeLast(Window).SelectMany(match => match).Where(play => play.IsBody)
         .GroupBy(play => play.Position, StringComparer.OrdinalIgnoreCase)
         .Select(group =>
         {
             var scene = Enum.TryParse<CommentaryScene>(group.Key, true, out var direct) ? direct : group.Last().Scene;
-            return new RepetitionPlanItem(scene, group.Key, AdditionsNeeded(group.Key, catalog, target),
+            return new RepetitionPlanItem(scene, group.Key, AdditionsNeeded(group.Key, catalog, target, cancellation: cancellation),
                 Measure(group.Key).AverageRepeats);
         })
         .Where(item => item.Remaining > 0)

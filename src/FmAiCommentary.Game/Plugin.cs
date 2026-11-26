@@ -1723,11 +1723,12 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
         priorInventoryInput.Inventory = lastRepeatPlan.Inventory;
         var pendingRotations = !canRotate && priorInventoryInput == lastRepeatPlan ? repeatBacklog.RotatePositions(key) : null;
         repeatPlanInput = input;
-        repeatPlanning = Task.Run(() => recorded.Plan(catalog, target)
+        var cancellation = adaptiveStop.Token;
+        repeatPlanning = Task.Run(() => recorded.Plan(catalog, target, cancellation)
             .Concat(canRotate || pendingRotations?.Count > 0
                 ? recorded.PlanRotations(catalog, target, share).Where(item => canRotate || pendingRotations.Contains(item.Position))
                 : Array.Empty<RepetitionPlanItem>())
-            .ToArray(), adaptiveStop.Token);
+            .ToArray(), cancellation);
         return false;
     }
 
