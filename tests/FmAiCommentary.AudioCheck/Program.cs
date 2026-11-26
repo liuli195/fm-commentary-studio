@@ -2293,6 +2293,12 @@ if (frequentShotHistory.Plan(repetitionCatalog, 1.2) is not
     [{ Position: "shot", AverageRepeats: 24, Remaining: 27 }] ||
     frequentShotHistory.AdditionsNeeded("shot", repetitionCatalog, target: 1.2, alreadyPreparing: 26) != 1)
     throw new InvalidDataException("A high-repeat scene must stay in the plan when reaching the target needs more variants than single-match plays.");
+try
+{
+    frequentShotHistory.Plan(repetitionCatalog, 1.2, new System.Threading.CancellationToken(canceled: true));
+    throw new InvalidDataException("An obsolete repeat plan must stop before producing a result.");
+}
+catch (OperationCanceledException) { }
 var planningAfterNewAudio = repetitionCatalog.Snapshot();
 planningAfterNewAudio.Add(CommentaryScene.Shot, "new-shot.wav", stoppageAudio);
 if (planningHistory.Plan(planningAfterNewAudio, 1.2).Length != 0 ||

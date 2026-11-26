@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
 
 namespace FmAiCommentary;
 
@@ -271,12 +272,14 @@ internal sealed class RecordingCatalog
         Remember(recentInScene, name, SceneHistory);
     }
 
-    internal double PredictRepeats(IReadOnlyList<List<RepetitionPlay>> matches, string position, int additional)
+    internal double PredictRepeats(IReadOnlyList<List<RepetitionPlay>> matches, string position, int additional,
+        CancellationToken cancellation = default)
     {
         var repeats = 0;
         const int trials = 8;
         for (var trial = 0; trial < trials; trial++)
         {
+            cancellation.ThrowIfCancellationRequested();
             var simulation = new RecordingCatalog(new Random(trial));
             var virtualPool = new List<Recording>(byPosition[position]);
             simulation.byPosition.Add(position, virtualPool);
@@ -288,6 +291,7 @@ internal sealed class RecordingCatalog
                 var used = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 foreach (var play in match)
                 {
+                    cancellation.ThrowIfCancellationRequested();
                     var statement = play.Statement;
                     if (play.IsBody && string.Equals(position, play.Position, StringComparison.OrdinalIgnoreCase))
                     {

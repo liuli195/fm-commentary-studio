@@ -43,6 +43,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
     private bool reportedStatisticsStateFailure;
     private readonly RepeatBacklog repeatBacklog = new();
     private Task<RepetitionPlanItem[]> repeatPlanning;
+    private CancellationTokenSource repeatPlanningStop;
     private (string Key, long Revision, long Inventory, int Window, double Target, int CrossWindow, double Share, int Gap) repeatPlanInput;
     private (string Key, long Revision, long Inventory, int Window, double Target, int CrossWindow, double Share, int Gap) lastRepeatPlan;
     private long adaptiveInventoryRevision;
@@ -1697,7 +1698,11 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
         if (repeatPlanning != null)
         {
             if (!repeatPlanning.IsCompleted)
+            {
+                if (repeatPlanInput != input && !repeatPlanningStop.IsCancellationRequested)
+                    repeatPlanningStop.Cancel();
                 return false;
+            }
             if (repeatPlanning.IsCompletedSuccessfully && repeatPlanInput == input)
             {
                 var plan = repeatPlanning.Result;
@@ -1709,6 +1714,8 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
             else
                 _ = repeatPlanning.Exception;
             repeatPlanning = null;
+            repeatPlanningStop.Dispose();
+            repeatPlanningStop = null;
         }
         if (lastRepeatPlan == input)
             return true;
@@ -1723,7 +1730,8 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
         priorInventoryInput.Inventory = lastRepeatPlan.Inventory;
         var pendingRotations = !canRotate && priorInventoryInput == lastRepeatPlan ? repeatBacklog.RotatePositions(key) : null;
         repeatPlanInput = input;
-        var cancellation = adaptiveStop.Token;
+        repeatPlanningStop = CancellationTokenSource.CreateLinkedTokenSource(adaptiveStop.Token);
+        var cancellation = repeatPlanningStop.Token;
         repeatPlanning = Task.Run(() => recorded.Plan(catalog, target, cancellation)
             .Concat(canRotate || pendingRotations?.Count > 0
                 ? recorded.PlanRotations(catalog, target, share).Where(item => canRotate || pendingRotations.Contains(item.Position))
@@ -1798,6 +1806,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
     {
         SaveLoadObserver.Detach();
         adaptiveStop.Cancel();
+        repeatPlanningStop?.Dispose();
         adaptiveJobStop?.Dispose();
         adaptiveJobStop = null;
         adaptiveStop.Dispose();

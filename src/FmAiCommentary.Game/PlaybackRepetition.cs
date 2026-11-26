@@ -177,7 +177,7 @@ internal sealed class PlaybackRepetition
         for (var alternatives = alreadyPreparing; ; alternatives = checked(alternatives + 1))
         {
             cancellation.ThrowIfCancellationRequested();
-            if (catalog.PredictRepeats(matches, position, alternatives) < target)
+            if (catalog.PredictRepeats(matches, position, alternatives, cancellation) < target)
                 return alternatives - alreadyPreparing;
         }
     }
