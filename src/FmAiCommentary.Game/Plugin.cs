@@ -333,9 +333,16 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
         {
             configurationGeneration++;
             adaptiveJobStop?.Cancel();
+            repeatPlanningStop?.Cancel();
             adaptiveDraft = null;
             adaptivePrepared = null;
         }
+        if (repeatPlanningStop != null && (repeatPlanInput.Window != configuration?.RepeatWindowMatches ||
+            repeatPlanInput.Target != configuration?.AverageRepeatsTarget ||
+            repeatPlanInput.CrossWindow != configuration?.CrossMatchWindow ||
+            repeatPlanInput.Share != configuration?.CrossMatchRepeatRatio ||
+            repeatPlanInput.Gap != configuration?.CrossMatchRotationGap))
+            repeatPlanningStop.Cancel();
         adaptiveRequestSettings = requestSettings;
         adaptiveCapacity.Reset(voice?.VoiceSignature, writer?.Endpoint, writer?.Model);
     }
@@ -850,6 +857,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
             var state = MultiplayerManager.Instance.GameState;
             if (!statisticsSession.Observe(state is GameState.GameWorld or GameState.Match, state == GameState.MainMenu))
                 return;
+            repeatPlanningStop?.Cancel();
             repetition.Restore(repetitionStore.Read(statisticsSession.Active));
             repeatBacklog.Replace(null, Array.Empty<RepetitionPlanItem>());
             if (state != GameState.MainMenu)
@@ -1090,6 +1098,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
             {
                 commentary.Reset();
                 commentary.ClearRecentForm();
+                repeatPlanningStop?.Cancel();
                 repetition.Clear();
                 repeatBacklog.Replace(null, Array.Empty<RepetitionPlanItem>());
                 voiceLock.ObserveMatch(0, startsAgain: true);
