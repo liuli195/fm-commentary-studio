@@ -15,7 +15,7 @@ internal sealed class TextModelClient
 
     internal TextModelClient(HttpClient http) => this.http = http;
 
-    internal async Task<string> WriteAsync(ModelChoice choice, string instructions, string prompt,
+    internal async Task<string> WriteAsync(ModelChoice choice, string prompt,
         CancellationToken cancellation = default)
     {
         if (choice == null || string.IsNullOrWhiteSpace(choice.Model) ||
@@ -30,7 +30,6 @@ internal sealed class TextModelClient
             model = choice.Model,
             messages = new[]
             {
-                new { role = "system", content = instructions },
                 new { role = "user", content = prompt },
             },
         });

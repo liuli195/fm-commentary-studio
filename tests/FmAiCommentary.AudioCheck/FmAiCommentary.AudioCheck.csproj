@@ -23,6 +23,7 @@
     <Compile Include="../../src/FmAiCommentary.Game/BaseVoiceCache.cs" Link="BaseVoiceCache.cs" />
     <Compile Include="../../src/FmAiCommentary.Game/TextModelClient.cs" Link="TextModelClient.cs" />
     <Compile Include="../../src/FmAiCommentary.Game/AdaptiveLineWriter.cs" Link="AdaptiveLineWriter.cs" />
+    <Compile Include="../../src/FmAiCommentary.Game/AdaptiveSceneDescription.cs" Link="AdaptiveSceneDescription.cs" />
     <Compile Include="../../src/FmAiCommentary.Game/AdaptiveRecordingRun.cs" Link="AdaptiveRecordingRun.cs" />
     <Compile Include="../../src/FmAiCommentary.Game/NameVoiceLibrary.cs" Link="NameVoiceLibrary.cs" />
     <Compile Include="../../src/FmAiCommentary.Game/DoubaoSpeechClient.cs" Link="DoubaoSpeechClient.cs" />

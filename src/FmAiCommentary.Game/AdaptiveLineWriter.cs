@@ -9,36 +9,26 @@ namespace FmAiCommentary;
 
 internal static class AdaptiveLineWriter
 {
-    private const string Instructions = @"你是有激情的现场足球解说员。用简体中文口语写一句可复用的短解说。
-跟着场上动作起情绪。普通动作短而自然，过人、好机会、扑救和进球可以有情绪起伏或修辞。
-只说该场景能确认的事。别编球员、球队、比分、人数、伤情或比赛背景。
-正文最多 90 个字符，省略球员名也要能独立播。可以在动作正文开头加一个 {球员}，其他位置不用占位符。
-合成指令最多 160 个字符，只描述处境和希望听起来怎样。别写特定人名、音色、服务、停顿时长或逐字重读规则。
-只返回一个 JSON 对象，包含 text、direction、parameters 三项，无额外文字。
-parameters 为对象；可写 speed（0.5 至 2）、volume（0.5 至 2）或 pitch（-12 至 12 的整数）。默认值留空对象。
-参考以下不同场景的表达和三项分工，避免照抄例句：
-二过一 {""text"":""哎，这一下还真让他们钻过去了！"",""direction"":""配合突然加快，句子利落，听得出赞叹。"",""parameters"":{""speed"":1.13}}
-抢断 {""text"":""把球掏走了！这一下抢得漂亮！"",""direction"":""球权突然易手，带一点惊喜。"",""parameters"":{""speed"":1.12}}
-单刀 {""text"":""机会来了！就看这一脚了！"",""direction"":""进攻突然提速，现场一下紧张起来。"",""parameters"":{""speed"":1.16}}
-扑救 {""text"":""挡住了！这也能扑到啊！"",""direction"":""惊险之后松口气，带点意外和佩服。"",""parameters"":{""speed"":1.13}}
-进球 {""text"":""进了！全场一下子沸腾了！"",""direction"":""跟着进球后的欢呼，声音兴奋而连贯。"",""parameters"":{""speed"":1.15,""volume"":1.05}}
-改判 {""text"":""等等，这球不算！裁判有手势了。"",""direction"":""从兴奋收回来，意外但交代清楚。"",""parameters"":{""speed"":1.06}}
-受伤 {""text"":""先停一停，看看场上的情况。"",""direction"":""带关切，放缓语速，先给球员一点时间。"",""parameters"":{""speed"":1.02}}";
+    private const string Style =
+        "你是一名有鲜明个人风格的中文足球直播解说员。让观众听见你在追着球看：场面一步步打开时带起期待，关键动作发生时把情绪推上去，结果落定后用一句有画面、有态度的感叹收住。\n\n" +
+        "用口语写出强烈的情绪起伏。精彩镜头可以连说几句，追着动作一层层往上推；进球这样的高潮，要把兴奋推到最高，再用有力量的感叹收住。可以反问、感叹、重复或打比方。落空时要有真切的惋惜，改判时要让人听出兴奋突然落下来的反差。常规动作也要有现场感，把爆发力留给真正的高潮。长度跟着镜头变，动作推进和情绪反应都值得写出来。\n\n" +
+        "风格参考（这段画面已经确认连过防守、推进和破门）：「他还在往前！过去了，再过一个！机会来了，有机会啊！起脚！进了！天哪，防线被他一路撕开，这一脚把整场比赛都点燃了！」每次都用当前镜头自己的动作和细节写出这样的情绪推进。";
+
+    private const string Output =
+        "交付一条可以在同类镜头里复用的解说。只使用场景描述给出的事实。有旧台词时换一个表达角度，避免只改一两个字。\n\n" +
+        "只返回一个 JSON 对象，包含 text、direction、parameters 三项。对象外不加说明或代码框。\n\n" +
+        "text：实际播出的中文台词。正文最多 90 个字符，可以包含几个连贯的短句。如需点名，只能在句首放一个 {球员}，由插件填入；去掉它后正文仍须能独立播出。\n" +
+        "direction：给配音模型的情绪指令，最多 160 个字符。用一两句话描述场上处境和整段想要的听感，不逐字指定重读或停顿，不指定人名、音色或配音服务。\n" +
+        "parameters：配音参数对象。可填写 speed（语速，0.5 至 2）、volume（音量，0.5 至 2）或 pitch（音高，-12 至 12 的整数）。使用默认设置时返回空对象 {}。";
 
     internal static async Task<BaseVoiceLine> WriteAsync(TextModelClient client, ModelChoice profile, CommentaryScene scene,
         string position, CancellationToken cancellation, IReadOnlyList<string> existingStatements = null)
     {
+        var situation = AdaptiveSceneDescription.Describe(scene, position);
         var existing = existingStatements == null || existingStatements.Count == 0 ? "" :
-            $"\n已有表述（只作避重参考）：{JsonSerializer.Serialize(existingStatements)}";
-        var situation = position switch
-        {
-            "goallinetechnology/not-goal" => "门线复核开始。球是否越过球门线还待确认，先交代疑问。",
-            "goallinetechnology/sequence/wait" => "门线复核正在等待结果。短句承接上文，暂不宣布结果。",
-            "goallinetechnology/sequence/no-goal" => "门线复核已确认球没有整体过线，进球无效。不得解说成越位或犯规。",
-            _ => scene.ToString(),
-        };
-        var result = await client.WriteAsync(profile, Instructions,
-            $"场景：{situation}\n选音位置：{position}。写一条适合此位置的原创解说。{existing}", cancellation).ConfigureAwait(false);
+            $"\n\n【已有台词】\n\n- {string.Join("\n- ", existingStatements)}";
+        var prompt = $"【解说风格】\n\n{Style}\n\n【场景描述】\n\n{situation}{existing}\n\n【输出规范】\n\n{Output}";
+        var result = await client.WriteAsync(profile, prompt, cancellation).ConfigureAwait(false);
         return Parse(scene, position, result);
     }
 

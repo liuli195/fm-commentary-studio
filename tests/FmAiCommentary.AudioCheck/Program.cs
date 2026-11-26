@@ -3099,15 +3099,14 @@ try
         if (request.Method != System.Net.Http.HttpMethod.Post ||
             request.RequestUri.AbsoluteUri != loaded.SelectedTextModel.Endpoint ||
             request.Headers.Authorization?.Parameter != "sample-only" ||
-            sent["model"].GetValue<string>() != "test-a" || sent["messages"][1]["content"].GetValue<string>() != "写一句开球解说")
+            sent["model"].GetValue<string>() != "test-a" || sent["messages"].AsArray().Count != 1 || sent["messages"][0]["content"].GetValue<string>() != "写一句开球解说")
             throw new InvalidDataException("The configured text-writing model did not receive the expected request.");
         return new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK)
         {
             Content = new System.Net.Http.StringContent("""{"choices":[{"message":{"content":"哨响了，比赛开始。"}}]}"""),
         };
     }));
-    var writtenLine = await new TextModelClient(fakeTextClient).WriteAsync(loaded.SelectedTextModel, "用简体中文写足球解说。",
-        "写一句开球解说");
+    var writtenLine = await new TextModelClient(fakeTextClient).WriteAsync(loaded.SelectedTextModel, "写一句开球解说");
     if (writtenLine != "哨响了，比赛开始。")
         throw new InvalidDataException("The text-writing response did not supply the generated line.");
     var expectedConfig = JsonNode.Parse(File.ReadAllText(configPath));
@@ -3242,15 +3241,43 @@ var draftProfile = new ModelChoice("sample-writer", "示例写词", new JsonObje
     ["model"] = "sample-model",
     ["apiKey"] = "text-sample-only",
 });
+foreach (var scene in Enum.GetValues<CommentaryScene>())
+{
+    var situation = AdaptiveSceneDescription.Describe(scene, RecordingCatalog.DefaultPosition(scene));
+    if (!situation.Any(character => character is >= '\u4e00' and <= '\u9fff') ||
+        situation.Contains(scene.ToString(), StringComparison.Ordinal))
+        throw new InvalidDataException($"A match scene was sent without a Chinese description: {scene}.");
+}
+if (AdaptiveSceneDescription.Describe(CommentaryScene.FirstTimeCross, "cross") !=
+    AdaptiveSceneDescription.Describe(CommentaryScene.Cross, "cross") ||
+    AdaptiveSceneDescription.Describe(CommentaryScene.Shot, "shot").Contains("已经打进", StringComparison.Ordinal) ||
+    !AdaptiveSceneDescription.Describe(CommentaryScene.ShotGoalSequence, "shotgoalsequence").Contains("已经打进", StringComparison.Ordinal))
+    throw new InvalidDataException("Shared pools and confirmed shot outcomes must describe the corresponding facts.");
+if (AdaptiveSceneDescription.Describe(CommentaryScene.SubstitutionPreparation, "substitution").Contains("球员被替换", StringComparison.Ordinal) ||
+    AdaptiveSceneDescription.Describe(CommentaryScene.SecondHalfRestartOneGoal, "secondhalfrestartlevel").Contains("平局", StringComparison.Ordinal) ||
+    !AdaptiveSceneDescription.Describe(CommentaryScene.InjuryRestart, "injuryrestart").Contains("主动把球踢出界", StringComparison.Ordinal) ||
+    AdaptiveSceneDescription.Describe(CommentaryScene.KeeperClaim, "keeperclaim").Contains("把球收下", StringComparison.Ordinal) ||
+    MatchIntroduction.WeatherPositions.Any(position => AdaptiveSceneDescription.Describe(CommentaryScene.DynamicIntroductionFlavour, position) ==
+        AdaptiveSceneDescription.Describe(CommentaryScene.DynamicIntroductionFlavour, "dynamicintroductionflavour")))
+    throw new InvalidDataException("The prompt must describe the actual shared pool or exact weather position.");
+
+var capturedWritingPrompts = new List<string>();
 using (var draftHttp = new System.Net.Http.HttpClient(new TestHttpHandler(async request =>
 {
     var payload = JsonNode.Parse(await request.Content.ReadAsStringAsync());
-    var system = payload["messages"][0]["content"].GetValue<string>();
-    var prompt = payload["messages"][1]["content"].GetValue<string>();
-    if (!system.Contains("text、direction、parameters", StringComparison.Ordinal) ||
-        !system.Contains("扑救", StringComparison.Ordinal) || !system.Contains("改判", StringComparison.Ordinal) ||
-        !prompt.Contains("ImportantChallenge", StringComparison.Ordinal))
+    var prompt = payload["messages"][0]["content"].GetValue<string>();
+    var styleAt = prompt.IndexOf("【解说风格】", StringComparison.Ordinal);
+    var sceneAt = prompt.IndexOf("【场景描述】", StringComparison.Ordinal);
+    var previousAt = prompt.IndexOf("【已有台词】", StringComparison.Ordinal);
+    var outputAt = prompt.IndexOf("【输出规范】", StringComparison.Ordinal);
+    if (payload["messages"].AsArray().Count != 1 ||
+        payload["messages"][0]["role"].GetValue<string>() != "user" ||
+        styleAt != 0 || sceneAt <= styleAt || outputAt <= sceneAt ||
+        !prompt.Contains("把兴奋推到最高", StringComparison.Ordinal) ||
+        prompt.Contains("ImportantChallenge", StringComparison.Ordinal) ||
+        previousAt >= 0 && (previousAt <= sceneAt || outputAt <= previousAt))
         throw new InvalidDataException("The writer must receive the same delivery template and the requested scene.");
+    capturedWritingPrompts.Add(prompt);
     var response = System.Text.Json.JsonSerializer.Serialize(new
     {
         choices = new[]
@@ -3268,15 +3295,27 @@ using (var draftHttp = new System.Net.Http.HttpClient(new TestHttpHandler(async 
 })))
 {
     var line = await AdaptiveLineWriter.WriteAsync(new TextModelClient(draftHttp), draftProfile,
-        CommentaryScene.ImportantChallenge, "importantchallenge", default);
+        CommentaryScene.ImportantChallenge, "importantchallenge", default,
+        new[] { "这一下拼得真凶！", "双方都没让，这球争得够激烈！" });
     if (line.Text != "这一下抢得漂亮！" || line.Delivery.Speed != 1.12 || line.Position != "importantchallenge")
         throw new InvalidDataException("A structured model reply must reach the requested recording position.");
+    var writer = new TextModelClient(draftHttp);
+    await AdaptiveLineWriter.WriteAsync(writer, draftProfile, CommentaryScene.Goal, "goal", default);
+    await AdaptiveLineWriter.WriteAsync(writer, draftProfile, CommentaryScene.Woodwork, "woodwork/bar", default);
+    await AdaptiveLineWriter.WriteAsync(writer, draftProfile, CommentaryScene.FirstTimeCross, "cross", default);
+    if (!capturedWritingPrompts[0].Contains("争夺球权", StringComparison.Ordinal) ||
+        !capturedWritingPrompts[0].Contains("【已有台词】\n\n- 这一下拼得真凶！", StringComparison.Ordinal) ||
+        capturedWritingPrompts.Skip(1).Any(prompt => prompt.Contains("【已有台词】", StringComparison.Ordinal)) ||
+        !capturedWritingPrompts[1].Contains("进球已确认", StringComparison.Ordinal) ||
+        !capturedWritingPrompts[2].Contains("击中了横梁", StringComparison.Ordinal) ||
+        !capturedWritingPrompts[3].Contains("把球传向球门前", StringComparison.Ordinal))
+        throw new InvalidDataException("The captured prompt must contain the facts for its scene and only attach existing lines when supplied.");
 }
 var goalLinePrompts = new List<string>();
 using (var goalLineHttp = new System.Net.Http.HttpClient(new TestHttpHandler(async request =>
 {
     var payload = JsonNode.Parse(await request.Content.ReadAsStringAsync());
-    goalLinePrompts.Add(payload["messages"][1]["content"].GetValue<string>());
+    goalLinePrompts.Add(payload["messages"][0]["content"].GetValue<string>());
     var reply = System.Text.Json.JsonSerializer.Serialize(new
     {
         choices = new[] { new { message = new { content = """{"text":"来看门线画面。","direction":"语气集中在门线判罚。","parameters":{}}""" } } },
@@ -3292,11 +3331,20 @@ using (var goalLineHttp = new System.Net.Http.HttpClient(new TestHttpHandler(asy
     await AdaptiveLineWriter.WriteAsync(writer, draftProfile, CommentaryScene.VarReview, "goallinetechnology/sequence/wait", default);
     await AdaptiveLineWriter.WriteAsync(writer, draftProfile, CommentaryScene.VarGoalOverturnedOffside,
         "goallinetechnology/sequence/no-goal", default);
-    if (goalLinePrompts.Count != 3 || !goalLinePrompts[0].Contains("待确认", StringComparison.Ordinal) ||
-        !goalLinePrompts[1].Contains("暂不宣布结果", StringComparison.Ordinal) ||
-        !goalLinePrompts[2].Contains("没有整体过线，进球无效", StringComparison.Ordinal) ||
+    if (goalLinePrompts.Count != 3 || !goalLinePrompts[0].Contains("还没有确认", StringComparison.Ordinal) ||
+        !goalLinePrompts[1].Contains("还没有给出结果", StringComparison.Ordinal) ||
+        !goalLinePrompts[2].Contains("没有整体越过球门线，进球无效", StringComparison.Ordinal) ||
         goalLinePrompts[2].Contains(nameof(CommentaryScene.VarGoalOverturnedOffside), StringComparison.Ordinal))
         throw new InvalidDataException("Each goal-line segment must receive its own facts without misidentifying the decision as offside.");
+}
+if (args.Contains("--prompt-samples", StringComparer.Ordinal))
+{
+    var titles = new[] { "关键对抗（有旧台词）", "确认进球", "射门中横梁", "共用传中", "门线复核开始", "门线复核等待", "门线复核进球无效" };
+    Console.WriteLine("BEGIN WRITING PROMPTS");
+    foreach (var (title, prompt) in titles.Zip(capturedWritingPrompts.Concat(goalLinePrompts)))
+        Console.WriteLine($"## {title}\n\n```text\n{prompt}\n```\n");
+    Console.WriteLine("END WRITING PROMPTS");
+    return;
 }
 using (var oversizedHttp = new System.Net.Http.HttpClient(new TestHttpHandler(request =>
     Task.FromResult(new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK)
@@ -3306,7 +3354,7 @@ using (var oversizedHttp = new System.Net.Http.HttpClient(new TestHttpHandler(re
 {
     try
     {
-        await new TextModelClient(oversizedHttp).WriteAsync(draftProfile, "示例要求", "示例任务");
+        await new TextModelClient(oversizedHttp).WriteAsync(draftProfile, "示例任务");
         throw new InvalidOperationException("An oversized writer response was accepted.");
     }
     catch (System.Net.Http.HttpRequestException) { }
@@ -3361,7 +3409,7 @@ try
             requestOrder.Add("text");
             if (request.Headers.Authorization?.Parameter != "text-sample-only" ||
                 body["model"].GetValue<string>() != "sample-model" ||
-                !body["messages"][1]["content"].GetValue<string>().Contains("importantchallenge", StringComparison.Ordinal))
+                !body["messages"][0]["content"].GetValue<string>().Contains("争夺球权", StringComparison.Ordinal))
                 throw new InvalidDataException("The configured writer must receive the specific missing commentary position.");
             var completion = System.Text.Json.JsonSerializer.Serialize(new
             {
