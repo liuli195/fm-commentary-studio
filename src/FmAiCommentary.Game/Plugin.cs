@@ -67,6 +67,10 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
     private (string Voice, string Endpoint, string Model) adaptiveJobProfile;
     private readonly AdaptiveRetry adaptiveRetry = new();
     private readonly AdaptiveCapacity adaptiveCapacity = new();
+    private readonly AdaptiveRetry adaptiveBatchRetry = new();
+    private readonly AdaptiveBatchDrafts adaptiveBatchDrafts = new();
+    private Task<(AdaptiveBatchTarget[] Blocked, (AdaptiveBatchTarget Target, BaseVoiceLine[] Lines)[] Drafts, int Requested)> adaptiveBatch;
+    private CancellationTokenSource adaptiveBatchStop;
     private BaseVoiceCache baseVoiceCache;
     private IReadOnlyList<BaseVoiceLine> baseVoiceLines;
     private string requestedVoiceSignature;
@@ -325,6 +329,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
         adaptivePaused = false;
         adaptiveVoiceMessage = null;
         adaptiveRetry.Reset();
+        adaptiveBatchRetry.Reset();
         var voice = configuration?.SelectedVoice;
         var writer = configuration?.SelectedTextModel;
         var requestSettings = (configuration?.Enabled == true, voice?.VoiceSignature, voice?.ApiKey,
@@ -334,6 +339,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
             configurationGeneration++;
             adaptiveJobStop?.Cancel();
             repeatPlanningStop?.Cancel();
+            ResetAdaptiveBatch();
             adaptiveDraft = null;
             adaptivePrepared = null;
         }
@@ -858,6 +864,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
             if (!statisticsSession.Observe(state is GameState.GameWorld or GameState.Match, state == GameState.MainMenu))
                 return;
             repeatPlanningStop?.Cancel();
+            ResetAdaptiveBatch();
             repetition.Restore(repetitionStore.Read(statisticsSession.Active));
             repeatBacklog.Replace(null, Array.Empty<RepetitionPlanItem>());
             if (state != GameState.MainMenu)
@@ -1099,6 +1106,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
                 commentary.Reset();
                 commentary.ClearRecentForm();
                 repeatPlanningStop?.Cancel();
+                ResetAdaptiveBatch();
                 repetition.Clear();
                 repeatBacklog.Replace(null, Array.Empty<RepetitionPlanItem>());
                 voiceLock.ObserveMatch(0, startsAgain: true);
@@ -1523,6 +1531,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
     [HideFromIl2Cpp]
     private void UpdateAdaptiveVoice(float now)
     {
+        FinishAdaptiveBatch(now);
         if (adaptiveJob != null)
         {
             if (!adaptiveJob.IsCompleted)
@@ -1559,6 +1568,10 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
             if (failure is VoiceServiceException { Failure: VoiceServiceFailure.Capacity } &&
                 adaptiveCapacity.Defer(adaptiveJobProfile, adaptiveRequest.Position, adaptiveRetired, finishedAudio))
             {
+                if (finishedAudio == null && adaptiveIsRepeat && adaptiveDraft is { } waitingDraft &&
+                    adaptiveStatisticsGeneration == statisticsSession.Generation)
+                    adaptiveBatchDrafts.Add(new AdaptiveBatchTarget(adaptiveRequest.Scene, adaptiveRequest.Position,
+                        adaptiveIsRotation, adaptiveRetired, adaptiveSupersededStarter), new[] { waitingDraft });
                 adaptiveRetry.Reset();
                 adaptiveDraft = null;
                 adaptivePrepared = null;
@@ -1603,8 +1616,27 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
             var missing = missingAudio.Next(key, position => adaptiveCapacity.Allows(position, null));
             if (!missing.HasValue && !UpdateRepeatPlan(key))
                 return;
-            var repeating = missing.HasValue ? null : repeatBacklog.Next(key,
-                item => adaptiveCapacity.Allows(item.Position, item.Retired));
+            RepetitionPlanItem? repeating = null;
+            if (!missing.HasValue)
+            {
+                bool CanPrepare(RepetitionPlanItem item) => adaptiveCapacity.Allows(item.Position, item.Retired);
+                repeating = repeatBacklog.Next(key, item => CanPrepare(item) &&
+                    (adaptiveBatchDrafts.Has(AdaptiveBatchTarget.From(item)) ||
+                        adaptiveCapacity.Waiting(item.Position, item.Retired) != null));
+                if (!repeating.HasValue)
+                {
+                    if (adaptiveBatch != null)
+                        return;
+                    var plan = adaptiveBatchDrafts.Plan(repeatBacklog.Pending(key).Where(CanPrepare));
+                    if (plan.Sum(item => item.Count) > 1)
+                    {
+                        if (adaptiveBatchRetry.MayAttempt(now))
+                            StartAdaptiveBatch(plan, signature, textProfile);
+                        return;
+                    }
+                    repeating = repeatBacklog.Next(key, CanPrepare);
+                }
+            }
             if (!missing.HasValue && !repeating.HasValue)
                 return;
             adaptiveRequest = missing ?? new MissingRecording(key, repeating.Value.Scene, repeating.Value.Position, 0);
@@ -1622,13 +1654,14 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
         adaptiveJobProfile = (signature, textProfile.Endpoint, textProfile.Model);
         adaptiveJobStop = CancellationTokenSource.CreateLinkedTokenSource(adaptiveStop.Token);
         var cancellation = adaptiveJobStop.Token;
-        var starterTexts = baseVoiceLines.Where(line => string.Equals(request.Position,
-                line.Position ?? RecordingCatalog.DefaultPosition(line.Scene), StringComparison.OrdinalIgnoreCase))
-            .Select(line => line.Text).ToArray();
+        var starterTexts = AdaptiveStarterTexts(request.Position);
         var draftKey = (signature, request.Position, retired, configurationGeneration);
         var draft = draftKey == adaptiveDraftKey ? adaptiveDraft : null;
         var prepared = draftKey == adaptiveDraftKey ? adaptivePrepared : null;
         prepared ??= adaptiveCapacity.Waiting(request.Position, retired);
+        var batchDraft = draft == null && prepared == null && adaptiveIsRepeat
+            ? adaptiveBatchDrafts.Take(new AdaptiveBatchTarget(request.Scene, request.Position,
+                adaptiveIsRotation, retired, adaptiveSupersededStarter)) : null;
         adaptiveDraftKey = draftKey;
         adaptiveJob = Task.Run(async () =>
         {
@@ -1636,7 +1669,16 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
             {
                 if (prepared == null)
                 {
-                    if (draft == null)
+                    if (batchDraft is { } candidate)
+                    {
+                        draft = candidate;
+                        baseVoiceCache.EnsureAdaptiveCapacity(signature, request.Position, retired);
+                        var known = AdaptiveRecordingRun.ReadKnownStatements(baseVoiceCache, signature,
+                            request.Position, starterTexts, cancellation);
+                        if (known.Any(text => AdaptiveRecordingRun.Normalize(text) == AdaptiveRecordingRun.Normalize(candidate.Text)))
+                            return (null, null, (Exception)null);
+                    }
+                    else if (draft == null)
                         draft = await AdaptiveRecordingRun.WriteAsync(baseVoiceCache, signature, request,
                             (item, known, token) => AdaptiveLineWriter.WriteAsync(adaptiveWriter, textProfile, item.Scene, item.Position, token, known),
                             cancellation, starterTexts, retired).ConfigureAwait(false);
@@ -1653,6 +1695,98 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
                 return (prepared, draft, error);
             }
         }, cancellation);
+    }
+
+    [HideFromIl2Cpp]
+    private string[] AdaptiveStarterTexts(string position) => baseVoiceLines.Where(line => string.Equals(position,
+        line.Position ?? RecordingCatalog.DefaultPosition(line.Scene), StringComparison.OrdinalIgnoreCase))
+        .Select(line => line.Text).ToArray();
+
+    [HideFromIl2Cpp]
+    private void ResetAdaptiveBatch()
+    {
+        adaptiveBatchStop?.Cancel();
+        adaptiveBatchDrafts.Clear();
+        adaptiveBatchRetry.Reset();
+    }
+
+    [HideFromIl2Cpp]
+    private void StartAdaptiveBatch((AdaptiveBatchTarget Target, int Count)[] plan, string signature, ModelChoice writer)
+    {
+        adaptiveBatchStop = CancellationTokenSource.CreateLinkedTokenSource(adaptiveStop.Token);
+        var cancellation = adaptiveBatchStop.Token;
+        adaptiveBatch = Task.Run(async () =>
+        {
+            var available = new List<AdaptiveBatchTarget>();
+            var tasks = new List<AdaptiveWritingTask>();
+            var blocked = new List<AdaptiveBatchTarget>();
+            foreach (var (target, count) in plan)
+            {
+                cancellation.ThrowIfCancellationRequested();
+                try { baseVoiceCache.EnsureAdaptiveCapacity(signature, target.Position, target.Retired); }
+                catch (VoiceServiceException failure) when (failure.Failure == VoiceServiceFailure.Capacity)
+                {
+                    blocked.Add(target);
+                    continue;
+                }
+                available.Add(target);
+                tasks.Add(new AdaptiveWritingTask(target.Scene, target.Position, count,
+                    AdaptiveRecordingRun.ReadKnownStatements(baseVoiceCache, signature, target.Position,
+                        AdaptiveStarterTexts(target.Position), cancellation)));
+            }
+            var requested = tasks.Sum(task => task.Count);
+            if (requested < 2)
+                return (blocked.ToArray(), Array.Empty<(AdaptiveBatchTarget, BaseVoiceLine[])>(), 0);
+            var lines = await AdaptiveLineWriter.WriteBatchAsync(adaptiveWriter, writer, tasks, cancellation).ConfigureAwait(false);
+            return (blocked.ToArray(), available.Zip(lines, (target, result) => (target, result)).ToArray(), requested);
+        }, cancellation);
+    }
+
+    [HideFromIl2Cpp]
+    private void FinishAdaptiveBatch(float now)
+    {
+        if (adaptiveBatch?.IsCompleted != true)
+            return;
+        var work = adaptiveBatch;
+        var canceled = adaptiveBatchStop.IsCancellationRequested;
+        adaptiveBatch = null;
+        adaptiveBatchStop.Dispose();
+        adaptiveBatchStop = null;
+        if (canceled)
+        {
+            _ = work.Exception;
+            return;
+        }
+        if (work.IsCompletedSuccessfully)
+        {
+            var (blocked, drafts, requested) = work.Result;
+            var writer = configuration?.SelectedTextModel;
+            foreach (var target in blocked)
+                adaptiveCapacity.Defer((requestedVoiceSignature, writer?.Endpoint, writer?.Model), target.Position, target.Retired, null);
+            if (blocked.Length > 0)
+            {
+                if (adaptiveVoiceMessage != AdaptiveCapacityMessage)
+                    Record(AdaptiveCapacityMessage);
+                adaptiveVoiceMessage = AdaptiveCapacityMessage;
+            }
+            foreach (var (target, lines) in drafts)
+                adaptiveBatchDrafts.Add(target, lines);
+            var accepted = drafts.Sum(entry => entry.Lines.Length);
+            if (requested > 0)
+                Record($"批量写词已接收 {accepted}/{requested} 条，剩余缺项仍在补录计划中。");
+            if (requested == 0 || accepted > 0)
+            {
+                adaptiveBatchRetry.Reset();
+                return;
+            }
+        }
+        else
+            _ = work.Exception;
+        if (adaptiveBatchRetry.Failed(now))
+        {
+            adaptiveVoiceMessage = "批量写词多次未完成，已有录音继续使用。重新载入设置后可重试。";
+            Record(adaptiveVoiceMessage);
+        }
     }
 
     [HideFromIl2Cpp]
@@ -1716,6 +1850,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
             {
                 var plan = repeatPlanning.Result;
                 repeatBacklog.Replace(key, plan);
+                adaptiveBatchDrafts.Retain(plan);
                 lastRepeatPlan = input;
                 if (plan.Length > 0)
                     Record($"重复场景补录计划已更新：{plan.Length} 类，{plan.Sum(item => item.Remaining)} 条。");
@@ -1816,6 +1951,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
         SaveLoadObserver.Detach();
         adaptiveStop.Cancel();
         repeatPlanningStop?.Dispose();
+        adaptiveBatchStop?.Dispose();
         adaptiveJobStop?.Dispose();
         adaptiveJobStop = null;
         adaptiveStop.Dispose();

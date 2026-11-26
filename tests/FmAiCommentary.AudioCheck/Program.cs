@@ -3351,6 +3351,7 @@ if (args.Contains("--prompt-samples", StringComparer.Ordinal))
     Console.WriteLine("END WRITING PROMPTS");
     return;
 }
+await AdaptiveBatchCheck.Run(draftProfile);
 using (var oversizedHttp = new System.Net.Http.HttpClient(new TestHttpHandler(request =>
     Task.FromResult(new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK)
     {

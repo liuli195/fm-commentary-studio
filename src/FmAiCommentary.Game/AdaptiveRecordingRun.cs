@@ -41,9 +41,7 @@ internal static class AdaptiveRecordingRun
     {
         cancellation.ThrowIfCancellationRequested();
         cache.EnsureAdaptiveCapacity(voiceSignature, request.Position, retired);
-        var known = (existingStatements ?? Array.Empty<string>())
-            .Concat(cache.ReadAdaptiveStatements(voiceSignature, request.Position, cancellation))
-            .Distinct(StringComparer.Ordinal).ToArray();
+        var known = ReadKnownStatements(cache, voiceSignature, request.Position, existingStatements, cancellation);
         var line = await write(request, known, cancellation).ConfigureAwait(false);
         if (line.Scene != request.Scene || line.Position != request.Position || string.IsNullOrWhiteSpace(line.Text) ||
             string.IsNullOrWhiteSpace(line.Direction) || !line.Delivery.IsValid)
@@ -54,7 +52,13 @@ internal static class AdaptiveRecordingRun
         return line;
     }
 
-    private static string Normalize(string value) => string.Join(" ",
+    internal static string[] ReadKnownStatements(BaseVoiceCache cache, string voiceSignature, string position,
+        IEnumerable<string> existingStatements, CancellationToken cancellation) =>
+        (existingStatements ?? Array.Empty<string>())
+            .Concat(cache.ReadAdaptiveStatements(voiceSignature, position, cancellation))
+            .Distinct(StringComparer.Ordinal).ToArray();
+
+    internal static string Normalize(string value) => string.Join(" ",
         value.Normalize(NormalizationForm.FormKC).Split((char[])null, StringSplitOptions.RemoveEmptyEntries));
 }
 
@@ -77,6 +81,69 @@ internal sealed class AdaptiveRetry
     {
         failures = 0;
         nextAttempt = 0;
+    }
+}
+
+internal readonly record struct AdaptiveBatchTarget(CommentaryScene Scene, string Position, bool Rotation,
+    string Retired, string SupersededStarter)
+{
+    internal static AdaptiveBatchTarget From(RepetitionPlanItem item) =>
+        new(item.Scene, item.Position, item.Rotation, item.Retired, item.SupersededStarter);
+}
+
+internal sealed class AdaptiveBatchDrafts
+{
+    private const int LinesPerRequest = 8;
+    private readonly Dictionary<AdaptiveBatchTarget, Queue<BaseVoiceLine>> drafts = new();
+
+    internal void Add(AdaptiveBatchTarget target, IEnumerable<BaseVoiceLine> lines)
+    {
+        foreach (var line in lines)
+        {
+            if (!drafts.TryGetValue(target, out var queue))
+                drafts.Add(target, queue = new Queue<BaseVoiceLine>());
+            queue.Enqueue(line);
+        }
+    }
+
+    internal bool Has(AdaptiveBatchTarget target) => drafts.ContainsKey(target);
+
+    internal BaseVoiceLine? Take(AdaptiveBatchTarget target)
+    {
+        if (!drafts.TryGetValue(target, out var queue))
+            return null;
+        var line = queue.Dequeue();
+        if (queue.Count == 0)
+            drafts.Remove(target);
+        return line;
+    }
+
+    internal void Clear() => drafts.Clear();
+
+    internal void Retain(IEnumerable<RepetitionPlanItem> plan)
+    {
+        var targets = plan.Select(AdaptiveBatchTarget.From).ToHashSet();
+        foreach (var target in drafts.Keys.Where(key => !targets.Contains(key)).ToArray())
+            drafts.Remove(target);
+    }
+
+    internal (AdaptiveBatchTarget Target, int Count)[] Plan(IEnumerable<RepetitionPlanItem> items)
+    {
+        var result = new List<(AdaptiveBatchTarget, int)>();
+        var remaining = LinesPerRequest;
+        foreach (var item in items)
+        {
+            var target = AdaptiveBatchTarget.From(item);
+            var ready = drafts.TryGetValue(target, out var queue) ? queue.Count : 0;
+            var count = Math.Min(remaining, item.Remaining - ready);
+            if (count <= 0)
+                continue;
+            result.Add((target, count));
+            remaining -= count;
+            if (remaining == 0)
+                break;
+        }
+        return result.ToArray();
     }
 }
 

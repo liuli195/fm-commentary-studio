@@ -1,0 +1,122 @@
+using System;
+using System.IO;
+using System.Linq;
+using System.Net;
+using System.Net.Http;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Threading.Tasks;
+using FmAiCommentary;
+
+internal static class AdaptiveBatchCheck
+{
+    internal static async Task Run(ModelChoice profile)
+    {
+        const string signature = "offline-batch-test";
+        var key = BaseVoiceCache.VoiceKey(signature);
+        var draftStore = new AdaptiveBatchDrafts();
+        var backlog = new RepeatBacklog();
+        backlog.Replace(key, new[]
+        {
+            new RepetitionPlanItem(CommentaryScene.Goal, "goal", 1, 4),
+            new RepetitionPlanItem(CommentaryScene.Woodwork, "woodwork/bar", 1, 3),
+            new RepetitionPlanItem(CommentaryScene.OneTwoPass, "onetwopass", 3, 2),
+        });
+        var workspace = Directory.CreateTempSubdirectory("fm-batch-writing-");
+        var cache = new BaseVoiceCache(workspace.FullName);
+        var writerCalls = 0;
+        var speechCalls = 0;
+        var capturedPrompts = new string[2];
+        const string previous = "传出去，再接回来，配合漂亮！";
+        string[] Starter(string position) => position == "onetwopass" ? new[] { previous } : Array.Empty<string>();
+        using var http = new HttpClient(new TestHttpHandler(async request =>
+        {
+            var body = JsonNode.Parse(await request.Content.ReadAsStringAsync());
+            var messages = body["messages"].AsArray();
+            if (request.RequestUri.Host != "example.invalid" || messages.Count != 1 ||
+                messages[0]["role"].GetValue<string>() != "user")
+                throw new InvalidDataException("Expected one offline writing message.");
+            var prompt = messages[0]["content"].GetValue<string>();
+            capturedPrompts[writerCalls] = prompt;
+            var content = writerCalls++ == 0 ? """
+                [
+                  {"taskId":"03","text":"给出去，人往前走，球又回来了！","direction":"跟着跑动推进。","parameters":{}},
+                  {"taskId":"99","text":"未知任务。","direction":"测试。","parameters":{}},
+                  {"taskId":"03","text":"{球员}给出去，人往前走，球又回来了！","direction":"重复台词。","parameters":{}},
+                  {"taskId":"01","text":"起脚！进了！这一脚把全场都点燃了！","direction":"结果确认后爆发。","parameters":{"speed":1.15}},
+                  {"taskId":"02","text":"这一脚砸中横梁！","direction":"意外。","parameters":{"speed":7}},
+                  {"taskId":"03","text":"传出去，再接回来，配合漂亮！","direction":"和旧台词重复。","parameters":{}},
+                  {"taskId":"03","text":"他传完就跑，队友再把球送回去！","direction":"追着传跑节奏。","parameters":{}}
+                ]
+                """ : """
+                [
+                  {"taskId":"02","text":"先给队友，再往防守身后钻，回球真及时！","direction":"传跑衔接很快。","parameters":{}},
+                  {"taskId":"01","text":"哎呀，横梁！这一声可真响！","direction":"打中横梁时遗憾又惊讶。","parameters":{}}
+                ]
+                """;
+            var response = JsonSerializer.Serialize(new { choices = new[] { new { message = new { content } } } });
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(response) };
+        }));
+        var writer = new TextModelClient(http);
+        try
+        {
+            async Task<int[]> WritePending()
+            {
+                var plan = draftStore.Plan(backlog.Pending(key));
+                var tasks = plan.Select(item => new AdaptiveWritingTask(item.Target.Scene, item.Target.Position, item.Count,
+                    AdaptiveRecordingRun.ReadKnownStatements(cache, signature, item.Target.Position,
+                        Starter(item.Target.Position), default))).ToArray();
+                var result = await AdaptiveLineWriter.WriteBatchAsync(writer, profile, tasks, default);
+                for (var index = 0; index < result.Length; index++)
+                    draftStore.Add(plan[index].Target, result[index]);
+                return result.Select(lines => lines.Length).ToArray();
+            }
+
+            async Task PublishReady()
+            {
+                while (backlog.Next(key, item => draftStore.Has(AdaptiveBatchTarget.From(item))) is { } pending)
+                {
+                    var line = draftStore.Take(AdaptiveBatchTarget.From(pending)).Value;
+                    if (line.Scene != pending.Scene || line.Position != pending.Position)
+                        throw new InvalidDataException("Writing reply was associated with the wrong recording position.");
+                    await AdaptiveRecordingRun.PrepareAsync(cache, signature,
+                        new MissingRecording(key, pending.Scene, pending.Position, 0),
+                        (_, _, _) => Task.FromResult(line), (_, _) =>
+                        {
+                            speechCalls++;
+                            return Task.FromResult(WavePcm.WrapMono16(new MemoryStream(new byte[] { 1, 0 }), 24000));
+                        }, default, Starter(pending.Position));
+                    backlog.Complete(key, pending.Position);
+                }
+            }
+
+            var first = await WritePending();
+            if (!first.SequenceEqual(new[] { 1, 0, 2 }) ||
+                draftStore.Plan(backlog.Pending(key)).Sum(item => item.Count) != 2)
+                throw new InvalidDataException("Valid shuffled replies, missing items and duplicates were handled incorrectly.");
+            await PublishReady();
+            var remaining = draftStore.Plan(backlog.Pending(key));
+            if (speechCalls != 3 || remaining.Select(item => (item.Target.Position, item.Count))
+                .SequenceEqual(new[] { ("woodwork/bar", 1), ("onetwopass", 1) }) == false)
+                throw new InvalidDataException("The accepted lines were not published before requesting only the missing items.");
+            if (!(await WritePending()).SequenceEqual(new[] { 1, 1 }))
+                throw new InvalidDataException("The second reply must fill exactly the remaining tasks.");
+            await PublishReady();
+            if (writerCalls != 2 || speechCalls != 5 || backlog.Pending(key).Any() ||
+                cache.ReadAdaptiveStatements(signature, "goal", default).Length != 1 ||
+                cache.ReadAdaptiveStatements(signature, "woodwork/bar", default).Length != 1 ||
+                cache.ReadAdaptiveStatements(signature, "onetwopass", default).Length != 3 ||
+                !capturedPrompts[0].Contains("【任务 03｜需要 3 条】", StringComparison.Ordinal) ||
+                capturedPrompts[0].Split("【已有台词】", StringSplitOptions.None).Length != 2 ||
+                capturedPrompts[1].Contains("【任务 03", StringComparison.Ordinal) ||
+                capturedPrompts[1].Contains("进球已确认", StringComparison.Ordinal) ||
+                !capturedPrompts[1].Contains("给出去，人往前走，球又回来了！", StringComparison.Ordinal))
+                throw new InvalidDataException("Batching did not preserve scenes, counts and already accepted statements.");
+            Console.WriteLine("Batch writing: 5 requested, accepted 3 from shuffled partial reply; published those 3; requested only 2 missing; published 5 total.");
+        }
+        finally
+        {
+            workspace.Delete(recursive: true);
+        }
+    }
+}
