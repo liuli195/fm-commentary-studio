@@ -3800,6 +3800,8 @@ using (var speechClient = new System.Net.Http.HttpClient(new TestHttpHandler(asy
     Console.WriteLine("Doubao speech: verified request, decoding, permission, quota, interruption and per-request usage with a simulated service.");
 }
 var publicNames = new NameVoiceLibrary(".");
+EventRepeatCheck.Run();
+
 var streamingMatch = new MatchCommentary();
 if (LiveCommentaryLines.StarterCount != 30)
     throw new InvalidDataException("The first installation must have 27 live text starters and three verified slide-tackle lines.");
