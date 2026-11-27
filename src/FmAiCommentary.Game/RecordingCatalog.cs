@@ -22,14 +22,19 @@ internal sealed class Recording
         NamePath = namePath;
         Adaptive = adaptive;
         SupersededStarter = supersededStarter;
-        var words = text == null ? "" : string.Concat(text.Normalize().Where(ch => !char.IsPunctuation(ch) && !char.IsWhiteSpace(ch)))
-            .ToUpperInvariant();
-        SpeechKey = words.Length == 0 ? "file:" + name : "text:" + words;
+        SpeechKey = SpokenLine.TextKey(text) ?? "file:" + name;
     }
 }
 
 internal readonly record struct SpokenLine(string Full, string WithoutPlayer = null)
 {
+    internal static string TextKey(string text)
+    {
+        var words = text == null ? "" : string.Concat(text.Normalize().Where(ch => !char.IsPunctuation(ch) && !char.IsWhiteSpace(ch)))
+            .ToUpperInvariant();
+        return words.Length == 0 ? null : "text:" + words;
+    }
+
     internal bool Repeats(SpokenLine other) => Full == other.Full ||
         (WithoutPlayer == null ? other.WithoutPlayer == Full :
             other.WithoutPlayer == null && WithoutPlayer == other.Full);
@@ -49,16 +54,21 @@ internal sealed class RecentCommentary
     {
         var selection = catalog.Reserve(cue, allowSharedBodyName);
         rejected = null;
-        if (selection == null || lastSpeech is not { } previous || !selection.Speech.Repeats(previous) ||
-            (EndedAt is double ended && now - ended > GapAfterLine))
+        if (selection == null || !WouldRepeat(selection.Speech, now))
             return selection;
         rejected = selection.Clip;
-        return catalog.Reserve(cue, allowSharedBodyName, previous);
+        return catalog.Reserve(cue, allowSharedBodyName, lastSpeech.Value);
     }
 
-    internal void MarkStarted(RecordingSelection selection)
+    internal bool WouldRepeat(SpokenLine speech, double now) =>
+        lastSpeech is { } previous && speech.Repeats(previous) &&
+        (EndedAt is not double ended || now - ended <= GapAfterLine);
+
+    internal void MarkStarted(RecordingSelection selection) => MarkStarted(selection.Speech);
+
+    internal void MarkStarted(SpokenLine speech)
     {
-        lastSpeech = selection.Speech;
+        lastSpeech = speech;
         EndedAt = null;
     }
 
@@ -369,7 +379,7 @@ internal sealed class RecordingCatalog
     private bool HasClips(string position) =>
         byPosition.TryGetValue(position, out var recordings) && recordings.Count > 0;
 
-    private static CommentaryScene SharedStarterScene(CommentaryScene scene) => scene switch
+    internal static CommentaryScene SharedStarterScene(CommentaryScene scene) => scene switch
     {
         _ when MatchCommentary.IsShotAction(scene) => CommentaryScene.Shot,
         CommentaryScene.FirstTimeCross => CommentaryScene.Cross,

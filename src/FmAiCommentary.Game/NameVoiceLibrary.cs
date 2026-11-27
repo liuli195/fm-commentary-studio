@@ -6,6 +6,8 @@ using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
+using System.Threading;
+using System.Threading.Tasks;
 
 namespace FmAiCommentary;
 
@@ -109,14 +111,17 @@ internal static class CommentaryNumbers
 {
     private const string Digits = "零一二三四五六七八九";
     private const string NumberPrefix = "named-fragments/number/";
+#if FM_TEST_STARTERS
     internal static readonly BaseVoiceLine[] Fragments = Enumerable.Range(0, 11)
-        .Select(number => Line(number == 10 ? "十" : Digits[number].ToString(), Number(number)))
+        .Select(number => new BaseVoiceLine(CommentaryScene.AddedTimeLevel,
+            number == 10 ? "十" : Digits[number].ToString(), Number(number)))
         .Concat(new[]
         {
             Line("至少补时", "named-fragments/added-time"), Line("分钟", "named-fragments/minutes"),
             Line("以", "named-fragments/score-lead-prefix"), Line("比", "named-fragments/score-connector"),
             Line("领先", "named-fragments/score-lead-end"), Line("把比分扳成", "named-fragments/score-level"),
         }).ToArray();
+#endif
 
     internal static string[] Minutes(int count) => new[] { "named-fragments/added-time" }.Concat(Parts(count))
         .Append("named-fragments/minutes").ToArray();
@@ -166,20 +171,23 @@ internal static class CommentaryNumbers
 
     private static string Number(int number) => NumberPrefix + number.ToString(CultureInfo.InvariantCulture);
 
+#if FM_TEST_STARTERS
     private static BaseVoiceLine Line(string text, string position) => new(CommentaryScene.AddedTimeLevel, text, position,
-        "清楚自然地播报比赛数字片段，收尾便于衔接后面的片段。");
+        NameVoiceLibrary.FixedFragmentDirection);
+#endif
 }
 
 internal sealed class NameVoiceLibrary
 {
     internal static readonly VoiceDelivery PlayerDelivery = new(Speed: 1.10);
     private const string PlayerActionPrefix = "named-fragments/player-";
+    internal const string PenaltyPosition = PlayerActionPrefix + "penalty";
     internal const string InterceptionEvent = "EventGoodIntercept";
     internal BaseVoiceCache Cache { get; }
 
-    internal NameVoiceLibrary(string root)
+    internal NameVoiceLibrary(string root, Func<byte[], BaseVoiceLine, CancellationToken, Task> verifyTranscript = null)
     {
-        Cache = new BaseVoiceCache(Path.Combine(root, "shared-names"), boundedNames: true);
+        Cache = new BaseVoiceCache(Path.Combine(root, "shared-names"), boundedNames: true, verifyTranscript: verifyTranscript);
     }
 
     internal static PlayerNameUse? PlayerUseForEvent(string code, bool goal) => code switch
@@ -189,7 +197,8 @@ internal sealed class NameVoiceLibrary
             "EventShotFromDistanceHope" => PlayerNameUse.Attack,
         "EventTakePenalty" => PlayerNameUse.Penalty,
         "EventRunPastOpponent" or "EventRunPastOpponentWithPace" or "EventCreateSpaceWithSkillMove" or
-            "EventPlayBallAheadAndRunOntoWithSkillMoveBasic" or InterceptionEvent => PlayerNameUse.Possession,
+            "EventPlayBallAheadAndRunOntoWithSkillMoveBasic" or InterceptionEvent or "EventPerfectSlideTackle" => PlayerNameUse.Possession,
+        _ when MatchSignal.IsLiveSave(code) => PlayerNameUse.Possession,
         _ when goal && !code.Contains("OwnGoal", StringComparison.Ordinal) => PlayerNameUse.Goal,
         _ => null,
     };
@@ -200,27 +209,12 @@ internal sealed class NameVoiceLibrary
         code.StartsWith("EventBlockShot", StringComparison.Ordinal) ||
         code == "EventKeeperDropsBallToPreventHandlingOutOfArea" || MatchSignal.NeedsSaveDescription(code);
 
-    internal BaseVoiceLine Player(MatchPlayer player, PlayerNameUse use)
-    {
-        var (scene, direction) = use switch
-        {
-            PlayerNameUse.Possession or PlayerNameUse.Penalty => (CommentaryScene.ShortPass, "像场上动作突然变精彩时叫出球员姓名，起音提亮、重读清楚，语速轻快，像一句还在往下说的现场解说。"),
-            PlayerNameUse.Attack => (CommentaryScene.Shot, "像看到球员要起脚时立刻叫出姓名，声音提起来，跟上进攻速度，名字一口说完，后面紧接动作。"),
-            PlayerNameUse.Goal => (CommentaryScene.Goal, "像亲眼看见球进后兴奋地叫出进球球员的姓名。名字是最响亮、最亮的地方，语速紧凑，像后面马上还要接着报进球。"),
-            _ => throw new ArgumentOutOfRangeException(nameof(use)),
-        };
-        var voiceUse = use == PlayerNameUse.Penalty ? PlayerNameUse.Possession : use;
-        return new BaseVoiceLine(scene, player.Name, $"names/player/{voiceUse}/{Hash(player.Name)}", direction, PlayerDelivery);
-    }
+    internal BaseVoiceLine Player(MatchPlayer player) => new(CommentaryScene.ShortPass, player.Name,
+        $"names/player/{Hash(player.Name)}", "只读一次球员姓名。像足球解说员在句首点名，轻快清楚，略带强调，自然接上后面的解说。",
+        PlayerDelivery);
 
     internal BaseVoiceLine[] PrepareRoster(IEnumerable<MatchPlayer> players) => players
-        .SelectMany(player => new[]
-        {
-            Player(player, PlayerNameUse.Possession),
-            Player(player, PlayerNameUse.Attack),
-            Player(player, PlayerNameUse.Goal),
-        })
-        .Append(PenaltyFragment).Distinct().ToArray();
+        .Select(Player).Distinct().ToArray();
 
     internal BaseVoiceLine Team(string name) => new(CommentaryScene.NamedFixtureIntroduction, name,
         $"names/team/{Hash(name)}", "清楚报出球队名，留出与下一个片段衔接的空间。");
@@ -247,21 +241,26 @@ internal sealed class NameVoiceLibrary
     private static int PreparationPriority(BaseVoiceLine line) => line.Scene == CommentaryScene.NamedFixtureIntroduction
         ? 0 : line.Position.StartsWith("names/player/", StringComparison.Ordinal) ? 1 : 2;
 
+#if FM_TEST_STARTERS
+    internal const string FixedFragmentDirection = "只念正文一次，语气自然清楚。";
     internal static readonly BaseVoiceLine[] FixtureFragments =
     {
-        new(CommentaryScene.NamedFixtureIntroduction, "欢迎收看", "named-fragments/intro-welcome", "像赛前介绍一样自然起句。"),
-        new(CommentaryScene.NamedFixtureIntroduction, "本场由", "named-fragments/intro-fixture", "简短承接赛事介绍，紧接主队名称。"),
-        new(CommentaryScene.NamedFixtureIntroduction, "对阵", "named-fragments/versus", "自然连接两队队名。"),
+        new(CommentaryScene.NamedFixtureIntroduction, "欢迎收看", "named-fragments/intro-welcome", FixedFragmentDirection),
+        new(CommentaryScene.NamedFixtureIntroduction, "本场由", "named-fragments/intro-fixture", FixedFragmentDirection),
+        new(CommentaryScene.NamedFixtureIntroduction, "对阵", "named-fragments/versus", FixedFragmentDirection),
     };
 
     internal static readonly BaseVoiceLine PenaltyFragment = new(CommentaryScene.PenaltyTaken, "来主罚这个点球。",
-        PlayerActionPrefix + "penalty", "紧接前面的球员名起句，别停顿，按场上动作自然说完。");
+        PenaltyPosition, "只念正文一次，语气专注，稍带紧张。");
+
+    internal static IEnumerable<BaseVoiceLine> FixedFragments =>
+        CommentaryNumbers.Fragments.Concat(FixtureFragments).Append(PenaltyFragment);
+#endif
 
     internal static bool IsPlayerPhrase(IReadOnlyList<string> parts) =>
         parts?.Any(part => part?.StartsWith(PlayerActionPrefix, StringComparison.Ordinal) == true) == true;
 
     internal static string[] BindPenalty(string namePosition) =>
-        CommentaryTemplate.Bind("{球员}" + PenaltyFragment.Text,
-            part => part == "{球员}" ? namePosition : part == PenaltyFragment.Text ? PenaltyFragment.Position : null);
+        string.IsNullOrEmpty(namePosition) ? null : new[] { namePosition, PenaltyPosition };
     private static string Hash(string value) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(value))).ToLowerInvariant();
 }

@@ -26,15 +26,16 @@ internal readonly record struct BaseVoiceLine(CommentaryScene Scene, string Text
     VoiceDelivery Delivery = default)
 {
     internal const string CommentaryBackground = "你是足球解说员，请保持激情和快速的解说风格。";
+    internal bool IsFixedFragment => Position?.StartsWith("named-fragments/", StringComparison.Ordinal) == true;
 }
 
-internal enum VoiceServiceFailure { TryAgain, InvalidCredentials, NoBalance, InvalidRequest, InvalidAudio, Storage, Capacity }
+internal enum VoiceServiceFailure { TryAgain, InvalidCredentials, NoBalance, InvalidRequest, InvalidAudio, Storage, Capacity, TranscriptUnavailable }
 
 internal sealed class VoiceServiceException : Exception
 {
     internal VoiceServiceFailure Failure { get; }
 
-    internal VoiceServiceException(VoiceServiceFailure failure) => Failure = failure;
+    internal VoiceServiceException(VoiceServiceFailure failure, string message = null) : base(message) => Failure = failure;
 }
 
 internal sealed class BaseVoiceRun : IDisposable
@@ -117,15 +118,18 @@ internal sealed class BaseVoiceCache
     private readonly TimeSpan retryDelay;
     private readonly SemaphoreSlim prepareGate = new(1);
     private readonly bool boundedNames;
+    private readonly Func<byte[], BaseVoiceLine, CancellationToken, Task> verifyTranscript;
     private readonly HashSet<string> protectedNames = new(StringComparer.OrdinalIgnoreCase);
     private long nameCapacity = 64_000_000;
     private long generalCapacity = PluginConfiguration.DefaultVoiceLibraryCapacityMb * 1_000_000L;
 
-    internal BaseVoiceCache(string root, TimeSpan? retryDelay = null, bool boundedNames = false)
+    internal BaseVoiceCache(string root, TimeSpan? retryDelay = null, bool boundedNames = false,
+        Func<byte[], BaseVoiceLine, CancellationToken, Task> verifyTranscript = null)
     {
         this.root = root;
         this.retryDelay = retryDelay ?? TimeSpan.FromSeconds(1);
         this.boundedNames = boundedNames;
+        this.verifyTranscript = verifyTranscript;
     }
 
     internal void ProtectName(string signature, BaseVoiceLine line)
@@ -238,17 +242,20 @@ internal sealed class BaseVoiceCache
         }
     }
 
-    internal (string Key, RecordingCatalog Catalog, bool StarterComplete)? ReadLastVoice(IReadOnlyList<BaseVoiceLine> lines)
+    internal (string Key, RecordingCatalog Catalog, bool StarterComplete)? ReadLastVoice(IReadOnlyList<BaseVoiceLine> lines,
+        bool includeLegacy = false, string readyVoiceKey = null)
     {
         try
         {
-            var key = File.ReadAllText(Path.Combine(root, "last-voice.txt")).Trim();
+            var key = readyVoiceKey ?? File.ReadAllText(Path.Combine(root, "last-voice.txt")).Trim();
             if (!Regex.IsMatch(key, "\\A[0-9a-f]{64}\\z"))
                 return null;
             var catalog = new RecordingCatalog(Random.Shared, shareStarterRecordings: true);
             ReadDirectory(Path.Combine(root, key), lines,
                 (line, recording) => catalog.Add(line.Scene, recording, line.Position), CancellationToken.None);
-            var starterComplete = catalog.Count == lines.Count;
+            if (includeLegacy)
+                ReadLegacyStarters(key, catalog);
+            var starterComplete = catalog.Count == (includeLegacy ? StarterDrafts.OrdinaryCount : lines.Count);
             foreach (var (line, recording) in ReadAdaptiveByKey(key, default))
                 catalog.Add(line.Scene, recording, line.Position);
             return (key, catalog, starterComplete);
@@ -256,6 +263,20 @@ internal sealed class BaseVoiceCache
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
             return null;
+        }
+    }
+
+    private void ReadLegacyStarters(string key, RecordingCatalog catalog)
+    {
+        var directory = Path.Combine(root, key);
+        foreach (var slot in StarterDrafts.Positions)
+        {
+            if (catalog.HasRecordingAt(slot.Position))
+                continue;
+            var line = new BaseVoiceLine(slot.Scene, "", slot.Position);
+            var path = Path.Combine(directory, slot.LegacyFile);
+            if (Read(path, line) is { } audio)
+                catalog.Add(slot.Scene, FromFile(path, audio, ""), slot.Position);
         }
     }
 
@@ -271,9 +292,8 @@ internal sealed class BaseVoiceCache
         Func<BaseVoiceLine, CancellationToken, Task<byte[]>> synthesize, CancellationToken cancellation)
     {
         var bytes = await SynthesizeWithRetry(line, synthesize, cancellation).ConfigureAwait(false);
-        using var stream = new MemoryStream(bytes ?? Array.Empty<byte>(), writable: false);
-        try { return new PreparedAdaptiveAudio(line, bytes, WavePcm.Read(stream)); }
-        catch (InvalidDataException) { throw new VoiceServiceException(VoiceServiceFailure.InvalidAudio); }
+        var audio = await CheckGenerated(bytes, line, cancellation).ConfigureAwait(false);
+        return new PreparedAdaptiveAudio(line, bytes, audio);
     }
 
     internal Recording TryCommitAdaptive(string voiceSignature, PreparedAdaptiveAudio prepared, string retired,
@@ -376,7 +396,7 @@ internal sealed class BaseVoiceCache
         {
             CleanAdaptiveTemporaryFiles(key, cancellation);
             var index = ReadAdaptiveIndex(key, cancellation);
-            var decoded = index.Select(item => (Index: item, Audio: Read(item.Path))).ToArray();
+            var decoded = index.Select(item => (Index: item, Audio: Read(item.Path, item.Line))).ToArray();
             var removed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var (replacement, audio) in decoded)
             {
@@ -394,7 +414,7 @@ internal sealed class BaseVoiceCache
                 {
                     if (!CanRemoveAdaptive(discard))
                         continue;
-                    // A shutdown can leave both files. Keep the replacement only if it decodes.
+                    // A shutdown can leave both files. Keep the replacement only if it passes audio checks.
                     File.Delete(discard);
                     TryDelete(discard + AdaptiveSuffix);
                     removed.Add(discard);
@@ -508,13 +528,13 @@ internal sealed class BaseVoiceCache
     private Recording ReadExisting(string directory, BaseVoiceLine line)
     {
         var path = LinePath(directory, line);
-        if (Read(path) is { } audio)
+        if (Read(path, line) is { } audio)
             return FromFile(path, audio, line.Text);
         if (!boundedNames || line.Delivery != NameVoiceLibrary.PlayerDelivery ||
             line.Position?.StartsWith("names/player/", StringComparison.Ordinal) != true)
             return null;
         var legacy = LinePath(directory, line with { Delivery = default });
-        return Read(legacy) is { } previous ? FromFile(legacy, previous, line.Text) : null;
+        return Read(legacy, line) is { } previous ? FromFile(legacy, previous, line.Text) : null;
     }
 
     internal async Task<BaseVoiceProgress> PrepareAsync(string voiceSignature, IReadOnlyList<BaseVoiceLine> lines,
@@ -553,6 +573,7 @@ internal sealed class BaseVoiceCache
         }
         var reused = ready;
         report?.Invoke(new BaseVoiceProgress(ready, lines.Count));
+        var rejected = false;
         foreach (var item in missing)
         {
             cancellation.ThrowIfCancellationRequested();
@@ -561,21 +582,21 @@ internal sealed class BaseVoiceCache
                 if (!boundedNames)
                     EnsureGeneralCapacity(Path.GetFullPath(item.Path), 46);
                 var bytes = await SynthesizeWithRetry(item.Line, synthesize, cancellation).ConfigureAwait(false);
-                using var stream = new MemoryStream(bytes ?? Array.Empty<byte>(), writable: false);
-                var audio = WavePcm.Read(stream);
+                var audio = await CheckGenerated(bytes, item.Line, cancellation).ConfigureAwait(false);
                 if (!boundedNames)
                     EnsureGeneralCapacity(Path.GetFullPath(item.Path), bytes.LongLength);
                 Directory.CreateDirectory(directory);
                 await Store(item.Path, bytes, cancellation).ConfigureAwait(false);
                 publish?.Invoke(item.Line, FromFile(item.Path, audio, item.Line.Text));
             }
+            catch (VoiceServiceException failure) when (failure.Failure == VoiceServiceFailure.InvalidAudio)
+            {
+                rejected = true;
+                continue;
+            }
             catch (VoiceServiceException failure)
             {
                 return Finish(failure.Failure);
-            }
-            catch (InvalidDataException)
-            {
-                return Finish(VoiceServiceFailure.InvalidAudio);
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException)
             {
@@ -584,7 +605,8 @@ internal sealed class BaseVoiceCache
             ready++;
             report?.Invoke(new BaseVoiceProgress(ready, lines.Count, Generated: ready - reused));
         }
-        return new BaseVoiceProgress(ready, lines.Count, Generated: ready - reused);
+        return rejected ? Finish(VoiceServiceFailure.InvalidAudio) :
+            new BaseVoiceProgress(ready, lines.Count, Generated: ready - reused);
 
         BaseVoiceProgress Finish(VoiceServiceFailure failure)
         {
@@ -692,12 +714,32 @@ internal sealed class BaseVoiceCache
         }
     }
 
-    private static WavePcm Read(string path)
+    private async Task<WavePcm> CheckGenerated(byte[] bytes, BaseVoiceLine line, CancellationToken cancellation)
+    {
+        using var stream = new MemoryStream(bytes ?? Array.Empty<byte>(), writable: false);
+        WavePcm audio;
+        try
+        {
+            audio = WavePcm.Read(stream);
+        }
+        catch (InvalidDataException error)
+        {
+            throw new VoiceServiceException(VoiceServiceFailure.InvalidAudio, error.Message);
+        }
+        if (VoiceAudioQuality.Rejection(audio, line) is { } reason)
+            throw new VoiceServiceException(VoiceServiceFailure.InvalidAudio, reason);
+        if (verifyTranscript != null)
+            await verifyTranscript(bytes, line, cancellation).ConfigureAwait(false);
+        return audio;
+    }
+
+    private static WavePcm Read(string path, BaseVoiceLine line)
     {
         try
         {
             using var stream = File.OpenRead(path);
-            return WavePcm.Read(stream);
+            var audio = WavePcm.Read(stream);
+            return VoiceAudioQuality.Rejection(audio, line) == null ? audio : null;
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException)
         {
@@ -713,8 +755,11 @@ internal sealed class BaseVoiceCache
     {
         var input = line.Position == null ? line.Text : line.Position + "\n" + line.Text;
         if (!string.IsNullOrEmpty(line.Direction) || line.Delivery != default)
-            input += "\n" + BaseVoiceLine.CommentaryBackground + "\n" + line.Direction + "\n" +
-                JsonSerializer.Serialize(line.Delivery, DeliveryFormat);
+        {
+            if (!line.IsFixedFragment)
+                input += "\n" + BaseVoiceLine.CommentaryBackground;
+            input += "\n" + line.Direction + "\n" + JsonSerializer.Serialize(line.Delivery, DeliveryFormat);
+        }
         return Path.Combine(directory, RecordingCatalog.DefaultPosition(line.Scene) + "-" + Hash(input) + ".wav");
     }
 

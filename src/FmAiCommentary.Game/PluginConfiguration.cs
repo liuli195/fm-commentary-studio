@@ -39,6 +39,8 @@ internal sealed class PluginConfiguration
     internal const int DefaultVoiceLibraryCapacityMb = 256;
     private static readonly JsonSerializerOptions Formatting = new() { WriteIndented = true };
     internal bool Enabled { get; }
+    internal bool CaptureLiveSpeech { get; }
+    internal string CommentaryStyle { get; }
     internal int NameLibraryCapacityMb { get; }
     internal int VoiceLibraryCapacityMb { get; }
     internal int RepeatWindowMatches { get; }
@@ -46,6 +48,7 @@ internal sealed class PluginConfiguration
     internal int CrossMatchWindow { get; }
     internal double CrossMatchRepeatRatio { get; }
     internal int CrossMatchRotationGap { get; }
+    internal string VoiceTranscriptEndpoint { get; }
     internal IReadOnlyList<ModelChoice> TextModels { get; }
     internal IReadOnlyList<ModelChoice> VoiceProfiles { get; }
     internal string ActiveTextModel { get; }
@@ -56,6 +59,10 @@ internal sealed class PluginConfiguration
     private PluginConfiguration(JsonObject root)
     {
         Enabled = root["enabled"]?.GetValue<bool>() ?? true;
+        CaptureLiveSpeech = root["captureLiveSpeech"]?.GetValue<bool>() ?? false;
+        CommentaryStyle = root["commentaryStyle"]?.GetValue<string>()?.Trim() ?? "";
+        if (CommentaryStyle.Length > 2000)
+            throw new InvalidDataException("解说风格最多 2000 个字符。");
         NameLibraryCapacityMb = root["nameLibraryCapacityMb"]?.GetValue<int>() ?? DefaultNameLibraryCapacityMb;
         VoiceLibraryCapacityMb = root["voiceLibraryCapacityMb"]?.GetValue<int>() ?? DefaultVoiceLibraryCapacityMb;
         RepeatWindowMatches = root["repeatWindowMatches"]?.GetValue<int>() ?? 5;
@@ -63,6 +70,7 @@ internal sealed class PluginConfiguration
         CrossMatchWindow = root["crossMatchWindow"]?.GetValue<int>() ?? 6;
         CrossMatchRepeatRatio = root["crossMatchRepeatRatio"]?.GetValue<double>() ?? 1;
         CrossMatchRotationGap = root["crossMatchRotationGap"]?.GetValue<int>() ?? 1;
+        VoiceTranscriptEndpoint = root["voiceTranscriptEndpoint"]?.GetValue<string>()?.Trim() ?? "";
         if (NameLibraryCapacityMb <= 0)
             throw new InvalidDataException("名称库容量必须大于零。");
         if (VoiceLibraryCapacityMb <= 0)

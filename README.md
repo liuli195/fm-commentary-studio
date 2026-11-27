@@ -59,6 +59,14 @@ dotnet run --project tests/FmAiCommentary.AudioCheck -- --check-game-settings sr
 
 产物在 `src/FmAiCommentary.Game/bin/Release/net6.0/FmAiCommentary.dll`。
 
+第 05 票的 Windows 64 位本机整包可在本机组装。完成上述编译后，将 [加载器官方固定版本](https://builds.bepinex.dev/projects/bepinex_be/791/BepInEx-Unity.IL2CPP-win-x64-6.0.0-be.791%2Bb782da4.zip) 保存到 `.local/bepinex-791-win-x64.zip`，将 [引擎基础文件](https://unity.bepinex.dev/libraries/6000.3.18.zip) 保存到 `.local/6000.3.18.zip`。组包时按 [材料清单](tools/loader-materials.json) 下载缺少的许可和源码并校验。材料已齐备时，可以去掉 `--fetch-materials` 做离线打包。
+
+```powershell
+.venv/Scripts/python.exe tools/package_windows.py .local/bepinex-791-win-x64.zip .local/FM-AI-Commentary-win-x64-candidate.zip --unity-libs .local/6000.3.18.zip --materials .local/loader-materials --fetch-materials
+```
+
+见 [整包验收安装说明](docs/install-windows.md)。
+
 设置面板改动另做游戏内回归检查。按 F8 打开面板，确认标题、写词、配音和选项都显示中文。分别切换两项，关掉面板再打开，确认界面仍能显示并保留选择。上面的命令只能检查已知的字体调用问题，游戏内检查用于确认实际打开、显示和点击。
 
 1. 在未启用其他解说插件的测试环境，用 Steam（游戏平台）的「浏览本地文件」打开包含 `fm.exe` 的游戏目录。确认测试环境已准备好 BepInEx（游戏插件加载器），保留待改文件的备份。独立分发包是否能一步复制完成，随最后一票验收。
@@ -72,7 +80,7 @@ dotnet run --project tests/FmAiCommentary.AudioCheck -- --check-game-settings sr
 
 把 [配置样例](src/FmAiCommentary.Game/Assets/config.example.json) 复制到插件目录并命名为 `config.json`。写词使用 OpenAI 兼容格式（多家服务共用的请求格式）。在 `endpoint` 填完整的写词地址，在 `model` 填服务提供的模型名。账号需要密钥时，填写 `apiKey`。想保存多个写词模型或配音设置，在同一份文件内增加条目并使用独立的编号。游戏内按 `F8` 可以查看准备进度、从下拉菜单选择已配置的条目。比赛开始后保持音色一致，同音色的新录音从下一次适用事件起可用。
 
-`nameLibraryCapacityMb` 设置名称录音的上限，默认 64 MB（兆字节）。相同读法、用途和配音设置的球员、球队和赛事录音可以跨存档使用。需要腾空间时优先清理长时间没播过且比赛未引用的录音。
+新安装包提供提示词和场景清单。选择写词和配音模型后，插件自动生成 89 条普通打底台词和 30 条流式文稿。普通台词逐条配音，已经就绪的录音可以使用；流式文稿只保存台词、情绪指令和配音参数。比赛里填入已核实的本场信息，再整句配音。可在配置文件的 `commentaryStyle`（解说风格）填写自己的风格，留空使用默认风格。重启后继续准备缺失项。
 
 首版配音使用豆包语音合成 3.0。在火山引擎同一个项目内开通 3.0，把可用于 3.0 的音色编号填入 `voice`（音色编号），再填该项目的 `apiKey`（调用密钥）。保留样例里的 `provider`（服务提供方）和 `model`（模型名）。配音先用一句话交代足球解说的背景，再由每条打底单独指定语气和语速，必要时也可指定音量和音高。未设置的参数由服务使用默认值。选择配音后，插件会在后台请求缺少的打底录音，已开赛的比赛继续用本场音色。密钥留空时只读取本机已有录音。 [火山引擎 3.0 语音接口](https://docs.volcengine.com/docs/doubao-voice/seed-tts-3-0-http-streaming?lang=zh)
 

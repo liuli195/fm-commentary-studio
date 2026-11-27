@@ -2,11 +2,19 @@
   <PropertyGroup>
     <OutputType>Exe</OutputType>
     <TargetFramework>net10.0</TargetFramework>
+    <DefineConstants>$(DefineConstants);FM_TEST_STARTERS</DefineConstants>
   </PropertyGroup>
   <ItemGroup>
     <EmbeddedResource Include="../../src/FmAiCommentary.Game/Assets/base-lines.zh-CN.tsv" LogicalName="FmAiCommentary.BaseLines.zh-CN" WithCulture="false" />
+    <EmbeddedResource Include="../../src/FmAiCommentary.Game/Assets/starter-positions.tsv" LogicalName="FmAiCommentary.StarterPositions" WithCulture="false" />
+    <Compile Include="../../src/FmAiCommentary.Game/StarterDrafts.cs" Link="StarterDrafts.cs" />
     <Compile Include="../../src/FmAiCommentary.Game/WavePcm.cs" Link="WavePcm.cs" />
+    <Compile Include="../../src/FmAiCommentary.Game/VoiceAudioQuality.cs" Link="VoiceAudioQuality.cs" />
+    <Compile Include="../../src/FmAiCommentary.Game/VoiceTranscriptClient.cs" Link="VoiceTranscriptClient.cs" />
     <Compile Include="../../src/FmAiCommentary.Game/MatchCommentary.cs" Link="MatchCommentary.cs" />
+    <Compile Include="../../src/FmAiCommentary.Game/LiveCommentaryLines.cs" Link="LiveCommentaryLines.cs" />
+    <Compile Include="../../src/FmAiCommentary.Game/LiveLineLibrary.cs" Link="LiveLineLibrary.cs" />
+    <Compile Include="../../src/FmAiCommentary.Game/LiveSpeechAudio.cs" Link="LiveSpeechAudio.cs" />
     <Compile Include="../../src/FmAiCommentary.Game/GoalScoreContext.cs" Link="GoalScoreContext.cs" />
     <Compile Include="../../src/FmAiCommentary.Game/MatchFlowContext.cs" Link="MatchFlowContext.cs" />
     <Compile Include="../../src/FmAiCommentary.Game/PenaltyShootout.cs" Link="PenaltyShootout.cs" />

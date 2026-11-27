@@ -12,7 +12,112 @@ internal static class AdaptiveSceneDescription
             string.Equals(position, RecordingCatalog.DefaultPosition(pool), StringComparison.OrdinalIgnoreCase))
             scene = pool;
 
-        return DescribePosition(position) ?? DescribeScene(scene);
+        return DescribePosition(position) ?? DescribeVariant(scene, position) ?? DescribeScene(scene);
+    }
+
+    internal static bool HasDedicatedFacts(CommentaryScene scene, string position)
+    {
+        if (position != null && position != RecordingCatalog.DefaultPosition(scene))
+            return DescribePosition(position) != null || DescribeVariant(scene, position) != null;
+        var shared = RecordingCatalog.SharedStarterScene(scene);
+        return shared != scene && DescribeScene(shared) != DescribeScene(scene);
+    }
+
+    private static string DescribeVariant(CommentaryScene scene, string position)
+    {
+        if (string.IsNullOrEmpty(position))
+            return null;
+        var parts = position.Split('/');
+        if (parts.Length < 2)
+            return null;
+        if (parts[0] == "goalreplay")
+            return DescribeSetPiece(parts[^1], parts.Length == 3 && parts[1] == "late-set-piece");
+        if (parts[0] == "recentform" && parts.Length == 3)
+        {
+            var side = parts[1] == "home" ? "本场主队" : "本场客队";
+            var outcome = parts[2] switch { "win" => "赢了", "draw" => "打平", "loss" => "输了", _ => null };
+            return outcome == null ? null : $"镜头回顾{side}上一场联赛。那场比赛{outcome}，具体比分未知。";
+        }
+        if (parts[0] == "secondhalfrestart" && parts.Length == 3)
+        {
+            var competition = parts[1] switch
+            {
+                "final" => "决赛", "semifinal" => "半决赛", "quarterfinal" => "四分之一决赛",
+                "cup" => "杯赛", "national" => "国家队比赛", "friendly" => "友谊赛", "league" => "联赛", _ => null,
+            };
+            var state = parts[2] switch
+            {
+                "level" => "两队带着平局回到场上。",
+                "onegoal" => "两队还只差一球。",
+                "comfortable" => "一方仍有明显的比分优势。",
+                _ => null,
+            };
+            return competition == null || state == null ? null : $"中场休息结束，{competition}下半场重新开球。{state}";
+        }
+        if (parts[0] == "trophycelebration")
+        {
+            var moment = parts[1] switch
+            {
+                "beat-0" => "比赛结果已经确认，夺冠的一方可以开始庆祝。",
+                "beat-1" => "颁奖画面开始，夺冠队伍来到奖杯附近。",
+                "beat-2" => "颁奖进入举杯环节，冠军队伍举起奖杯。",
+                "beat-3" => "举杯之后，冠军队伍继续庆祝。",
+                "beat-4" => "颁奖庆祝来到尾声，镜头仍停留在冠军队伍。",
+                _ => null,
+            };
+            var competition = parts.Length < 3 ? null : parts[2] switch
+            {
+                "uefa-super-cup" => "欧洲超级杯", "champions-league" => "欧洲冠军联赛", "europa-league" => "欧联杯",
+                "conference-league" => "欧协联", "world-cup" => "世界杯", "fa-cup" => "足总杯",
+                "premier-league" => "英超联赛", "generic-league" => "联赛", "generic-cup" => "杯赛", _ => null,
+            };
+            return moment == null || competition == null ? moment : $"这是{competition}的颁奖环节。{moment}";
+        }
+        if (scene is AggregateIntroduction or AggregateHalfTime or AggregateFullTime or AggregateGoalContext or AggregateRestart)
+        {
+            var state = parts[1] switch
+            {
+                "level" => "两回合总比分持平。",
+                "home-one-goal-leading" => "本场主队总比分领先一球。",
+                "away-one-goal-leading" => "本场客队总比分领先一球。",
+                "home-two-goal-leading" => "本场主队总比分领先两球。",
+                "away-two-goal-leading" => "本场客队总比分领先两球。",
+                "home-decisive-advantage" => "本场主队总比分明显领先。",
+                "away-decisive-advantage" => "本场客队总比分明显领先。",
+                "home-pulls-one-back" => "本场主队刚把总比分差距缩小一球，仍然落后。",
+                "away-pulls-one-back" => "本场客队刚把总比分差距缩小一球，仍然落后。",
+                "home-extends-advantage" => "本场主队刚扩大了总比分优势。",
+                "away-extends-advantage" => "本场客队刚扩大了总比分优势。",
+                _ => null,
+            };
+            return state == null ? null : DescribeScene(scene) + state;
+        }
+        if (parts[^1] == "late" && MatchCommentary.IsPenaltySetup(scene))
+        {
+            var stakes = scene switch
+            {
+                PenaltyBreakDeadlock => "如果踢进，就能打破僵局。",
+                PenaltyEqualiser => "如果踢进，就能扳平比分。",
+                PenaltyTakeLead => "如果踢进，主罚一方将获得领先。",
+                PenaltyExtendLead => "如果踢进，领先一方会扩大优势。",
+                PenaltyPullsOneBack => "如果踢进，落后一方会缩小分差。",
+                _ => "",
+            };
+            return "比赛已近尾声。" + DescribeScene(scene) + stakes;
+        }
+        return null;
+    }
+
+    private static string DescribeSetPiece(string position, bool late)
+    {
+        var delivery = position.Split('-')[0];
+        var setPiece = position.StartsWith("direct-freekick", StringComparison.Ordinal) ? "直接任意球射门" :
+            delivery == "corner" ? "角球进攻" : delivery == "freekick" ? "任意球进攻" : null;
+        if (setPiece == null)
+            return null;
+        var result = position.EndsWith("-equaliser", StringComparison.Ordinal) ? "这球扳平了比分。" :
+            position.EndsWith("-lead", StringComparison.Ordinal) ? "这球让进球一方取得领先。" : "";
+        return $"画面回放{(late ? "比赛尾声的" : "")}进球。这次进球来自{setPiece}。{result}没有确认具体球员或比分。";
     }
 
     private static string DescribePosition(string position) => position switch
@@ -79,9 +184,6 @@ internal static class AdaptiveSceneDescription
             "比赛遇上了大雨，雨水密集地落在场地上。",
         "team-intros/weather/compact/core/snow" or "team-intros/weather/compact/anytime-snow" =>
             "比赛场地周围正在下雪，镜头能看到雪落向球场。",
-        _ when position?.StartsWith("secondhalfrestart/", StringComparison.Ordinal) == true &&
-            position.EndsWith("/level", StringComparison.Ordinal) =>
-            "中场休息结束，两队带着平局回到场上，下半场重新开球。",
         _ => null,
     };
 
@@ -185,8 +287,9 @@ internal static class AdaptiveSceneDescription
             "射门碰到场上的球员后改变了路线，镜头还没交代最终结果。",
         GoalkeeperError =>
             "门将处理球时出现失误，原本可以控制的局面出了变化。",
-        MissedChance or BigMiss or LateBigMiss =>
+        MissedChance or BigMiss =>
             "进攻方获得明显的得分机会，却没能把它转化成进球。",
+        LateBigMiss => "比赛到了尾声，进攻方错过一次明显的得分机会，可用的时间已经不多。",
         CounterAttackGoal =>
             "球队夺回球权后快速向前打反击，这次反击已经以进球结束。",
         OneOnOneChance =>
@@ -518,9 +621,12 @@ internal static class AdaptiveSceneDescription
             "上半场接近结束或已经结束，一方建立了明显领先优势。",
         AddedTimeLevel or AddedTimeOneGoal or AddedTimeComfortable =>
             "常规时间接近结束，开始交代本阶段的补时时间，比赛尚未结束。",
-        FullTimeLevel or FullTimeChampionsLeagueLevel or FullTimePremierLeagueLevel or FullTimeCupLevel or
-            FullTimeLeagueLevel =>
+        FullTimeLevel =>
             "终场哨已响，这一场在比分持平的情况下结束。",
+        FullTimeChampionsLeagueLevel => "终场哨已响，本场欧洲冠军联赛以平局结束。报完结果，简短道别。",
+        FullTimePremierLeagueLevel => "终场哨已响，本场英超联赛以平局结束。报完结果，简短道别。",
+        FullTimeCupLevel => "终场哨已响，本场杯赛以平局结束。报完结果，简短道别。",
+        FullTimeLeagueLevel => "终场哨已响，本场联赛以平局结束。报完结果，简短道别。",
         FullTimeHomeOneGoalWin =>
             "比赛结束，主队以一个球的优势赢下比赛。",
         FullTimeAwayOneGoalWin =>

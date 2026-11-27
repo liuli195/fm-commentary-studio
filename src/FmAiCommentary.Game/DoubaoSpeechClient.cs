@@ -11,19 +11,34 @@ using System.Threading.Tasks;
 
 namespace FmAiCommentary;
 
+internal enum SpeechPurpose { Recording, Starter, Adaptive, Streaming }
+
+internal readonly record struct SpeechRequestUsage(Guid RequestId, SpeechPurpose Purpose, int Characters, string Result = null);
+
 internal sealed class DoubaoSpeechClient
 {
     internal const string Provider = "doubao-voice";
     internal const string Model = "doubao-seed-tts-3.0";
     private const string Endpoint = "https://voice.cn-beijing.volces.com/api/v3/text-to-speech/";
-    private const int SampleRate = 24000;
+    internal const int SampleRate = 24000;
     private static readonly JsonSerializerOptions RequestFormat = new() { DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull };
     private readonly HttpClient http;
+    private readonly Action<SpeechRequestUsage> reportUsage;
 
-    internal DoubaoSpeechClient(HttpClient http) => this.http = http;
+    internal DoubaoSpeechClient(HttpClient http, Action<SpeechRequestUsage> reportUsage = null)
+    {
+        this.http = http;
+        this.reportUsage = reportUsage;
+    }
+
+    internal Task<byte[]> SynthesizeAsync(ModelChoice profile, BaseVoiceLine line, CancellationToken cancellation,
+        SpeechPurpose purpose = SpeechPurpose.Recording) =>
+        SynthesizeAsync(profile, line.Text, cancellation, line.Direction, line.Delivery,
+            includeBackground: !line.IsFixedFragment, purpose: purpose);
 
     internal async Task<byte[]> SynthesizeAsync(ModelChoice profile, string text, CancellationToken cancellation,
-        string direction = "", VoiceDelivery delivery = default)
+        string direction = "", VoiceDelivery delivery = default, bool includeBackground = true,
+        Action<byte[]> audioChunk = null, SpeechPurpose purpose = SpeechPurpose.Recording)
     {
         if (profile.Provider != Provider || profile.Model != Model || !delivery.IsValid ||
             !Regex.IsMatch(profile.Voice, @"\A[A-Za-z0-9_-]+\z") || string.IsNullOrWhiteSpace(text))
@@ -40,7 +55,8 @@ internal sealed class DoubaoSpeechClient
         {
             throw new VoiceServiceException(VoiceServiceFailure.InvalidCredentials);
         }
-        request.Headers.Add("X-Request-Id", Guid.NewGuid().ToString());
+        var requestId = Guid.NewGuid();
+        request.Headers.Add("X-Request-Id", requestId.ToString());
         request.Content = new StringContent(JsonSerializer.Serialize(new
         {
             text,
@@ -54,31 +70,68 @@ internal sealed class DoubaoSpeechClient
                 pitch = delivery.Pitch,
                 instructions = string.IsNullOrWhiteSpace(direction)
                     ? Array.Empty<string>()
-                    : new[] { BaseVoiceLine.CommentaryBackground + " " + direction },
+                    : new[] { includeBackground ? BaseVoiceLine.CommentaryBackground + " " + direction : direction },
             },
             enable_subtitle = false,
         }, RequestFormat), Encoding.UTF8, "application/json");
 
+        cancellation.ThrowIfCancellationRequested();
+        var usage = new SpeechRequestUsage(requestId, audioChunk == null ? purpose : SpeechPurpose.Streaming,
+            EstimateBillableCharacters(text));
+        var dispatched = false;
+        var result = "异常中止";
         try
         {
-            using var response = await http.SendAsync(request, cancellation).ConfigureAwait(false);
+            var pending = http.SendAsync(request, audioChunk != null
+                ? HttpCompletionOption.ResponseHeadersRead : HttpCompletionOption.ResponseContentRead, cancellation);
+            dispatched = true;
+            reportUsage?.Invoke(usage);
+            using var response = await pending.ConfigureAwait(false);
             if (!response.IsSuccessStatusCode)
                 throw new VoiceServiceException(await ReadHttpFailureAsync(response, cancellation).ConfigureAwait(false));
             using var content = await response.Content.ReadAsStreamAsync(cancellation).ConfigureAwait(false);
-            return await ReadAudioAsync(content, cancellation).ConfigureAwait(false);
+            var audio = await ReadAudioAsync(content, cancellation, audioChunk).ConfigureAwait(false);
+            result = "已收到完整音频";
+            return audio;
+        }
+        catch (VoiceServiceException failure)
+        {
+            result = failure.Failure.ToString();
+            throw;
         }
         catch (Exception error) when (error is HttpRequestException or IOException ||
             error is OperationCanceledException && !cancellation.IsCancellationRequested)
         {
+            result = "连接失败或超时";
             throw new VoiceServiceException(VoiceServiceFailure.TryAgain);
+        }
+        catch (OperationCanceledException)
+        {
+            result = "已取消";
+            throw;
         }
         catch (Exception error) when (error is JsonException or FormatException)
         {
+            result = "返回音频无效";
             throw new VoiceServiceException(VoiceServiceFailure.InvalidAudio);
+        }
+        finally
+        {
+            if (dispatched)
+                reportUsage?.Invoke(usage with { Result = result });
         }
     }
 
-    private static async Task<byte[]> ReadAudioAsync(Stream content, CancellationToken cancellation)
+    internal static int EstimateBillableCharacters(string text)
+    {
+        var count = text.Length;
+        foreach (var letter in text)
+            if (letter is >= '\u4e00' and <= '\u9fff')
+                count++;
+        return count;
+    }
+
+    private static async Task<byte[]> ReadAudioAsync(Stream content, CancellationToken cancellation, Action<byte[]> audioChunk)
     {
         using var reader = new StreamReader(content);
         using var samples = new MemoryStream();
@@ -107,7 +160,9 @@ internal sealed class DoubaoSpeechClient
                 case "audio":
                     if (!segment.TryGetProperty("audio", out var data) || data.ValueKind != JsonValueKind.String)
                         throw new VoiceServiceException(VoiceServiceFailure.InvalidAudio);
-                    samples.Write(data.GetBytesFromBase64());
+                    var pcm = data.GetBytesFromBase64();
+                    samples.Write(pcm);
+                    audioChunk?.Invoke(pcm);
                     break;
                 case "":
                     throw new VoiceServiceException(VoiceServiceFailure.InvalidAudio);

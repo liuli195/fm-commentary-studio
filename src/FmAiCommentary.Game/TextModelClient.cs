@@ -12,8 +12,13 @@ namespace FmAiCommentary;
 internal sealed class TextModelClient
 {
     private readonly HttpClient http;
+    private readonly Action<int, int> reportUsage;
 
-    internal TextModelClient(HttpClient http) => this.http = http;
+    internal TextModelClient(HttpClient http, Action<int, int> reportUsage = null)
+    {
+        this.http = http;
+        this.reportUsage = reportUsage;
+    }
 
     internal async Task<string> WriteAsync(ModelChoice choice, string prompt,
         CancellationToken cancellation = default)
@@ -39,6 +44,12 @@ internal sealed class TextModelClient
             throw new HttpRequestException($"写词服务返回错误 {(int)response.StatusCode}。", null, response.StatusCode);
         using var body = await response.Content.ReadAsStreamAsync(cancellation).ConfigureAwait(false);
         using var result = await JsonDocument.ParseAsync(body, cancellationToken: cancellation).ConfigureAwait(false);
+        if (reportUsage != null && result.RootElement.ValueKind == JsonValueKind.Object &&
+            result.RootElement.TryGetProperty("usage", out var usage) && usage.ValueKind == JsonValueKind.Object &&
+            usage.TryGetProperty("prompt_tokens", out var input) && input.ValueKind == JsonValueKind.Number &&
+            usage.TryGetProperty("completion_tokens", out var output) && output.ValueKind == JsonValueKind.Number &&
+            input.TryGetInt32(out var promptTokens) && output.TryGetInt32(out var completionTokens))
+            reportUsage(promptTokens, completionTokens);
         if (result.RootElement.ValueKind == JsonValueKind.Object &&
             result.RootElement.TryGetProperty("choices", out var choices) && choices.ValueKind == JsonValueKind.Array &&
             choices.GetArrayLength() > 0 && choices[0].ValueKind == JsonValueKind.Object &&

@@ -93,7 +93,6 @@ internal readonly record struct AdaptiveBatchTarget(CommentaryScene Scene, strin
 
 internal sealed class AdaptiveBatchDrafts
 {
-    private const int LinesPerRequest = 8;
     private readonly Dictionary<AdaptiveBatchTarget, Queue<BaseVoiceLine>> drafts = new();
 
     internal void Add(AdaptiveBatchTarget target, IEnumerable<BaseVoiceLine> lines)
@@ -130,7 +129,7 @@ internal sealed class AdaptiveBatchDrafts
     internal (AdaptiveBatchTarget Target, int Count)[] Plan(IEnumerable<RepetitionPlanItem> items)
     {
         var result = new List<(AdaptiveBatchTarget, int)>();
-        var remaining = LinesPerRequest;
+        var remaining = AdaptiveLineWriter.BackgroundLinesPerRequest;
         foreach (var item in items)
         {
             var target = AdaptiveBatchTarget.From(item);

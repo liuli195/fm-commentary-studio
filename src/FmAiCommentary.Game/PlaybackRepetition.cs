@@ -11,13 +11,11 @@ internal readonly record struct RepetitionPlanItem(CommentaryScene Scene, string
     double AverageRepeats, bool Rotation = false, string Retired = null, string SupersededStarter = null);
 internal readonly record struct RotationCandidate(CommentaryScene Scene, string Position, string RepeatedStatement, double Share);
 internal sealed record RepetitionState(long FinishedTotal, RepetitionPlay[][] Matches,
-    Dictionary<string, RepetitionPlay?[]> Appearances, Dictionary<string, long> RotationMatches, long[] RecentMatchIds = null);
+    Dictionary<string, RepetitionPlay?[]> Appearances, Dictionary<string, long> RotationMatches);
 
 internal sealed class PlaybackRepetition
 {
-    private const int RememberedMatchIds = 64;
     private readonly Queue<List<RepetitionPlay>> finished = new();
-    private readonly Queue<long> recentMatchIds = new();
     private readonly Dictionary<string, List<RepetitionPlay?>> appearances = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, long> rotationMatches = new(StringComparer.Ordinal);
     private List<RepetitionPlay> current = new();
@@ -41,7 +39,6 @@ internal sealed class PlaybackRepetition
         if (finished.Count > 0)
             Revision++;
         finished.Clear();
-        recentMatchIds.Clear();
         appearances.Clear();
         rotationMatches.Clear();
         FinishedTotal = 0;
@@ -90,19 +87,11 @@ internal sealed class PlaybackRepetition
             history.RemoveRange(0, history.Count - CrossMatchWindow);
     }
 
-    internal bool FinishMatch(long matchId = 0)
+    internal bool FinishMatch()
     {
         if (counted)
             return false;
         counted = true;
-        if (matchId > 0)
-        {
-            if (recentMatchIds.Contains(matchId))
-                return false;
-            recentMatchIds.Enqueue(matchId);
-            if (recentMatchIds.Count > RememberedMatchIds)
-                recentMatchIds.Dequeue();
-        }
         FinishedTotal++;
         finished.Enqueue(current);
         foreach (var group in current.Where(play => play.IsBody).GroupBy(play => play.Position, StringComparer.OrdinalIgnoreCase))
@@ -133,6 +122,17 @@ internal sealed class PlaybackRepetition
             matches.Length == 0 ? 0 : (double)repeats / matches.Length);
     }
 
+    internal int LiveAdditionsNeeded(string position, int variants, double target)
+    {
+        var counts = finished.TakeLast(Window).Select(match => match.Count(play => play.IsBody && play.Position == position)).ToArray();
+        if (counts.Length == 0 || Measure(position).AverageRepeats < target)
+            return 0;
+        var capacity = variants;
+        while (counts.Average(count => Math.Max(0, count - capacity)) >= target)
+            capacity++;
+        return capacity - variants;
+    }
+
     internal void MarkRotated(string voice) => rotationMatches[voice] = FinishedTotal;
 
     internal bool CanRotate(string voice, int gap) => !rotationMatches.TryGetValue(voice, out var last) ||
@@ -141,7 +141,7 @@ internal sealed class PlaybackRepetition
     internal RepetitionState Export() => new(FinishedTotal,
         finished.Select(match => match.Where(IsGeneralPlay).ToArray()).ToArray(),
         appearances.ToDictionary(item => item.Key, item => item.Value.ToArray(), StringComparer.OrdinalIgnoreCase),
-        new Dictionary<string, long>(rotationMatches, StringComparer.Ordinal), recentMatchIds.ToArray());
+        new Dictionary<string, long>(rotationMatches, StringComparer.Ordinal));
 
     private static bool IsGeneralPlay(RepetitionPlay play) =>
         !play.Position.StartsWith("names/", StringComparison.Ordinal);
@@ -157,8 +157,6 @@ internal sealed class PlaybackRepetition
         FinishedTotal = state.FinishedTotal;
         foreach (var match in state.Matches.TakeLast(Window))
             finished.Enqueue(new List<RepetitionPlay>(match));
-        foreach (var id in (state.RecentMatchIds ?? Array.Empty<long>()).Where(id => id > 0).Distinct().TakeLast(RememberedMatchIds))
-            recentMatchIds.Enqueue(id);
         foreach (var (position, history) in state.Appearances)
             appearances[position] = history.TakeLast(CrossMatchWindow).ToList();
         foreach (var (voice, match) in state.RotationMatches)
