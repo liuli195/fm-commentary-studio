@@ -45,6 +45,7 @@ internal sealed class PluginConfiguration
     internal int VoiceLibraryCapacityMb { get; }
     internal int RepeatWindowMatches { get; }
     internal double AverageRepeatsTarget { get; }
+    internal int SentencePlaysPerMatch { get; }
     internal int CrossMatchWindow { get; }
     internal double CrossMatchRepeatRatio { get; }
     internal int CrossMatchRotationGap { get; }
@@ -67,6 +68,7 @@ internal sealed class PluginConfiguration
         VoiceLibraryCapacityMb = root["voiceLibraryCapacityMb"]?.GetValue<int>() ?? DefaultVoiceLibraryCapacityMb;
         RepeatWindowMatches = root["repeatWindowMatches"]?.GetValue<int>() ?? 5;
         AverageRepeatsTarget = root["averageRepeatsTarget"]?.GetValue<double>() ?? 1.2;
+        SentencePlaysPerMatch = root["sentencePlaysPerMatch"]?.GetValue<int>() ?? 2;
         CrossMatchWindow = root["crossMatchWindow"]?.GetValue<int>() ?? 6;
         CrossMatchRepeatRatio = root["crossMatchRepeatRatio"]?.GetValue<double>() ?? 1;
         CrossMatchRotationGap = root["crossMatchRotationGap"]?.GetValue<int>() ?? 1;
@@ -79,6 +81,8 @@ internal sealed class PluginConfiguration
             throw new InvalidDataException("重复统计的比赛场数必须大于零。");
         if (!double.IsFinite(AverageRepeatsTarget) || AverageRepeatsTarget <= 0)
             throw new InvalidDataException("场均重复目标必须大于零。");
+        if (SentencePlaysPerMatch < 1)
+            throw new InvalidDataException("同一句每场最多播出的次数必须至少为一。");
         if (CrossMatchWindow < 2 || !double.IsFinite(CrossMatchRepeatRatio) ||
             CrossMatchRepeatRatio <= 0 || CrossMatchRepeatRatio > 1 || CrossMatchRotationGap < 1)
             throw new InvalidDataException("跨场观察至少两场，重复比例须大于零且不超过 1，换新间隔至少一场。");

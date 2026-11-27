@@ -94,6 +94,9 @@ internal sealed class RecordingCatalog
     private readonly Dictionary<string, List<Recording>> byPosition = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, Queue<string>> positionHistory = new(StringComparer.OrdinalIgnoreCase);
     private readonly Queue<string> recent = new();
+    internal Func<SpokenLine, int> MatchSentenceCount { get; set; }
+    internal Func<SpokenLine, int> MatchSentenceExposure { get; set; }
+    internal int MatchSentenceLimit { get; set; } = int.MaxValue;
     internal int Count { get; private set; }
 
     internal RecordingCatalog(Random random, bool shareStarterRecordings = false)
@@ -155,6 +158,39 @@ internal sealed class RecordingCatalog
     internal int RecordingCount(string position) => byPosition.TryGetValue(position, out var clips)
         ? clips.Count(clip => !IsStandby(clips, clip)) : 0;
 
+    internal string PositionFor(CommentaryCue cue) => ResolvePosition(cue.Scene, cue.AudioPosition);
+
+    internal IEnumerable<string> SentenceKeys(string position) => byPosition.TryGetValue(position, out var clips)
+        ? clips.Where(clip => !IsStandby(clips, clip)).Select(clip => clip.SpeechKey).Distinct(StringComparer.Ordinal)
+        : Array.Empty<string>();
+
+    internal void RegisterSentenceKeys(PlaybackRepetition repetition)
+    {
+        foreach (var clips in byPosition.Values)
+            foreach (var clip in clips)
+                repetition.RegisterSentence(clip.Name, clip.SpeechKey);
+    }
+
+    internal IEnumerable<RepetitionPlanItem> SentenceRotations(PlaybackRepetition repetition, int limit, double share)
+    {
+        var planned = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var candidate in repetition.SentenceRotations(share))
+        {
+            if (planned.Contains(candidate.Position) ||
+                repetition.CurrentAdditionsNeeded(candidate.Position, SentenceKeys(candidate.Position), limit) > 0)
+                continue;
+            if (!byPosition.TryGetValue(candidate.Position, out var pool))
+                continue;
+            var clip = pool.Find(item => item.Name == candidate.RepeatedStatement && !IsStandby(pool, item));
+            if (clip == null || pool.Any(item => !IsStandby(pool, item) && item.SpeechKey != clip.SpeechKey &&
+                repetition.SentenceExposure(new SpokenLine(item.SpeechKey)) < Math.Ceiling(repetition.CrossMatchWindow * share)))
+                continue;
+            planned.Add(candidate.Position);
+            yield return new RepetitionPlanItem(candidate.Scene, candidate.Position, 1, 0, Rotation: true,
+                Retired: clip.Adaptive ? clip.Name : null, SupersededStarter: clip.Adaptive ? clip.SupersededStarter : clip.Name);
+        }
+    }
+
     internal bool IsRegularCandidate(string position, string name) => byPosition.TryGetValue(position, out var clips) &&
         clips.Exists(clip => clip.Name == name && !IsStandby(clips, clip));
 
@@ -193,6 +229,8 @@ internal sealed class RecordingCatalog
             return ReserveBody(cue, allowSharedBodyName, excludedSpeech);
         bool Fits(WavePcm audio) => (audio.Channels, audio.SampleRate) == format;
         var parts = cue.AudioParts.Select(position => (Position: position, Clip: Choose(position, Fits))).ToArray();
+        if (parts.Any(part => part.Clip == null))
+            return null;
         if (excludedSpeech is { } previous && IdentifySpeech(parts).Repeats(previous))
         {
             for (var index = parts.Length - 1; index >= 0; index--)
@@ -348,6 +386,19 @@ internal sealed class RecordingCatalog
             recordings = recordings.FindAll(available);
         if (recordings.Count == 0)
             return null;
+        if (MatchSentenceCount != null && !selectedPosition.StartsWith("names/", StringComparison.Ordinal) &&
+            !selectedPosition.StartsWith("named-fragments/", StringComparison.Ordinal))
+        {
+            var minimum = recordings.Min(recording => MatchSentenceCount(new SpokenLine(recording.SpeechKey)));
+            if (minimum >= MatchSentenceLimit)
+                return null;
+            recordings = recordings.FindAll(recording => MatchSentenceCount(new SpokenLine(recording.SpeechKey)) == minimum);
+            if (MatchSentenceExposure != null)
+            {
+                var exposure = recordings.Min(recording => MatchSentenceExposure(new SpokenLine(recording.SpeechKey)));
+                recordings = recordings.FindAll(recording => MatchSentenceExposure(new SpokenLine(recording.SpeechKey)) == exposure);
+            }
+        }
         var avoid = new HashSet<string>(recent, StringComparer.OrdinalIgnoreCase);
         if (positionHistory.TryGetValue(selectedPosition, out var recentInScene))
             avoid.UnionWith(recentInScene);

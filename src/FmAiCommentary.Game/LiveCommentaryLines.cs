@@ -62,13 +62,16 @@ internal static class LiveCommentaryLines
     }
 
     internal static LiveLine Choose(LiveLineFacts facts, string previousId, LiveLineTemplate[] choices,
-        Predicate<LiveLine> permitted = null)
+        Predicate<LiveLine> permitted = null, Func<LiveLine, int> playCount = null)
     {
         var previous = Array.FindIndex(choices, variant => variant.Id == previousId);
+        var eligible = choices.Select(template => Render(facts, template))
+            .Where(line => permitted == null || permitted(line)).ToArray();
+        var minimum = eligible.Length == 0 || playCount == null ? 0 : eligible.Min(playCount);
         for (var offset = 1; offset <= choices.Length; offset++)
         {
             var line = Render(facts, choices[(previous + offset) % choices.Length]);
-            if (permitted == null || permitted(line))
+            if ((permitted == null || permitted(line)) && (playCount == null || playCount(line) == minimum))
                 return line;
         }
         return null;
@@ -80,14 +83,23 @@ internal static class LiveCommentaryLines
             .Replace("{赛事}", string.IsNullOrWhiteSpace(facts.Competition) ? "" : "欢迎收看" + facts.Competition + "！")
             .Replace("{细节}", facts.Detail).Replace("{主队}", facts.Home).Replace("{客队}", facts.Away);
         var hasPlayerSlot = template.Text.StartsWith(PlayerSlot, StringComparison.Ordinal);
-        var named = hasPlayerSlot && !string.IsNullOrWhiteSpace(facts.Player);
         if (hasPlayerSlot)
             body = body[PlayerSlot.Length..].TrimStart();
+        var named = hasPlayerSlot && !string.IsNullOrWhiteSpace(facts.Player) && !HasOtherActor(body);
         if (facts.Scene == LiveScene.Goal && !string.IsNullOrEmpty(facts.Detail) &&
             !template.Text.Contains("{细节}", StringComparison.Ordinal))
             body = facts.Detail + body;
         var text = named ? facts.Player + "！" + body : body;
         var speech = new SpokenLine(SpokenLine.TextKey(text), named ? SpokenLine.TextKey(body) : null);
         return new LiveLine(template.Id, text, template.Direction, template.Delivery, named, speech);
+    }
+
+    private static bool HasOtherActor(string body)
+    {
+        var firstClause = body.Split('，', '。', '！', '？', '、')[0];
+        return firstClause.StartsWith("防守球员", StringComparison.Ordinal) ||
+            firstClause.StartsWith("对手", StringComparison.Ordinal) ||
+            (firstClause.StartsWith("球", StringComparison.Ordinal) &&
+                firstClause.Contains("被", StringComparison.Ordinal));
     }
 }

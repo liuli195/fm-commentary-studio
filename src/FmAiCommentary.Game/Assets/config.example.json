@@ -5,6 +5,7 @@
   "voiceLibraryCapacityMb": 256,
   "repeatWindowMatches": 5,
   "averageRepeatsTarget": 1.2,
+  "sentencePlaysPerMatch": 2,
   "crossMatchWindow": 6,
   "crossMatchRepeatRatio": 1.0,
   "crossMatchRotationGap": 1,

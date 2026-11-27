@@ -65,16 +65,20 @@ internal static class EventRepeatCheck
                     new MatchSignal(2, 401, "EventBlockShot"),
                     new MatchSignal(3, 403, "EventGoalkeeperTippedWide")).Next?.Scene != CommentaryScene.TippedSave)
                 throw new InvalidDataException("Before requesting audio, keep the more complete result of the same shot.");
-            var independentMoves = new MatchCommentary();
+            var skippedMoves = new System.Collections.Generic.List<string>();
+            var independentMoves = new MatchCommentary(reportSkip: (_, reason) => skippedMoves.Add(reason));
             var firstDefence = Step(independentMoves, live, 1, false, null, 0,
                 new MatchSignal(1, 400, "EventPerfectSlideTackle", team: "Home"),
                 new MatchSignal(2, 435, "EventHeadClear", team: "Home")).Next;
             if (firstDefence == null)
                 throw new InvalidDataException("The first of two independent defensive moves must be playable.");
             independentMoves.MarkPlaybackStarted(firstDefence, 1);
-            if (Step(independentMoves, live, 1.4, false, null, 0,
-                    new MatchSignal(3, 436, "EventInCentralDefence")).Next == null)
-                throw new InvalidDataException("Independent defensive moves in one update must not be merged.");
+            var secondDefence = Step(independentMoves, live, 1.4, false, null, 0,
+                new MatchSignal(3, 436, "EventInCentralDefence")).Next;
+            if (MatchCommentary.RoutinePlaybackGroup(firstDefence) == "重点"
+                    ? secondDefence == null
+                    : secondDefence != null || !skippedMoves.Contains("开播前：日常播报间隔未到"))
+                throw new InvalidDataException("Independent routine plays are spaced, rather than merged as one event.");
 
             foreach (var firstShotIdentified in new[] { false, true })
             {

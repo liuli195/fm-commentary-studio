@@ -3800,7 +3800,10 @@ using (var speechClient = new System.Net.Http.HttpClient(new TestHttpHandler(asy
     Console.WriteLine("Doubao speech: verified request, decoding, permission, quota, interruption and per-request usage with a simulated service.");
 }
 var publicNames = new NameVoiceLibrary(".");
+await LiveSpeechTransitionCheck.Run();
 EventRepeatCheck.Run();
+PlaybackPolicyCheck.Run();
+SentenceRepetitionCheck.Run();
 
 var streamingMatch = new MatchCommentary();
 if (LiveCommentaryLines.StarterCount != 30)

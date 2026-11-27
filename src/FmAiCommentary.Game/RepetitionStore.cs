@@ -24,6 +24,10 @@ internal sealed class RepetitionStore
             var state = JsonSerializer.Deserialize<RepetitionState>(file);
             return state != null && state.Matches != null && state.Appearances != null && state.RotationMatches != null &&
                 state.FinishedTotal >= state.Matches.Length && state.Matches.All(match => match != null && match.All(ValidPlay)) &&
+                (state.SentenceMatches == null || state.SentenceMatches.All(match => match != null && match.All(ValidPlay))) &&
+                (state.PendingDemand == null || state.PendingDemand.All(pair => !string.IsNullOrWhiteSpace(pair.Key) &&
+                    pair.Value != null && pair.Value.Count > 0 && pair.Value.Inventory != null &&
+                    pair.Value.Inventory.All(sentence => !string.IsNullOrWhiteSpace(sentence)))) &&
                 state.Appearances.Values.All(history => history != null && history.All(play => !play.HasValue || ValidPlay(play.Value)))
                 ? state : null;
         }
