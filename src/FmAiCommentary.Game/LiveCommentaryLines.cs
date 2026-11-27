@@ -83,6 +83,9 @@ internal static class LiveCommentaryLines
         var named = hasPlayerSlot && !string.IsNullOrWhiteSpace(facts.Player);
         if (hasPlayerSlot)
             body = body[PlayerSlot.Length..].TrimStart();
+        if (facts.Scene == LiveScene.Goal && !string.IsNullOrEmpty(facts.Detail) &&
+            !template.Text.Contains("{细节}", StringComparison.Ordinal))
+            body = facts.Detail + body;
         var text = named ? facts.Player + "！" + body : body;
         var speech = new SpokenLine(SpokenLine.TextKey(text), named ? SpokenLine.TextKey(body) : null);
         return new LiveLine(template.Id, text, template.Direction, template.Delivery, named, speech);

@@ -1144,6 +1144,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
     {
         if (liveSpeech != null && (!CanStream || snapshot.Mode == MatchMode.Replay ||
             !snapshot.LineupVisible && !IsOpeningIntroductionPlaying() &&
+                !commentary.CanCarryBoundaryGoal(snapshot, liveSpeech.Cue, now) &&
                 (snapshot.Mode != MatchMode.Highlights || liveSpeech.Cue.LiveLine.Scene == LiveScene.Introduction) ||
             liveSpeech.Cue.LiveLine.Scene == LiveScene.Goal && liveScore != (snapshot.HomeGoals, snapshot.AwayGoals)))
             EndLiveSpeech("播放时机已改变");
@@ -1151,6 +1152,8 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
         var decision = commentary.Observe(snapshot, now, liveSpeech != null || speaker != null && speaker.isPlaying,
             cue => voiceLock.ForCue(cue, requestedVoiceSignature).HasRecording(cue), liveSpeech?.Cue,
             cue => SelectLiveLine(cue.LiveLine, now) != null);
+        if (commentary.WaitingForGoalDetails(now))
+            nextPoll = Math.Min(nextPoll, now + 0.05f);
         if (liveSpeech != null)
         {
             if (decision.StopCurrent || decision.FadeCurrent || decision.Next != null)
