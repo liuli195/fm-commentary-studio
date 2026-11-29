@@ -1,0 +1,243 @@
+using System;
+using System.IO;
+using System.Linq;
+using System.Net;
+using System.Net.Http;
+using System.Text;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using System.Text.Json.Serialization;
+using System.Threading;
+using System.Threading.Tasks;
+
+namespace FmAiCommentary;
+
+internal enum SpeechPurpose { Recording, Starter, Adaptive, Streaming }
+
+internal readonly record struct SpeechRequestUsage(Guid RequestId, SpeechPurpose Purpose, int Characters, string Result = null,
+    string Diagnostic = null);
+
+internal sealed class DoubaoSpeechClient
+{
+    internal const string Provider = "doubao-voice";
+    internal const string Model = "doubao-seed-tts-3.0";
+    private const string Endpoint = "https://voice.cn-beijing.volces.com/api/v3/text-to-speech/";
+    internal const int SampleRate = 24000;
+    private static readonly JsonSerializerOptions RequestFormat = new() { DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull };
+    private readonly HttpClient http;
+    private readonly Action<SpeechRequestUsage> reportUsage;
+
+    internal DoubaoSpeechClient(HttpClient http, Action<SpeechRequestUsage> reportUsage = null)
+    {
+        this.http = http;
+        this.reportUsage = reportUsage;
+    }
+
+    internal Task<byte[]> SynthesizeAsync(ModelChoice profile, BaseVoiceLine line, CancellationToken cancellation,
+        SpeechPurpose purpose = SpeechPurpose.Recording) =>
+        SynthesizeAsync(profile, line.Text, cancellation, line.Direction, line.Delivery,
+            includeBackground: !line.IsFixedFragment, purpose: purpose);
+
+    internal async Task<byte[]> SynthesizeAsync(ModelChoice profile, string text, CancellationToken cancellation,
+        string direction = "", VoiceDelivery delivery = default, bool includeBackground = true,
+        Action<byte[]> audioChunk = null, SpeechPurpose purpose = SpeechPurpose.Recording)
+    {
+        if (profile.Provider != Provider || profile.Model != Model || !delivery.IsValid ||
+            !Regex.IsMatch(profile.Voice, @"\A[A-Za-z0-9_-]+\z") || string.IsNullOrWhiteSpace(text))
+            throw new VoiceServiceException(VoiceServiceFailure.InvalidRequest);
+        if (string.IsNullOrWhiteSpace(profile.ApiKey))
+            throw new VoiceServiceException(VoiceServiceFailure.InvalidCredentials);
+
+        using var request = new HttpRequestMessage(HttpMethod.Post, Endpoint + profile.Voice + "/streaming");
+        try
+        {
+            request.Headers.Add("X-Api-Key", profile.ApiKey);
+        }
+        catch (FormatException)
+        {
+            throw new VoiceServiceException(VoiceServiceFailure.InvalidCredentials);
+        }
+        var requestId = Guid.NewGuid();
+        request.Headers.Add("X-Request-Id", requestId.ToString());
+        request.Content = new StringContent(JsonSerializer.Serialize(new
+        {
+            text,
+            model_id = Model,
+            language_code = "zh",
+            output_format = new { format = "pcm", sample_rate = SampleRate },
+            voice_settings = new
+            {
+                speed = delivery.Speed,
+                volume = delivery.Volume,
+                pitch = delivery.Pitch,
+                instructions = string.IsNullOrWhiteSpace(direction)
+                    ? Array.Empty<string>()
+                    : new[] { includeBackground ? BaseVoiceLine.CommentaryBackground + " " + direction : direction },
+            },
+            enable_subtitle = false,
+        }, RequestFormat), Encoding.UTF8, "application/json");
+
+        cancellation.ThrowIfCancellationRequested();
+        var usage = new SpeechRequestUsage(requestId, audioChunk == null ? purpose : SpeechPurpose.Streaming,
+            EstimateBillableCharacters(text));
+        var dispatched = false;
+        var result = "异常中止";
+        string diagnostic = null;
+        int? responseStatus = null;
+        string responseLog = null;
+        try
+        {
+            var pending = http.SendAsync(request, audioChunk != null
+                ? HttpCompletionOption.ResponseHeadersRead : HttpCompletionOption.ResponseContentRead, cancellation);
+            dispatched = true;
+            reportUsage?.Invoke(usage);
+            using var response = await pending.ConfigureAwait(false);
+            responseStatus = (int)response.StatusCode;
+            var responseLogId = response.Headers.TryGetValues("X-Tt-Logid", out var values) ? values.FirstOrDefault() : null;
+            responseLog = DiagnosticField("服务日志编号", responseLogId, profile);
+
+            VoiceServiceFailure? ReadFailure(JsonElement payload)
+            {
+                var detail = payload.ValueKind == JsonValueKind.Object && payload.TryGetProperty("error", out var error) ? error : payload;
+                var code = ReadString(detail, "code");
+                var bodyLogId = DiagnosticField("服务日志编号", ReadString(detail, "logid"), profile);
+                diagnostic = $"状态 {responseStatus}" + DiagnosticField("错误码", code, profile) +
+                    DiagnosticField("错误字段", ReadString(detail, "param"), profile) +
+                    DiagnosticField("服务请求编号", ReadString(detail, "request_id"), profile) + (bodyLogId ?? responseLog);
+                return ClassifyServiceFailure(code);
+            }
+
+            if (!response.IsSuccessStatusCode)
+                throw new VoiceServiceException(await ReadHttpFailureAsync(response, cancellation, ReadFailure).ConfigureAwait(false));
+            using var content = await response.Content.ReadAsStreamAsync(cancellation).ConfigureAwait(false);
+            var audio = await ReadAudioAsync(content, cancellation, audioChunk, ReadFailure).ConfigureAwait(false);
+            result = "已收到完整音频";
+            return audio;
+        }
+        catch (VoiceServiceException failure)
+        {
+            result = failure.Failure.ToString();
+            throw;
+        }
+        catch (Exception error) when (error is HttpRequestException or IOException ||
+            error is OperationCanceledException && !cancellation.IsCancellationRequested)
+        {
+            result = "连接失败或超时";
+            throw new VoiceServiceException(VoiceServiceFailure.TryAgain);
+        }
+        catch (OperationCanceledException)
+        {
+            result = "已取消";
+            throw;
+        }
+        catch (Exception error) when (error is JsonException or FormatException)
+        {
+            result = "返回音频无效";
+            throw new VoiceServiceException(VoiceServiceFailure.InvalidAudio);
+        }
+        finally
+        {
+            if (dispatched)
+            {
+                if (diagnostic == null && responseStatus.HasValue && result is not ("已收到完整音频" or "已取消"))
+                    diagnostic = $"状态 {responseStatus}" + responseLog;
+                reportUsage?.Invoke(usage with { Result = result, Diagnostic = diagnostic });
+            }
+        }
+    }
+
+    internal static int EstimateBillableCharacters(string text)
+    {
+        var count = text.Length;
+        foreach (var letter in text)
+            if (letter is >= '\u4e00' and <= '\u9fff')
+                count++;
+        return count;
+    }
+
+    private static async Task<byte[]> ReadAudioAsync(Stream content, CancellationToken cancellation, Action<byte[]> audioChunk,
+        Func<JsonElement, VoiceServiceFailure?> readFailure)
+    {
+        using var reader = new StreamReader(content);
+        using var samples = new MemoryStream();
+        while (await reader.ReadLineAsync().WaitAsync(cancellation).ConfigureAwait(false) is { } line)
+        {
+            if (string.IsNullOrWhiteSpace(line))
+                continue;
+
+            using var document = JsonDocument.Parse(line);
+            var segment = document.RootElement;
+            var kind = ReadString(segment, "event");
+            switch (kind)
+            {
+                case "final":
+                    if (!segment.TryGetProperty("is_final", out var finished) || finished.ValueKind != JsonValueKind.True)
+                        throw new VoiceServiceException(VoiceServiceFailure.InvalidAudio);
+                    var reason = ReadString(segment, "reason");
+                    if (reason == "TTS_STREAM_FINAL_REASON_FLUSHED")
+                        break;
+                    if (reason != "TTS_STREAM_FINAL_REASON_CLOSED" ||
+                        samples.Length == 0 || samples.Length % sizeof(short) != 0)
+                        throw new VoiceServiceException(VoiceServiceFailure.InvalidAudio);
+                    return WavePcm.WrapMono16(samples, SampleRate);
+                case "error":
+                    throw new VoiceServiceException(readFailure(segment) ?? VoiceServiceFailure.InvalidRequest);
+                case "audio":
+                    if (!segment.TryGetProperty("audio", out var data) || data.ValueKind != JsonValueKind.String)
+                        throw new VoiceServiceException(VoiceServiceFailure.InvalidAudio);
+                    var pcm = data.GetBytesFromBase64();
+                    samples.Write(pcm);
+                    audioChunk?.Invoke(pcm);
+                    break;
+                case "":
+                    throw new VoiceServiceException(VoiceServiceFailure.InvalidAudio);
+            }
+        }
+        throw new VoiceServiceException(VoiceServiceFailure.TryAgain);
+    }
+
+    private static async Task<VoiceServiceFailure> ReadHttpFailureAsync(HttpResponseMessage response, CancellationToken cancellation,
+        Func<JsonElement, VoiceServiceFailure?> readFailure)
+    {
+        var fallback = response.StatusCode switch
+        {
+            HttpStatusCode.Unauthorized => VoiceServiceFailure.InvalidCredentials,
+            HttpStatusCode.PaymentRequired => VoiceServiceFailure.NoBalance,
+            HttpStatusCode.TooManyRequests or HttpStatusCode.RequestTimeout => VoiceServiceFailure.TryAgain,
+            _ when (int)response.StatusCode >= 500 => VoiceServiceFailure.TryAgain,
+            _ => VoiceServiceFailure.InvalidRequest,
+        };
+
+        using var content = await response.Content.ReadAsStreamAsync(cancellation).ConfigureAwait(false);
+        try
+        {
+            using var body = await JsonDocument.ParseAsync(content, cancellationToken: cancellation).ConfigureAwait(false);
+            return readFailure(body.RootElement) ?? fallback;
+        }
+        catch (JsonException)
+        {
+            return fallback;
+        }
+    }
+
+    private static VoiceServiceFailure? ClassifyServiceFailure(string code) =>
+        code switch
+        {
+            "invalid_api_key" or "missing_api_key" or "invalid_authorization_header" or "unauthorized" => VoiceServiceFailure.InvalidCredentials,
+            "insufficient_credits" => VoiceServiceFailure.NoBalance,
+            "rate_limit_exceeded" or "concurrent_limit_exceeded" or "system_busy" or
+                "internal_error" or "service_unavailable" or "maintenance" => VoiceServiceFailure.TryAgain,
+            "forbidden" or "insufficient_permissions" or "voice_access_denied" or
+                "model_access_denied" or "invalid_voice_id" or "voice_not_found" => VoiceServiceFailure.InvalidRequest,
+            _ => null,
+        };
+
+    private static string DiagnosticField(string label, string value, ModelChoice profile) =>
+        value != null && Regex.IsMatch(value, @"\A[A-Za-z0-9_.:\[\]-]{1,96}\z") &&
+        !value.Contains(profile.ApiKey, StringComparison.Ordinal) &&
+        !value.Contains(profile.Voice, StringComparison.Ordinal) ? $"，{label} {value}" : null;
+
+    private static string ReadString(JsonElement element, string property) =>
+        element.ValueKind == JsonValueKind.Object && element.TryGetProperty(property, out var value) &&
+        value.ValueKind == JsonValueKind.String ? value.GetString() : "";
+}

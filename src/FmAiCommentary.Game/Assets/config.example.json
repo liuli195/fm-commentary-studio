@@ -1,0 +1,34 @@
+{
+  "enabled": true,
+  "commentaryStyle": "",
+  "nameLibraryCapacityMb": 64,
+  "voiceLibraryCapacityMb": 256,
+  "repeatWindowMatches": 5,
+  "averageRepeatsTarget": 1.2,
+  "sentencePlaysPerMatch": 2,
+  "crossMatchWindow": 6,
+  "crossMatchRepeatRatio": 1.0,
+  "crossMatchRotationGap": 1,
+  "voiceTranscriptEndpoint": "",
+  "activeTextModel": "",
+  "activeVoiceProfile": "",
+  "textModels": [
+    {
+      "id": "text-primary",
+      "name": "写词模型",
+      "endpoint": "",
+      "model": "",
+      "apiKey": ""
+    }
+  ],
+  "voiceProfiles": [
+    {
+      "id": "voice-primary",
+      "name": "豆包语音合成 3.0",
+      "provider": "doubao-voice",
+      "model": "doubao-seed-tts-3.0",
+      "voice": "",
+      "apiKey": ""
+    }
+  ]
+}

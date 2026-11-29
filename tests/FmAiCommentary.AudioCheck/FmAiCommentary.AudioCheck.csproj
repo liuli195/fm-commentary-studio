@@ -1,0 +1,41 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <DefineConstants>$(DefineConstants);FM_TEST_STARTERS</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="../../src/FmAiCommentary.Game/Assets/base-lines.zh-CN.tsv" LogicalName="FmAiCommentary.BaseLines.zh-CN" WithCulture="false" />
+    <EmbeddedResource Include="../../src/FmAiCommentary.Game/Assets/starter-positions.tsv" LogicalName="FmAiCommentary.StarterPositions" WithCulture="false" />
+    <Compile Include="../../src/FmAiCommentary.Game/StarterDrafts.cs" Link="StarterDrafts.cs" />
+    <Compile Include="../../src/FmAiCommentary.Game/WavePcm.cs" Link="WavePcm.cs" />
+    <Compile Include="../../src/FmAiCommentary.Game/VoiceAudioQuality.cs" Link="VoiceAudioQuality.cs" />
+    <Compile Include="../../src/FmAiCommentary.Game/VoiceTranscriptClient.cs" Link="VoiceTranscriptClient.cs" />
+    <Compile Include="../../src/FmAiCommentary.Game/MatchCommentary.cs" Link="MatchCommentary.cs" />
+    <Compile Include="../../src/FmAiCommentary.Game/LiveCommentaryLines.cs" Link="LiveCommentaryLines.cs" />
+    <Compile Include="../../src/FmAiCommentary.Game/LiveLineLibrary.cs" Link="LiveLineLibrary.cs" />
+    <Compile Include="../../src/FmAiCommentary.Game/LiveSpeechAudio.cs" Link="LiveSpeechAudio.cs" />
+    <Compile Include="../../src/FmAiCommentary.Game/LiveSpeechTransition.cs" Link="LiveSpeechTransition.cs" />
+    <Compile Include="../../src/FmAiCommentary.Game/PlaybackTimeline.cs" Link="PlaybackTimeline.cs" />
+    <Compile Include="../../src/FmAiCommentary.Game/GoalScoreContext.cs" Link="GoalScoreContext.cs" />
+    <Compile Include="../../src/FmAiCommentary.Game/MatchFlowContext.cs" Link="MatchFlowContext.cs" />
+    <Compile Include="../../src/FmAiCommentary.Game/PenaltyShootout.cs" Link="PenaltyShootout.cs" />
+    <Compile Include="../../src/FmAiCommentary.Game/MatchClosing.cs" Link="MatchClosing.cs" />
+    <Compile Include="../../src/FmAiCommentary.Game/MatchIntroduction.cs" Link="MatchIntroduction.cs" />
+    <Compile Include="../../src/FmAiCommentary.Game/AggregateCommentary.cs" Link="AggregateCommentary.cs" />
+    <Compile Include="../../src/FmAiCommentary.Game/PluginConfiguration.cs" Link="PluginConfiguration.cs" />
+    <Compile Include="../../src/FmAiCommentary.Game/RecordingCatalog.cs" Link="RecordingCatalog.cs" />
+    <Compile Include="../../src/FmAiCommentary.Game/PlaybackLog.cs" Link="PlaybackLog.cs" />
+    <Compile Include="../../src/FmAiCommentary.Game/PlaybackRepetition.cs" Link="PlaybackRepetition.cs" />
+    <Compile Include="../../src/FmAiCommentary.Game/RepetitionStore.cs" Link="RepetitionStore.cs" />
+    <Compile Include="../../src/FmAiCommentary.Game/SaveStatisticsSession.cs" Link="SaveStatisticsSession.cs" />
+    <Compile Include="../../src/FmAiCommentary.Game/MissingAudio.cs" Link="MissingAudio.cs" />
+    <Compile Include="../../src/FmAiCommentary.Game/BaseVoiceCache.cs" Link="BaseVoiceCache.cs" />
+    <Compile Include="../../src/FmAiCommentary.Game/TextModelClient.cs" Link="TextModelClient.cs" />
+    <Compile Include="../../src/FmAiCommentary.Game/AdaptiveLineWriter.cs" Link="AdaptiveLineWriter.cs" />
+    <Compile Include="../../src/FmAiCommentary.Game/AdaptiveSceneDescription.cs" Link="AdaptiveSceneDescription.cs" />
+    <Compile Include="../../src/FmAiCommentary.Game/AdaptiveRecordingRun.cs" Link="AdaptiveRecordingRun.cs" />
+    <Compile Include="../../src/FmAiCommentary.Game/NameVoiceLibrary.cs" Link="NameVoiceLibrary.cs" />
+    <Compile Include="../../src/FmAiCommentary.Game/DoubaoSpeechClient.cs" Link="DoubaoSpeechClient.cs" />
+  </ItemGroup>
+</Project>

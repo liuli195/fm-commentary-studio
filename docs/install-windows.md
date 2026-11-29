@@ -1,0 +1,35 @@
+# FM AI解说员安装说明
+
+本包用于 Windows 64 位版《足球经理 27》27.1.1 的整包验收。包里带有 BepInEx（游戏插件加载器）。玩家不需要安装 Python（编程运行环境）或编译工具。
+
+**验收状态** 本机安装、录音复用和离线检查已有验证记录。最终版的在线流式播放、跨场换新实播和真实服务下的空库首启尚未完成验收。本包仅用于本机测试。
+
+## 安装和使用
+
+1. 退出游戏。在 Steam（游戏平台）的游戏属性里打开「浏览本地文件」，定位到含 `fm.exe`（游戏启动程序）的目录。
+2. 已装其他解说时，按旧插件说明停用，或把已确认的旧解说目录移到游戏目录外备份。只启用一个解说插件。
+3. 首次安装时将压缩包内容解压到游戏目录，确保 `BepInEx` 在 `fm.exe` 旁边。若已有本包所用的 791 版加载器，复制 `BepInEx/plugins/FM-AI-Commentary` 和 `BepInEx/unity-libs/6000.3.18.zip` 到对应位置。已有 `BepInEx/config/BepInEx.cfg` 时，只把其中的 `[Logging.Console]` 下的 `Enabled` 改为 `false`，把 `[Logging.Disk]` 下的 `Enabled` 改为 `true`。没有该配置时就复制包内配置。更新本插件时，保留已有的 `config.json` 和录音目录。
+4. 打开 `BepInEx/plugins/FM-AI-Commentary/config.json`（插件配置文件）。在 `voiceProfiles`（配音设置列表）中给豆包语音合成 3.0 填音色编号 `voice` 和密钥 `apiKey`。把 `activeVoiceProfile`（当前配音编号）设为样例的 `voice-primary`，或启动游戏后按 F8 选择该配音设置。
+5. 如果要启用自动写词和补录，在 `textModels`（写词设置列表）中填完整接口地址 `endpoint`、模型名 `model` 和密钥 `apiKey`。把 `activeTextModel`（当前写词编号）设为样例的 `text-primary`，或在游戏内按 F8 选择。
+6. 正常启动游戏。本机验收包已带对应版本的 Unity（游戏引擎）基础文件。首次启动会使用包内文件在本机生成游戏接口，可能比平时慢。命令行窗口默认关闭。若启动一直未完成，查看 `BepInEx/LogOutput.log`（加载器运行日志）。配置有效后，插件自动准备打底语音。之后进比赛即可自动播报。F8 可查看准备进度和当前设置。 [加载器首次启动说明](https://docs.bepinex.dev/master/articles/user_guide/installation/unity_il2cpp.html)
+
+安装包带提示词、场景说明和配额。配置了写词与配音后，首次启动在后台写出 89 条普通台词并配音，再准备 30 条流式文稿。F8 会显示普通台词、普通录音和流式文稿的进度。精彩动作、确认进球、赛前对阵和补时在选中时整句配音。确认了球员才点名，单独的名称和数字片段无需准备。流式开播前先攒够 0.8 秒可播的声音，已经收齐的短句可直接播。在线生成按相应服务商的账号计费。
+
+升级时保留配置、录音目录和已生成的文稿。已识别的旧库可以在新的解说准备完成前播放。修改解说风格时，程序为该风格保存自己的文稿库；只换音色可沿用文稿。
+
+
+## 本机文件
+
+- `config.json` 保存个人设置和密钥，分享配置前请去掉密钥。
+- `voice-cache` 保存已生成的打底和通用变体录音。旧版本的名称录音可留作备份。
+- `starter-drafts` 保存首批文稿，以及各套写词设置的流式补写和换新。此前版本的 `live-lines.json` 可保留。
+- `repetition-history` 保存每个存档的滚动重复统计。
+- `probe.log` 保存本机播报日志，默认上限 10 MB（兆字节）。
+
+停用解说时，先退出游戏，再把 `BepInEx/plugins/FM-AI-Commentary` 移到游戏目录外。这个目录也包含个人配置和已生成录音，建议保留备份。其他插件可以继续使用加载器。
+
+## 加载器来源
+
+此验收包使用 [BepInEx 官方 Windows 64 位构建 791](https://builds.bepinex.dev/projects/bepinex_be/791/BepInEx-Unity.IL2CPP-win-x64-6.0.0-be.791%2Bb782da4.zip)。[对应源码和许可证](https://github.com/BepInEx/BepInEx/tree/b782da4ac54e1072d2857f4a2f77c80c3ef08005)。
+
+验收包的 `ThirdParty`（第三方材料目录）含来源表、许可原文和已取得的固定版本源码。当前仅用于本机测试，正式分发前仍需完成许可审查。

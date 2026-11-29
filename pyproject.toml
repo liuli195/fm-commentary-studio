@@ -1,0 +1,10 @@
+[project]
+name = "fm-ai-commentary"
+version = "0.1.0"
+description = "FM AI解说员的游戏外开发与验证工具"
+readme = "README.md"
+requires-python = ">=3.12,<3.13"
+dependencies = []
+
+[tool.uv]
+package = false

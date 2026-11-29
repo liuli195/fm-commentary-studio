@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net6.0</TargetFramework>
+    <AssemblyName>FmAiCommentary</AssemblyName>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)' == 'Release'">
+    <DebugType>none</DebugType>
+  </PropertyGroup>
+
+  <Target Name="CheckGameDirectory" BeforeTargets="ResolveAssemblyReferences">
+    <Error Condition="!Exists('$(FM27GameDir)/BepInEx/interop/FM.Match.dll')"
+           Text="Set FM27GameDir to the local FM27 directory with BepInEx and generated interop assemblies." />
+  </Target>
+
+  <ItemGroup>
+    <EmbeddedResource Include="Assets/starter-positions.tsv" LogicalName="FmAiCommentary.StarterPositions" WithCulture="false" />
+    <Reference Include="BepInEx.Core;BepInEx.Unity.IL2CPP;Il2CppInterop.Runtime;0Harmony">
+      <HintPath>$(FM27GameDir)/BepInEx/core/%(Identity).dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="FM.GamePlugin;FM.Match;FM.UI;SI.Core;SI.Bindable;SI.Match;SI.MatchTypes;SI.Marshalling;Il2Cppmscorlib;Unity.InputSystem;UnityEngine.CoreModule;UnityEngine.AudioModule;UnityEngine.IMGUIModule;UnityEngine.UIElementsModule;UnityEngine.TextRenderingModule">
+      <HintPath>$(FM27GameDir)/BepInEx/interop/%(Identity).dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+</Project>
