@@ -73,6 +73,8 @@ internal static class TacticalCommentaryCheck
         data.Observe(new MatchSnapshot(1750, 0, 1, MatchMode.Highlights, Array.Empty<MatchSignal>()));
         data.Observe(frame);
         await Write();
+        data.ObserveStatistics(statistics with { Clock = 1810 });
+        await Write();
         var match = new MatchCommentary();
         match.QueueTactical(line, frame, "上半场", 1);
         var cue = match.Observe(frame, 1, false, _ => true).Next;

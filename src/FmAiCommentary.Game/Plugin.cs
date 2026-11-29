@@ -1154,8 +1154,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
             if (tacticalStatisticsReader.Read(snapshot, matchView.m_controller) is { } statistics)
                 tactics.ObserveStatistics(statistics);
         }
-        if (tacticalInput is { StatisticsRevision: > 0 } analysis &&
-            (!tactics.HasCurrentStatistics(snapshot) || analysis.StatisticsRevision != tactics.StatisticsRevision))
+        if (tacticalInput is { } analysis && analysis.StatisticsRevision != tactics.CurrentStatisticsRevision(snapshot))
         {
             DiscardUnplayedAnalysis();
             tacticalInput = null;
@@ -1337,9 +1336,8 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
             CancelTacticalRequest();
             return;
         }
-        var hasStatistics = tactics.HasCurrentStatistics(snapshot);
         var input = (Phase: phase, Home: snapshot.HomeGoals, Away: snapshot.AwayGoals, Observations: tactics.ObservationCount,
-            StatisticsRevision: hasStatistics ? tactics.StatisticsRevision : 0);
+            StatisticsRevision: tactics.CurrentStatisticsRevision(snapshot));
         if (tacticalRequest != null && (tacticalInput is not { } previous || previous.Phase != phase ||
             previous.Home != input.Home || previous.Away != input.Away))
             CancelTacticalRequest();
@@ -1355,7 +1353,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
                 Record("战术写词失败，继续比赛解说。");
             return;
         }
-        if (tacticalRequest == null && (input.Observations > 0 || hasStatistics) && tacticalInput != input &&
+        if (tacticalRequest == null && (input.Observations > 0 || input.StatisticsRevision > 0) && tacticalInput != input &&
             (tacticalOpportunity || (phase is "中场" or "加时中场" or "终场") && tacticalInput?.Phase != phase) &&
             configuration.SelectedTextModel is { } writer)
         {

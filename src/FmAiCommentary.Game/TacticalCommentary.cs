@@ -30,10 +30,14 @@ internal sealed class TacticalCommentary
     private readonly HashSet<(int Clock, string Team, CommentaryScene Scene)> observedTrends = new();
     private readonly List<string> spoken = new();
     private TacticalTeamStatistics teamStatistics;
+    private TacticalTeamStatistics invalidatedStatistics;
     private int lastObservedClock;
 
     internal void ObserveStatistics(TacticalTeamStatistics statistics)
     {
+        if (statistics.HasSameValues(invalidatedStatistics))
+            return;
+        invalidatedStatistics = null;
         if (!statistics.HasSameValues(teamStatistics))
             StatisticsRevision++;
         teamStatistics = statistics;
@@ -41,7 +45,8 @@ internal sealed class TacticalCommentary
 
     internal int StatisticsRevision { get; private set; }
 
-    internal bool HasCurrentStatistics(MatchSnapshot frame) => teamStatistics?.AppliesTo(frame) == true;
+    internal int CurrentStatisticsRevision(MatchSnapshot frame) =>
+        teamStatistics?.AppliesTo(frame) == true ? StatisticsRevision : 0;
 
     internal bool Observe(MatchSnapshot frame)
     {
@@ -50,6 +55,7 @@ internal sealed class TacticalCommentary
         var rewound = frame.Clock < lastObservedClock;
         if (rewound)
         {
+            invalidatedStatistics = teamStatistics ?? invalidatedStatistics;
             teamStatistics = null;
             foreach (var key in observations.Keys.Where(key => key.Clock > frame.Clock).ToArray())
                 observations.Remove(key);
@@ -68,6 +74,7 @@ internal sealed class TacticalCommentary
         observedTrends.Clear();
         spoken.Clear();
         teamStatistics = null;
+        invalidatedStatistics = null;
         StatisticsRevision = 0;
         lastObservedClock = 0;
     }
@@ -100,7 +107,7 @@ internal sealed class TacticalCommentary
             已观察到的阶段走势 = observedTrends.Where(trend => trend.Clock <= frame.Clock).OrderBy(trend => trend.Clock)
                 .Select(trend => new { 时间刻 = trend.Clock, 球队 = trend.Team, 走势 = trend.Scene.ToString() }),
             已播战术评论 = previousComments,
-            完整统计看板 = HasCurrentStatistics(frame) ? new
+            完整统计看板 = CurrentStatisticsRevision(frame) > 0 ? new
             {
                 采样时间刻 = teamStatistics.Clock,
                 主队 = teamStatistics.Home,
