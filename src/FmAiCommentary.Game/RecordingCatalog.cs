@@ -530,6 +530,8 @@ internal sealed class MatchVoiceLock
 
     internal string ActiveVoiceKey => lockedVoice == null ? null : LibraryKey(lockedVoice);
 
+    internal bool IsLockedTo(string voiceKey) => !string.IsNullOrEmpty(voiceKey) && ActiveVoiceKey == voiceKey;
+
     internal MatchVoiceLock(RecordingCatalog testRecordings, Action<string> remember = null)
     {
         this.testRecordings = testRecordings;

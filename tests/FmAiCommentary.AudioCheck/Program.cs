@@ -4605,6 +4605,9 @@ voiceLock.Offer("old", catalog, complete: true);
 var firstLock = voiceLock.ForMatch("old");
 if (firstLock.Count != catalog.Count || firstLock.Select(CommentaryScene.RightPass)?.Name != "right.wav")
     throw new InvalidDataException("The current match did not lock the available voice.");
+if (!voiceLock.IsLockedTo(BaseVoiceCache.VoiceKey("old")) ||
+    voiceLock.IsLockedTo(BaseVoiceCache.VoiceKey("new")) || voiceLock.IsLockedTo(null))
+    throw new InvalidDataException("Tactical speech must require the exact voice selected for the current match.");
 voiceLock.Offer("new", pendingVoice, complete: false);
 if (voiceLock.ForMatch("new") != firstLock)
     throw new InvalidDataException("Changing the voice affected a match already in progress.");
@@ -4637,6 +4640,10 @@ firstRunVoiceLock.ResetMatch();
 if (firstRunVoiceLock.ForMatch("new").Select(CommentaryScene.CornerAwarded)?.Name != "new-corner.wav")
     throw new InvalidDataException("A later match did not receive the newly available recording.");
 var matchIdentityLock = new MatchVoiceLock(catalog);
+var unlabelledRecordings = new MatchVoiceLock(catalog);
+if (unlabelledRecordings.ForMatch("new").Count == 0 ||
+    unlabelledRecordings.IsLockedTo(BaseVoiceCache.VoiceKey("new")))
+    throw new InvalidDataException("Unlabelled local recordings must not approve a different tactical voice.");
 matchIdentityLock.ObserveMatch(0, startsAgain: true);
 matchIdentityLock.Offer("new", pendingVoice, complete: true);
 var provisional = matchIdentityLock.ForMatch("new");
