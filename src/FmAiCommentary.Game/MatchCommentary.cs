@@ -787,6 +787,7 @@ internal sealed class MatchCommentary
             if (cornerDeliveryClock.HasValue && (!IsCornerActive(signal.Clock) ||
                 MatchSignal.IsKickoff(signal.Code) || IsFoul(signal.Code) ||
                 signal.Code.StartsWith("EventRestart", StringComparison.Ordinal) ||
+                signal.Code.Contains("BackToKeeper", StringComparison.Ordinal) ||
                 signal.Code is "EventTakeGoalKick" or "EventTakeThrowIn" or "EventTakeFreeKick" or
                     "EventOneTwoPass"))
                 cornerDeliveryClock = null;
@@ -1034,6 +1035,15 @@ internal sealed class MatchCommentary
                     continue;
                 openingClaimed = true;
             }
+            (int Index, int Clock)? shotAttempt = lastShotIndex is int shotIndex && WithinWindow(signal.Clock, lastShotClock, 8)
+                ? (shotIndex, lastShotClock.Value) : null;
+            var resultOnly = !shootout.Started && IsShotResult(scene.Value) && shotAttempt.HasValue &&
+                lastPlayedShotAction?.ShotAttempt == shotAttempt;
+            if (resultOnly && scene == CommentaryScene.ShotMissSequence)
+            {
+                scene = signal.Code.Contains("Over", StringComparison.Ordinal) ? CommentaryScene.ShotJustOver :
+                    signal.Code.Contains("Wide", StringComparison.Ordinal) ? CommentaryScene.ShotJustWide : scene;
+            }
             var addedMinutes = scene.Value is CommentaryScene.AddedTimeLevel or CommentaryScene.AddedTimeOneGoal or
                 CommentaryScene.AddedTimeComfortable ? ReadAddedTimeMinutes(signal.DisplayText) : null;
             var audioPosition = scene.Value switch
@@ -1082,15 +1092,6 @@ internal sealed class MatchCommentary
             if (addedMinutes.HasValue && audioPosition != null && hasRecording(new CommentaryCue(scene.Value,
                 signal.Code, signal.Clock, now, audioParts: new[] { audioPosition }, requiresParts: true)))
                 parts = null;
-            (int Index, int Clock)? shotAttempt = lastShotIndex is int shotIndex && WithinWindow(signal.Clock, lastShotClock, 8)
-                ? (shotIndex, lastShotClock.Value) : null;
-            var resultOnly = !shootout.Started && IsShotResult(scene.Value) && shotAttempt.HasValue &&
-                lastPlayedShotAction?.ShotAttempt == shotAttempt;
-            if (resultOnly && scene == CommentaryScene.ShotMissSequence)
-            {
-                scene = signal.Code.Contains("Over", StringComparison.Ordinal) ? CommentaryScene.ShotJustOver :
-                    signal.Code.Contains("Wide", StringComparison.Ordinal) ? CommentaryScene.ShotJustWide : scene;
-            }
             var liveLine = frame.LiveEnabled && !resultOnly ? LiveFacts(signal, scene.Value, addedMinutes) : null;
             Queue(new CommentaryCue(scene.Value, signal.Code, signal.Clock, now, audioPosition, parts,
                 sharedBodyNamePosition: sharedBodyName)

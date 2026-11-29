@@ -34,11 +34,14 @@ internal static class PlaybackPolicyCheck
         Step(match, 22, 18608, 6, "EventTakeCorner");
         Check(Step(match, 23, 18610, 7, "EventPlayersRaceForLongBall").Next?.Scene == CommentaryScene.CornerTaken,
             "A real delivery must still be called.");
-        match = new MatchCommentary();
-        Step(match, 1, 400, 1, "EventTakeCorner");
-        Step(match, 1.5, 408, 2, "EventRestartThrowIn");
-        Check(Step(match, 2, 413, 3, "EventPlayersRaceForLongBall").Next?.Scene == CommentaryScene.LongBallChase,
-            "A new restart must clear corner context even inside the old clock window.");
+        foreach (var nextPhase in new[] { "EventRestartThrowIn", "EventPassBackToKeeper" })
+        {
+            match = new MatchCommentary();
+            Step(match, 1, 400, 1, "EventTakeCorner");
+            Step(match, 1.5, 408, 2, nextPhase);
+            Check(Step(match, 2, 413, 3, "EventPlayersRaceForLongBall").Next?.Scene == CommentaryScene.LongBallChase,
+                $"A new phase ({nextPhase}) must clear corner context even inside the old clock window.");
+        }
 
         foreach (var live in new[] { false, true })
         {
@@ -62,6 +65,18 @@ internal static class PlaybackPolicyCheck
             catalog.Add(CommentaryScene.Woodwork, new Recording("result.wav", audio,
                 text: "立柱！差一点啊！"));
             Check(catalog.Reserve(result)?.Clip.Name == "result.wav", "The player uses the existing verified fact-only clip.");
+            var highShot = new MatchCommentary();
+            var highAction = Step(highShot, 1, 8310, 1, "EventDefaultShot", live: live).Next ??
+                Step(highShot, 1.5, 8310, live: live).Next;
+            highShot.MarkPlaybackStarted(highAction, 1.5);
+            var highResult = Step(highShot, 2, 8315, 2, "EventShotJustOver", live: live).Next;
+            catalog.Add(CommentaryScene.ShotMissSequence, new Recording("full-shot.wav", audio,
+                text: "起脚打门，球稍稍高出！"), "shotmisssequence/close");
+            catalog.Add(CommentaryScene.ShotJustOver, new Recording("only-over.wav", audio,
+                text: "哎呀，稍稍高出横梁！"));
+            Check(highResult?.Scene == CommentaryScene.ShotJustOver &&
+                catalog.Reserve(highResult)?.Clip.Name == "only-over.wav",
+                "A dedicated result line must outrank the original compound position.");
             var rebound = match.Observe(new MatchSnapshot(8317, 0, 0, MatchMode.Highlights,
                 new[] { new MatchSignal(3, 8316, "EventDefaultShot"), new MatchSignal(4, 8317, "EventShotHitsPost") },
                 liveEnabled: live), 3, false, _ => true).Next;
@@ -98,6 +113,9 @@ internal static class PlaybackPolicyCheck
             var extra = Step(match, 3, 430, live: true, away: score).Next;
             Check(duplicate == null && extra == null,
                 $"Repeated referee signals may not reopen the verdict or goal ({confirmed}/{alreadySpoken}: {duplicate?.Scene}/{extra?.Scene}).");
+            var restart = Step(match, 6, 480, 5, "EventKickOff", live: true, away: score).Next;
+            Check(restart?.Scene == (confirmed ? CommentaryScene.RestartOneNil : (CommentaryScene?)null),
+                "The subsequent restart must use the finalized score.");
         }
 
         match = new MatchCommentary();
