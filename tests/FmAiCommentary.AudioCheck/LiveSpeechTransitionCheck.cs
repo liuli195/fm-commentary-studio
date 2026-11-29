@@ -13,10 +13,25 @@ internal static class LiveSpeechTransitionCheck
     {
         var tactics = new CommentaryCue(CommentaryScene.TacticalAnalysis, "tactics", 3246, 1);
         var shot = new CommentaryCue(CommentaryScene.Shot, "EventDefaultShot", 3252, 2);
+        var recordings = new RecordingCatalog(new Random(1));
+        var originalAudio = WavePcm.Read(new MemoryStream(WavePcm.WrapMono16(new MemoryStream(new byte[4800]), 24000)));
+        var repetition = new PlaybackRepetition();
+        recordings.MatchSentenceCount = repetition.SentenceCount;
+        recordings.MatchSentenceLimit = 2;
+        recordings.Add(shot.Scene, new Recording("shot.wav", originalAudio, text: "他起脚了！"));
+        for (var play = 0; play < 2; play++)
+        {
+            var selected = recordings.Reserve(shot, false);
+            recordings.MarkPlayed(selected);
+            repetition.Played(selected, shot.Scene);
+        }
+        if (!recordings.HasRecording(shot) || new RecentCommentary().Reserve(recordings, shot, false, 2, out _) != null)
+            throw new InvalidDataException("The shot must have a recording on disk but no sentence left to play.");
         if (LiveSpeechTransition.ShouldEndForDecision(tactics, new CommentaryDecision(shot), false))
-            throw new InvalidDataException("Selecting a shot cannot interrupt tactical audio before a replacement recording is ready.");
-        if (!LiveSpeechTransition.ShouldEndForDecision(tactics, new CommentaryDecision(shot, stopCurrent: true), false))
-            throw new InvalidDataException("An explicit match stop still ends tactical audio immediately.");
+            throw new InvalidDataException("Selecting a shot with exhausted recordings cannot interrupt tactical audio.");
+        if (!LiveSpeechTransition.ShouldEndForDecision(tactics, new CommentaryDecision(shot, stopCurrent: true), false) ||
+            !LiveSpeechTransition.ShouldEndForDecision(tactics, new CommentaryDecision(null, fadeCurrent: true), false))
+            throw new InvalidDataException("An explicit match stop or fade still ends tactical audio immediately.");
 
         var timeline = new PlaybackTimeline();
         var at = new DateTimeOffset(2026, 11, 28, 0, 0, 0, TimeSpan.Zero);
