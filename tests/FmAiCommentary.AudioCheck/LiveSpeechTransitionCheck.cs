@@ -15,9 +15,11 @@ internal static class LiveSpeechTransitionCheck
         var at = new DateTimeOffset(2026, 11, 28, 0, 0, 0, TimeSpan.Zero);
         var timelineCue = new CommentaryCue(CommentaryScene.ShortPass, "pass", 400, 1);
         timeline.Begin(timelineCue, 1, at, "日常");
-        var ended = timeline.End(3.25, at.AddSeconds(2.25));
+        var ended = timeline.End(3.25, at.AddSeconds(2.25), "播完");
         var nextStart = timeline.Begin(timelineCue, 10, at.AddSeconds(9), "日常");
-        if (!ended.Contains("已播 2.250 秒") || !nextStart.Contains("距上句开口 9.000 秒") ||
+        var stopped = timeline.End(10.25, at.AddSeconds(9.25), "中断");
+        if (!ended.Contains("已播 2.250 秒，结果 播完") || !stopped.Contains("已播 0.250 秒，结果 中断") ||
+            !nextStart.Contains("距上句开口 9.000 秒") ||
             !nextStart.Contains("距上句结束 6.750 秒") || !nextStart.Contains("2026-11-28T00:00:09"))
             throw new InvalidDataException("Playback timing must expose actual starts, endings and elapsed gaps.");
         var voice = new ModelChoice("sample", "示例", new JsonObject

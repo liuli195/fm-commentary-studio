@@ -8,20 +8,25 @@ internal static class PlaybackPolicyCheck
     internal static void Run()
     {
         var reasons = new List<string>();
-        var match = new MatchCommentary((_, reason) => reasons.Add(reason));
+        var queuedTrends = new List<CommentaryScene>();
+        var match = new MatchCommentary((_, reason) => reasons.Add(reason),
+            reportTrendQueued: cue => queuedTrends.Add(cue.Scene));
         var busy = new CommentaryCue(CommentaryScene.Goal, "busy", 390, 0.9);
         Step(match, 1, 400, 1, "EventPressurePaysOff", busy);
         Step(match, 1.2, 401, 2, "EventSittingBack", busy);
+        Check(queuedTrends.Count == 2 && queuedTrends[1] == CommentaryScene.SittingBack,
+            "The log must distinguish two queued trends from a line that was never queued.");
         var pressure = Step(match, 2, 402).Next;
         Check(pressure?.Scene == CommentaryScene.AttackingPressure, "Expected queued pressure.");
         match.MarkPlaybackStarted(pressure, 2);
-        Check(Step(match, 2.5, 403).Next == null && reasons.Contains("开播前：日常播报间隔未到"),
+        Check(Step(match, 2.5, 403).Next == null && reasons.Contains("开播前：走势播报间隔未到（0.500 / 15 秒）"),
             "An already queued state-of-play line must respect its interval.");
         var clearance = Step(match, 2.6, 404, 3, "EventHeadClear").Next;
         Check(clearance?.Scene == CommentaryScene.HeadedClearance,
             "A recently started trend must not consume a routine playback opportunity.");
         match.MarkPlaybackStarted(clearance, 2.6);
         Check(Step(match, 11.59, 450, 4, "EventPassShortLeft").Next == null &&
+            reasons.Contains("入队前：日常播报间隔未到（8.990 / 9 秒）") &&
             Step(match, 11.6, 451, 5, "EventPassShortLeft").Next?.Scene == CommentaryScene.LeftPass,
             "Routine passes are admitted at nine seconds.");
         var freshPass = Step(match, 16, 480, 6, "EventPassShortForward").Next;

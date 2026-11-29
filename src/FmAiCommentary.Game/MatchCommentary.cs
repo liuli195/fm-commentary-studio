@@ -324,6 +324,7 @@ internal sealed class MatchCommentary
         CommentaryScene.GreatMoveReplay };
     private static readonly string[] WeatherQualifiedActions = { "Tackle", "Run", "Pass", "Cross", "Shot", "Save", "Block", "Clear" };
     private readonly Action<CommentaryCue, string> reportSkip;
+    private readonly Action<CommentaryCue> reportTrendQueued;
     private readonly Action<CommentaryCue> reportMissing;
     private readonly Action<CommentaryCue, bool> reportDedicatedMissing;
     private readonly GoalScoreContext goalContext = new();
@@ -443,9 +444,11 @@ internal sealed class MatchCommentary
     private double? penaltyTakenAt;
 
     internal MatchCommentary(Action<CommentaryCue, string> reportSkip = null, Random nameRandom = null,
-        Action<CommentaryCue> reportMissing = null, Action<CommentaryCue, bool> reportDedicatedMissing = null)
+        Action<CommentaryCue> reportMissing = null, Action<CommentaryCue, bool> reportDedicatedMissing = null,
+        Action<CommentaryCue> reportTrendQueued = null)
     {
         this.reportSkip = reportSkip;
+        this.reportTrendQueued = reportTrendQueued;
         this.reportMissing = reportMissing;
         this.reportDedicatedMissing = reportDedicatedMissing;
         this.nameRandom = nameRandom ?? Random.Shared;
@@ -1246,7 +1249,7 @@ internal sealed class MatchCommentary
         DiscardPending(cue => cue.FirstCoveredPass.HasValue && cue.PossessionPhase != possessionPhase ||
             cue.Scene == CommentaryScene.QuietSpell && !matchFlow.CanOfferQuietInterval(cue.Clock), "走势所描述的局面已改变");
         DiscardPending(cue => PlaybackRepeatReason(cue, now) != null, "同类事件已有播报");
-        DiscardPending(cue => RoutineIntervalBlocks(cue, now), "开播前：日常播报间隔未到");
+        DiscardPending(cue => RoutineIntervalReason(cue, now, "开播前"));
         var kickoffAfterIntroduction = !playing && introductionPlayed &&
             pending.Any(cue => cue.Scene == CommentaryScene.Kickoff);
         var playingHighlight = playing && liveReservation != null && IsLiveAction(liveReservation) &&
@@ -1976,10 +1979,10 @@ internal sealed class MatchCommentary
             reportSkip?.Invoke(cue, repeated);
             return;
         }
-        if (RoutineIntervalBlocks(cue, cue.QueuedAt) ||
-            (IsImmediate(cue.Scene) && cue.QueuedAt - lastPlaybackStarted < MinimumPlaybackGap))
+        var intervalReason = RoutineIntervalReason(cue, cue.QueuedAt, "入队前");
+        if (intervalReason != null || (IsImmediate(cue.Scene) && cue.QueuedAt - lastPlaybackStarted < MinimumPlaybackGap))
         {
-            reportSkip?.Invoke(cue, "同组播报间隔过短");
+            reportSkip?.Invoke(cue, intervalReason ?? "入队前：距上一句开播过近");
             return;
         }
         if (cue.QueuedAt < redCardQuietUntil && Priority(cue.Scene) < 95 && !IsFullTime(cue.Scene))
@@ -2062,6 +2065,8 @@ internal sealed class MatchCommentary
             pending.RemoveAt(0);
         }
         pending.Add(cue);
+        if (reportTrendQueued != null && RoutinePlaybackGroup(cue) == "走势")
+            reportTrendQueued(cue);
     }
 
     private static bool IsRoutineLeadIn(CommentaryScene scene) =>
@@ -2134,11 +2139,14 @@ internal sealed class MatchCommentary
         Queue(new CommentaryCue(verdict.Cue.Scene, verdict.Cue.Source, verdict.Cue.Clock, now), hasRecording);
     }
 
-    private void DiscardPending(Predicate<CommentaryCue> matches, string reason)
+    private void DiscardPending(Predicate<CommentaryCue> matches, string reason) =>
+        DiscardPending(cue => matches(cue) ? reason : null);
+
+    private void DiscardPending(Func<CommentaryCue, string> discardReason)
     {
         pending.RemoveAll(cue =>
         {
-            if (!matches(cue))
+            if (discardReason(cue) is not string reason)
                 return false;
             reportSkip?.Invoke(cue, reason);
             return true;
@@ -2745,15 +2753,18 @@ internal sealed class MatchCommentary
             CommentaryScene.ThrowInTaken or CommentaryScene.GoalKickTaken ? "日常" : "重点";
     }
 
-    private bool RoutineIntervalBlocks(CommentaryCue cue, double now)
+    private string RoutineIntervalReason(CommentaryCue cue, double now, string stage)
     {
         var group = RoutinePlaybackGroup(cue);
-        return group switch
+        var (previous, minimum) = group switch
         {
-            "日常" => now - lastBuildUpPlayback < 9,
-            "走势" => now - lastStateOfPlayPlayback < 15,
-            _ => false,
+            "日常" => (lastBuildUpPlayback, 9),
+            "走势" => (lastStateOfPlayPlayback, 15),
+            _ => ((double?)null, 0),
         };
+        return previous is double started && now - started < minimum
+            ? FormattableString.Invariant($"{stage}：{group}播报间隔未到（{now - started:F3} / {minimum} 秒）")
+            : null;
     }
 
     internal static bool IsRequiredPlayback(CommentaryCue cue) =>

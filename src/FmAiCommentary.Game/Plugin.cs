@@ -240,7 +240,8 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
         commentary = new MatchCommentary(
             (cue, reason) => Record($"未播放：{cue.Scene}，{cue.Source}，{cue.Clock}，{reason}"),
             reportMissing: cue => RegisterMissingRecording(cue, false),
-            reportDedicatedMissing: RegisterMissingRecording);
+            reportDedicatedMissing: RegisterMissingRecording,
+            reportTrendQueued: cue => Record(playbackTimeline.Note(cue, cue.QueuedAt, DateTimeOffset.UtcNow, "入队", "组 走势")));
         configPath = Path.Combine(directory, "config.json");
         LoadConfiguration();
         var audioRoot = Path.Combine(directory, "audio");
@@ -359,10 +360,10 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
             while (modelLog.TryDequeue(out var modelEntry))
                 Record(modelEntry);
             var now = Time.unscaledTime;
-            if (speaker != null && !speaker.isPlaying)
+            if (speaker != null && !speaker.isPlaying && liveSpeech?.Started != true)
             {
                 recentCommentary.MarkEnded(now);
-                var ended = playbackTimeline.End(now, DateTimeOffset.UtcNow);
+                var ended = playbackTimeline.End(now, DateTimeOffset.UtcNow, "播完");
                 if (ended != null)
                     Record(ended);
             }
@@ -1753,7 +1754,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
             _ => "仍在接收",
         };
         if (audio.Started && speaker != null)
-            StopPlayback(Time.unscaledTime);
+            StopPlayback(Time.unscaledTime, reason);
         audio.Dispose();
         livePcmReader = null;
         var firstGap = counts.FirstGap is int first
@@ -2062,9 +2063,9 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
     }
 
     [HideFromIl2Cpp]
-    private void StopPlayback(float now)
+    private void StopPlayback(float now, string outcome = "中断")
     {
-        var ended = playbackTimeline.End(now, DateTimeOffset.UtcNow);
+        var ended = playbackTimeline.End(now, DateTimeOffset.UtcNow, outcome);
         if (ended != null)
             Record(ended);
         if (speaker != null && playingClip != null)

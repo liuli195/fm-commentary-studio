@@ -21,12 +21,12 @@ internal sealed class PlaybackTimeline
         return Note(cue, now, utc, "开播", $"组 {group}，距上句开口 {startGap} 秒，距上句结束 {silence} 秒");
     }
 
-    internal string End(double now, DateTimeOffset utc)
+    internal string End(double now, DateTimeOffset utc, string outcome)
     {
         if (Current == null)
             return null;
         var line = Note(Current, now, utc, "结束",
-            FormattableString.Invariant($"组 {group}，已播 {now - startedAt:F3} 秒"));
+            FormattableString.Invariant($"组 {group}，已播 {now - startedAt:F3} 秒，结果 {outcome}"));
         Current = null;
         startedAt = null;
         endedAt = now;
