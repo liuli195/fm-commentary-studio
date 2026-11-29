@@ -30,22 +30,22 @@ internal static class PlaybackPolicyCheck
         var pressure = Step(match, 2, 402).Next;
         Check(pressure?.Scene == CommentaryScene.SittingBack, "Expected the higher-tier tactical observation.");
         match.MarkPlaybackStarted(pressure, 2);
-        Check(Step(match, 2.5, 403).Next == null && reasons.Contains("开播前：走势播报间隔未到（0.500 / 15 秒）"),
+        Check(Step(match, 2.5, 403).Next == null && reasons.Contains("开播前：走势播报间隔未到（0.500 / 25 秒）"),
             "An already queued state-of-play line must respect its interval.");
         var clearance = Step(match, 2.6, 404, 3, "EventHeadClear").Next;
         Check(clearance?.Scene == CommentaryScene.HeadedClearance,
             "A recently started trend must not consume a routine playback opportunity.");
         match.MarkPlaybackStarted(clearance, 2.6);
-        Check(Step(match, 11.59, 450, 4, "EventPassShortLeft").Next == null &&
-            reasons.Contains("入队前：日常播报间隔未到（8.990 / 9 秒）") &&
-            Step(match, 11.6, 451, 5, "EventPassShortLeft").Next?.Scene == CommentaryScene.LeftPass,
-            "Routine passes are admitted at nine seconds.");
-        var freshPass = Step(match, 16, 480, 6, "EventPassShortForward").Next;
+        Check(Step(match, 20.59, 450, 4, "EventPassShortLeft").Next == null &&
+            reasons.Contains("入队前：日常播报间隔未到（17.990 / 18 秒）") &&
+            Step(match, 20.6, 451, 5, "EventPassShortLeft").Next?.Scene == CommentaryScene.LeftPass,
+            "Routine passes are admitted at eighteen seconds.");
+        var freshPass = Step(match, 26, 480, 6, "EventPassShortForward").Next;
         Check(freshPass?.Scene == CommentaryScene.ForwardPass, "A routine cue is available for the second direction.");
-        match.MarkPlaybackStarted(freshPass, 16);
-        Check(Step(match, 16.99, 490, 7, "EventSittingBack").Next == null &&
-            Step(match, 17, 510, 8, "EventSittingBack").Next?.Scene == CommentaryScene.SittingBack,
-            "State-of-play lines are admitted at fifteen seconds.");
+        match.MarkPlaybackStarted(freshPass, 26);
+        Check(Step(match, 26.99, 490, 7, "EventSittingBack").Next == null &&
+            Step(match, 27, 510, 8, "EventSittingBack").Next?.Scene == CommentaryScene.SittingBack,
+            "State-of-play lines are admitted at twenty-five seconds.");
 
         foreach (var missing in new[] { true, false })
         {
@@ -119,9 +119,9 @@ internal static class PlaybackPolicyCheck
         match.MarkPlaybackStarted(delayedSummary, 8);
         var nextPassClocks = new[] { 2160, 2230, 2300, 2370, 2430, 2460 };
         for (var index = 0; index < nextPassClocks.Length; index++)
-            Check(SummaryPass(9 + index, nextPassClocks[index], 24 + index) == null,
+            Check(SummaryPass(9 + index, nextPassClocks[index], 28 + index) == null,
                 "Passes covered by the old summary cannot count towards the next summary.");
-        Check(SummaryPass(15, 2480, 30)?.Scene == CommentaryScene.PassingSequence,
+        Check(SummaryPass(15, 2480, 34)?.Scene == CommentaryScene.PassingSequence,
             "The pass received before the delayed opening still belongs to the next eight.");
 
         match = new MatchCommentary();

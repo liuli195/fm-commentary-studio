@@ -2831,8 +2831,8 @@ internal sealed class MatchCommentary
         var group = RoutinePlaybackGroup(cue);
         var (previous, minimum) = group switch
         {
-            "日常" => (lastBuildUpPlayback, 9),
-            "走势" => (lastStateOfPlayPlayback, 15),
+            "日常" => (lastBuildUpPlayback, 18),
+            "走势" => (lastStateOfPlayPlayback, 25),
             _ => ((double?)null, 0),
         };
         return previous is double started && now - started < minimum

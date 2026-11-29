@@ -77,7 +77,7 @@ internal static class EventRepeatCheck
                 new MatchSignal(3, 436, "EventInCentralDefence")).Next;
             if (MatchCommentary.RoutinePlaybackGroup(firstDefence) == "重点"
                     ? secondDefence == null
-                    : secondDefence != null || !skippedMoves.Contains("开播前：日常播报间隔未到（0.400 / 9 秒）"))
+                    : secondDefence != null || !skippedMoves.Contains("开播前：日常播报间隔未到（0.400 / 18 秒）"))
                 throw new InvalidDataException("Independent routine plays are spaced, rather than merged as one event.");
 
             foreach (var firstShotIdentified in new[] { false, true })

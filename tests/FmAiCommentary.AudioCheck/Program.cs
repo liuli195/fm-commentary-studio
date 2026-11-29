@@ -3091,18 +3091,18 @@ var tooSoonPass = new MatchSnapshot(150, 0, 0, MatchMode.Highlights,
     new[] { new MatchSignal(29, 150, "EventPassShortForward") });
 var resumedPass = new MatchSnapshot(151, 0, 0, MatchMode.Highlights,
     new[] { new MatchSignal(30, 151, "EventPassShortForward") });
-if (match.Observe(tooSoonPass, 8.99, false, _ => true).Next != null ||
-    match.Observe(resumedPass, 9, false, _ => true).Next?.Scene != CommentaryScene.ForwardPass)
-    throw new InvalidDataException("Routine build-up was not suppressed for nine seconds after actual playback.");
+if (match.Observe(tooSoonPass, 17.99, false, _ => true).Next != null ||
+    match.Observe(resumedPass, 18, false, _ => true).Next?.Scene != CommentaryScene.ForwardPass)
+    throw new InvalidDataException("Routine build-up was not suppressed for eighteen seconds after actual playback.");
 match.Reset();
 var pressureCue = match.Observe(new MatchSnapshot(1000, 0, 0, MatchMode.Highlights,
     new[] { new MatchSignal(1, 1000, "EventPressurePaysOff") }), 0, false, _ => true).Next;
 match.MarkPlaybackStarted(pressureCue, 0);
 if (match.Observe(new MatchSnapshot(1001, 0, 0, MatchMode.Highlights,
-        new[] { new MatchSignal(2, 1001, "EventSittingBack") }), 14.99, false, _ => true).Next != null ||
+        new[] { new MatchSignal(2, 1001, "EventSittingBack") }), 24.99, false, _ => true).Next != null ||
     match.Observe(new MatchSnapshot(1002, 0, 0, MatchMode.Highlights,
-        new[] { new MatchSignal(3, 1002, "EventSittingBack") }), 15, false, _ => true).Next?.Scene != CommentaryScene.SittingBack)
-    throw new InvalidDataException("Match-flow commentary did not observe the fifteen-second interval.");
+        new[] { new MatchSignal(3, 1002, "EventSittingBack") }), 25, false, _ => true).Next?.Scene != CommentaryScene.SittingBack)
+    throw new InvalidDataException("Match-flow commentary did not observe the twenty-five-second interval.");
 match.Reset();
 var initialFoul = new MatchSnapshot(1000, 0, 0, MatchMode.Highlights,
     new[] { new MatchSignal(1, 1000, "EventFoulTrip") });
