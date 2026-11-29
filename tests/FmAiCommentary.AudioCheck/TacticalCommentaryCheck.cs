@@ -26,6 +26,8 @@ internal static class TacticalCommentaryCheck
             if (!prompt.Contains("示例主队") || !prompt.Contains("乙球员") || !prompt.Contains("EventDefaultShot") ||
                 expectCurrentStatistics && !prompt.Contains("RepeatedChances"))
                 throw new InvalidDataException("The tactical request must carry both team rosters and observed events.");
+            if (!prompt.Contains("截至采样时刻的累计值"))
+                throw new InvalidDataException("The tactical prompt must distinguish cumulative totals from each segment's increment.");
             using var matchData = System.Text.Json.JsonDocument.Parse(prompt[prompt.IndexOf('\n')..].Trim());
             var board = matchData.RootElement.GetProperty("完整统计看板");
             if (expectCurrentStatistics && (board.ValueKind != System.Text.Json.JsonValueKind.Object ||
