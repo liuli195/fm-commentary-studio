@@ -138,8 +138,6 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
     private float tacticalRequestedAt;
     private (string Phase, int Home, int Away, int Observations, int StatisticsRevision)? tacticalInput;
     private readonly TacticalTeamStatisticsReader tacticalStatisticsReader = new();
-    private TacticalTeamStatistics tacticalStatistics;
-    private int tacticalStatisticsRevision;
     private float nextTacticalStatisticsRead;
     private string speakingTacticalPhase;
     private bool tacticalOpportunity;
@@ -1143,16 +1141,24 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
             mode == MatchMode.Replay ? aggregateScore : ReadAggregateScore(now, matchCompetition),
             atLineup ? ReadWeather() : "",
             needLeagueFixture ? ReadLeagueFixture() : null, fixtureText: fixtureText);
+        if (tactics.Observe(snapshot))
+        {
+            DiscardUnplayedAnalysis();
+            tacticalInput = null;
+            tacticalOpportunity = false;
+        }
         if (mode == MatchMode.Idle && !atLineup && frame.CurrentTimeSlice > 0 && now >= nextTacticalStatisticsRead &&
             tacticalBudget?.CanRequest == true && CanStream)
         {
             nextTacticalStatisticsRead = now + 0.5f;
-            if (tacticalStatisticsReader.Read(snapshot) is { } statistics)
-            {
-                if (!statistics.HasSameValues(tacticalStatistics))
-                    tacticalStatisticsRevision++;
-                tacticalStatistics = statistics;
-            }
+            if (tacticalStatisticsReader.Read(snapshot, matchView.m_controller) is { } statistics)
+                tactics.ObserveStatistics(statistics);
+        }
+        if (tacticalInput is { StatisticsRevision: > 0 } analysis &&
+            (!tactics.HasCurrentStatistics(snapshot) || analysis.StatisticsRevision != tactics.StatisticsRevision))
+        {
+            DiscardUnplayedAnalysis();
+            tacticalInput = null;
         }
         ObservePlayback(snapshot, now, gameSpeed, keepTacticalTiming);
     }
@@ -1163,8 +1169,6 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
         CancelTacticalRequest();
         tacticalInput = null;
         tacticalStatisticsReader.Reset();
-        tacticalStatistics = null;
-        tacticalStatisticsRevision = 0;
         nextTacticalStatisticsRead = 0;
         tacticalOpportunity = false;
         tactics.Reset();
@@ -1327,16 +1331,15 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
     [HideFromIl2Cpp]
     private void UpdateTactics(MatchSnapshot snapshot, float now, bool keepTiming, bool noSelectedCue)
     {
-        tactics.Observe(snapshot);
         var phase = commentary.TacticalPhase(snapshot);
         if (tacticalBudget?.CanRequest != true || !CanStream || !keepTiming || phase == null)
         {
             CancelTacticalRequest();
             return;
         }
-        var statistics = tacticalStatistics?.AppliesTo(snapshot) == true ? tacticalStatistics : null;
+        var hasStatistics = tactics.HasCurrentStatistics(snapshot);
         var input = (Phase: phase, Home: snapshot.HomeGoals, Away: snapshot.AwayGoals, Observations: tactics.ObservationCount,
-            StatisticsRevision: statistics == null ? 0 : tacticalStatisticsRevision);
+            StatisticsRevision: hasStatistics ? tactics.StatisticsRevision : 0);
         if (tacticalRequest != null && (tacticalInput is not { } previous || previous.Phase != phase ||
             previous.Home != input.Home || previous.Away != input.Away))
             CancelTacticalRequest();
@@ -1352,7 +1355,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
                 Record("战术写词失败，继续比赛解说。");
             return;
         }
-        if (tacticalRequest == null && (input.Observations > 0 || statistics != null) && tacticalInput != input &&
+        if (tacticalRequest == null && (input.Observations > 0 || hasStatistics) && tacticalInput != input &&
             (tacticalOpportunity || (phase is "中场" or "加时中场" or "终场") && tacticalInput?.Phase != phase) &&
             configuration.SelectedTextModel is { } writer)
         {
@@ -1360,8 +1363,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
             tacticalInput = input;
             tacticalRequestedAt = now;
             tacticalCancellation = new CancellationTokenSource();
-            tacticalRequest = tactics.WriteAsync(adaptiveWriter, writer, snapshot, phase, fixtureText, roster,
-                tacticalCancellation.Token, statistics);
+            tacticalRequest = tactics.WriteAsync(adaptiveWriter, writer, snapshot, phase, fixtureText, roster, tacticalCancellation.Token);
         }
     }
 
@@ -1376,6 +1378,18 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
         tacticalCancellation?.Dispose();
         tacticalCancellation = null;
         tacticalRequest = null;
+    }
+
+    [HideFromIl2Cpp]
+    private void DiscardUnplayedAnalysis()
+    {
+        tacticalOpportunity |= tacticalRequest != null;
+        CancelTacticalRequest();
+        commentary.DiscardTacticalAnalysis();
+        if (pendingLiveSpeech?.Cue.Scene == CommentaryScene.TacticalAnalysis)
+            EndPendingLiveSpeech("战术数据已更新");
+        if (liveSpeech is { Started: false } preparing && preparing.Cue.Scene == CommentaryScene.TacticalAnalysis)
+            EndLiveSpeech("战术数据已更新");
     }
 
     [HideFromIl2Cpp]

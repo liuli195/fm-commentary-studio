@@ -29,14 +29,37 @@ internal sealed class TacticalCommentary
     private readonly Dictionary<(int Index, int Clock, string Code), MatchSignal> observations = new();
     private readonly HashSet<(int Clock, string Team, CommentaryScene Scene)> observedTrends = new();
     private readonly List<string> spoken = new();
+    private TacticalTeamStatistics teamStatistics;
+    private int lastObservedClock;
 
-    internal void Observe(MatchSnapshot frame)
+    internal void ObserveStatistics(TacticalTeamStatistics statistics)
+    {
+        if (!statistics.HasSameValues(teamStatistics))
+            StatisticsRevision++;
+        teamStatistics = statistics;
+    }
+
+    internal int StatisticsRevision { get; private set; }
+
+    internal bool HasCurrentStatistics(MatchSnapshot frame) => teamStatistics?.AppliesTo(frame) == true;
+
+    internal bool Observe(MatchSnapshot frame)
     {
         if (frame.Mode == MatchMode.Replay)
-            return;
+            return false;
+        var rewound = frame.Clock < lastObservedClock;
+        if (rewound)
+        {
+            teamStatistics = null;
+            foreach (var key in observations.Keys.Where(key => key.Clock > frame.Clock).ToArray())
+                observations.Remove(key);
+            observedTrends.RemoveWhere(trend => trend.Clock > frame.Clock);
+        }
+        lastObservedClock = frame.Clock;
         foreach (var signal in frame.Signals)
             if (signal.Clock <= frame.Clock)
                 observations.TryAdd((signal.Index, signal.Clock, signal.Code), signal);
+        return rewound;
     }
 
     internal void Reset()
@@ -44,6 +67,9 @@ internal sealed class TacticalCommentary
         observations.Clear();
         observedTrends.Clear();
         spoken.Clear();
+        teamStatistics = null;
+        StatisticsRevision = 0;
+        lastObservedClock = 0;
     }
 
     internal int ObservationCount => observations.Count;
@@ -53,8 +79,7 @@ internal sealed class TacticalCommentary
     internal void ObserveTrend(CommentaryCue cue) => observedTrends.Add((cue.Clock, cue.Team, cue.Scene));
 
     internal async Task<string> WriteAsync(TextModelClient writer, ModelChoice model, MatchSnapshot frame,
-        string phase, FixtureDisplayNames? fixture, IReadOnlyList<MatchPlayer> players, CancellationToken cancellation = default,
-        TacticalTeamStatistics teamStatistics = null)
+        string phase, FixtureDisplayNames? fixture, IReadOnlyList<MatchPlayer> players, CancellationToken cancellation = default)
     {
         var previousComments = spoken.ToArray();
         var playerRows = players.Select((player, index) => new { 球队 = player.Side, 姓名 = player.Name, 引用 = $"球员{index + 1}" }).ToArray();
@@ -75,7 +100,7 @@ internal sealed class TacticalCommentary
             已观察到的阶段走势 = observedTrends.Where(trend => trend.Clock <= frame.Clock).OrderBy(trend => trend.Clock)
                 .Select(trend => new { 时间刻 = trend.Clock, 球队 = trend.Team, 走势 = trend.Scene.ToString() }),
             已播战术评论 = previousComments,
-            完整统计看板 = teamStatistics?.AppliesTo(frame) == true ? new
+            完整统计看板 = HasCurrentStatistics(frame) ? new
             {
                 采样时间刻 = teamStatistics.Clock,
                 主队 = teamStatistics.Home,

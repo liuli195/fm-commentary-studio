@@ -489,6 +489,9 @@ internal sealed class MatchCommentary
 
     internal void DiscardTactics() => DiscardPending(cue => BroadcastTier(cue.Scene) == 1, "本场战术播报暂停");
 
+    internal void DiscardTacticalAnalysis() =>
+        DiscardPending(cue => cue.Scene == CommentaryScene.TacticalAnalysis, "战术数据已更新");
+
     internal void Reset()
     {
         lastPlaybackStarted = lastBuildUpPlayback = lastStateOfPlayPlayback = null;

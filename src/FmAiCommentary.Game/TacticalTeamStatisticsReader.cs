@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using FM.Match;
 using FM.UI;
 using SI.Bindable;
 using SI.Core;
@@ -14,13 +15,16 @@ internal sealed class TacticalTeamStatisticsReader
 
     internal void Reset() => cache = null;
 
-    internal TacticalTeamStatistics Read(MatchSnapshot frame)
+    internal TacticalTeamStatistics Read(MatchSnapshot frame, MatchPlaybackController controller)
     {
         try
         {
-            if (cache == null || !cache.gameObject.activeInHierarchy)
+            if (controller == null)
+                return null;
+            if (cache == null || !cache.gameObject.activeInHierarchy || cache.m_controller?.Pointer != controller.Pointer)
                 cache = Resources.FindObjectsOfTypeAll<MatchStateCache>()
-                    .FirstOrDefault(candidate => candidate != null && candidate.gameObject.activeInHierarchy);
+                    .FirstOrDefault(candidate => candidate != null && candidate.gameObject.activeInHierarchy &&
+                        candidate.m_controller?.Pointer == controller.Pointer);
             if (cache?.m_bindings?.RootNode is not { } root)
                 return null;
 
