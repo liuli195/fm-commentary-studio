@@ -11,6 +11,8 @@ namespace FmAiCommentary;
 
 internal sealed class TacticalTeamStatisticsReader
 {
+    // The match player reference stores its ID under the native `unid` key.
+    private const uint MatchPlayerIdKey = 0x756E6964;
     private MatchStateCache cache;
 
     internal void Reset() => cache = null;
@@ -29,14 +31,19 @@ internal sealed class TacticalTeamStatisticsReader
                 return null;
 
             var pairs = new Dictionary<ulong, (Dictionary<string, double> Home, Dictionary<string, double> Away)>();
-            ReadPairs(root, pairs, 0);
+            var ratings = new Dictionary<int, double?>();
+            ReadBindings(root, pairs, ratings, 0);
             var best = pairs.Values
                 .Where(pair => pair.Home != null && pair.Away != null && pair.Home.Count > 1 && pair.Away.Count > 1 &&
                     pair.Home.TryGetValue("控球率", out var home) && pair.Away.TryGetValue("控球率", out var away) &&
                     home <= 100 && away <= 100 && Math.Abs(home + away - 100) <= 1)
                 .OrderByDescending(pair => pair.Home.Count + pair.Away.Count).FirstOrDefault();
             return best.Home == null ? null : new TacticalTeamStatistics(frame.Clock, frame.HomeGoals, frame.AwayGoals,
-                best.Home, best.Away);
+                best.Home, best.Away)
+            {
+                PlayerRatings = ratings.Where(pair => pair.Value.HasValue)
+                    .ToDictionary(pair => pair.Key, pair => pair.Value.Value),
+            };
         }
         catch (Exception)
         {
@@ -45,12 +52,16 @@ internal sealed class TacticalTeamStatisticsReader
         }
     }
 
-    private static void ReadPairs(IReadOnlyNode node,
-        Dictionary<ulong, (Dictionary<string, double> Home, Dictionary<string, double> Away)> pairs, int depth)
+    private static void ReadBindings(IReadOnlyNode node,
+        Dictionary<ulong, (Dictionary<string, double> Home, Dictionary<string, double> Away)> pairs,
+        Dictionary<int, double?> ratings, int depth)
     {
         if (depth > 24)
             return;
-        if (node.Name is "HomeStats" or "AwayStats")
+        var name = node.Name;
+        if (name is "MatchRating" && node.Parent is { } player)
+            ReadPlayerRating(player.Value, node.Value, ratings);
+        if (name is "HomeStats" or "AwayStats")
         {
             // The match panels bind both sides beneath the same home-team mapper.
             var parent = node.Parent;
@@ -63,7 +74,7 @@ internal sealed class TacticalTeamStatisticsReader
                 var key = parent.Key.m_key;
                 pairs.TryGetValue(key, out var pair);
                 var values = ReadValues(node);
-                if (node.Name == "HomeStats")
+                if (name == "HomeStats")
                     pair.Home = values;
                 else
                     pair.Away = values;
@@ -72,7 +83,26 @@ internal sealed class TacticalTeamStatisticsReader
             return;
         }
         for (var child = node.FirstChild; child != null; child = child.NextSibling)
-            ReadPairs(child, pairs, depth + 1);
+            ReadBindings(child, pairs, ratings, depth + 1);
+    }
+
+    private static void ReadPlayerRating(TypedValue player, TypedValue value, Dictionary<int, double?> ratings)
+    {
+        try
+        {
+            if (player?.DataType?.Name != "MatchPlayerReference" || ReadNumber(value) is not double rawRating ||
+                rawRating is <= 0 or > 10 ||
+                player.Get()?.TryCast<MatchPlayerReference>() is not { } reference ||
+                !reference.TryGetValue(MatchPlayerIdKey, out var id) || id <= 0)
+                return;
+            var rating = Math.Round(rawRating, 2);
+            // Competing panels can briefly disagree while the game updates the same player.
+            ratings[id] = ratings.TryGetValue(id, out var previous) && previous != rating ? null : rating;
+        }
+        catch (Exception)
+        {
+            // Optional ratings must not interrupt team statistics during a panel transition.
+        }
     }
 
     private static Dictionary<string, double> ReadValues(IReadOnlyNode node)
@@ -80,14 +110,18 @@ internal sealed class TacticalTeamStatisticsReader
         var values = new Dictionary<string, double>(StringComparer.Ordinal);
         for (var child = node.FirstChild; child != null; child = child.NextSibling)
         {
-            var value = child.Value;
-            if (value?.DataType?.Name != "DynamicNumber" || value.IsNull || string.IsNullOrWhiteSpace(child.Name))
-                continue;
-            var number = value.Get<DynamicNumber>().GetDouble();
-            if (double.IsFinite(number) && number >= 0)
+            if (!string.IsNullOrWhiteSpace(child.Name) && ReadNumber(child.Value) is double number)
                 values[DisplayName(child.Name)] = number;
         }
         return values;
+    }
+
+    private static double? ReadNumber(TypedValue value)
+    {
+        if (value?.DataType?.Name != "DynamicNumber" || value.IsNull)
+            return null;
+        var number = value.Get<DynamicNumber>().GetDouble();
+        return double.IsFinite(number) && number >= 0 ? number : null;
     }
 
     private static string DisplayName(string key) => key switch

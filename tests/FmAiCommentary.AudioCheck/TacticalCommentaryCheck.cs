@@ -34,6 +34,13 @@ internal static class TacticalCommentaryCheck
                 board.GetProperty("主队").GetProperty("射门").GetInt32() != 0 ||
                 board.GetProperty("客队").TryGetProperty("射门", out _)))
                 throw new InvalidDataException("The tactical request must carry the time, both teams and the difference between zero and unknown.");
+            if (expectCurrentStatistics)
+            {
+                var ratings = board.GetProperty("本场球员评分");
+                if (ratings.GetProperty("球员1").GetDouble() != 7.3 || ratings.GetProperty("球员2").GetDouble() != 6.8 ||
+                    ratings.TryGetProperty("球员3", out _) || ratings.TryGetProperty("球员99", out _))
+                    throw new InvalidDataException("Ratings must belong to the matching player references on both teams.");
+            }
             if (!expectCurrentStatistics && board.ValueKind != System.Text.Json.JsonValueKind.Null)
                 throw new InvalidDataException("A future, stale or score-mismatched snapshot must be absent from the request.");
             var history = matchData.RootElement.GetProperty("较早的统计看板");
@@ -52,10 +59,13 @@ internal static class TacticalCommentaryCheck
             """{"endpoint":"https://example.invalid","model":"test"}""").AsObject());
         var statistics = new TacticalTeamStatistics(1800, 0, 1,
             new Dictionary<string, double> { ["成功传球"] = 15, ["射门"] = 0 },
-            new Dictionary<string, double> { ["成功传球"] = 11 });
+            new Dictionary<string, double> { ["成功传球"] = 11 })
+        {
+            PlayerRatings = new Dictionary<int, double> { [1] = 7.3, [2] = 6.8, [99] = 9.9 },
+        };
         Task<string> Write() => data.WriteAsync(new TextModelClient(http), model, frame, "上半场",
             new FixtureDisplayNames("示例主队", "示例客队", "示例赛事"),
-            new[] { new MatchPlayer(1, "Home", "甲球员"), new MatchPlayer(2, "Away", "乙球员") });
+            new[] { new MatchPlayer(1, "Home", "甲球员"), new MatchPlayer(2, "Away", "乙球员"), new MatchPlayer(3, "Home", "替补") });
         data.ObserveStatistics(statistics);
         if (!data.HasNewCurrentStatistics(frame, null) || data.HasNewCurrentStatistics(frame, data.StatisticsRevision))
             throw new InvalidDataException("A fresh team board alone must qualify for the existing quiet slot, once for each revision.");
