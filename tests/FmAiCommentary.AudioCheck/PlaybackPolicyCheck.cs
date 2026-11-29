@@ -179,6 +179,36 @@ internal static class PlaybackPolicyCheck
                 outcome == null && follow?.Scene == CommentaryScene.OneTwoPass,
                 "A confirmed interception of the same pass should replace it only if it can speak.");
         }
+        foreach (var starts in new[] { false, true })
+        {
+            var move = new MatchCommentary();
+            move.Observe(new MatchSnapshot(19341, 0, 0, MatchMode.Highlights,
+                new[] { new MatchSignal(1, 19341, "EventOneTwoPass", team: "Home") }, liveEnabled: true),
+                1, false, _ => true);
+            var interceptFrame = new MatchSnapshot(19342, 0, 0, MatchMode.Highlights,
+                new[] { new MatchSignal(2, 19342, "EventGoodIntercept", team: "Away") }, liveEnabled: true);
+            var request = move.Observe(interceptFrame, 1.25, false, _ => false).Next;
+            Check(request?.LiveLine?.Scene == LiveScene.Interception, "The interception can request live audio.");
+            Check(move.Observe(interceptFrame, 1.5, true, _ => false, request).Next == null,
+                "The original pass must wait while its interception prepares audio.");
+            if (starts)
+                move.MarkPlaybackStarted(request, 1.55);
+            else
+                move.MarkPlaybackFailed(false);
+            Check((Step(move, 1.8, 19342).Next?.Scene == CommentaryScene.OneTwoPass) == !starts,
+                "Only the actual opening can consume the pass replaced by a live interception.");
+        }
+        var separateInterception = new MatchCommentary();
+        separateInterception.Observe(new MatchSnapshot(19341, 0, 0, MatchMode.Highlights,
+            new[] { new MatchSignal(1, 19341, "EventOneTwoPass", team: "Home") }), 1, false, _ => true);
+        var newAction = new MatchSnapshot(19343, 0, 0, MatchMode.Highlights, new[]
+        {
+            new MatchSignal(2, 19342, "EventRunPastOpponentWithPace", team: "Home"),
+            new MatchSignal(3, 19343, "EventGoodIntercept", team: "Away")
+        });
+        separateInterception.Observe(newAction, 1.25, false, cue => cue.Scene != CommentaryScene.RunAtPace);
+        Check(Step(separateInterception, 1.5, 19343).Next?.Scene == CommentaryScene.OneTwoPass,
+            "An independent dribble between the pass and interception must break the link.");
 
         var unavailableResult = new MatchCommentary();
         Step(unavailableResult, 1, 8300, 1, "EventDefaultShot", busy);

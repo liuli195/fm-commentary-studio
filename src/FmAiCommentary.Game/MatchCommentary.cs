@@ -272,6 +272,7 @@ internal sealed class CommentaryCue
     internal string Player { get; init; }
     internal int PossessionPhase { get; init; }
     internal int? FirstCoveredPass { get; init; }
+    internal (int Clock, int SignalIndex)? ResolvedPass { get; init; }
 
     internal CommentaryCue(CommentaryScene scene, string source, int clock, double queuedAt, string audioPosition = null,
         IReadOnlyList<string> audioParts = null, bool requiresParts = false, string sharedBodyNamePosition = null)
@@ -625,6 +626,8 @@ internal sealed class MatchCommentary
             lastBuildUpPlayback = now;
         if (IsLiveAction(cue))
             DiscardPending(item => IsLiveAction(item) && !IsHighlightTakeover(cue, item), "更新的精彩事件已开播");
+        if (cue.LiveLine != null && cue.ResolvedPass.HasValue)
+            DiscardPending(item => CoversRoutineLeadIn(item, cue), "同一次传球已由拦截结果覆盖");
     }
 
     internal void MarkPlaybackFailed(bool stillPlaying)
@@ -946,6 +949,10 @@ internal sealed class MatchCommentary
                 : ResolveCornerOutcome(signal) ?? WeatherScene(signal.Code, now) ?? Classify(signal, frame);
             TrackBuildUp(signal, scene);
             TrackPossession(signal, scene);
+            if (!pass && scene.HasValue && scene != CommentaryScene.PassInterceptedSequence &&
+                (IsDribble(scene.Value) || IsBuildUp(scene.Value) || IsCross(scene.Value) ||
+                    IsShotAction(scene.Value) || BreaksPassingMove(scene.Value)))
+                lastPassSignalIndex = -1;
             if (scene.HasValue && (BreaksPassingMove(scene.Value) || IsShotAction(scene.Value)))
                 EndPassingSequence();
             else if (pass && ObservePassChain(signal) is int firstCoveredPass &&
@@ -1129,6 +1136,8 @@ internal sealed class MatchCommentary
                 LiveLine = liveLine,
                 SignalIndex = signal.Index,
                 ShotAttempt = shotAttempt,
+                ResolvedPass = scene == CommentaryScene.PassInterceptedSequence &&
+                    lastPassClock is int passClock && lastPassSignalIndex >= 0 ? (passClock, lastPassSignalIndex) : null,
                 ShotResultOnly = resultOnly,
                 Team = signal.Team,
                 Player = signal.PlayerText,
@@ -2020,12 +2029,13 @@ internal sealed class MatchCommentary
                 ReportMissing(cue);
             return;
         }
-        if (IsRoutineLeadIn(cue.Scene) && pending.Any(item => CoversRoutineLeadIn(cue, item)))
+        if (IsRoutineLeadIn(cue.Scene) && pending.Any(item => item.LiveLine == null && CoversRoutineLeadIn(cue, item)))
         {
             reportSkip?.Invoke(cue, "同回合已有更明确的进攻播报");
             return;
         }
-        DiscardPending(item => CoversRoutineLeadIn(item, cue), "同回合已有更明确的进攻播报");
+        if (cue.LiveLine == null)
+            DiscardPending(item => CoversRoutineLeadIn(item, cue), "同回合已有更明确的播报");
         if (IsShotOutcome(cue.Scene))
         {
             DiscardPending(item => IsAttackWarning(item.Scene) && item.Clock <= cue.Clock,
@@ -2057,7 +2067,7 @@ internal sealed class MatchCommentary
     private static bool IsRoutineLeadIn(CommentaryScene scene) =>
         IsRoutinePass(scene) || scene == CommentaryScene.OneTwoPass;
 
-    private bool CoversRoutineLeadIn(CommentaryCue earlier, CommentaryCue later)
+    private static bool CoversRoutineLeadIn(CommentaryCue earlier, CommentaryCue later)
     {
         if (!IsRoutineLeadIn(earlier.Scene) || earlier.Team is not ("Home" or "Away") ||
             earlier.SignalIndex < 0 || later.SignalIndex <= earlier.SignalIndex ||
@@ -2067,7 +2077,7 @@ internal sealed class MatchCommentary
             return earlier.Team == later.Team && earlier.PossessionPhase == later.PossessionPhase;
         return later.Scene == CommentaryScene.PassInterceptedSequence && later.Team is "Home" or "Away" &&
             earlier.Team != later.Team && later.PossessionPhase == earlier.PossessionPhase + 1 &&
-            earlier.Clock == lastPassClock && earlier.SignalIndex == lastPassSignalIndex;
+            later.ResolvedPass == (earlier.Clock, earlier.SignalIndex);
     }
 
     private void TrackPossession(MatchSignal signal, CommentaryScene? scene)
