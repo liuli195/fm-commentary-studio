@@ -20,6 +20,7 @@
     <Compile Include="../../src/FmAiCommentary.Game/GoalScoreContext.cs" Link="GoalScoreContext.cs" />
     <Compile Include="../../src/FmAiCommentary.Game/MatchFlowContext.cs" Link="MatchFlowContext.cs" />
     <Compile Include="../../src/FmAiCommentary.Game/TacticalCommentary.cs" Link="TacticalCommentary.cs" />
+    <Compile Include="../../src/FmAiCommentary.Game/MatchStreamingBudget.cs" Link="MatchStreamingBudget.cs" />
     <Compile Include="../../src/FmAiCommentary.Game/PenaltyShootout.cs" Link="PenaltyShootout.cs" />
     <Compile Include="../../src/FmAiCommentary.Game/MatchClosing.cs" Link="MatchClosing.cs" />
     <Compile Include="../../src/FmAiCommentary.Game/MatchIntroduction.cs" Link="MatchIntroduction.cs" />

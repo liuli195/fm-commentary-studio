@@ -40,6 +40,7 @@ internal sealed class PluginConfiguration
     private static readonly JsonSerializerOptions Formatting = new() { WriteIndented = true };
     internal bool Enabled { get; }
     internal bool CaptureLiveSpeech { get; }
+    internal decimal MatchStreamingBudgetYuan { get; }
     internal string CommentaryStyle { get; }
     internal int NameLibraryCapacityMb { get; }
     internal int VoiceLibraryCapacityMb { get; }
@@ -61,6 +62,11 @@ internal sealed class PluginConfiguration
     {
         Enabled = root["enabled"]?.GetValue<bool>() ?? true;
         CaptureLiveSpeech = root["captureLiveSpeech"]?.GetValue<bool>() ?? false;
+        MatchStreamingBudgetYuan = root.ContainsKey("matchStreamingBudgetYuan")
+            ? root["matchStreamingBudgetYuan"]?.GetValue<decimal>() ?? throw new InvalidDataException("单场配音预算须为数字。")
+            : 0.15m;
+        if (MatchStreamingBudgetYuan < 0 || MatchStreamingBudgetYuan > MatchStreamingBudget.MaxYuan)
+            throw new InvalidDataException("单场配音预算超出有效范围。");
         CommentaryStyle = root["commentaryStyle"]?.GetValue<string>()?.Trim() ?? "";
         if (CommentaryStyle.Length > 2000)
             throw new InvalidDataException("解说风格最多 2000 个字符。");

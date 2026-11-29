@@ -137,6 +137,9 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
     private Task<string> tacticalRequest;
     private (string Phase, int Home, int Away, int Observations)? tacticalInput;
     private string speakingTacticalPhase;
+    private bool tacticalOpportunity;
+    private (string Save, long Fixture) tacticalBudgetKey;
+    private MatchStreamingBudget tacticalBudget;
     private ModelChoice StreamVoice
     {
         get
@@ -248,7 +251,12 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
             (cue, reason) => Record($"未播放：{cue.Scene}，{cue.Source}，{cue.Clock}，{reason}"),
             reportMissing: cue => RegisterMissingRecording(cue, false),
             reportDedicatedMissing: RegisterMissingRecording,
-            reportTrendQueued: cue => Record(playbackTimeline.Note(cue, cue.QueuedAt, DateTimeOffset.UtcNow, "入队", "组 走势")));
+            reportTrendQueued: cue =>
+            {
+                if (cue.Scene != CommentaryScene.TacticalAnalysis)
+                    tacticalOpportunity = true;
+                Record(playbackTimeline.Note(cue, cue.QueuedAt, DateTimeOffset.UtcNow, "入队", "组 走势"));
+            });
         configPath = Path.Combine(directory, "config.json");
         LoadConfiguration();
         var audioRoot = Path.Combine(directory, "audio");
@@ -1036,6 +1044,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
         }
 
         var matchId = ReadFixtureId();
+        ObserveTacticalBudget(matchId);
         var frame = matchView.m_currentMatchFrame;
         if (frame == null)
         {
@@ -1133,6 +1142,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
     {
         CancelTacticalRequest();
         tacticalInput = null;
+        tacticalOpportunity = false;
         tactics.Reset();
         EndLiveSpeech("比赛切换");
         if (starterDrafts != null && StarterProfileReady && starterDrafts.Key == lastReadyStarters?.DraftKey)
@@ -1164,6 +1174,9 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
     [HideFromIl2Cpp]
     private void ObservePlayback(MatchSnapshot snapshot, float now, float gameSpeed = 0, bool keepTacticalTiming = true)
     {
+        if (!keepTacticalTiming || tacticalInput is { } timed &&
+            (timed.Home != snapshot.HomeGoals || timed.Away != snapshot.AwayGoals))
+            commentary.DiscardTactics();
         if (pendingLiveSpeech != null && (!CanStream || snapshot.Mode != MatchMode.Highlights))
             EndPendingLiveSpeech("播放时机已改变");
         if (liveSpeech?.Cue.Scene == CommentaryScene.TacticalAnalysis &&
@@ -1181,7 +1194,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
         var decision = commentary.Observe(snapshot, now, liveSpeech != null || pendingLiveSpeech != null || speaker != null && speaker.isPlaying,
             cue => voiceLock.ForCue(cue, requestedVoiceSignature).HasRecording(cue), (pendingLiveSpeech ?? liveSpeech)?.Cue,
             cue => LiveSpeechTransition.CanStillStart(cue, now, liveSpeech, speaker != null ? speaker.timeSamples : 0) &&
-                SelectLiveLine(cue.LiveLine, now) != null);
+                SelectLiveLine(cue.LiveLine, now) != null, allowTactics: tacticalBudget?.CanRequest == true);
         if (commentary.WaitingForGoalDetails(now))
             nextPoll = Math.Min(nextPoll, now + 0.05f);
         var preparingTakeover = decision.Next is { LiveLine: not null } replacement && StreamVoice != null &&
@@ -1244,7 +1257,8 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
                     liveIntroductionEnteredPlay = false;
                     var capture = configuration?.CaptureLiveSpeech == true &&
                         (line.Named ? namedTraceCount < 8 : unnamedTraceCount < 4);
-                    var audio = new LiveSpeechAudio(speech, streamVoice, next, line, capture);
+                    var audio = new LiveSpeechAudio(speech, streamVoice, next, line, capture,
+                        facts.Scene == LiveScene.Tactics ? ReserveTacticalSpeech : null);
                     if (preparingTakeover && liveSpeech is { Started: true })
                         pendingLiveSpeech = audio;
                     else
@@ -1291,7 +1305,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
     {
         tactics.Observe(snapshot);
         var phase = commentary.TacticalPhase(snapshot);
-        if (!CanStream || !keepTiming || phase == null)
+        if (tacticalBudget?.CanRequest != true || !CanStream || !keepTiming || phase == null)
         {
             CancelTacticalRequest();
             return;
@@ -1313,8 +1327,10 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
             return;
         }
         if (tacticalRequest == null && input.Observations > 0 && tacticalInput != input &&
+            (tacticalOpportunity || (phase is "中场" or "终场") && tacticalInput?.Phase != phase) &&
             configuration.SelectedTextModel is { } writer)
         {
+            tacticalOpportunity = false;
             tacticalInput = input;
             tacticalCancellation = new CancellationTokenSource();
             tacticalRequest = tactics.WriteAsync(adaptiveWriter, writer, snapshot, phase, fixtureText, roster, tacticalCancellation.Token);
@@ -1332,6 +1348,36 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
         tacticalCancellation?.Dispose();
         tacticalCancellation = null;
         tacticalRequest = null;
+    }
+
+    [HideFromIl2Cpp]
+    private void ObserveTacticalBudget(long fixture)
+    {
+        var save = statisticsSession.WritableIdentity;
+        if (save == null || fixture <= 0 || configuration == null)
+        {
+            tacticalBudget = null;
+            tacticalBudgetKey = default;
+            return;
+        }
+        if (tacticalBudgetKey == (save, fixture))
+            return;
+        tacticalBudgetKey = (save, fixture);
+        tacticalBudget = new MatchStreamingBudget(Path.Combine(Path.GetDirectoryName(configPath), "streaming-budget"),
+            save, fixture, configuration.MatchStreamingBudgetYuan);
+        Record($"本场流式配音额度：已用 {tacticalBudget.Used} / {tacticalBudget.Limit} 估算计费字符。");
+    }
+
+    [HideFromIl2Cpp]
+    private bool ReserveTacticalSpeech(int characters)
+    {
+        if (tacticalBudget?.TryReserve(characters) == true)
+        {
+            Record($"本场流式配音额度：已预留 {characters}，累计 {tacticalBudget.Used} / {tacticalBudget.Limit} 估算计费字符。");
+            return true;
+        }
+        Record("本场战术播报停止：剩余额度不足或无法保存用量。");
+        return false;
     }
 
     [HideFromIl2Cpp]

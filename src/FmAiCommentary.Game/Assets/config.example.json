@@ -1,5 +1,6 @@
 {
   "enabled": true,
+  "matchStreamingBudgetYuan": 0.15,
   "commentaryStyle": "",
   "nameLibraryCapacityMb": 64,
   "voiceLibraryCapacityMb": 256,

@@ -40,7 +40,7 @@ internal sealed class DoubaoSpeechClient
 
     internal async Task<byte[]> SynthesizeAsync(ModelChoice profile, string text, CancellationToken cancellation,
         string direction = "", VoiceDelivery delivery = default, bool includeBackground = true,
-        Action<byte[]> audioChunk = null, SpeechPurpose purpose = SpeechPurpose.Recording)
+        Action<byte[]> audioChunk = null, SpeechPurpose purpose = SpeechPurpose.Recording, Func<int, bool> allowDispatch = null)
     {
         if (profile.Provider != Provider || profile.Model != Model || !delivery.IsValid ||
             !Regex.IsMatch(profile.Voice, @"\A[A-Za-z0-9_-]+\z") || string.IsNullOrWhiteSpace(text))
@@ -80,6 +80,8 @@ internal sealed class DoubaoSpeechClient
         cancellation.ThrowIfCancellationRequested();
         var usage = new SpeechRequestUsage(requestId, audioChunk == null ? purpose : SpeechPurpose.Streaming,
             EstimateBillableCharacters(text));
+        if (allowDispatch != null && !allowDispatch(usage.Characters))
+            throw new OperationCanceledException("本场流式配音额度不足。");
         var dispatched = false;
         var result = "异常中止";
         string diagnostic = null;

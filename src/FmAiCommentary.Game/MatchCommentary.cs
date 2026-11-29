@@ -443,6 +443,7 @@ internal sealed class MatchCommentary
     private double? lastGoalPlayback;
     private double? refereeCalledPlayerAt;
     private double? penaltyTakenAt;
+    private bool tacticsAllowed = true;
 
     internal MatchCommentary(Action<CommentaryCue, string> reportSkip = null, Random nameRandom = null,
         Action<CommentaryCue> reportMissing = null, Action<CommentaryCue, bool> reportDedicatedMissing = null,
@@ -667,10 +668,13 @@ internal sealed class MatchCommentary
         jumped || spedUp && (!protectedIntroduction || introductionEnteredPlay && mode == MatchMode.Highlights);
 
     internal CommentaryDecision Observe(MatchSnapshot frame, double now, bool playing, Func<CommentaryCue, bool> hasRecording,
-        CommentaryCue liveReservation = null, Predicate<CommentaryCue> canReplaceHighlight = null)
+        CommentaryCue liveReservation = null, Predicate<CommentaryCue> canReplaceHighlight = null, bool allowTactics = true)
     {
         this.liveReservation = liveReservation;
         this.canReplaceHighlight = canReplaceHighlight;
+        tacticsAllowed = allowTactics;
+        if (!tacticsAllowed)
+            DiscardTactics();
         if (frame.Mode != MatchMode.Replay)
         {
             if (IsNewLiveOpening(frame.Clock, frame.HomeGoals, frame.AwayGoals, frame.Mode))
@@ -1979,6 +1983,8 @@ internal sealed class MatchCommentary
 
     private void Queue(CommentaryCue cue, Func<CommentaryCue, bool> hasRecording)
     {
+        if (!tacticsAllowed && BroadcastTier(cue.Scene) == 1)
+            return;
         if (lastPlayedPassSequence is { } sequence && PassCoveredBy(cue, sequence))
         {
             reportSkip?.Invoke(cue, "这轮传球已由走势总结覆盖");
