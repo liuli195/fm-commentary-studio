@@ -417,8 +417,7 @@ internal sealed class MatchCommentary
     private int? lastClearForThrowClock;
     private int? lastTeamPassClock;
     private int passingPhase;
-    private int passingCount;
-    private int passingStartClock;
+    private readonly List<(int Clock, int SignalIndex)> passingChain = new();
     private int? lastPassSequenceClock;
     private CommentaryCue lastPlayedPassSequence;
     private int? lastDangerousPositionClock;
@@ -537,7 +536,7 @@ internal sealed class MatchCommentary
         lastPassResolutionClock = lastDefensiveActionClock = lastThrowOutClock = lastClearForThrowClock = null;
         lastTeamPassClock = null;
         passingPhase = 0;
-        passingCount = 0;
+        passingChain.Clear();
         lastPassSequenceClock = null;
         lastPlayedPassSequence = null;
         lastDangerousPositionClock = null;
@@ -614,8 +613,9 @@ internal sealed class MatchCommentary
             {
                 lastPassSequenceClock = cue.Clock;
                 lastPlayedPassSequence = cue;
-                if (cue.PossessionPhase == passingPhase && lastTeamPassClock == cue.Clock)
-                    passingCount = 0;
+                if (cue.PossessionPhase == passingPhase)
+                    passingChain.RemoveAll(pass => pass.Clock < cue.Clock ||
+                        pass.Clock == cue.Clock && pass.SignalIndex <= cue.SignalIndex);
                 DiscardPending(item => PassCoveredBy(item, cue), "这轮传球已由走势总结覆盖");
             }
         }
@@ -2677,21 +2677,18 @@ internal sealed class MatchCommentary
     {
         if (signal.Team is not ("Home" or "Away"))
             return null;
-        if (passingCount == 0 || passingPhase != possessionPhase || !WithinWindow(signal.Clock, lastTeamPassClock, 75))
-        {
-            passingStartClock = signal.Clock;
-            passingCount = 0;
-        }
+        if (passingPhase != possessionPhase || !WithinWindow(signal.Clock, lastTeamPassClock, 75))
+            EndPassingSequence();
         passingPhase = possessionPhase;
         lastTeamPassClock = signal.Clock;
-        passingCount++;
-        return passingCount >= 8 && (long)signal.Clock - passingStartClock >= 80 &&
-            !WithinWindow(signal.Clock, lastPassSequenceClock, 375) ? passingStartClock : null;
+        passingChain.Add((signal.Clock, signal.Index));
+        return passingChain.Count >= 8 && (long)signal.Clock - passingChain[0].Clock >= 80 &&
+            !WithinWindow(signal.Clock, lastPassSequenceClock, 375) ? passingChain[0].Clock : null;
     }
 
     private void EndPassingSequence()
     {
-        passingCount = 0;
+        passingChain.Clear();
         DiscardPending(item => item.FirstCoveredPass.HasValue, "新的动作已经结束这轮传球");
     }
 

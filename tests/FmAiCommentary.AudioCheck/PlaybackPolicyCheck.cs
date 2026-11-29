@@ -91,6 +91,24 @@ internal static class PlaybackPolicyCheck
             "A summary must not start after an unspoken same-team shot has ended the build-up.");
 
         match = new MatchCommentary();
+        CommentaryCue SummaryPass(int index, int clock, double time, bool isBusy = false) =>
+            match.Observe(new MatchSnapshot(clock, 0, 0, MatchMode.Highlights,
+                new[] { new MatchSignal(index, clock, "EventPassShortForward", team: "Home") }),
+                time, isBusy, cue => cue.Scene == CommentaryScene.PassingSequence, isBusy ? busy : null).Next;
+        for (var index = 0; index < 8; index++)
+            SummaryPass(index, 2000 + index * 12, index, isBusy: true);
+        SummaryPass(8, 2096, 7.5, isBusy: true);
+        var delayedSummary = Step(match, 8, 2096).Next;
+        Check(delayedSummary?.Scene == CommentaryScene.PassingSequence, "The delayed summary should still be valid.");
+        match.MarkPlaybackStarted(delayedSummary, 8);
+        var nextPassClocks = new[] { 2160, 2230, 2300, 2370, 2430, 2460 };
+        for (var index = 0; index < nextPassClocks.Length; index++)
+            Check(SummaryPass(9 + index, nextPassClocks[index], 24 + index) == null,
+                "Passes covered by the old summary cannot count towards the next summary.");
+        Check(SummaryPass(15, 2480, 30)?.Scene == CommentaryScene.PassingSequence,
+            "The pass received before the delayed opening still belongs to the next eight.");
+
+        match = new MatchCommentary();
         Step(match, 1, 18303, 1, "EventRestartCorner");
         Step(match, 8, 18422, 2, "EventOneTwoPass");
         Step(match, 10, 18450, 3, "EventCrossLowNearPostFromLeftFirstTime");
