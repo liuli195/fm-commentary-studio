@@ -3724,6 +3724,8 @@ using (var speechClient = new System.Net.Http.HttpClient(new TestHttpHandler(asy
     var reply = new System.Net.Http.HttpResponseMessage(speechStatus) { Content = new System.Net.Http.StringContent(speechResponse) };
     if ((int)speechStatus == 403)
         reply.Headers.Add("X-Tt-Logid", "service-header-403");
+    if (speechResponse.Contains("???", StringComparison.Ordinal))
+        reply.Headers.Add("X-Tt-Logid", "service-unreadable-audio");
     return reply;
 })))
 {
@@ -3771,6 +3773,7 @@ using (var speechClient = new System.Net.Http.HttpClient(new TestHttpHandler(asy
             200 when response.Contains("voice_access_denied", StringComparison.Ordinal)
                 => "状态 200，错误码 voice_access_denied，服务请求编号 request-456，服务日志编号 service-body-456",
             200 when expectedFailure == VoiceServiceFailure.InvalidCredentials => "状态 200，错误码 invalid_api_key",
+            200 when response.Contains("???", StringComparison.Ordinal) => "状态 200，服务日志编号 service-unreadable-audio",
             _ => null,
         };
         if (expectedDiagnostic != null && speechUsage[^1].Diagnostic != expectedDiagnostic)

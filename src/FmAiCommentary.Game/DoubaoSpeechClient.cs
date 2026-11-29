@@ -83,6 +83,8 @@ internal sealed class DoubaoSpeechClient
         var dispatched = false;
         var result = "异常中止";
         string diagnostic = null;
+        int? responseStatus = null;
+        string responseLog = null;
         try
         {
             var pending = http.SendAsync(request, audioChunk != null
@@ -90,25 +92,23 @@ internal sealed class DoubaoSpeechClient
             dispatched = true;
             reportUsage?.Invoke(usage);
             using var response = await pending.ConfigureAwait(false);
+            responseStatus = (int)response.StatusCode;
             var responseLogId = response.Headers.TryGetValues("X-Tt-Logid", out var values) ? values.FirstOrDefault() : null;
-            var logId = DiagnosticField("服务日志编号", responseLogId, profile);
+            responseLog = DiagnosticField("服务日志编号", responseLogId, profile);
 
             VoiceServiceFailure? ReadFailure(JsonElement payload)
             {
                 var detail = payload.ValueKind == JsonValueKind.Object && payload.TryGetProperty("error", out var error) ? error : payload;
                 var code = ReadString(detail, "code");
                 var bodyLogId = DiagnosticField("服务日志编号", ReadString(detail, "logid"), profile);
-                diagnostic = $"状态 {(int)response.StatusCode}" + DiagnosticField("错误码", code, profile) +
+                diagnostic = $"状态 {responseStatus}" + DiagnosticField("错误码", code, profile) +
                     DiagnosticField("错误字段", ReadString(detail, "param"), profile) +
-                    DiagnosticField("服务请求编号", ReadString(detail, "request_id"), profile) + (bodyLogId ?? logId);
+                    DiagnosticField("服务请求编号", ReadString(detail, "request_id"), profile) + (bodyLogId ?? responseLog);
                 return ClassifyServiceFailure(code);
             }
 
             if (!response.IsSuccessStatusCode)
-            {
-                diagnostic = $"状态 {(int)response.StatusCode}" + logId;
                 throw new VoiceServiceException(await ReadHttpFailureAsync(response, cancellation, ReadFailure).ConfigureAwait(false));
-            }
             using var content = await response.Content.ReadAsStreamAsync(cancellation).ConfigureAwait(false);
             var audio = await ReadAudioAsync(content, cancellation, audioChunk, ReadFailure).ConfigureAwait(false);
             result = "已收到完整音频";
@@ -138,7 +138,11 @@ internal sealed class DoubaoSpeechClient
         finally
         {
             if (dispatched)
+            {
+                if (diagnostic == null && responseStatus.HasValue && result is not ("已收到完整音频" or "已取消"))
+                    diagnostic = $"状态 {responseStatus}" + responseLog;
                 reportUsage?.Invoke(usage with { Result = result, Diagnostic = diagnostic });
+            }
         }
     }
 
