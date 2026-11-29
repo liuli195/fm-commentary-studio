@@ -65,6 +65,13 @@ internal sealed class LiveSpeechAudio : IDisposable
         lock (sync)
             return Response.IsCompletedSuccessfully && read == written && playerPosition >= lastDataEnd;
     }
+
+    internal double RemainingAudioSeconds(int playerPosition)
+    {
+        lock (sync)
+            return (Math.Max(0, lastDataEnd - playerPosition) + written - read) /
+                (double)DoubaoSpeechClient.SampleRate;
+    }
     internal bool Ready
     {
         get

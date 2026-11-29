@@ -1170,6 +1170,18 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
             liveSpeech is { Started: true } currentSpeech &&
             MatchCommentary.IsHighlightTakeover(currentSpeech.Cue, replacement) &&
             !decision.StopCurrent && !decision.FadeCurrent;
+        if (decision.Next is { LiveLine: not null } candidate && StreamVoice != null &&
+            !LiveSpeechTransition.CanStillStart(candidate, now, preparingTakeover ? liveSpeech : null,
+                speaker != null ? speaker.timeSamples : 0))
+        {
+            Record(playbackTimeline.Note(candidate, now, DateTimeOffset.UtcNow, "跳过", "无法在待播时限内接续"));
+            if ((pendingLiveSpeech ?? liveSpeech) is { } retained)
+                commentary.KeepPlayback(retained.Cue);
+            else
+                commentary.MarkPlaybackFailed(speaker != null && speaker.isPlaying);
+            decision = new CommentaryDecision(null, decision.FadeCurrent, decision.StopCurrent);
+            preparingTakeover = false;
+        }
         if (pendingLiveSpeech != null && (decision.StopCurrent || decision.FadeCurrent || decision.Next != null))
             EndPendingLiveSpeech("比赛事件接管");
         if (liveSpeech != null)
@@ -1192,7 +1204,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
         if (decision.Next is { } next)
         {
             var activeRecordings = voiceLock.ForCue(next, requestedVoiceSignature);
-            if (StreamVoice is { } streamVoice && next.LiveLine is { } facts && !MatchCommentary.HasExpired(next, now))
+            if (StreamVoice is { } streamVoice && next.LiveLine is { } facts)
             {
                 var line = SelectLiveLine(facts, now);
                 if (line == null && liveLineLibrary.Lines(facts.Scene).Length == 0)

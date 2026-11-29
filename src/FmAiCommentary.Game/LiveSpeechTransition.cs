@@ -6,10 +6,17 @@ internal enum LiveSpeechReadiness { Waiting, Ready, Expired, Unavailable, Repeat
 
 internal static class LiveSpeechTransition
 {
+    internal static bool CanStillStart(CommentaryCue cue, double now, LiveSpeechAudio current, int playerPosition)
+    {
+        var wait = current != null && MatchCommentary.IsHighlightTakeover(current.Cue, cue)
+            ? current.RemainingAudioSeconds(playerPosition) : 0;
+        return !MatchCommentary.HasExpired(cue, now + wait);
+    }
+
     internal static LiveSpeechReadiness Inspect(LiveSpeechAudio audio, double now, Predicate<LiveLine> permitted,
         LiveSpeechAudio current = null, int playerPosition = 0)
     {
-        if (MatchCommentary.HasExpired(audio.Cue, now))
+        if (!CanStillStart(audio.Cue, now, current, playerPosition))
             return LiveSpeechReadiness.Expired;
         if (audio.Response.IsFaulted || audio.Response.IsCanceled ||
             audio.Response.IsCompletedSuccessfully && !audio.Ready)

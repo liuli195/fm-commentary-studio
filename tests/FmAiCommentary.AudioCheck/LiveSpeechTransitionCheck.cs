@@ -92,6 +92,8 @@ internal static class LiveSpeechTransitionCheck
         await current.Response.WaitAsync(TimeSpan.FromSeconds(3));
         var tailStart = DoubaoSpeechClient.SampleRate * 800 / 1000;
         current.Read(new float[1024]);
+        if (LiveSpeechTransition.Inspect(next, 4.99999, _ => true, current, tailStart) != LiveSpeechReadiness.Expired)
+            throw new InvalidDataException("A successor that cannot start before its deadline should be abandoned immediately.");
         if (LiveSpeechTransition.Inspect(next, 1.6, _ => true, current, tailStart) != LiveSpeechReadiness.Waiting)
             throw new InvalidDataException("Receiving and buffering the last word is insufficient until the player has actually played it.");
         if (LiveSpeechTransition.Inspect(next, 1.6, _ => true, current, tailStart + 1) != LiveSpeechReadiness.Ready)

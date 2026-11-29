@@ -43,6 +43,37 @@ internal static class PlaybackPolicyCheck
                 $"A new phase ({nextPhase}) must clear corner context even inside the old clock window.");
         }
 
+        var attack = new MatchCommentary();
+        var attackChoice = attack.Observe(new MatchSnapshot(700, 0, 0, MatchMode.Highlights,
+            new[]
+            {
+                new MatchSignal(1, 700, "EventPassShortLeft", team: "Home"),
+                new MatchSignal(2, 700, "EventInLeftAttack", team: "Home")
+            }), 1, false, _ => true).Next;
+        Check(attackChoice?.Scene == CommentaryScene.DangerousAttack &&
+            Step(attack, 1.5, 700).Next == null,
+            "The same attacking action must not leave a routine pass queued behind its warning.");
+        foreach (var attackTeam in new[] { "Home", "Away" })
+        {
+            attack = new MatchCommentary();
+            var firstFrame = attack.Observe(new MatchSnapshot(4473, 0, 0, MatchMode.Highlights,
+                new[] { new MatchSignal(1, 4473, "EventAttemptPassFloor", team: "Home") }), 1, false, _ => true).Next;
+            var followingFrame = attack.Observe(new MatchSnapshot(4475, 0, 0, MatchMode.Highlights,
+                new[] { new MatchSignal(2, 4475, "EventInLeftAttack", team: attackTeam) }), 1.25, false, _ => true).Next;
+            Check(firstFrame == null && followingFrame?.Scene == CommentaryScene.DangerousAttack &&
+                (Step(attack, 1.5, 4475).Next?.Scene == CommentaryScene.ShortPass) == (attackTeam == "Away"),
+                "A brief wait should prevent a fragment of the same attack while keeping an unrelated pass eligible.");
+        }
+
+        var unavailableResult = new MatchCommentary();
+        Step(unavailableResult, 1, 8300, 1, "EventDefaultShot", busy);
+        var stillPlayable = unavailableResult.Observe(new MatchSnapshot(8301, 0, 0, MatchMode.Highlights,
+            new[] { new MatchSignal(2, 8301, "EventShotHitsPost") }),
+            1.08, true, cue => cue.Scene == CommentaryScene.Shot, busy).Next ??
+            Step(unavailableResult, 1.5, 8301).Next;
+        Check(stillPlayable?.Scene == CommentaryScene.Shot,
+            "An unavailable replacement must not discard a still-current shot.");
+
         foreach (var live in new[] { false, true })
         {
             match = new MatchCommentary();

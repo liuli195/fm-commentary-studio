@@ -1102,7 +1102,8 @@ internal sealed class MatchCommentary
                 ShotResultOnly = resultOnly,
                 Team = signal.Team,
                 Player = signal.PlayerText,
-                PlaybackDelay = frame.LiveEnabled && IsShotAction(scene.Value) ? 0.4 : 0
+                PlaybackDelay = frame.LiveEnabled && IsShotAction(scene.Value) ||
+                    signal.Team is "Home" or "Away" && IsRoutineLeadIn(scene.Value) ? 0.4 : 0
             }, hasRecording);
             if (scene == CommentaryScene.Kickoff)
                 QueueRecentForm(frame, now, hasRecording);
@@ -1913,8 +1914,6 @@ internal sealed class MatchCommentary
         {
             if (!lastShotOutcomeClock.HasValue || cue.Clock > lastShotOutcomeClock.Value)
                 lastShotOutcomeClock = cue.Clock;
-            DiscardPending(item => IsAttackWarning(item.Scene) && item.Clock <= cue.Clock,
-                "射门已有结果，取消进攻提醒");
         }
         else if (IsAttackWarning(cue.Scene) && lastShotOutcomeClock is int outcome && WithinWindow(outcome, cue.Clock, 8))
         {
@@ -1945,8 +1944,6 @@ internal sealed class MatchCommentary
         if (IsScoredGoal(cue.Scene))
             DiscardPending(item => item.Scene != CommentaryScene.GoalCelebration ||
                 Math.Abs((long)item.Clock - cue.Clock) > 60, "进球结束前一轮待播");
-        else if (IsShotOutcome(cue.Scene))
-            DiscardPending(item => IsShotAction(item.Scene), "已收到射门结果");
         CommentaryCue supersededMiss = null;
         if (IsMissResult(cue.Scene))
         {
@@ -1981,6 +1978,20 @@ internal sealed class MatchCommentary
                 ReportMissing(cue);
             return;
         }
+        if (IsRoutineLeadIn(cue.Scene) && pending.Any(item => CoversRoutineLeadIn(cue, item)))
+        {
+            reportSkip?.Invoke(cue, "同回合已有更明确的进攻播报");
+            return;
+        }
+        DiscardPending(item => CoversRoutineLeadIn(item, cue), "同回合已有更明确的进攻播报");
+        if (IsShotOutcome(cue.Scene))
+        {
+            DiscardPending(item => IsAttackWarning(item.Scene) && item.Clock <= cue.Clock,
+                "射门已有结果，取消进攻提醒");
+            if (!IsScoredGoal(cue.Scene))
+                DiscardPending(item => IsShotAction(item.Scene) && item.ShotAttempt == cue.ShotAttempt &&
+                    item.Clock <= cue.Clock && WithinWindow(cue.Clock, item.Clock, 8), "已收到同一次射门结果");
+        }
         if (IsFoulCall(cue))
             DiscardPending(item => item.Clock == cue.Clock && item.Scene == CommentaryScene.RefereeCallsPlayerOver,
                 "同一次犯规优先交代判罚");
@@ -2000,6 +2011,15 @@ internal sealed class MatchCommentary
         }
         pending.Add(cue);
     }
+
+    private static bool IsRoutineLeadIn(CommentaryScene scene) =>
+        IsRoutinePass(scene) || scene == CommentaryScene.OneTwoPass;
+
+    private static bool CoversRoutineLeadIn(CommentaryCue earlier, CommentaryCue later) =>
+        IsRoutineLeadIn(earlier.Scene) && (IsAttackWarning(later.Scene) || IsShotAction(later.Scene)) &&
+        earlier.Team is "Home" or "Away" && earlier.Team == later.Team &&
+        earlier.SignalIndex >= 0 && later.SignalIndex > earlier.SignalIndex &&
+        earlier.Clock <= later.Clock && WithinWindow(later.Clock, earlier.Clock, 8);
 
     internal void ReportMissing(CommentaryCue cue)
     {

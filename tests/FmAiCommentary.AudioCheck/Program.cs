@@ -1334,7 +1334,8 @@ foreach (var (step, changeSideAt, expected) in new[]
         var team = i == changeSideAt ? "Away" : "Home";
         var chain = new MatchSnapshot(clock, 0, 0, MatchMode.Highlights,
             new[] { new MatchSignal(i, clock, "EventPassShortForward", team: team) });
-        var line = match.Observe(chain, i, false, _ => true).Next?.Scene;
+        var line = (match.Observe(chain, i, false, _ => true).Next ??
+            match.Observe(chain, i + 0.5, false, _ => true).Next)?.Scene;
         if (line != (i == 7 ? expected : CommentaryScene.ForwardPass))
             throw new InvalidDataException("The pass sequence did not respect the team, count or minimum span.");
     }
@@ -1347,7 +1348,8 @@ for (var i = 0; i < 40; i++)
         new[] { new MatchSignal(i, clock, "EventPassShortForward", team: "Home") });
     CommentaryScene? expected = i is 7 or 39 ? CommentaryScene.PassingSequence
         : i is >= 8 and <= 11 ? null : CommentaryScene.ForwardPass;
-    if (match.Observe(chain, i, false, _ => true).Next?.Scene != expected)
+    if ((match.Observe(chain, i, false, _ => true).Next ??
+        match.Observe(chain, i + 0.5, false, _ => true).Next)?.Scene != expected)
         throw new InvalidDataException("A pass sequence was announced again before its cooldown or missed after it.");
 }
 Console.WriteLine("Passing sequence: verified team, count, span and cooldown.");
@@ -1377,15 +1379,19 @@ void VerifyMatchFlow(CommentaryScene expected, IEnumerable<(int Clock, string Co
 {
     match.Reset();
     CommentaryCue cue = null;
+    MatchSnapshot lastFrame = null;
     var index = 0;
     foreach (var (clock, code, team) in events)
     {
         var frame = new MatchSnapshot(clock, 1, 0, MatchMode.Highlights,
             new[] { new MatchSignal(index++, clock, code, team: team) });
+        lastFrame = frame;
         if (cue != null)
             throw new InvalidDataException($"Match flow selected {expected} before its last required event.");
         cue = match.ObserveAfterGoalDetails(frame, index, false, item => item.Scene == expected).Next;
     }
+    if (cue == null && lastFrame != null)
+        cue = match.ObserveAfterGoalDetails(lastFrame, index + 0.5, false, item => item.Scene == expected).Next;
     if (cue?.Scene != expected)
         throw new InvalidDataException($"The recorded events did not trigger match flow {expected}.");
 }
@@ -1445,7 +1451,9 @@ for (var i = 0; i < 8; i++)
     var clock = 900 + 12 * i;
     var chain = new MatchSnapshot(clock, 0, 0, MatchMode.Highlights,
         new[] { new MatchSignal(i, clock, "EventPassShortForward", team: "Home") });
-    match.Observe(chain, i, false, _ => true);
+    var selected = match.Observe(chain, i, false, _ => true).Next;
+    if (selected == null)
+        match.Observe(chain, i + 0.5, false, _ => true);
 }
 var brokenMove = new MatchSnapshot(990, 0, 0, MatchMode.Highlights,
     new[] { new MatchSignal(8, 990, "EventGoodIntercept", team: "Away") });
@@ -5401,7 +5409,9 @@ var plainPass = new MatchSnapshot(1000, 0, 0, MatchMode.Highlights, new[]
     new MatchSignal(1, 1000, "EventPassShortForward", team: "Home",
         nameAudio: new PlayerNameAudio("players/carrier", null, null)),
 });
-var plainPassCue = new MatchCommentary().Observe(plainPass, 0, false, referenceRecordings.HasRecording).Next;
+var plainPassMatch = new MatchCommentary();
+var plainPassCue = plainPassMatch.Observe(plainPass, 0, false, referenceRecordings.HasRecording).Next ??
+    plainPassMatch.Observe(plainPass, 0.5, false, referenceRecordings.HasRecording).Next;
 if (NameVoiceLibrary.PlayerUseForEvent("EventPassShortForward", goal: false) != null ||
     plainPassCue?.Scene != CommentaryScene.ForwardPass || referenceRecordings.Select(plainPassCue)?.Name != "pass-body.wav")
     throw new InvalidDataException("Routine passing must remain plain commentary even if a name is known.");
