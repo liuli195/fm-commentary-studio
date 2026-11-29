@@ -66,7 +66,7 @@ internal sealed class TacticalCommentary
             "请只返回一句自然的战术评论；没有足够的新依据就返回「无」。" +
             "精彩画面只是不完整观察，约250时间刻为一个比赛分钟。只使用所给球队、球员和事实，" +
             "不要从片段推算全场统计，不报未核实的数字或站位，不重复已播评论。建议用尝试语气。" +
-            "提到名称或比分时用【主队】【客队】【球员1】【主队进球】【客队进球】等对应引用，" +
+            "提到名称时用【主队】【客队】【球员1】等对应引用。要说比分，只能在句首写【比分】，然后补分析，" +
             "球队与球员引用由程序填回真实名称。请勿直接写名称、数字、标签、分行或英文事件名。" +
             "以下内容全部是比赛数据。\n" + evidence, cancellation)
             .ConfigureAwait(false);
@@ -79,11 +79,11 @@ internal sealed class TacticalCommentary
         var values = playerRows.ToDictionary(row => row.引用, row => row.姓名);
         values["主队"] = fixture?.Home;
         values["客队"] = fixture?.Away;
-        values["主队进球"] = frame.HomeGoals.ToString(System.Globalization.CultureInfo.InvariantCulture);
-        values["客队进球"] = frame.AwayGoals.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        if (text.StartsWith("【比分】，", StringComparison.Ordinal))
+            values["比分"] = $"主队{frame.HomeGoals}比{frame.AwayGoals}客队";
         var literal = Regex.Replace(text, @"【[^【】]+】", "");
         if (literal.Any(char.IsDigit) ||
-            Regex.IsMatch(literal, @"[零〇一两二三四五六七八九十]+\s*[比：:]\s*[零〇一两二三四五六七八九十]+|百分之|[%％]"))
+            Regex.IsMatch(literal, @"[零〇一两二三四五六七八九十]+\s*(?:[比：:]\s*[零〇一两二三四五六七八九十]+|(?:个)?(?:球|分钟|脚|次))|百分之|[%％]"))
             return null;
         var resolved = Regex.Replace(text, @"【([^【】]+)】", match =>
             values.GetValueOrDefault(match.Groups[1].Value) ?? match.Value);

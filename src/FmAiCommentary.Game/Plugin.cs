@@ -136,7 +136,6 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
     private CancellationTokenSource tacticalCancellation;
     private Task<string> tacticalRequest;
     private float tacticalRequestedAt;
-    private float? normalHighlightSpeed;
     private (string Phase, int Home, int Away, int Observations)? tacticalInput;
     private string speakingTacticalPhase;
     private bool tacticalOpportunity;
@@ -1101,10 +1100,9 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
         else if (openingAfterOldMatch)
             ClearMatchPresentationData();
         var gameSpeed = MathF.Round(frame.CurrentPlaybackSpeed, 2);
-        if (mode == MatchMode.Highlights && gameSpeed > 0 && !normalHighlightSpeed.HasValue)
-            normalHighlightSpeed = gameSpeed;
         var keepTacticalTiming = Math.Abs((long)frame.CurrentTimeSlice - lastLiveClock) < 250 &&
-            MatchCommentary.CanUseTacticalPlaybackSpeed(mode, gameSpeed, normalHighlightSpeed);
+            MatchCommentary.CanUseTacticalPlaybackSpeed(mode, gameSpeed,
+                mode == MatchMode.Highlights ? ReadNormalHighlightSpeed() : null);
         var atLineup = MatchCommentary.CanStillBeAtLineup(frame.CurrentTimeSlice, mode) && ReadLineup(now);
         if (liveSpeech != null || pendingLiveSpeech != null)
         {
@@ -1150,7 +1148,6 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
         CancelTacticalRequest();
         tacticalInput = null;
         tacticalOpportunity = false;
-        normalHighlightSpeed = null;
         tactics.Reset();
         EndLiveSpeech("比赛切换");
         if (starterDrafts != null && StarterProfileReady && starterDrafts.Key == lastReadyStarters?.DraftKey)
@@ -1375,6 +1372,20 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
         tacticalBudget = new MatchStreamingBudget(Path.Combine(Path.GetDirectoryName(configPath), "streaming-budget"),
             save, fixture, configuration.MatchStreamingBudgetYuan);
         Record($"本场流式配音额度：已用 {tacticalBudget.Used} / {tacticalBudget.Limit} 估算计费字符。");
+    }
+
+    [HideFromIl2Cpp]
+    private float? ReadNormalHighlightSpeed()
+    {
+        try
+        {
+            return matchView.m_matchPreferences is { } preferences
+                ? MathF.Round(preferences.LiveMatchSpeedDuringHighlights, 2) : null;
+        }
+        catch (Exception)
+        {
+            return null;
+        }
     }
 
     [HideFromIl2Cpp]

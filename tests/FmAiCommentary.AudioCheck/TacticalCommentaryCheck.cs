@@ -12,25 +12,40 @@ internal static class TacticalCommentaryCheck
             new[] { new MatchSignal(7, 1880, "EventDefaultShot", team: "Home", playerText: "甲球员") });
         var data = new TacticalCommentary();
         data.Observe(frame);
+        data.ObserveTrend(new CommentaryCue(CommentaryScene.RepeatedChances, "sample", 1885, 0) { Team = "Home" });
+        var responseText = "【主队】这段时间可以更快把球送到门前。";
         using var http = new HttpClient(new TestHttpHandler(async request =>
         {
             var payload = await request.Content.ReadAsStringAsync();
             using var json = System.Text.Json.JsonDocument.Parse(payload);
             var prompt = json.RootElement.GetProperty("messages")[0].GetProperty("content").GetString();
-            if (!prompt.Contains("示例主队") || !prompt.Contains("乙球员") || !prompt.Contains("EventDefaultShot"))
+            if (!prompt.Contains("示例主队") || !prompt.Contains("乙球员") || !prompt.Contains("EventDefaultShot") ||
+                !prompt.Contains("RepeatedChances"))
                 throw new InvalidDataException("The tactical request must carry both team rosters and observed events.");
             return new HttpResponseMessage(System.Net.HttpStatusCode.OK)
             {
-                Content = new StringContent("""{"choices":[{"message":{"content":"【主队】这段时间可以更快把球送到门前。"}}]}"""),
+                Content = new StringContent(System.Text.Json.JsonSerializer.Serialize(
+                    new { choices = new[] { new { message = new { content = responseText } } } })),
             };
         }));
         var model = new ModelChoice("test", "test", System.Text.Json.Nodes.JsonNode.Parse(
             """{"endpoint":"https://example.invalid","model":"test"}""").AsObject());
-        var line = await data.WriteAsync(new TextModelClient(http), model, frame, "下半场",
+        Task<string> Write() => data.WriteAsync(new TextModelClient(http), model, frame, "上半场",
             new FixtureDisplayNames("示例主队", "示例客队", "示例赛事"),
             new[] { new MatchPlayer(1, "Home", "甲球员"), new MatchPlayer(2, "Away", "乙球员") });
+        var line = await Write();
         if (line != "示例主队这段时间可以更快把球送到门前。")
             throw new InvalidDataException("A single qualified tactical response must reach playback.");
+        foreach (var invalid in new[] { "【主队】已经领先三球，可以稳住节奏。", "【主队】以【客队进球】比【主队进球】领先。",
+            "【球员50】可以前插。" })
+        {
+            responseText = invalid;
+            if (await Write() != null)
+                throw new InvalidDataException("A model cannot invent a margin, swap the score, or refer to an unknown player.");
+        }
+        responseText = "【比分】，主队还能加强进攻。";
+        if (await Write() != "主队0比1客队，主队还能加强进攻。")
+            throw new InvalidDataException("A requested score line must use its canonical orientation.");
         var match = new MatchCommentary();
         match.QueueTactical(line, frame, "上半场", 1);
         var cue = match.Observe(frame, 1, false, _ => true).Next;
@@ -54,6 +69,7 @@ internal static class TacticalCommentaryCheck
         late.QueueTactical(line, frame, "上半场", 1);
         if (late.Observe(frame, 6, false, _ => false).Next?.Scene == CommentaryScene.TacticalAnalysis ||
             MatchCommentary.CanUseTacticalPlaybackSpeed(MatchMode.Highlights, 3, 1.5f) ||
+            MatchCommentary.CanUseTacticalPlaybackSpeed(MatchMode.Highlights, 3, null) ||
             MatchCommentary.CanUseTacticalPlaybackSpeed(MatchMode.Idle, 12, 1.5f))
             throw new InvalidDataException("Late replies and sustained fast playback must not create tactical audio.");
 
