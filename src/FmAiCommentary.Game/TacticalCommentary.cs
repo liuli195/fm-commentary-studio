@@ -28,10 +28,12 @@ internal sealed record TacticalTeamStatistics(int Clock, int HomeGoals, int Away
 
 internal sealed class TacticalCommentary
 {
+    private const int StatisticsSegmentTicks = 5 * 250;
     private static readonly JsonSerializerOptions readably = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
     private readonly Dictionary<(int Index, int Clock, string Code), MatchSignal> observations = new();
     private readonly HashSet<(int Clock, string Team, CommentaryScene Scene)> observedTrends = new();
     private readonly List<string> spoken = new();
+    private readonly SortedDictionary<int, TacticalTeamStatistics> statisticsBySegment = new();
     private TacticalTeamStatistics teamStatistics;
     private TacticalTeamStatistics invalidatedStatistics;
     private int lastObservedClock;
@@ -43,6 +45,7 @@ internal sealed class TacticalCommentary
         invalidatedStatistics = null;
         StatisticsRevision++;
         teamStatistics = statistics;
+        statisticsBySegment[statistics.Clock / StatisticsSegmentTicks] = statistics;
     }
 
     internal int StatisticsRevision { get; private set; }
@@ -67,6 +70,8 @@ internal sealed class TacticalCommentary
             teamStatistics = null;
             foreach (var key in observations.Keys.Where(key => key.Clock > frame.Clock).ToArray())
                 observations.Remove(key);
+            foreach (var sample in statisticsBySegment.Where(sample => sample.Value.Clock >= frame.Clock).ToArray())
+                statisticsBySegment.Remove(sample.Key);
             observedTrends.RemoveWhere(trend => trend.Clock > frame.Clock);
         }
         lastObservedClock = frame.Clock;
@@ -81,6 +86,7 @@ internal sealed class TacticalCommentary
         observations.Clear();
         observedTrends.Clear();
         spoken.Clear();
+        statisticsBySegment.Clear();
         teamStatistics = null;
         invalidatedStatistics = null;
         StatisticsRevision = 0;
@@ -131,11 +137,14 @@ internal sealed class TacticalCommentary
             完整统计看板 = currentStatistics ? Describe(teamStatistics, players) : null,
             较早的统计看板 = !currentStatistics && teamStatistics is { } earlier && earlier.Clock < frame.Clock
                 ? Describe(earlier, players) : null,
+            分段球队统计 = statisticsBySegment.Values
+                .Where(sample => sample.Clock < frame.Clock && !ReferenceEquals(teamStatistics, sample))
+                .Select(sample => Describe(sample, players)),
         }, readably);
         var text = await writer.WriteAsync(model, "你是中文足球解说员。综合以下全部数据，自行分析，不复述事件列表。" +
             "请只返回一句自然的战术评论；没有足够的新依据就返回「无」。" +
             "精彩画面只是不完整观察，约250时间刻为一个比赛分钟。只使用所给球队、球员和事实，" +
-            "比赛统计以标明的采样时间和比分为准，较早的统计看板只可用于说明当时的比赛，不能当作当前数字。" +
+            "比赛统计以标明的采样时间和比分为准，可比较分段统计来判断变化；历史统计不能当作当前数字。" +
             "本场球员评分只对应这场比赛的采样时刻，不代表赛季平均水平。" +
             "没提供的字段是未知。不要从片段推算全场统计，不报未核实的数字或站位，不重复已播评论。建议用尝试语气。" +
             "提到名称时用【主队】【客队】【球员1】等对应引用。要说比分，只能在句首写【比分】，然后补分析，" +

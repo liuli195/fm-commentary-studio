@@ -17,6 +17,7 @@ internal static class TacticalCommentaryCheck
         var responseText = "【主队】这段时间可以更快把球送到门前。";
         var expectCurrentStatistics = true;
         (int Clock, int AwayGoals)? expectedHistory = null;
+        int? expectedEarlierSegment = 500;
         using var http = new HttpClient(new TestHttpHandler(async request =>
         {
             var payload = await request.Content.ReadAsStringAsync();
@@ -41,6 +42,12 @@ internal static class TacticalCommentaryCheck
                     ratings.TryGetProperty("球员3", out _) || ratings.TryGetProperty("球员99", out _))
                     throw new InvalidDataException("Ratings must belong to the matching player references on both teams.");
             }
+            var trend = matchData.RootElement.GetProperty("分段球队统计");
+            if (expectedEarlierSegment is int earlier && (trend.GetArrayLength() != 1 ||
+                trend[0].GetProperty("采样时间刻").GetInt32() != earlier || trend[0].GetProperty("客队进球").GetInt32() != 0 ||
+                trend[0].GetProperty("主队").GetProperty("成功传球").GetInt32() != 4) ||
+                !expectedEarlierSegment.HasValue && trend.GetArrayLength() != 0)
+                throw new InvalidDataException("The model must receive only retained and time-ordered earlier team data.");
             if (!expectCurrentStatistics && board.ValueKind != System.Text.Json.JsonValueKind.Null)
                 throw new InvalidDataException("A future, stale or score-mismatched snapshot must be absent from the request.");
             var history = matchData.RootElement.GetProperty("较早的统计看板");
@@ -66,6 +73,12 @@ internal static class TacticalCommentaryCheck
         Task<string> Write() => data.WriteAsync(new TextModelClient(http), model, frame, "上半场",
             new FixtureDisplayNames("示例主队", "示例客队", "示例赛事"),
             new[] { new MatchPlayer(1, "Home", "甲球员"), new MatchPlayer(2, "Away", "乙球员"), new MatchPlayer(3, "Home", "替补") });
+        data.ObserveStatistics(statistics with
+        {
+            Clock = 500,
+            AwayGoals = 0,
+            Home = new Dictionary<string, double> { ["成功传球"] = 4 },
+        });
         data.ObserveStatistics(statistics);
         if (!data.HasNewCurrentStatistics(frame, null) || data.HasNewCurrentStatistics(frame, data.StatisticsRevision))
             throw new InvalidDataException("A fresh team board alone must qualify for the existing quiet slot, once for each revision.");
@@ -83,6 +96,7 @@ internal static class TacticalCommentaryCheck
         if (await Write() != "主队0比1客队，主队还能加强进攻。")
             throw new InvalidDataException("A requested score line must use its canonical orientation.");
         expectCurrentStatistics = false;
+        expectedEarlierSegment = null;
         foreach (var stale in new[] { statistics with { Clock = 1901 }, statistics with { Clock = 649 }, statistics with { AwayGoals = 0 } })
         {
             expectedHistory = stale.Clock <= frame.Clock ? (stale.Clock, stale.AwayGoals) : null;
@@ -96,6 +110,12 @@ internal static class TacticalCommentaryCheck
         expectedHistory = null;
         data.Reset();
         data.Observe(frame);
+        data.ObserveStatistics(statistics with
+        {
+            Clock = 800,
+            AwayGoals = 0,
+            Home = new Dictionary<string, double> { ["成功传球"] = 4 },
+        });
         data.ObserveStatistics(statistics);
         var expires = new MatchSnapshot(3100, 0, 1, MatchMode.Highlights, Array.Empty<MatchSignal>());
         data.ObserveStatistics(statistics with { Clock = 3100 });
@@ -104,6 +124,7 @@ internal static class TacticalCommentaryCheck
         data.ObserveStatistics(statistics);
         data.Observe(new MatchSnapshot(1750, 0, 1, MatchMode.Highlights, Array.Empty<MatchSignal>()));
         data.Observe(frame);
+        expectedEarlierSegment = 800;
         await Write();
         data.ObserveStatistics(statistics with { Clock = 1810 });
         await Write();
