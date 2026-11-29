@@ -1354,7 +1354,8 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
             return;
         }
         if (tacticalRequest == null && (input.Observations > 0 || input.StatisticsRevision > 0) && tacticalInput != input &&
-            (tacticalOpportunity || (phase is "中场" or "加时中场" or "终场") && tacticalInput?.Phase != phase) &&
+            (tactics.HasNewCurrentStatistics(snapshot, tacticalInput?.StatisticsRevision) || tacticalOpportunity ||
+                (phase is "中场" or "加时中场" or "终场") && tacticalInput?.Phase != phase) &&
             configuration.SelectedTextModel is { } writer)
         {
             tacticalOpportunity = false;

@@ -16,6 +16,7 @@ internal static class TacticalCommentaryCheck
         data.ObserveTrend(new CommentaryCue(CommentaryScene.RepeatedChances, "sample", 1885, 0) { Team = "Home" });
         var responseText = "【主队】这段时间可以更快把球送到门前。";
         var expectCurrentStatistics = true;
+        (int Clock, int AwayGoals)? expectedHistory = null;
         using var http = new HttpClient(new TestHttpHandler(async request =>
         {
             var payload = await request.Content.ReadAsStringAsync();
@@ -35,6 +36,12 @@ internal static class TacticalCommentaryCheck
                 throw new InvalidDataException("The tactical request must carry the time, both teams and the difference between zero and unknown.");
             if (!expectCurrentStatistics && board.ValueKind != System.Text.Json.JsonValueKind.Null)
                 throw new InvalidDataException("A future, stale or score-mismatched snapshot must be absent from the request.");
+            var history = matchData.RootElement.GetProperty("较早的统计看板");
+            if (expectedHistory is { } expected && (history.GetProperty("采样时间刻").GetInt32() != expected.Clock ||
+                history.GetProperty("客队进球").GetInt32() != expected.AwayGoals ||
+                history.GetProperty("客队").GetProperty("成功传球").GetInt32() != 11) ||
+                !expectedHistory.HasValue && history.ValueKind != System.Text.Json.JsonValueKind.Null)
+                throw new InvalidDataException("A trustworthy past board must retain its own time and score, and must not return after rewinding.");
             return new HttpResponseMessage(System.Net.HttpStatusCode.OK)
             {
                 Content = new StringContent(System.Text.Json.JsonSerializer.Serialize(
@@ -50,6 +57,8 @@ internal static class TacticalCommentaryCheck
             new FixtureDisplayNames("示例主队", "示例客队", "示例赛事"),
             new[] { new MatchPlayer(1, "Home", "甲球员"), new MatchPlayer(2, "Away", "乙球员") });
         data.ObserveStatistics(statistics);
+        if (!data.HasNewCurrentStatistics(frame, null) || data.HasNewCurrentStatistics(frame, data.StatisticsRevision))
+            throw new InvalidDataException("A fresh team board alone must qualify for the existing quiet slot, once for each revision.");
         var line = await Write();
         if (line != "示例主队这段时间可以更快把球送到门前。")
             throw new InvalidDataException("A single qualified tactical response must reach playback.");
@@ -66,9 +75,13 @@ internal static class TacticalCommentaryCheck
         expectCurrentStatistics = false;
         foreach (var stale in new[] { statistics with { Clock = 1901 }, statistics with { Clock = 649 }, statistics with { AwayGoals = 0 } })
         {
+            expectedHistory = stale.Clock <= frame.Clock ? (stale.Clock, stale.AwayGoals) : null;
             data.ObserveStatistics(stale);
+            if (data.HasNewCurrentStatistics(frame, null))
+                throw new InvalidDataException("Unavailable current data must not create a new tactical opportunity.");
             await Write();
         }
+        expectedHistory = null;
         data.ObserveStatistics(statistics);
         data.Observe(new MatchSnapshot(1750, 0, 1, MatchMode.Highlights, Array.Empty<MatchSignal>()));
         data.Observe(frame);
