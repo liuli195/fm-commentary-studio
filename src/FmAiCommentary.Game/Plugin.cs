@@ -135,7 +135,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
     private readonly TacticalCommentary tactics = new();
     private CancellationTokenSource tacticalCancellation;
     private Task<string> tacticalRequest;
-    private float tacticalRequestedAt;
+    private float tacticalRequestedAt = float.NegativeInfinity;
     private (string Phase, int Home, int Away, int Observations, int StatisticsRevision)? tacticalInput;
     private readonly TacticalTeamStatisticsReader tacticalStatisticsReader = new();
     private float nextTacticalStatisticsRead;
@@ -1167,6 +1167,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
     {
         CancelTacticalRequest();
         tacticalInput = null;
+        tacticalRequestedAt = float.NegativeInfinity;
         tacticalStatisticsReader.Reset();
         nextTacticalStatisticsRead = 0;
         tacticalOpportunity = false;
@@ -1342,7 +1343,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
             previous.Home != input.Home || previous.Away != input.Away))
             CancelTacticalRequest();
         if (!noSelectedCue || liveSpeech != null || (speaker != null && speaker.isPlaying) ||
-            !commentary.CanQueueTactical(now))
+            !commentary.CanQueueTactical(now, tacticalRequest == null ? tacticalRequestedAt : float.NegativeInfinity))
             return;
         if (tacticalRequest is { IsCompleted: true } ready)
         {

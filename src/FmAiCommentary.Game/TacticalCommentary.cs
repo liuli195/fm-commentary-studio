@@ -35,11 +35,10 @@ internal sealed class TacticalCommentary
 
     internal void ObserveStatistics(TacticalTeamStatistics statistics)
     {
-        if (statistics.HasSameValues(invalidatedStatistics))
+        if (statistics.HasSameValues(invalidatedStatistics) || statistics.HasSameValues(teamStatistics))
             return;
         invalidatedStatistics = null;
-        if (!statistics.HasSameValues(teamStatistics))
-            StatisticsRevision++;
+        StatisticsRevision++;
         teamStatistics = statistics;
     }
 

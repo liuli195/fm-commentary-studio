@@ -76,12 +76,21 @@ internal static class TacticalCommentaryCheck
         foreach (var stale in new[] { statistics with { Clock = 1901 }, statistics with { Clock = 649 }, statistics with { AwayGoals = 0 } })
         {
             expectedHistory = stale.Clock <= frame.Clock ? (stale.Clock, stale.AwayGoals) : null;
+            data.Reset();
+            data.Observe(frame);
             data.ObserveStatistics(stale);
             if (data.HasNewCurrentStatistics(frame, null))
                 throw new InvalidDataException("Unavailable current data must not create a new tactical opportunity.");
             await Write();
         }
         expectedHistory = null;
+        data.Reset();
+        data.Observe(frame);
+        data.ObserveStatistics(statistics);
+        var expires = new MatchSnapshot(3100, 0, 1, MatchMode.Highlights, Array.Empty<MatchSignal>());
+        data.ObserveStatistics(statistics with { Clock = 3100 });
+        if (data.HasNewCurrentStatistics(expires, null))
+            throw new InvalidDataException("A clock change alone must not revive already analyzed statistics.");
         data.ObserveStatistics(statistics);
         data.Observe(new MatchSnapshot(1750, 0, 1, MatchMode.Highlights, Array.Empty<MatchSignal>()));
         data.Observe(frame);
@@ -89,6 +98,8 @@ internal static class TacticalCommentaryCheck
         data.ObserveStatistics(statistics with { Clock = 1810 });
         await Write();
         var match = new MatchCommentary();
+        if (match.CanQueueTactical(24.99, lastAnalysisRequest: 0) || !match.CanQueueTactical(25, lastAnalysisRequest: 0))
+            throw new InvalidDataException("An unanswered model request must reuse the existing tactical interval.");
         match.QueueTactical(line, frame, "上半场", 1);
         var cue = match.Observe(frame, 1, false, _ => true).Next;
         if (cue?.Scene != CommentaryScene.Shot)

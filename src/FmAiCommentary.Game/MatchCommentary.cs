@@ -473,7 +473,10 @@ internal sealed class MatchCommentary
         extraTimeStarted ? (extraTimeIntervalReached ? "加时下半场" : "加时上半场") :
         secondHalfStarted || frame.Clock >= 12000 ? "下半场" : "上半场";
 
-    internal bool CanQueueTactical(double now) => pending.Count == 0 &&
+    private const double StateOfPlayIntervalSeconds = 25;
+
+    internal bool CanQueueTactical(double now, double lastAnalysisRequest = double.NegativeInfinity) =>
+        pending.Count == 0 && now - lastAnalysisRequest >= StateOfPlayIntervalSeconds &&
         RoutineIntervalReason(new CommentaryCue(CommentaryScene.TacticalAnalysis, "tactics", 0, now), now, "") == null;
 
     internal static bool CanUseTacticalPlaybackSpeed(MatchMode mode, float speed, float? normalHighlightSpeed) =>
@@ -2882,7 +2885,7 @@ internal sealed class MatchCommentary
         var (previous, minimum) = group switch
         {
             "日常" => (lastBuildUpPlayback, 18),
-            "走势" => (lastStateOfPlayPlayback, 25),
+            "走势" => (lastStateOfPlayPlayback, StateOfPlayIntervalSeconds),
             _ => ((double?)null, 0),
         };
         return previous is double started && now - started < minimum
