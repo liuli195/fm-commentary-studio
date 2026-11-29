@@ -165,9 +165,9 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
         if (configuration?.Enabled != true)
             return null;
         if (voiceGenerationEnabled && requestedVoiceSignature != null &&
-            voiceLock.IsLockedTo(BaseVoiceCache.VoiceKey(requestedVoiceSignature)))
+            voiceLock.HasLockedRecordingsFor(BaseVoiceCache.VoiceKey(requestedVoiceSignature)))
             return requestedVoiceChoice;
-        return voiceLock.IsLockedTo(retainedMatchVoiceKey) ? retainedMatchVoice : null;
+        return voiceLock.HasLockedRecordingsFor(retainedMatchVoiceKey) ? retainedMatchVoice : null;
     }
     private string voiceMessage;
     private string adaptiveVoiceMessage;
@@ -496,7 +496,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
             (readingVoice != null || !refresh && voiceMessage != null))
             return;
         if (retainedMatchVoice == null && voiceGenerationEnabled && requestedVoiceSignature != null &&
-            voiceLock.IsLockedTo(BaseVoiceCache.VoiceKey(requestedVoiceSignature)))
+            voiceLock.ActiveVoiceKey == BaseVoiceCache.VoiceKey(requestedVoiceSignature))
         {
             retainedMatchVoice = requestedVoiceChoice;
             retainedMatchVoiceKey = voiceLock.ActiveVoiceKey;
