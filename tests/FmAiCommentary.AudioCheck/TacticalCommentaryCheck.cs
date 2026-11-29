@@ -32,13 +32,30 @@ internal static class TacticalCommentaryCheck
         if (line != "示例主队这段时间可以更快把球送到门前。")
             throw new InvalidDataException("A single qualified tactical response must reach playback.");
         var match = new MatchCommentary();
-        match.QueueTactical(line, frame.Clock, 1);
+        match.QueueTactical(line, frame, "上半场", 1);
         var cue = match.Observe(frame, 1, false, _ => true).Next;
         if (cue?.Scene != CommentaryScene.Shot)
             throw new InvalidDataException("The live shot must come before a tactical response.");
         var quiet = new MatchSnapshot(1901, 0, 1, MatchMode.Highlights, Array.Empty<MatchSignal>());
         if (match.Observe(quiet, 2, false, _ => true).Next?.LiveLine?.Detail != line)
             throw new InvalidDataException("The shared queue must offer the tactical response in the next gap.");
+        var review = new MatchCommentary();
+        review.QueueTactical(line, frame, "上半场", 1);
+        var checkingScore = new MatchSnapshot(1901, 0, 1, MatchMode.Highlights,
+            new[] { new MatchSignal(8, 1901, "EventVarPreDecisionWasItOffside") });
+        if (review.Observe(checkingScore, 2, false, _ => false).Next?.Scene == CommentaryScene.TacticalAnalysis)
+            throw new InvalidDataException("A pending review invalidates tactical commentary even without a local review clip.");
+        var changedPhase = new MatchCommentary();
+        changedPhase.QueueTactical(line, frame, "上半场", 1);
+        var nextHalf = new MatchSnapshot(12500, 0, 1, MatchMode.Highlights, Array.Empty<MatchSignal>());
+        if (changedPhase.Observe(nextHalf, 2, false, _ => true).Next?.Scene == CommentaryScene.TacticalAnalysis)
+            throw new InvalidDataException("A queued sentence must not cross into the next half.");
+        var late = new MatchCommentary();
+        late.QueueTactical(line, frame, "上半场", 1);
+        if (late.Observe(frame, 6, false, _ => false).Next?.Scene == CommentaryScene.TacticalAnalysis ||
+            MatchCommentary.CanUseTacticalPlaybackSpeed(MatchMode.Highlights, 3, 1.5f) ||
+            MatchCommentary.CanUseTacticalPlaybackSpeed(MatchMode.Idle, 12, 1.5f))
+            throw new InvalidDataException("Late replies and sustained fast playback must not create tactical audio.");
 
         var directory = Path.Combine(Path.GetTempPath(), "fm-budget-" + Guid.NewGuid().ToString("N"));
         try
@@ -73,7 +90,7 @@ internal static class TacticalCommentaryCheck
             {
             }
             var suppressed = new MatchCommentary();
-            suppressed.QueueTactical(line, frame.Clock, 1);
+            suppressed.QueueTactical(line, frame, "上半场", 1);
             if (suppressed.Observe(quiet, 2, false, _ => true, allowTactics: false).Next != null)
                 throw new InvalidDataException("An exhausted budget must remove an unplayed tactical cue.");
         }

@@ -13,6 +13,7 @@ internal sealed class TacticalCommentary
 {
     private static readonly JsonSerializerOptions readably = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
     private readonly Dictionary<(int Index, int Clock, string Code), MatchSignal> observations = new();
+    private readonly HashSet<(int Clock, string Team, CommentaryScene Scene)> observedTrends = new();
     private readonly List<string> spoken = new();
 
     internal void Observe(MatchSnapshot frame)
@@ -27,12 +28,15 @@ internal sealed class TacticalCommentary
     internal void Reset()
     {
         observations.Clear();
+        observedTrends.Clear();
         spoken.Clear();
     }
 
     internal int ObservationCount => observations.Count;
 
     internal void MarkSpoken(string text) => spoken.Add(text);
+
+    internal void ObserveTrend(CommentaryCue cue) => observedTrends.Add((cue.Clock, cue.Team, cue.Scene));
 
     internal async Task<string> WriteAsync(TextModelClient writer, ModelChoice model, MatchSnapshot frame,
         string phase, FixtureDisplayNames? fixture, IReadOnlyList<MatchPlayer> players, CancellationToken cancellation = default)
@@ -53,6 +57,8 @@ internal sealed class TacticalCommentary
             精彩画面观察 = observations.Values.Where(signal => signal.Clock <= frame.Clock)
                 .OrderBy(signal => signal.Clock).ThenBy(signal => signal.Index)
                 .Select(signal => new { 时间刻 = signal.Clock, 事件 = signal.Code, 球队 = signal.Team, 球员 = signal.PlayerText }),
+            已观察到的阶段走势 = observedTrends.Where(trend => trend.Clock <= frame.Clock).OrderBy(trend => trend.Clock)
+                .Select(trend => new { 时间刻 = trend.Clock, 球队 = trend.Team, 走势 = trend.Scene.ToString() }),
             已播战术评论 = previousComments,
             完整统计看板 = (object)null,
         }, readably);
@@ -75,7 +81,9 @@ internal sealed class TacticalCommentary
         values["客队"] = fixture?.Away;
         values["主队进球"] = frame.HomeGoals.ToString(System.Globalization.CultureInfo.InvariantCulture);
         values["客队进球"] = frame.AwayGoals.ToString(System.Globalization.CultureInfo.InvariantCulture);
-        if (Regex.Replace(text, @"【[^【】]+】", "").Any(char.IsDigit))
+        var literal = Regex.Replace(text, @"【[^【】]+】", "");
+        if (literal.Any(char.IsDigit) ||
+            Regex.IsMatch(literal, @"[零〇一两二三四五六七八九十]+\s*[比：:]\s*[零〇一两二三四五六七八九十]+|百分之|[%％]"))
             return null;
         var resolved = Regex.Replace(text, @"【([^【】]+)】", match =>
             values.GetValueOrDefault(match.Groups[1].Value) ?? match.Value);

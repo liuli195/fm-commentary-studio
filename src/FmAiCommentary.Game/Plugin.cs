@@ -135,6 +135,8 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
     private readonly TacticalCommentary tactics = new();
     private CancellationTokenSource tacticalCancellation;
     private Task<string> tacticalRequest;
+    private float tacticalRequestedAt;
+    private float? normalHighlightSpeed;
     private (string Phase, int Home, int Away, int Observations)? tacticalInput;
     private string speakingTacticalPhase;
     private bool tacticalOpportunity;
@@ -254,7 +256,10 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
             reportTrendQueued: cue =>
             {
                 if (cue.Scene != CommentaryScene.TacticalAnalysis)
+                {
                     tacticalOpportunity = true;
+                    tactics.ObserveTrend(cue);
+                }
                 Record(playbackTimeline.Note(cue, cue.QueuedAt, DateTimeOffset.UtcNow, "入队", "组 走势"));
             });
         configPath = Path.Combine(directory, "config.json");
@@ -1096,8 +1101,10 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
         else if (openingAfterOldMatch)
             ClearMatchPresentationData();
         var gameSpeed = MathF.Round(frame.CurrentPlaybackSpeed, 2);
+        if (mode == MatchMode.Highlights && gameSpeed > 0 && !normalHighlightSpeed.HasValue)
+            normalHighlightSpeed = gameSpeed;
         var keepTacticalTiming = Math.Abs((long)frame.CurrentTimeSlice - lastLiveClock) < 250 &&
-            (reportedPlayback is not { } speedBefore || mode == MatchMode.Idle || gameSpeed <= speedBefore.Speed || lastLiveClock == 0);
+            MatchCommentary.CanUseTacticalPlaybackSpeed(mode, gameSpeed, normalHighlightSpeed);
         var atLineup = MatchCommentary.CanStillBeAtLineup(frame.CurrentTimeSlice, mode) && ReadLineup(now);
         if (liveSpeech != null || pendingLiveSpeech != null)
         {
@@ -1143,6 +1150,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
         CancelTacticalRequest();
         tacticalInput = null;
         tacticalOpportunity = false;
+        normalHighlightSpeed = null;
         tactics.Reset();
         EndLiveSpeech("比赛切换");
         if (starterDrafts != null && StarterProfileReady && starterDrafts.Key == lastReadyStarters?.DraftKey)
@@ -1321,17 +1329,18 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
         {
             CancelTacticalRequest();
             if (ready.IsCompletedSuccessfully && ready.Result is { } line)
-                commentary.QueueTactical(line, snapshot.Clock, now);
+                commentary.QueueTactical(line, snapshot, phase, tacticalRequestedAt);
             else if (ready.IsFaulted)
                 Record("战术写词失败，继续比赛解说。");
             return;
         }
         if (tacticalRequest == null && input.Observations > 0 && tacticalInput != input &&
-            (tacticalOpportunity || (phase is "中场" or "终场") && tacticalInput?.Phase != phase) &&
+            (tacticalOpportunity || (phase is "中场" or "加时中场" or "终场") && tacticalInput?.Phase != phase) &&
             configuration.SelectedTextModel is { } writer)
         {
             tacticalOpportunity = false;
             tacticalInput = input;
+            tacticalRequestedAt = now;
             tacticalCancellation = new CancellationTokenSource();
             tacticalRequest = tactics.WriteAsync(adaptiveWriter, writer, snapshot, phase, fixtureText, roster, tacticalCancellation.Token);
         }

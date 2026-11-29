@@ -274,6 +274,7 @@ internal sealed class CommentaryCue
     internal int PossessionPhase { get; init; }
     internal int? FirstCoveredPass { get; init; }
     internal (int Clock, int SignalIndex)? ResolvedPass { get; init; }
+    internal (string Phase, int Home, int Away)? TacticalContext { get; init; }
 
     internal CommentaryCue(CommentaryScene scene, string source, int clock, double queuedAt, string audioPosition = null,
         IReadOnlyList<string> audioParts = null, bool requiresParts = false, string sharedBodyNamePosition = null)
@@ -444,6 +445,8 @@ internal sealed class MatchCommentary
     private double? refereeCalledPlayerAt;
     private double? penaltyTakenAt;
     private bool tacticsAllowed = true;
+    private MatchSnapshot tacticalFrame;
+    private int? tacticalIntervalClock;
 
     internal MatchCommentary(Action<CommentaryCue, string> reportSkip = null, Random nameRandom = null,
         Action<CommentaryCue> reportMissing = null, Action<CommentaryCue, bool> reportDedicatedMissing = null,
@@ -462,18 +465,27 @@ internal sealed class MatchCommentary
 
     internal string TacticalPhase(MatchSnapshot frame) =>
         frame.LineupVisible || frame.Mode == MatchMode.Replay || shootout.Started || goalUnderReview ||
-            penaltyUnderReview || unmatchedScoreClock.HasValue ? null :
+            penaltyUnderReview || unmatchedScoreClock.HasValue && unmatchedGoal != null ? null :
         HasFinished ? "终场" :
-        frame.Mode == MatchMode.Idle ? lastHalftimePlayback.HasValue && frame.Clock <= 12000 ? "中场" : null :
+        frame.Mode == MatchMode.Idle ? frame.Clock == tacticalIntervalClock
+            ? extraTimeStarted ? "加时中场" : "中场"
+            : null :
         extraTimeStarted ? (extraTimeIntervalReached ? "加时下半场" : "加时上半场") :
         secondHalfStarted || frame.Clock >= 12000 ? "下半场" : "上半场";
 
     internal bool CanQueueTactical(double now) => pending.Count == 0 &&
         RoutineIntervalReason(new CommentaryCue(CommentaryScene.TacticalAnalysis, "tactics", 0, now), now, "") == null;
 
-    internal void QueueTactical(string line, int clock, double now) =>
-        Queue(new CommentaryCue(CommentaryScene.TacticalAnalysis, "tactics", clock, now)
-            { LiveLine = new LiveLineFacts(LiveScene.Tactics, Detail: line) }, _ => true);
+    internal static bool CanUseTacticalPlaybackSpeed(MatchMode mode, float speed, float? normalHighlightSpeed) =>
+        mode == MatchMode.Idle && speed == 0 ||
+        mode == MatchMode.Highlights && speed > 0 && speed <= normalHighlightSpeed;
+
+    internal void QueueTactical(string line, MatchSnapshot frame, string phase, double requestedAt) =>
+        Queue(new CommentaryCue(CommentaryScene.TacticalAnalysis, "tactics", frame.Clock, requestedAt)
+        {
+            LiveLine = new LiveLineFacts(LiveScene.Tactics, Detail: line),
+            TacticalContext = (phase, frame.HomeGoals, frame.AwayGoals),
+        }, _ => true);
 
     internal void DiscardTactics() => DiscardPending(cue => BroadcastTier(cue.Scene) == 1, "本场战术播报暂停");
 
@@ -540,6 +552,7 @@ internal sealed class MatchCommentary
         recentScorerText = null;
         lastShotOutcomeClock = null;
         lastHalfSummaryClock = null;
+        tacticalIntervalClock = null;
         lastKeyChallengeClock = null;
         lastVolleyClock = null;
         lastCrossClock = lastThroughBallClock = lastLongPassClock = lastKeeperReboundClock = null;
@@ -672,6 +685,7 @@ internal sealed class MatchCommentary
     {
         this.liveReservation = liveReservation;
         this.canReplaceHighlight = canReplaceHighlight;
+        tacticalFrame = frame;
         tacticsAllowed = allowTactics;
         if (!tacticsAllowed)
             DiscardTactics();
@@ -1264,6 +1278,10 @@ internal sealed class MatchCommentary
 
     private CommentaryDecision TakeNext(double now, bool playing, Predicate<CommentaryCue> permitted = null)
     {
+        if (tacticalFrame is { } frame)
+            DiscardPending(cue => cue.TacticalContext is { } context &&
+                (context.Phase != TacticalPhase(frame) || context.Home != frame.HomeGoals || context.Away != frame.AwayGoals),
+                "战术评论已过时");
         var protectingIntroduction = IsOpeningIntroductionPlaying(playing);
         if (protectingIntroduction)
             openingKickoffHeld ??= pending.Find(cue => cue.Scene == CommentaryScene.Kickoff);
@@ -1624,6 +1642,7 @@ internal sealed class MatchCommentary
             if (extraTimeIntervalReached)
                 return true;
             extraTimeStarted = extraTimeIntervalReached = true;
+            tacticalIntervalClock = frame.Clock;
             scene = CommentaryScene.ExtraTimeInterval;
         }
         else if (MatchSignal.IsFinalResult(signal.Code) && signal.Clock >= 22500 &&
@@ -3086,6 +3105,7 @@ internal sealed class MatchCommentary
         activeSetPiece = null;
         activeWoodwork = null;
         matchFlow.MarkHalftime(signal.Clock);
+        tacticalIntervalClock = frame.Clock;
         pendingVerbalWarning = null;
         refereeCalledPlayerAt = null;
         DiscardPending(cue => !IsFullTime(cue.Scene), "比赛进入中场");
