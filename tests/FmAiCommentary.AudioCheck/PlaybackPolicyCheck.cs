@@ -77,6 +77,18 @@ internal static class PlaybackPolicyCheck
             Check(Pass(8, 8, "Away") == null && Step(match, 8.5, 2096).Next?.Scene == CommentaryScene.ForwardPass,
                 "An independent pass must not be affected by the former global silence.");
         }
+        match = new MatchCommentary();
+        for (var index = 0; index < 8; index++)
+        {
+            var clock = 2000 + index * 12;
+            match.Observe(new MatchSnapshot(clock, 0, 0, MatchMode.Highlights,
+                new[] { new MatchSignal(index, clock, "EventPassShortForward", team: "Home") }),
+                index, true, cue => cue.Scene == CommentaryScene.PassingSequence, busy);
+        }
+        Check(match.Observe(new MatchSnapshot(2086, 0, 0, MatchMode.Highlights,
+            new[] { new MatchSignal(8, 2086, "EventDefaultShot", team: "Home") }),
+            7.5, false, cue => cue.Scene == CommentaryScene.PassingSequence).Next == null,
+            "A summary must not start after an unspoken same-team shot has ended the build-up.");
 
         match = new MatchCommentary();
         Step(match, 1, 18303, 1, "EventRestartCorner");

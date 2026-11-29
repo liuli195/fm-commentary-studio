@@ -904,6 +904,7 @@ internal sealed class MatchCommentary
                 }
                 cornerDeliveryClock = null;
                 lastPassResolutionClock = signal.Clock;
+                EndPassingSequence();
                 continue;
             }
             if (signal.Code == "EventDangerousPositionSound")
@@ -940,9 +941,9 @@ internal sealed class MatchCommentary
                 : ResolveCornerOutcome(signal) ?? WeatherScene(signal.Code, now) ?? Classify(signal, frame);
             TrackBuildUp(signal, scene);
             TrackPossession(signal, scene);
-            if (!pass && scene.HasValue && (BreaksPassingMove(scene.Value) || IsShotAction(scene.Value)))
-                passingCount = 0;
-            if (pass && ObservePassChain(signal) is int firstCoveredPass &&
+            if (scene.HasValue && (BreaksPassingMove(scene.Value) || IsShotAction(scene.Value)))
+                EndPassingSequence();
+            else if (pass && ObservePassChain(signal) is int firstCoveredPass &&
                 !pending.Any(item => item.Scene == CommentaryScene.PassingSequence && !HasExpired(item, now)))
                 Queue(new CommentaryCue(CommentaryScene.PassingSequence, signal.Code, signal.Clock, now)
                 {
@@ -2686,6 +2687,12 @@ internal sealed class MatchCommentary
         passingCount++;
         return passingCount >= 8 && (long)signal.Clock - passingStartClock >= 80 &&
             !WithinWindow(signal.Clock, lastPassSequenceClock, 375) ? passingStartClock : null;
+    }
+
+    private void EndPassingSequence()
+    {
+        passingCount = 0;
+        DiscardPending(item => item.FirstCoveredPass.HasValue, "新的动作已经结束这轮传球");
     }
 
     private static bool PassCoveredBy(CommentaryCue pass, CommentaryCue sequence) =>
