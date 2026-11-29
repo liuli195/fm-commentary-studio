@@ -17,12 +17,66 @@ internal static class PlaybackPolicyCheck
         match.MarkPlaybackStarted(pressure, 2);
         Check(Step(match, 2.5, 403).Next == null && reasons.Contains("开播前：日常播报间隔未到"),
             "An already queued state-of-play line must respect its interval.");
-        Check(Step(match, 10.99, 450, 3, "EventHeadClear").Next == null, "Routine clearance is spaced too.");
-        Check(Step(match, 11, 460, 4, "EventPassShortLeft").Next?.Scene == CommentaryScene.LeftPass,
+        var clearance = Step(match, 2.6, 404, 3, "EventHeadClear").Next;
+        Check(clearance?.Scene == CommentaryScene.HeadedClearance,
+            "A recently started trend must not consume a routine playback opportunity.");
+        match.MarkPlaybackStarted(clearance, 2.6);
+        Check(Step(match, 11.59, 450, 4, "EventPassShortLeft").Next == null &&
+            Step(match, 11.6, 451, 5, "EventPassShortLeft").Next?.Scene == CommentaryScene.LeftPass,
             "Routine passes are admitted at nine seconds.");
-        Check(Step(match, 16.99, 490, 5, "EventSittingBack").Next == null &&
-            Step(match, 17, 510, 6, "EventSittingBack").Next?.Scene == CommentaryScene.SittingBack,
+        var freshPass = Step(match, 16, 480, 6, "EventPassShortForward").Next;
+        Check(freshPass?.Scene == CommentaryScene.ForwardPass, "A routine cue is available for the second direction.");
+        match.MarkPlaybackStarted(freshPass, 16);
+        Check(Step(match, 16.99, 490, 7, "EventSittingBack").Next == null &&
+            Step(match, 17, 510, 8, "EventSittingBack").Next?.Scene == CommentaryScene.SittingBack,
             "State-of-play lines are admitted at fifteen seconds.");
+
+        foreach (var missing in new[] { true, false })
+        {
+            match = new MatchCommentary();
+            CommentaryCue ShotTrend(int index, double time, bool hasAudio, bool busyNow = false) =>
+                match.Observe(new MatchSnapshot(400 + index * 40, 0, 0, MatchMode.Highlights,
+                    new[] { new MatchSignal(index, 400 + index * 40, "EventDefaultShot", team: "Home") }),
+                    time, busyNow, cue => hasAudio && cue.Scene == CommentaryScene.RepeatedChances, busyNow ? busy : null).Next;
+            ShotTrend(1, 1, !missing);
+            ShotTrend(2, 2, !missing);
+            Check(ShotTrend(3, 3, !missing, busyNow: !missing) == null, "The first trend must remain unplayed.");
+            var laterTrend = ShotTrend(4, 8, true);
+            Check(laterTrend?.Scene == CommentaryScene.RepeatedChances && laterTrend.Clock == 560,
+                "A missing or expired trend must not consume the later opportunity.");
+            match.MarkPlaybackStarted(laterTrend, 8);
+            Check(ShotTrend(5, 30, true) == null, "An actually played trend still uses its same-type match-clock spacing.");
+        }
+
+        foreach (var trendHasAudio in new[] { false, true })
+        {
+            match = new MatchCommentary();
+            CommentaryCue Pass(int index, double time, string team = "Home") =>
+                match.Observe(new MatchSnapshot(2000 + 12 * index, 0, 0, MatchMode.Highlights,
+                    new[] { new MatchSignal(index, 2000 + 12 * index, "EventPassShortForward", team: team) }),
+                    time, false, cue => trendHasAudio || cue.Scene != CommentaryScene.PassingSequence).Next;
+            for (var index = 0; index < 6; index++)
+            {
+                Pass(index, index);
+                Step(match, index + 0.5, 2000 + 12 * index);
+            }
+            Pass(6, 6.8);
+            var sequence = Pass(7, 7);
+            if (trendHasAudio)
+            {
+                Check(sequence?.Scene == CommentaryScene.PassingSequence, "A verified chain must select the trend.");
+                match.MarkPlaybackStarted(sequence, 7);
+                Check(Step(match, 7.5, 2084).Next == null, "The playing summary covers only its actual earlier passes.");
+            }
+            else
+            {
+                Check(Step(match, 7.5, 2084).Next?.Scene == CommentaryScene.ForwardPass,
+                    "An unheard trend must leave its ordinary pass available.");
+                Step(match, 7.6, 2084);
+            }
+            Check(Pass(8, 8, "Away") == null && Step(match, 8.5, 2096).Next?.Scene == CommentaryScene.ForwardPass,
+                "An independent pass must not be affected by the former global silence.");
+        }
 
         match = new MatchCommentary();
         Step(match, 1, 18303, 1, "EventRestartCorner");

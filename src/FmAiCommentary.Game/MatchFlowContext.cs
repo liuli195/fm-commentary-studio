@@ -6,7 +6,7 @@ namespace FmAiCommentary;
 internal sealed class MatchFlowContext
 {
     private readonly List<(CommentaryScene Scene, string Team, int Clock)> actions = new();
-    private readonly Dictionary<CommentaryScene, int> lastPublished = new();
+    private readonly Dictionary<CommentaryScene, int> lastPlayed = new();
     private readonly Dictionary<string, int> lastGoalForTeam = new();
     private int? lastAction;
     private int? lastSetPiece;
@@ -15,7 +15,7 @@ internal sealed class MatchFlowContext
     internal void Reset()
     {
         actions.Clear();
-        lastPublished.Clear();
+        lastPlayed.Clear();
         lastGoalForTeam.Clear();
         lastAction = null;
         lastSetPiece = null;
@@ -74,45 +74,47 @@ internal sealed class MatchFlowContext
             if (currentAttacks[index].Team != currentAttacks[index - 1].Team)
                 switches++;
         if (attackCount >= 6 && (long)sameTeamAttacks[^1].Clock - sameTeamAttacks[0].Clock >= 180 &&
-            StartLine(CommentaryScene.SustainedPressure, signal.Clock))
+            CanOffer(CommentaryScene.SustainedPressure, signal.Clock))
             yield return CommentaryScene.SustainedPressure;
-        if (switches >= 3 && StartLine(CommentaryScene.OpenMatch, signal.Clock))
+        if (switches >= 3 && CanOffer(CommentaryScene.OpenMatch, signal.Clock))
             yield return CommentaryScene.OpenMatch;
-        if (switches >= 5 && StartLine(CommentaryScene.EndToEnd, signal.Clock))
+        if (switches >= 5 && CanOffer(CommentaryScene.EndToEnd, signal.Clock))
             yield return CommentaryScene.EndToEnd;
         if (shotCount >= 3 && !(lastGoalForTeam.TryGetValue(signal.Team, out var teamGoal) &&
-            (long)signal.Clock - teamGoal is >= 0 and <= 500) && StartLine(CommentaryScene.RepeatedChances, signal.Clock))
+            (long)signal.Clock - teamGoal is >= 0 and <= 500) && CanOffer(CommentaryScene.RepeatedChances, signal.Clock))
             yield return CommentaryScene.RepeatedChances;
 
         var lead = signal.Team == "Home" ? frame.HomeGoals - frame.AwayGoals : frame.AwayGoals - frame.HomeGoals;
         if (signal.Clock >= 18750)
         {
-            if (scene == CommentaryScene.SittingBack && lead > 0 && StartLine(CommentaryScene.ProtectingLead, signal.Clock))
+            if (scene == CommentaryScene.SittingBack && lead > 0 && CanOffer(CommentaryScene.ProtectingLead, signal.Clock))
                 yield return CommentaryScene.ProtectingLead;
-            if (attack && lead < 0 && attackCount >= 3 && StartLine(CommentaryScene.ChasingEqualiser, signal.Clock))
+            if (attack && lead < 0 && attackCount >= 3 && CanOffer(CommentaryScene.ChasingEqualiser, signal.Clock))
                 yield return CommentaryScene.ChasingEqualiser;
             if (attackCount >= 6 && (shotCount >= 2 ||
                 current.Count(item => item.Team == signal.Team && item.Scene == CommentaryScene.CornerAwarded) >= 2) &&
-                StartLine(CommentaryScene.LateSiege, signal.Clock))
+                CanOffer(CommentaryScene.LateSiege, signal.Clock))
                 yield return CommentaryScene.LateSiege;
         }
         if (lastGoal is { } goal && goal.Team != signal.Team && (long)signal.Clock - goal.Clock is >= 0 and <= 400 &&
-            attackCount >= 3 && StartLine(CommentaryScene.ResponseAfterConceding, signal.Clock))
+            attackCount >= 3 && CanOffer(CommentaryScene.ResponseAfterConceding, signal.Clock))
             yield return CommentaryScene.ResponseAfterConceding;
 
         var prior = DominatingSide(actions.Where(item => (long)signal.Clock - item.Clock is > 400 and <= 800 && IsAttack(item.Scene))
             .Select(item => item.Team));
         var present = DominatingSide(currentAttacks.Select(item => item.Team));
-        if (prior != null && present != null && prior != present && StartLine(CommentaryScene.MomentumShift, signal.Clock))
+        if (prior != null && present != null && prior != present && CanOffer(CommentaryScene.MomentumShift, signal.Clock))
             yield return CommentaryScene.MomentumShift;
     }
 
-    private bool StartLine(CommentaryScene scene, int clock)
+    private bool CanOffer(CommentaryScene scene, int clock) =>
+        !lastPlayed.TryGetValue(scene, out var previous) || (long)clock - previous >= 1800;
+
+    internal void MarkPlayed(CommentaryScene scene, int clock)
     {
-        if (lastPublished.TryGetValue(scene, out var previous) && (long)clock - previous < 1800)
-            return false;
-        lastPublished[scene] = clock;
-        return true;
+        lastPlayed[scene] = clock;
+        if (scene == CommentaryScene.QuietSpell && lastAction < clock)
+            lastAction = clock;
     }
 
     private static bool IsAttack(CommentaryScene scene) => scene is CommentaryScene.AttackingPressure or
@@ -125,11 +127,6 @@ internal sealed class MatchFlowContext
     private static string DominatingSide(IEnumerable<string> teams) => teams.GroupBy(team => team)
         .OrderByDescending(group => group.Count()).FirstOrDefault(group => group.Count() >= 3)?.Key;
 
-    internal bool ObserveQuietInterval(int clock)
-    {
-        if (clock <= 1000 || !lastAction.HasValue || (long)clock - lastAction.Value < 6500)
-            return false;
-        lastAction = clock;
-        return true;
-    }
+    internal bool CanOfferQuietInterval(int clock) =>
+        clock > 1000 && lastAction.HasValue && (long)clock - lastAction.Value >= 6500;
 }

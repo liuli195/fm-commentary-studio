@@ -271,6 +271,7 @@ internal sealed class CommentaryCue
     internal string Team { get; init; }
     internal string Player { get; init; }
     internal int PossessionPhase { get; init; }
+    internal int? FirstCoveredPass { get; init; }
 
     internal CommentaryCue(CommentaryScene scene, string source, int clock, double queuedAt, string audioPosition = null,
         IReadOnlyList<string> audioParts = null, bool requiresParts = false, string sharedBodyNamePosition = null)
@@ -415,11 +416,11 @@ internal sealed class MatchCommentary
     private int? lastThrowOutClock;
     private int? lastClearForThrowClock;
     private int? lastTeamPassClock;
-    private string passingTeam;
+    private int passingPhase;
     private int passingCount;
     private int passingStartClock;
     private int? lastPassSequenceClock;
-    private double passQuietUntil;
+    private CommentaryCue lastPlayedPassSequence;
     private int? lastDangerousPositionClock;
     private int? lastOffsideFlagClock;
     private (int Clock, double At)? recentOffside;
@@ -535,10 +536,10 @@ internal sealed class MatchCommentary
         possessionTeam = null;
         lastPassResolutionClock = lastDefensiveActionClock = lastThrowOutClock = lastClearForThrowClock = null;
         lastTeamPassClock = null;
-        passingTeam = null;
+        passingPhase = 0;
         passingCount = 0;
         lastPassSequenceClock = null;
-        passQuietUntil = 0;
+        lastPlayedPassSequence = null;
         lastDangerousPositionClock = null;
         lastOffsideFlagClock = null;
         recentOffside = null;
@@ -605,8 +606,20 @@ internal sealed class MatchCommentary
             lastGoalPlayback = now;
         var routineGroup = RoutinePlaybackGroup(cue);
         if (routineGroup == "走势")
+        {
             lastStateOfPlayPlayback = now;
-        if (routineGroup != "重点")
+            if (cue.Source == "match-flow")
+                matchFlow.MarkPlayed(cue.Scene, cue.Clock);
+            if (cue.FirstCoveredPass.HasValue)
+            {
+                lastPassSequenceClock = cue.Clock;
+                lastPlayedPassSequence = cue;
+                if (cue.PossessionPhase == passingPhase && lastTeamPassClock == cue.Clock)
+                    passingCount = 0;
+                DiscardPending(item => PassCoveredBy(item, cue), "这轮传球已由走势总结覆盖");
+            }
+        }
+        else if (routineGroup == "日常")
             lastBuildUpPlayback = now;
         if (IsLiveAction(cue))
             DiscardPending(item => IsLiveAction(item) && !IsHighlightTakeover(cue, item), "更新的精彩事件已开播");
@@ -919,17 +932,25 @@ internal sealed class MatchCommentary
                 hasRecording(new CommentaryCue(CommentaryScene.FoulFreeKickSequence, queuedFoul.Source, signal.Clock, now));
             if (canCombineFoul)
                 DiscardPending(cue => cue == queuedFoul, "同一次犯规已有任意球结论");
-            var passingSequence = false;
-            if (MatchSignal.IsPass(signal.Code))
-            {
+            var pass = MatchSignal.IsPass(signal.Code);
+            if (pass)
                 lastPassClock = signal.Clock;
-                passingSequence = ObservePassChain(signal, now);
-            }
             var scene = canCombineFoul || IsFoul(signal.Code) && combinedFouls.Fouls.Contains(signal.Clock)
                 ? CommentaryScene.FoulFreeKickSequence
-                : ResolveCornerOutcome(signal) ?? (passingSequence ? CommentaryScene.PassingSequence : WeatherScene(signal.Code, now) ?? Classify(signal, frame));
+                : ResolveCornerOutcome(signal) ?? WeatherScene(signal.Code, now) ?? Classify(signal, frame);
             TrackBuildUp(signal, scene);
             TrackPossession(signal, scene);
+            if (!pass && scene.HasValue && (BreaksPassingMove(scene.Value) || IsShotAction(scene.Value)))
+                passingCount = 0;
+            if (pass && ObservePassChain(signal) is int firstCoveredPass &&
+                !pending.Any(item => item.Scene == CommentaryScene.PassingSequence && !HasExpired(item, now)))
+                Queue(new CommentaryCue(CommentaryScene.PassingSequence, signal.Code, signal.Clock, now)
+                {
+                    Team = signal.Team,
+                    SignalIndex = signal.Index,
+                    PossessionPhase = possessionPhase,
+                    FirstCoveredPass = firstCoveredPass,
+                }, hasRecording);
             if (scene == null)
                 continue;
             if (frame.LiveEnabled && scene == CommentaryScene.GoalCelebration)
@@ -956,9 +977,7 @@ internal sealed class MatchCommentary
                 continue;
             scene = AlignSaveWithDescription(scene.Value, signal.DisplayText);
             foreach (var flowScene in matchFlow.Observe(scene.Value, signal, frame))
-                Queue(new CommentaryCue(flowScene, "match-flow", signal.Clock, now), hasRecording);
-            if (now < passQuietUntil && IsRoutinePass(scene.Value))
-                continue;
+                QueueFlow(flowScene, signal.Clock, now, hasRecording);
             if (scene == CommentaryScene.RefereeCallsPlayerOver)
             {
                 refereeCalledPlayerAt = now;
@@ -1163,8 +1182,8 @@ internal sealed class MatchCommentary
                         audioParts: scoreParts, requiresParts: true), hasRecording);
             }
         }
-        if (matchFlow.ObserveQuietInterval(frame.Clock))
-            Queue(new CommentaryCue(CommentaryScene.QuietSpell, "match-flow", frame.Clock, now), hasRecording);
+        if (matchFlow.CanOfferQuietInterval(frame.Clock))
+            QueueFlow(CommentaryScene.QuietSpell, frame.Clock, now, hasRecording);
 
         PublishDeferredVerdict(now, playing, hasRecording);
         if (pendingVerbalWarning != null && now - pendingVerbalWarning.QueuedAt >= 3)
@@ -1176,6 +1195,12 @@ internal sealed class MatchCommentary
             Queue(new CommentaryCue(scene, warning.Source, warning.Clock, now), hasRecording);
         }
         return TakeNext(now, playing);
+    }
+
+    private void QueueFlow(CommentaryScene scene, int clock, double now, Func<CommentaryCue, bool> hasRecording)
+    {
+        if (!pending.Any(item => item.Scene == scene && !HasExpired(item, now)))
+            Queue(new CommentaryCue(scene, "match-flow", clock, now), hasRecording);
     }
 
     private string LateSavePosition(CommentaryScene scene, MatchSignal signal, MatchSnapshot frame, double now)
@@ -1203,6 +1228,8 @@ internal sealed class MatchCommentary
         if (protectingIntroduction)
             openingKickoffHeld ??= pending.Find(cue => cue.Scene == CommentaryScene.Kickoff);
         DiscardPending(cue => !ReferenceEquals(cue, openingKickoffHeld) && HasExpired(cue, now), "待播已过期");
+        DiscardPending(cue => cue.FirstCoveredPass.HasValue && cue.PossessionPhase != possessionPhase ||
+            cue.Scene == CommentaryScene.QuietSpell && !matchFlow.CanOfferQuietInterval(cue.Clock), "走势所描述的局面已改变");
         DiscardPending(cue => PlaybackRepeatReason(cue, now) != null, "同类事件已有播报");
         DiscardPending(cue => RoutineIntervalBlocks(cue, now), "开播前：日常播报间隔未到");
         var kickoffAfterIntroduction = !playing && introductionPlayed &&
@@ -1914,6 +1941,11 @@ internal sealed class MatchCommentary
 
     private void Queue(CommentaryCue cue, Func<CommentaryCue, bool> hasRecording)
     {
+        if (lastPlayedPassSequence is { } sequence && PassCoveredBy(cue, sequence))
+        {
+            reportSkip?.Invoke(cue, "这轮传球已由走势总结覆盖");
+            return;
+        }
         if (IsShotOutcome(cue.Scene))
         {
             if (!lastShotOutcomeClock.HasValue || cue.Clock > lastShotOutcomeClock.Value)
@@ -2640,27 +2672,26 @@ internal sealed class MatchCommentary
         return scene;
     }
 
-    private bool ObservePassChain(MatchSignal signal, double now)
+    private int? ObservePassChain(MatchSignal signal)
     {
         if (signal.Team is not ("Home" or "Away"))
-            return false;
-        if (passingCount == 0 || passingTeam != signal.Team || !WithinWindow(signal.Clock, lastTeamPassClock, 75))
+            return null;
+        if (passingCount == 0 || passingPhase != possessionPhase || !WithinWindow(signal.Clock, lastTeamPassClock, 75))
         {
             passingStartClock = signal.Clock;
             passingCount = 0;
         }
-        passingTeam = signal.Team;
+        passingPhase = possessionPhase;
         lastTeamPassClock = signal.Clock;
         passingCount++;
-        if (passingCount < 8 || (long)signal.Clock - passingStartClock < 80)
-            return false;
-        passingCount = 0;
-        if (WithinWindow(signal.Clock, lastPassSequenceClock, 375))
-            return false;
-        lastPassSequenceClock = signal.Clock;
-        passQuietUntil = now + 5;
-        return true;
+        return passingCount >= 8 && (long)signal.Clock - passingStartClock >= 80 &&
+            !WithinWindow(signal.Clock, lastPassSequenceClock, 375) ? passingStartClock : null;
     }
+
+    private static bool PassCoveredBy(CommentaryCue pass, CommentaryCue sequence) =>
+        IsRoutineLeadIn(pass.Scene) && pass.Team == sequence.Team && pass.PossessionPhase == sequence.PossessionPhase &&
+        sequence.FirstCoveredPass is int first && pass.Clock >= first && pass.Clock <= sequence.Clock &&
+        pass.SignalIndex >= 0 && pass.SignalIndex <= sequence.SignalIndex;
 
     private static bool IsRoutinePass(CommentaryScene scene) => scene is CommentaryScene.ShortPass or
         CommentaryScene.MediumPass or CommentaryScene.LeftPass or CommentaryScene.RightPass or CommentaryScene.ForwardPass or
@@ -2692,8 +2723,12 @@ internal sealed class MatchCommentary
     private bool RoutineIntervalBlocks(CommentaryCue cue, double now)
     {
         var group = RoutinePlaybackGroup(cue);
-        return group != "重点" && (now - lastBuildUpPlayback < 9 ||
-            group == "走势" && now - lastStateOfPlayPlayback < 15);
+        return group switch
+        {
+            "日常" => now - lastBuildUpPlayback < 9,
+            "走势" => now - lastStateOfPlayPlayback < 15,
+            _ => false,
+        };
     }
 
     internal static bool IsRequiredPlayback(CommentaryCue cue) =>

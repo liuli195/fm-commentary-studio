@@ -1346,11 +1346,13 @@ for (var i = 0; i < 40; i++)
     var clock = 2000 + 12 * i;
     var chain = new MatchSnapshot(clock, 0, 0, MatchMode.Highlights,
         new[] { new MatchSignal(i, clock, "EventPassShortForward", team: "Home") });
-    CommentaryScene? expected = i is 7 or 39 ? CommentaryScene.PassingSequence
-        : i is >= 8 and <= 11 ? null : CommentaryScene.ForwardPass;
-    if ((match.Observe(chain, i, false, _ => true).Next ??
-        match.Observe(chain, i + 0.5, false, _ => true).Next)?.Scene != expected)
+    var expected = i is 7 or 39 ? CommentaryScene.PassingSequence : CommentaryScene.ForwardPass;
+    var played = match.Observe(chain, i, false, _ => true).Next ??
+        match.Observe(chain, i + 0.5, false, _ => true).Next;
+    if (played?.Scene != expected)
         throw new InvalidDataException("A pass sequence was announced again before its cooldown or missed after it.");
+    if (played.Scene == CommentaryScene.PassingSequence)
+        match.MarkPlaybackStarted(played, i);
 }
 Console.WriteLine("Passing sequence: verified team, count, span and cooldown.");
 
@@ -1358,8 +1360,11 @@ match.Reset();
 foreach (var (clock, expected) in new[] { (100, false), (6599, false), (6600, true), (6601, false) })
 {
     var quietFrame = new MatchSnapshot(clock, 0, 0, MatchMode.Highlights, Array.Empty<MatchSignal>());
-    if ((match.Observe(quietFrame, clock, false, cue => cue.Scene == CommentaryScene.QuietSpell).Next != null) != expected)
+    var quiet = match.Observe(quietFrame, clock, false, cue => cue.Scene == CommentaryScene.QuietSpell).Next;
+    if ((quiet != null) != expected)
         throw new InvalidDataException("The quiet spell did not require the full interval without action or repeated immediately.");
+    if (quiet != null)
+        match.MarkPlaybackStarted(quiet, clock);
 }
 foreach (var (team, gap, shouldPlay) in new[] { ("Away", 200, true), ("Home", 200, false), ("Away", 201, false) })
 {
