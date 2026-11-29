@@ -1249,7 +1249,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
             EndPendingLiveSpeech("比赛事件接管");
         if (liveSpeech != null)
         {
-            if (decision.StopCurrent || decision.FadeCurrent || decision.Next != null && !preparingTakeover)
+            if (LiveSpeechTransition.ShouldEndForDecision(liveSpeech.Cue, decision, preparingTakeover))
                 EndLiveSpeech(decision.Next is { } challenger && MatchCommentary.IsHighlightTakeover(liveSpeech.Cue, challenger)
                     ? "更新的精彩事件接管" : "比赛事件接管");
             else
@@ -2218,6 +2218,8 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
         }
 
         Record($"录音已挂到播放器：{name}，{cue.Source}，{cue.Clock}");
+        if (liveSpeech?.Cue.Scene == CommentaryScene.TacticalAnalysis)
+            EndLiveSpeech("更新的精彩事件接管");
         if (StartPlayback(clip, now))
         {
             playingSelection = selection;

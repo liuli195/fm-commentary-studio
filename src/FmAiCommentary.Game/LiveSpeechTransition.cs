@@ -6,6 +6,10 @@ internal enum LiveSpeechReadiness { Waiting, Ready, Expired, Unavailable, Repeat
 
 internal static class LiveSpeechTransition
 {
+    internal static bool ShouldEndForDecision(CommentaryCue current, CommentaryDecision decision, bool preparingTakeover) =>
+        decision.StopCurrent || decision.FadeCurrent || decision.Next is { } next && !preparingTakeover &&
+        (current.Scene != CommentaryScene.TacticalAnalysis || next.LiveLine != null);
+
     internal static bool CanStillStart(CommentaryCue cue, double now, LiveSpeechAudio current, int playerPosition)
     {
         var wait = current != null && MatchCommentary.IsHighlightTakeover(current.Cue, cue)

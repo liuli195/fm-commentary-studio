@@ -11,6 +11,13 @@ internal static class LiveSpeechTransitionCheck
 {
     internal static async Task Run()
     {
+        var tactics = new CommentaryCue(CommentaryScene.TacticalAnalysis, "tactics", 3246, 1);
+        var shot = new CommentaryCue(CommentaryScene.Shot, "EventDefaultShot", 3252, 2);
+        if (LiveSpeechTransition.ShouldEndForDecision(tactics, new CommentaryDecision(shot), false))
+            throw new InvalidDataException("Selecting a shot cannot interrupt tactical audio before a replacement recording is ready.");
+        if (!LiveSpeechTransition.ShouldEndForDecision(tactics, new CommentaryDecision(shot, stopCurrent: true), false))
+            throw new InvalidDataException("An explicit match stop still ends tactical audio immediately.");
+
         var timeline = new PlaybackTimeline();
         var at = new DateTimeOffset(2026, 11, 28, 0, 0, 0, TimeSpan.Zero);
         var timelineCue = new CommentaryCue(CommentaryScene.ShortPass, "pass", 400, 1);
