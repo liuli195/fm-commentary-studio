@@ -86,7 +86,7 @@ internal sealed class LiveLineLibrary
         if (line == null || string.IsNullOrWhiteSpace(line.Id) || string.IsNullOrWhiteSpace(line.Text) ||
             string.IsNullOrWhiteSpace(line.Direction) ||
             line.Text.Length > (highlight ? AdaptiveLineWriter.HighlightTextLimit : AdaptiveLineWriter.TextLimit) ||
-            highlight && !line.Text.StartsWith(LiveCommentaryLines.PlayerSlot, StringComparison.Ordinal) ||
+            highlight && !line.Text.Contains(LiveCommentaryLines.PlayerSlot, StringComparison.Ordinal) ||
             line.Direction.Length > AdaptiveLineWriter.DirectionLimit ||
             !line.Delivery.IsValid || line.Text.IndexOfAny(new[] { '\r', '\n', '<', '>' }) >= 0 ||
             line.Direction.IndexOfAny(new[] { '\r', '\n', '{', '}', '<', '>' }) >= 0)
@@ -117,12 +117,11 @@ internal sealed class LiveLineLibrary
             LiveScene.AddedTime => "",
             _ => LiveCommentaryLines.PlayerSlot,
         };
-        var body = line.Text.StartsWith(optional, StringComparison.Ordinal)
-            ? line.Text[optional.Length..].TrimStart() : line.Text;
+        var body = optional.Length == 0 ? line.Text : line.Text.Replace(optional, "").Trim();
         return needed.All(slots.Contains) && slots.Distinct().Count() == slots.Length &&
             slots.All(slot => slot == optional || needed.Contains(slot)) &&
             (optional.Length == 0 || !slots.Contains(optional) ||
-                line.Text.StartsWith(optional, StringComparison.Ordinal) && body.Length > 0 &&
+                (highlight || line.Text.StartsWith(optional, StringComparison.Ordinal)) && body.Length > 0 &&
                 (char.IsLetter(body[0]) || needed.Any(slot => body.StartsWith(slot, StringComparison.Ordinal))));
     }
 

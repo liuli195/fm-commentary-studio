@@ -1628,7 +1628,8 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
         if (next == null)
             return;
         var state = LiveSpeechTransition.Inspect(next, now,
-            line => !recentCommentary.WouldRepeat(line.Speech, now));
+            line => !recentCommentary.WouldRepeat(line.Speech, now), liveSpeech,
+            speaker != null ? speaker.timeSamples : 0);
         if (state == LiveSpeechReadiness.Waiting)
             return;
         if (state == LiveSpeechReadiness.Ready && !CanUseLiveSentence(next.Cue, next.Line))
@@ -2387,17 +2388,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
             }
             if (failure != null && adaptiveConfigurationGeneration == configurationGeneration)
             {
-                var pauseReason = failure switch
-                {
-                    VoiceServiceException { Failure: VoiceServiceFailure.NoBalance } => "配音服务额度不足。",
-                    VoiceServiceException { Failure: VoiceServiceFailure.InvalidCredentials } => "请检查配音密钥。",
-                    VoiceServiceException { Failure: VoiceServiceFailure.InvalidRequest } => "请检查配音配置。",
-                    VoiceServiceException { Failure: VoiceServiceFailure.TranscriptUnavailable } => "请先启动本机原文核对服务。",
-                    HttpRequestException { StatusCode: { } status } when (int)status is 400 or 401 or 402 or 403 or 404 or 422 =>
-                        "请检查写词服务配置和额度。",
-                    InvalidDataException or System.Text.Json.JsonException => "写词服务未返回可用台词。",
-                    _ => null,
-                };
+                var pauseReason = AdaptiveRetry.PauseReason(failure);
                 if (adaptiveRetry.Failed(now) && pauseReason == null)
                     pauseReason = "补录多次失败，请检查服务后重新选择模型或重启游戏。";
                 adaptivePaused = pauseReason != null;

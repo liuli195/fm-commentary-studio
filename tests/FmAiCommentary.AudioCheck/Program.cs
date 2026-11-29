@@ -3945,8 +3945,8 @@ if (heldShot != null || soleLocalShot is not { Scene: CommentaryScene.Shot, Live
 loneShotMatch.MarkPlaybackStarted(soleLocalShot, 1.5);
 var lateResult = loneShotMatch.Observe(new MatchSnapshot(184, 0, 0, MatchMode.Highlights,
     new[] { new MatchSignal(2, 184, "EventShotHitsBar", team: "Home") }, liveEnabled: true), 1.55, true, _ => true).Next;
-if (lateResult?.Scene == CommentaryScene.Woodwork)
-    throw new InvalidDataException("A live result arriving after the local shot starts must not create a second line.");
+if (lateResult is not { Scene: CommentaryScene.Woodwork, LiveLine: null, ShotResultOnly: true })
+    throw new InvalidDataException("A later woodwork event may use a result-only recording but cannot request another full shot line.");
 var liveTackle = new MatchCommentary().Observe(new MatchSnapshot(10, 0, 0, MatchMode.Highlights,
     new[] { new MatchSignal(1, 10, "EventPerfectSlideTackle") }, liveEnabled: true), 1, false, _ => true).Next;
 if (liveTackle?.LiveLine?.Scene != LiveScene.Tackle)

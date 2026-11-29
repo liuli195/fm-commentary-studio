@@ -144,11 +144,16 @@ internal sealed class RecordingCatalog
         }
     }
 
-    internal bool HasRecording(CommentaryCue cue) =>
-        (cue.SharedBodyNamePosition == null
+    internal bool HasRecording(CommentaryCue cue)
+    {
+        var position = ResolvePosition(cue.Scene, cue.AudioPosition);
+        if (cue.ShotResultOnly)
+            return byPosition.TryGetValue(position, out var outcomes) && outcomes.Exists(clip => IsResultOnly(cue, clip));
+        return (cue.SharedBodyNamePosition == null
             ? CompatibleFormat(cue.AudioParts) != null
-            : CompatibleFormat(new[] { cue.SharedBodyNamePosition, ResolvePosition(cue.Scene, cue.AudioPosition) }) != null) ||
-        !cue.RequiresParts && HasRecordingAt(ResolvePosition(cue.Scene, cue.AudioPosition));
+            : CompatibleFormat(new[] { cue.SharedBodyNamePosition, position }) != null) ||
+            !cue.RequiresParts && HasRecordingAt(position);
+    }
 
     internal bool HasRecordingAt(string position) => byPosition.TryGetValue(position, out var recordings) && recordings.Count > 0;
 
@@ -225,7 +230,7 @@ internal sealed class RecordingCatalog
 
     internal RecordingSelection Reserve(CommentaryCue cue, bool allowSharedBodyName = true, SpokenLine? excludedSpeech = null)
     {
-        if (cue.SharedBodyNamePosition != null || CompatibleFormat(cue.AudioParts) is not { } format)
+        if (cue.ShotResultOnly || cue.SharedBodyNamePosition != null || CompatibleFormat(cue.AudioParts) is not { } format)
             return ReserveBody(cue, allowSharedBodyName, excludedSpeech);
         bool Fits(WavePcm audio) => (audio.Channels, audio.SampleRate) == format;
         var parts = cue.AudioParts.Select(position => (Position: position, Clip: Choose(position, Fits))).ToArray();
@@ -252,11 +257,12 @@ internal sealed class RecordingCatalog
     private RecordingSelection ReserveBody(CommentaryCue cue, bool allowSharedBodyName, SpokenLine? excludedSpeech)
     {
         var position = ResolvePosition(cue.Scene, cue.AudioPosition);
-        var namePosition = allowSharedBodyName ? cue.SharedBodyNamePosition : null;
+        var namePosition = allowSharedBodyName && !cue.ShotResultOnly ? cue.SharedBodyNamePosition : null;
         var format = cue.RequiresParts && namePosition != null ? CompatibleFormat(new[] { namePosition, position }) : null;
         if (cue.RequiresParts && format == null)
             return null;
-        var body = Choose(position, format == null ? null : audio => (audio.Channels, audio.SampleRate) == format.Value);
+        var body = Choose(position, format == null ? null : audio => (audio.Channels, audio.SampleRate) == format.Value,
+            cue.ShotResultOnly ? recording => IsResultOnly(cue, recording) : null);
         if (body == null)
             return null;
         var name = namePosition == null ? null : Choose(namePosition,
@@ -267,11 +273,34 @@ internal sealed class RecordingCatalog
         {
             body = Choose(position, name == null ? null : audio =>
                 (audio.Channels, audio.SampleRate) == (name.Audio.Channels, name.Audio.SampleRate),
-                recording => !IdentifySpeech(Parts(recording)).Repeats(previous));
+                recording => (!cue.ShotResultOnly || IsResultOnly(cue, recording)) &&
+                    !IdentifySpeech(Parts(recording)).Repeats(previous));
             if (body == null)
                 return null;
         }
         return JoinParts(Parts(body), spokenName: name != null);
+    }
+
+    private static bool IsResultOnly(CommentaryCue cue, Recording recording)
+    {
+        var spoken = recording.SpeechKey;
+        if (!spoken.StartsWith("text:", StringComparison.Ordinal) ||
+            Mentions("起脚", "射门", "打门", "攻门", "远射", "抽射", "来一脚"))
+            return false;
+        return cue.Scene switch
+        {
+            CommentaryScene.Woodwork => Mentions("门框", "横梁", "立柱", "门柱") &&
+                (!cue.Source.Contains("Post", StringComparison.OrdinalIgnoreCase) || !Mentions("横梁")) &&
+                (!cue.Source.Contains("Bar", StringComparison.OrdinalIgnoreCase) || !Mentions("立柱", "门柱")),
+            CommentaryScene.ShotJustOver => Mentions("高出", "打高", "飞高", "越过横梁") &&
+                (!cue.Source.Contains("WellOver", StringComparison.OrdinalIgnoreCase) || !Mentions("稍稍", "一点", "擦着")),
+            CommentaryScene.ShotJustWide => Mentions("偏出", "打偏", "偏了", "擦柱") &&
+                (!cue.Source.Contains("WellWide", StringComparison.OrdinalIgnoreCase) || !Mentions("稍稍", "一点", "擦柱")),
+            CommentaryScene.GoalKickAfterMiss => Mentions("门球"),
+            _ => Mentions("挡", "扑", "封", "抱住", "没进", "没打进", "打偏", "高出", "边网", "门线", "漏球"),
+        };
+
+        bool Mentions(params string[] words) => words.Any(word => spoken.Contains(word, StringComparison.Ordinal));
     }
 
     private static SpokenLine IdentifySpeech((string Position, Recording Clip)[] parts)

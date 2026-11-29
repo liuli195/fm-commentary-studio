@@ -6,7 +6,8 @@ internal enum LiveSpeechReadiness { Waiting, Ready, Expired, Unavailable, Repeat
 
 internal static class LiveSpeechTransition
 {
-    internal static LiveSpeechReadiness Inspect(LiveSpeechAudio audio, double now, Predicate<LiveLine> permitted)
+    internal static LiveSpeechReadiness Inspect(LiveSpeechAudio audio, double now, Predicate<LiveLine> permitted,
+        LiveSpeechAudio current = null, int playerPosition = 0)
     {
         if (MatchCommentary.HasExpired(audio.Cue, now))
             return LiveSpeechReadiness.Expired;
@@ -15,6 +16,13 @@ internal static class LiveSpeechTransition
             return LiveSpeechReadiness.Unavailable;
         if (!audio.Ready)
             return LiveSpeechReadiness.Waiting;
-        return permitted(audio.Line) ? LiveSpeechReadiness.Ready : LiveSpeechReadiness.Repeated;
+        if (!permitted(audio.Line))
+            return LiveSpeechReadiness.Repeated;
+        // PCM carries no trustworthy word boundaries. Only a completed, actually played
+        // sentence is safe; a drained network buffer or generated silence is not.
+        if (current != null && MatchCommentary.IsHighlightTakeover(current.Cue, audio.Cue) &&
+            !current.HasPlayedAll(playerPosition))
+            return LiveSpeechReadiness.Waiting;
+        return LiveSpeechReadiness.Ready;
     }
 }

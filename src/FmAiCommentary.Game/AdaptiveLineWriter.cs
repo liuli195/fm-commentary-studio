@@ -35,7 +35,7 @@ internal static class AdaptiveLineWriter
         "有旧台词时换一个表达角度，避免只改一两个字。同一场景需要多条时，每条须独立可播，几条之间也要明显不同。只确认进球、未提供比分时，省去比分播报。";
 
     private static readonly string DeliveryFields =
-        "text：实际播出的中文台词，遵守该任务的篇幅和占位要求。允许点名的任务只在句首留一个 {球员}，由插件填入；拿掉它后正文仍须能独立播出。\n" +
+        "text：实际播出的中文台词，遵守该任务的篇幅和占位要求。允许点名的任务留一个 {球员}，放在符合动作角色且句子读起来最自然的位置；拿掉它后正文仍须能独立播出。\n" +
         $"direction：给配音模型的情绪指令，最多 {DirectionLimit} 个字符。用一两句话描述场上处境和整段想要的听感，不逐字指定重读或停顿，不指定人名、音色或配音服务。\n" +
         "parameters：配音参数对象。可填写 speed（语速，0.5 至 2）、volume（音量，0.5 至 2）或 pitch（音高，-12 至 12 的整数）。使用默认设置时返回空对象 {}。";
 
@@ -75,7 +75,7 @@ internal static class AdaptiveLineWriter
         var ordinaryStyle = hasOrdinary
             ? $"\n\n{OrdinaryStyleName}：用自然的现场口语，把动作和结果说清楚。常规传球、接球不用强行感叹。" : "";
         var highlightRules = hasHighlights
-            ? $"\n\n采用「{HighlightStyleName}」的任务每条写一两句，含占位符最多 {HighlightTextLimit} 个字符。句首必须保留一个 {LiveCommentaryLines.PlayerSlot}，只出现一次，后面直接接完整正文，不加连接标点。插件只会填入本场确认的动作球员；身份未知时直接去掉占位，正文仍要自然通顺。不要自行编造或写入任何具体球员姓名。" : "";
+            ? $"\n\n采用「{HighlightStyleName}」的任务每条写一两句，含占位符最多 {HighlightTextLimit} 个字符。必须保留一个 {LiveCommentaryLines.PlayerSlot}，只出现一次。按正常口语安排位置，例如「球居然被{LiveCommentaryLines.PlayerSlot}断走了！」。插件只填入执行该动作的球员；身份未知时直接去掉占位，整句仍须通顺。不要自行编造或写入任何具体球员姓名。" : "";
         var ordinaryRules = hasOrdinary
             ? $"\n\n采用「{OrdinaryStyleName}」的任务正文最多 {TextLimit} 个字符，长度跟着镜头走，可以包含几个连贯的短句。" : "";
         var selectedStyle = string.IsNullOrWhiteSpace(style) ? Style : style;

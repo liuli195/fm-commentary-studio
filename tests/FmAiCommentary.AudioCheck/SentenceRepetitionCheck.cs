@@ -1,12 +1,18 @@
 using System;
 using System.IO;
 using System.Linq;
+using System.Net;
+using System.Net.Http;
 using FmAiCommentary;
 
 internal static class SentenceRepetitionCheck
 {
     internal static void Run()
     {
+        var rejected = new HttpRequestException("response", null, HttpStatusCode.Unauthorized);
+        if (AdaptiveRetry.PauseReason(rejected) != "写词接口拒绝请求（状态码 401）。请检查模型设置和额度。")
+            throw new InvalidDataException("A paused real writer must leave the specific rejection code without exposing credentials.");
+
         var history = new PlaybackRepetition();
         var phrase = new SpokenLine(SpokenLine.TextKey("这球断得漂亮！"));
         history.Played("interception", "first.wav", phrase);

@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Net.Http;
+using System.Text.Json;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -70,6 +72,18 @@ internal sealed class AdaptiveRetry
 
     internal bool HasFailures => failures > 0;
     internal bool MayAttempt(float now) => failures < Limit && now >= nextAttempt;
+
+    internal static string PauseReason(Exception failure) => failure switch
+    {
+        VoiceServiceException { Failure: VoiceServiceFailure.NoBalance } => "配音服务额度不足。",
+        VoiceServiceException { Failure: VoiceServiceFailure.InvalidCredentials } => "请检查配音密钥。",
+        VoiceServiceException { Failure: VoiceServiceFailure.InvalidRequest } => "请检查配音配置。",
+        VoiceServiceException { Failure: VoiceServiceFailure.TranscriptUnavailable } => "请先启动本机原文核对服务。",
+        HttpRequestException { StatusCode: { } status } when (int)status is 400 or 401 or 402 or 403 or 404 or 422 =>
+            $"写词接口拒绝请求（状态码 {(int)status}）。请检查模型设置和额度。",
+        InvalidDataException or JsonException => "写词服务未返回可用台词。",
+        _ => null,
+    };
 
     internal bool Failed(float now)
     {

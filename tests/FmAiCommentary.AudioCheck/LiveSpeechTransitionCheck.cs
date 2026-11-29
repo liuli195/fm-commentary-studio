@@ -55,6 +55,47 @@ internal static class LiveSpeechTransitionCheck
         catch (VoiceServiceException) { }
         if (LiveSpeechTransition.Inspect(failed, 1.6, _ => true) != LiveSpeechReadiness.Unavailable)
             throw new InvalidDataException("A failed replacement must leave the current audio untouched.");
-        Console.WriteLine("Live handoff: delayed audio waits, a completed short line becomes ready, and repetition or expiry cannot take over.");
+        var currentCue = new CommentaryCue(CommentaryScene.Interception, "EventGoodIntercept", 399, 0)
+        {
+            LiveLine = cue.LiveLine
+        };
+        using var currentResponse = new HeldSpeechResponse(pcm, new byte[] { 0, 16 });
+        using var currentHttp = new HttpClient(new TestHttpHandler(_ => Task.FromResult(
+            new HttpResponseMessage(HttpStatusCode.OK) { Content = new StreamContent(currentResponse) })));
+        using var current = new LiveSpeechAudio(new DoubaoSpeechClient(currentHttp), voice, currentCue, line);
+        await currentResponse.FirstRead.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        for (var tries = 0; tries < 300 && current.PlaybackCounts(0).ReceivedSamples == 0; tries++)
+            await Task.Delay(10);
+        current.Read(new float[DoubaoSpeechClient.SampleRate * 800 / 1000]);
+        if (LiveSpeechTransition.Inspect(next, 1.6, _ => true, current, 9600) != LiveSpeechReadiness.Waiting)
+            throw new InvalidDataException("A ready same-tier successor must not cut a short 312ms head followed by network silence.");
+        if (LiveSpeechTransition.Inspect(failed, 1.6, _ => true, current, 9600) != LiveSpeechReadiness.Unavailable ||
+            LiveSpeechTransition.Inspect(next, 6, _ => true, current, 9600) != LiveSpeechReadiness.Expired ||
+            LiveSpeechTransition.Inspect(next, 1.6, _ => false, current, 9600) != LiveSpeechReadiness.Repeated)
+            throw new InvalidDataException("Failed, expired and repeated candidates must be rejected even while the current sentence continues.");
+
+        var goalCue = new CommentaryCue(CommentaryScene.Goal, "EventGoal", 400, 1)
+        {
+            LiveLine = new LiveLineFacts(LiveScene.Goal, "甲")
+        };
+        using var goalResponse = new HeldSpeechResponse(pcm);
+        goalResponse.Finish();
+        using var goalHttp = new HttpClient(new TestHttpHandler(_ => Task.FromResult(
+            new HttpResponseMessage(HttpStatusCode.OK) { Content = new StreamContent(goalResponse) })));
+        using var goal = new LiveSpeechAudio(new DoubaoSpeechClient(goalHttp), voice, goalCue,
+            LiveCommentaryLines.Choose(goalCue.LiveLine, null));
+        await goal.Response.WaitAsync(TimeSpan.FromSeconds(3));
+        if (LiveSpeechTransition.Inspect(goal, 1.6, _ => true, current, 9600) != LiveSpeechReadiness.Ready)
+            throw new InvalidDataException("A confirmed goal must still interrupt immediately without waiting for the current sentence to finish.");
+
+        currentResponse.Finish();
+        await current.Response.WaitAsync(TimeSpan.FromSeconds(3));
+        var tailStart = DoubaoSpeechClient.SampleRate * 800 / 1000;
+        current.Read(new float[1024]);
+        if (LiveSpeechTransition.Inspect(next, 1.6, _ => true, current, tailStart) != LiveSpeechReadiness.Waiting)
+            throw new InvalidDataException("Receiving and buffering the last word is insufficient until the player has actually played it.");
+        if (LiveSpeechTransition.Inspect(next, 1.6, _ => true, current, tailStart + 1) != LiveSpeechReadiness.Ready)
+            throw new InvalidDataException("An eligible successor must start at the real playback end without any additional timed delay.");
+        Console.WriteLine("Live handoff: 312ms head and network silence cannot cut speech; actual playback end releases the successor; goals interrupt; failed, expired and repeated candidates are rejected.");
     }
 }

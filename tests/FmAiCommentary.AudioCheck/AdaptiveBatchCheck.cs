@@ -49,7 +49,7 @@ internal static class AdaptiveBatchCheck
                 var outputAt = prompt.IndexOf("【输出规范】", StringComparison.Ordinal);
                 var styleAt = prompt.IndexOf("直接跟着一个已知动作讲", StringComparison.Ordinal);
                 var lengthAt = prompt.IndexOf("最多 45 个字符", StringComparison.Ordinal);
-                var namingAt = prompt.IndexOf("句首必须保留一个 {球员}", StringComparison.Ordinal);
+                var namingAt = prompt.IndexOf("必须保留一个 {球员}", StringComparison.Ordinal);
                 if (!prompt.Contains("【任务 02｜需要 2 条】", StringComparison.Ordinal) ||
                     !prompt.Contains("【任务 01｜需要 1 条】\n采用风格：普通解说\n\n【场景描述】", StringComparison.Ordinal) ||
                     !prompt.Contains("【任务 02｜需要 2 条】\n采用风格：精彩镜头\n\n【场景描述】", StringComparison.Ordinal) ||
@@ -71,11 +71,10 @@ internal static class AdaptiveBatchCheck
             {
                 1 => """
                     [
-                      {"taskId":"03","text":"{球员}传球才过半道，球就被截走了！","direction":"像当场看到球权突然易手。","parameters":{}},
+                      {"taskId":"03","text":"球居然被{球员}断走了！","direction":"像当场看到球权突然易手。","parameters":{}},
                       {"taskId":"02","text":"{球员}球进网了！我都顾不上喘气了！","direction":"让兴奋一下冲出来。","parameters":{}},
                       {"taskId":"02","text":"{球员}球进网了，我都顾不上喘气了！","direction":"同一句。","parameters":{}},
                       {"taskId":"02","text":"哎哟，终于进了！","direction":"缺少占位。","parameters":{}},
-                      {"taskId":"02","text":"这球进了！{球员}真行！","direction":"位置错误。","parameters":{}},
                       {"taskId":"02","text":"{球员}{球员}球进了！","direction":"重复占位。","parameters":{}},
                       {"taskId":"02","text":"{球员}，进了！","direction":"删名后标点悬空。","parameters":{}},
                       {"taskId":"02","text":"{球员}进了！现在的比分是{细节}。","direction":"播报比分。","parameters":{}},
@@ -103,7 +102,7 @@ internal static class AdaptiveBatchCheck
         finally { releaseBackground.TrySetResult(true); }
         var first = await batch;
         if (urgent.Text != "好一个二过一！" || first[0].Single().Position != ordinary.Position ||
-            first[2].Single().Position != interception.Position ||
+            first[2].Single().Position != interception.Position || first[2].Single().Text != "球居然被{球员}断走了！" ||
             first[1].Single().Text != "{球员}球进网了！我都顾不上喘气了！")
             throw new InvalidDataException("Mixed results must map to their tasks, preserving only a live name slot and rejecting duplicate or score copy.");
         var accepted = LiveLineLibrary.Draft(LiveScene.Goal, first[1][0]);
@@ -115,7 +114,7 @@ internal static class AdaptiveBatchCheck
         {
             var named = LiveCommentaryLines.Choose(new LiveLineFacts(LiveScene.Goal, "佩德里"), null, new[] { template });
             var unnamed = LiveCommentaryLines.Choose(new LiveLineFacts(LiveScene.Goal), null, new[] { template });
-            if (!named.Named || unnamed.Named || named.Text != "佩德里！" + unnamed.Text ||
+            if (!named.Named || unnamed.Named || named.Text != "佩德里" + unnamed.Text ||
                 unnamed.Text != template.Text["{球员}".Length..] || named.Speech.WithoutPlayer != unnamed.Speech.Full)
                 throw new InvalidDataException("The same new draft must play with the game's name and without the name.");
         }

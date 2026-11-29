@@ -34,6 +34,11 @@ internal static class PlaybackPolicyCheck
         Step(match, 22, 18608, 6, "EventTakeCorner");
         Check(Step(match, 23, 18610, 7, "EventPlayersRaceForLongBall").Next?.Scene == CommentaryScene.CornerTaken,
             "A real delivery must still be called.");
+        match = new MatchCommentary();
+        Step(match, 1, 400, 1, "EventTakeCorner");
+        Step(match, 1.5, 408, 2, "EventRestartThrowIn");
+        Check(Step(match, 2, 413, 3, "EventPlayersRaceForLongBall").Next?.Scene == CommentaryScene.LongBallChase,
+            "A new restart must clear corner context even inside the old clock window.");
 
         foreach (var live in new[] { false, true })
         {
@@ -42,8 +47,21 @@ internal static class PlaybackPolicyCheck
                 Step(match, 1.5, 8310, live: live).Next;
             Check(shot?.Scene == CommentaryScene.Shot, "Expected a shot to start.");
             match.MarkPlaybackStarted(shot, 1.5);
-            Check(Step(match, 2, 8315, 2, "EventShotHitsPost", live: live).Next == null,
-                "The same kick cannot be called again when its optional result arrives.");
+            var result = Step(match, 2, 8315, 2, "EventShotHitsPost", live: live).Next;
+            Check(result?.Scene == CommentaryScene.Woodwork && result.LiveLine == null,
+                "After a kick, a genuinely new consequence can still play as a result-only recording.");
+            var catalog = new RecordingCatalog(new Random(1));
+            using var samples = new MemoryStream(new byte[16]);
+            using var wav = new MemoryStream(WavePcm.WrapMono16(samples, 24000));
+            var audio = WavePcm.Read(wav);
+            catalog.Add(CommentaryScene.Woodwork, new Recording("retelling.wav", audio,
+                text: "起脚打门，球撞上了立柱！"));
+            catalog.Add(CommentaryScene.Woodwork, new Recording("wrong-crossbar.wav", audio,
+                text: "横梁！这一下真可惜啊！"));
+            Check(!catalog.HasRecording(result), "Retelling the kick or calling the wrong woodwork cannot stand in for the result.");
+            catalog.Add(CommentaryScene.Woodwork, new Recording("result.wav", audio,
+                text: "立柱！差一点啊！"));
+            Check(catalog.Reserve(result)?.Clip.Name == "result.wav", "The player uses the existing verified fact-only clip.");
             var rebound = match.Observe(new MatchSnapshot(8317, 0, 0, MatchMode.Highlights,
                 new[] { new MatchSignal(3, 8316, "EventDefaultShot"), new MatchSignal(4, 8317, "EventShotHitsPost") },
                 liveEnabled: live), 3, false, _ => true).Next;
@@ -56,6 +74,30 @@ internal static class PlaybackPolicyCheck
             var verdict = Step(match, 2, 19825, 3, "EventVarResultRefIsGoal", live: live, away: 1).Next;
             Check(verdict?.Scene == CommentaryScene.VarGoalConfirmed && verdict.LiveLine == null,
                 "The video verdict must play its own line without pretending there was a second kick.");
+        }
+
+        foreach (var confirmed in new[] { false, true })
+        foreach (var alreadySpoken in new[] { false, true })
+        {
+            match = new MatchCommentary();
+            Step(match, 1, 400, 1, "EventGoalScored", live: true, away: 1);
+            if (alreadySpoken)
+            {
+                var goal = Step(match, 1.06, 400, live: true, away: 1).Next;
+                Check(goal?.LiveLine?.Scene == LiveScene.Goal, "The goal must have started in this test.");
+                match.MarkPlaybackStarted(goal, 1.06);
+            }
+            Step(match, 1.2, 404, 2, "EventVarPreDecisionWasItOffside", live: true, away: 1);
+            var code = confirmed ? "EventVarResultRefIsGoal" : "EventVarResultRefIsNotGoalOffside";
+            var expected = confirmed ? CommentaryScene.VarGoalConfirmed : CommentaryScene.VarGoalOverturnedOffside;
+            var score = confirmed ? 1 : 0;
+            var verdict = Step(match, 2, 425, 3, code, live: true, away: score).Next;
+            Check(verdict?.Scene == expected && verdict.LiveLine == null, "Only the referee verdict belongs to this moment.");
+            match.MarkPlaybackStarted(verdict, 2);
+            var duplicate = Step(match, 2.4, 425, 4, code, live: true, away: score).Next;
+            var extra = Step(match, 3, 430, live: true, away: score).Next;
+            Check(duplicate == null && extra == null,
+                $"Repeated referee signals may not reopen the verdict or goal ({confirmed}/{alreadySpoken}: {duplicate?.Scene}/{extra?.Scene}).");
         }
 
         match = new MatchCommentary();
@@ -75,8 +117,25 @@ internal static class PlaybackPolicyCheck
         LiveLine Pick(string text) => LiveCommentaryLines.Choose(facts, null,
             new[] { new LiveLineTemplate("test", text, "", new VoiceDelivery(0, 0)) });
         Check(Pick("{球员}球居然被对手断走了！").Text == "球居然被对手断走了！" &&
-            Pick("{球员}看准时机，把球断下来了！").Text.StartsWith("马林！", StringComparison.Ordinal),
+            Pick("{球员}看准时机，把球断下来了！").Text == "马林看准时机，把球断下来了！",
             "A conflicting introduction falls back to the natural existing sentence.");
+        var middle = new LiveLineTemplate("interception-middle", "球居然被{球员}断走了！", "惊讶。", default);
+        var named = LiveCommentaryLines.Choose(new LiveLineFacts(LiveScene.Interception, "马林"), null, new[] { middle });
+        var unnamed = LiveCommentaryLines.Choose(new LiveLineFacts(LiveScene.Interception), null, new[] { middle });
+        Check(LiveLineLibrary.CanUse(LiveScene.Interception, middle) &&
+            named?.Text == "球居然被马林断走了！" && unnamed?.Text == "球居然被断走了！" &&
+            named.Id == unnamed.Id && PlaybackRepetition.SentenceKey(named.Speech) ==
+                PlaybackRepetition.SentenceKey(unnamed.Speech),
+            "A middle slot must work with and without a known player and count as one sentence.");
+        foreach (var old in new[] { "{球员}球还在传递途中，突然被对手截住！接应队员白等了！",
+            "{球员}传球走到半途就被拦下！接应队员还没拿到球，球权已经易主！",
+            "{球员}这次传球没能找到接应队员，半路被截！球权就这样交出去了！" })
+        {
+            var line = new LiveLineTemplate("older-interception", old, "惊讶。", default);
+            var safe = LiveCommentaryLines.Choose(new LiveLineFacts(LiveScene.Interception, "马林"), null, new[] { line });
+            Check(LiveLineLibrary.CanUse(LiveScene.Interception, line) && safe?.Named == false &&
+                safe.Text == old["{球员}".Length..], "An existing pass-side call must not name the player who intercepted.");
+        }
         Console.WriteLine("Playback policy: checked the latest corner, repeated shot and video-review patterns, naming, and both real-time frequency gates.");
     }
 

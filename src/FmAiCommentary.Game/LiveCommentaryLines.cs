@@ -82,24 +82,33 @@ internal static class LiveCommentaryLines
         var body = template.Text
             .Replace("{赛事}", string.IsNullOrWhiteSpace(facts.Competition) ? "" : "欢迎收看" + facts.Competition + "！")
             .Replace("{细节}", facts.Detail).Replace("{主队}", facts.Home).Replace("{客队}", facts.Away);
-        var hasPlayerSlot = template.Text.StartsWith(PlayerSlot, StringComparison.Ordinal);
-        if (hasPlayerSlot)
-            body = body[PlayerSlot.Length..].TrimStart();
-        var named = hasPlayerSlot && !string.IsNullOrWhiteSpace(facts.Player) && !HasOtherActor(body);
+        var leadingSlot = template.Text.StartsWith(PlayerSlot, StringComparison.Ordinal);
+        var unnamed = body.Replace(PlayerSlot, "").Trim();
+        var named = template.Text.Contains(PlayerSlot, StringComparison.Ordinal) &&
+            !string.IsNullOrWhiteSpace(facts.Player) && !(leadingSlot && HasOtherActor(facts.Scene, unnamed));
+        var text = named ? body.Replace(PlayerSlot, facts.Player) : unnamed;
         if (facts.Scene == LiveScene.Goal && !string.IsNullOrEmpty(facts.Detail) &&
             !template.Text.Contains("{细节}", StringComparison.Ordinal))
-            body = facts.Detail + body;
-        var text = named ? facts.Player + "！" + body : body;
-        var speech = new SpokenLine(SpokenLine.TextKey(text), named ? SpokenLine.TextKey(body) : null);
+        {
+            text = facts.Detail + text;
+            unnamed = facts.Detail + unnamed;
+        }
+        var speech = new SpokenLine(SpokenLine.TextKey(text), named ? SpokenLine.TextKey(unnamed) : null);
         return new LiveLine(template.Id, text, template.Direction, template.Delivery, named, speech);
     }
 
-    private static bool HasOtherActor(string body)
+    private static bool HasOtherActor(LiveScene scene, string body)
     {
-        var firstClause = body.Split('，', '。', '！', '？', '、')[0];
-        return firstClause.StartsWith("防守球员", StringComparison.Ordinal) ||
-            firstClause.StartsWith("对手", StringComparison.Ordinal) ||
-            (firstClause.StartsWith("球", StringComparison.Ordinal) &&
-                firstClause.Contains("被", StringComparison.Ordinal));
+        var firstSentence = body.Split('。', '！', '？')[0];
+        if (firstSentence.StartsWith("防守球员", StringComparison.Ordinal) ||
+            firstSentence.StartsWith("对手", StringComparison.Ordinal) ||
+            firstSentence.StartsWith("球", StringComparison.Ordinal) &&
+                firstSentence.Contains("被", StringComparison.Ordinal))
+            return true;
+        return scene == LiveScene.Interception &&
+            (firstSentence.StartsWith("球", StringComparison.Ordinal) ||
+                firstSentence.StartsWith("传球", StringComparison.Ordinal) ||
+                firstSentence.StartsWith("这次传球", StringComparison.Ordinal) ||
+                firstSentence.StartsWith("传出去了", StringComparison.Ordinal));
     }
 }
