@@ -2167,8 +2167,75 @@ internal sealed class MatchCommentary
         IsLiveAction(current) && IsLiveAction(next) &&
         (next.Clock > current.Clock || next.Clock == current.Clock && current.SignalIndex >= 0 && next.SignalIndex > current.SignalIndex);
 
+    internal static int BroadcastTier(CommentaryScene scene) => scene switch
+    {
+        CommentaryScene.Goal or CommentaryScene.GoalReplay or CommentaryScene.ShotGoalSequence or
+        CommentaryScene.OwnGoal or CommentaryScene.HeaderGoal or CommentaryScene.LongRangeGoal or
+        CommentaryScene.VolleyGoal or CommentaryScene.SoloRunGoal or CommentaryScene.VolleyGoalReplay or
+        CommentaryScene.SoloRunGoalReplay or CommentaryScene.CounterAttackGoal or CommentaryScene.OwnGoalReplay or
+        CommentaryScene.HeaderGoalReplay or CommentaryScene.LongRangeGoalReplay or CommentaryScene.CounterAttackGoalReplay or
+        CommentaryScene.EarlyGoalReplay or CommentaryScene.EqualiserGoalReplay or CommentaryScene.LateGoalReplay or
+        CommentaryScene.LateComebackGoalReplay or CommentaryScene.LateComfortableGoalReplay or CommentaryScene.WinningGoalReplay or
+        CommentaryScene.QuickGoalsReplay or CommentaryScene.SecondGoalReplay or CommentaryScene.LandmarkGoalReplay or
+        CommentaryScene.GreatTeamGoalReplay or CommentaryScene.GreatAssistReplay or CommentaryScene.GreatMoveReplay or
+        CommentaryScene.GoalCelebration or CommentaryScene.CrossGoal or CommentaryScene.ReboundGoal or
+        CommentaryScene.ThroughBallGoal or CommentaryScene.LongPassGoal or CommentaryScene.CrossGoalReplay or
+        CommentaryScene.ReboundGoalReplay or CommentaryScene.ThroughBallGoalReplay or CommentaryScene.LongPassGoalReplay or
+        CommentaryScene.FirstHalfTwoGoalLead or CommentaryScene.FirstHalfCommandingLead or CommentaryScene.NamedScoreline or
+        CommentaryScene.AggregateGoalContext or CommentaryScene.EarlyGoalContext or CommentaryScene.FirstHalfGoalContext or
+        CommentaryScene.SecondHalfGoalContext or CommentaryScene.LateGoalContext or CommentaryScene.GoAheadGoal or
+        CommentaryScene.GoalPullsOneBack or CommentaryScene.LateGameOutOfReach or CommentaryScene.AddingInsultToInjury or
+        CommentaryScene.QuickEqualiser or CommentaryScene.EarlyEqualiser or CommentaryScene.MidFirstHalfEqualiser or
+        CommentaryScene.FirstHalfEqualiser or CommentaryScene.SecondHalfEqualiser or CommentaryScene.LateEqualiser or
+        CommentaryScene.LateTwoGoalLeadReplay or CommentaryScene.HatTrickReplay or CommentaryScene.FirstGoalForClubReplay or
+        CommentaryScene.Shot or CommentaryScene.HeldSave or CommentaryScene.TippedSave or
+        CommentaryScene.Woodwork or CommentaryScene.GoalLineClearance or CommentaryScene.ShotMissSequence or
+        CommentaryScene.ShotJustWide or CommentaryScene.ShotJustOver or CommentaryScene.WaywardShot or
+        CommentaryScene.SideNetting or CommentaryScene.BlockedShot or CommentaryScene.ShotBlockedSequence or
+        CommentaryScene.ParriedSave or CommentaryScene.GreatSave or CommentaryScene.VolleyShot or
+        CommentaryScene.HalfVolleyShot or CommentaryScene.ShotSaved or CommentaryScene.ShotSaveSequence or
+        CommentaryScene.KeeperSpill or CommentaryScene.DifficultSave or CommentaryScene.DeflectedShot or
+        CommentaryScene.GoalkeeperError or CommentaryScene.MissedChance or CommentaryScene.HeaderShot or
+        CommentaryScene.LongRangeShot or CommentaryScene.BigMiss or CommentaryScene.LateBigMiss or
+        CommentaryScene.VarGoalReplay or CommentaryScene.PenaltyAwarded or CommentaryScene.PenaltyTaken or
+        CommentaryScene.Penalty or CommentaryScene.PenaltyBreakDeadlock or CommentaryScene.PenaltyTakeLead or
+        CommentaryScene.PenaltyEqualiser or CommentaryScene.PenaltyPullsOneBack or CommentaryScene.PenaltyExtendLead or
+        CommentaryScene.PenaltySave or CommentaryScene.PenaltyMissWoodwork or CommentaryScene.PenaltyGoal or
+        CommentaryScene.PenaltyGoalReplay or CommentaryScene.PenaltyAppeal or CommentaryScene.ShootoutIntroduction or
+        CommentaryScene.ShootoutFirstKick or CommentaryScene.ShootoutKick or CommentaryScene.ShootoutMustScoreKick or
+        CommentaryScene.ShootoutDecidingKick or CommentaryScene.ShootoutSuddenDeath or CommentaryScene.ShootoutScored or
+        CommentaryScene.ShootoutMissed or CommentaryScene.ShootoutWon or CommentaryScene.ShootoutLost or
+        CommentaryScene.ShootoutFirstMiss or CommentaryScene.ShootoutFirstAdvantage or CommentaryScene.ShootoutLevel or
+        CommentaryScene.ShootoutMatchPoint or CommentaryScene.ShootoutReprieve or CommentaryScene.ShootoutAdvances or
+        CommentaryScene.ShootoutTournamentWon or CommentaryScene.VarPreReview or CommentaryScene.VarGoalConfirmed or
+        CommentaryScene.VarGoalOverturnedOffside or CommentaryScene.VarReview or CommentaryScene.VarPenaltyReview or
+        CommentaryScene.VarPenaltyConfirmed or CommentaryScene.RedCard or CommentaryScene.RefereeRedAfterWarning or
+        CommentaryScene.IllegalGoal or CommentaryScene.DisallowedGoal or CommentaryScene.PostGoalVarReview or
+        CommentaryScene.Kickoff or CommentaryScene.SecondHalfRestartLevel or CommentaryScene.SecondHalfRestartOneGoal or
+        CommentaryScene.SecondHalfRestartComfortableLead or CommentaryScene.ExtraTimeStart or CommentaryScene.ExtraTimeInterval or
+        CommentaryScene.ExtraTimeSecondHalf or CommentaryScene.HalfTimeScoreless or CommentaryScene.HalfTimeLevel or
+        CommentaryScene.HalfTimeOneGoalLead or CommentaryScene.HalfTimeComfortableLead or CommentaryScene.AddedTimeLevel or
+        CommentaryScene.AddedTimeOneGoal or CommentaryScene.AddedTimeComfortable or CommentaryScene.FullTimeLevel or
+        CommentaryScene.FullTimeHomeOneGoalWin or CommentaryScene.FullTimeAwayOneGoalWin or CommentaryScene.FullTimeHomeComfortableWin or
+        CommentaryScene.FullTimeAwayComfortableWin or CommentaryScene.FullTimeSignoff or CommentaryScene.FullTimeChampionsLeagueSignoff or
+        CommentaryScene.FullTimeChampionsLeagueLevel or CommentaryScene.FullTimePremierLeagueSignoff or CommentaryScene.FullTimeEuropaLeagueSignoff or
+        CommentaryScene.FullTimeConferenceLeagueSignoff or CommentaryScene.FullTimeInternationalSignoff or CommentaryScene.FullTimeLaLigaSignoff or
+        CommentaryScene.FullTimeBundesligaSignoff or CommentaryScene.FullTimeSerieASignoff or CommentaryScene.FullTimeLigue1Signoff or
+        CommentaryScene.FullTimeMlsSignoff or CommentaryScene.FullTimeCupSignoff or CommentaryScene.FullTimePremierLeagueLevel or
+        CommentaryScene.FullTimeCupLevel or CommentaryScene.FullTimeLeagueLevel or CommentaryScene.TrophyLift or
+        CommentaryScene.AggregateHalfTime or CommentaryScene.AggregateFullTime => 2,
+        CommentaryScene.QuietSpell or CommentaryScene.ChasingEqualiser or CommentaryScene.SustainedPressure or
+        CommentaryScene.OpenMatch or CommentaryScene.EndToEnd or CommentaryScene.RepeatedChances or
+        CommentaryScene.ProtectingLead or CommentaryScene.LateSiege or CommentaryScene.ResponseAfterConceding or
+        CommentaryScene.MomentumShift or CommentaryScene.SittingBack or CommentaryScene.SlowTempo or
+        CommentaryScene.BrilliantFirstHalfHome or CommentaryScene.BrilliantFirstHalfAway or CommentaryScene.BrilliantSecondHalfHome or
+        CommentaryScene.BrilliantSecondHalfAway => 1,
+        _ => 0,
+    };
+
     private static (int Tier, int Clock, int Index, int Scene) QueuePriority(CommentaryCue cue, bool playingHighlight) =>
-        (CanInterruptLive(cue.Scene) && cue.Scene != CommentaryScene.Kickoff ? 2 : IsLiveAction(cue) ? 1 : 0,
+        (cue.LiveLine == null ? BroadcastTier(cue.Scene) :
+            CanInterruptLive(cue.Scene) && cue.Scene != CommentaryScene.Kickoff ? 2 : IsLiveAction(cue) ? 1 : 0,
             playingHighlight && IsLiveAction(cue) ? cue.Clock : 0,
             playingHighlight && IsLiveAction(cue) ? cue.SignalIndex : -1, Priority(cue.Scene));
 
@@ -2206,6 +2273,10 @@ internal sealed class MatchCommentary
     {
         if (!current.HasValue)
             return false;
+        if (BroadcastTier(incoming) < BroadcastTier(current.Value))
+            return false;
+        if (BroadcastTier(incoming) == 2 && BroadcastTier(current.Value) < 2)
+            return true;
         if (incoming == CommentaryScene.TrophyLift)
             return current != CommentaryScene.TrophyLift;
         if (incoming == CommentaryScene.Kickoff && MatchIntroduction.IsLineupScene(current))
@@ -2750,6 +2821,8 @@ internal sealed class MatchCommentary
         return IsBuildUp(cue.Scene) || cue.Scene is CommentaryScene.Clearance or CommentaryScene.HeadedClearance or
             CommentaryScene.GoalkeeperClearance or CommentaryScene.GoalkeeperDistribution or CommentaryScene.Tackle or
             CommentaryScene.Run or CommentaryScene.LooseBallRecovery or CommentaryScene.CounterAttack or
+            CommentaryScene.Interception or CommentaryScene.PassInterceptedSequence or CommentaryScene.ClearanceAfterInterception or
+            CommentaryScene.ImportantChallenge or CommentaryScene.RunStopped or CommentaryScene.RunAtPace or CommentaryScene.Dribble or
             CommentaryScene.ThrowInTaken or CommentaryScene.GoalKickTaken ? "日常" : "重点";
     }
 

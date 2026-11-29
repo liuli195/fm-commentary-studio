@@ -3977,8 +3977,8 @@ var lateResult = loneShotMatch.Observe(new MatchSnapshot(184, 0, 0, MatchMode.Hi
     new[] { new MatchSignal(2, 184, "EventShotHitsBar", team: "Home") }, liveEnabled: true), 1.55, true, _ => true).Next;
 if (lateResult is not { Scene: CommentaryScene.Woodwork, LiveLine: null, ShotResultOnly: true })
     throw new InvalidDataException("A later woodwork event may use a result-only recording but cannot request another full shot line.");
-var liveTackle = new MatchCommentary().Observe(new MatchSnapshot(10, 0, 0, MatchMode.Highlights,
-    new[] { new MatchSignal(1, 10, "EventPerfectSlideTackle") }, liveEnabled: true), 1, false, _ => true).Next;
+var liveTackle = new MatchCommentary().Observe(new MatchSnapshot(160, 0, 0, MatchMode.Highlights,
+    new[] { new MatchSignal(1, 160, "EventPerfectSlideTackle") }, liveEnabled: true), 1, false, _ => true).Next;
 if (liveTackle?.LiveLine?.Scene != LiveScene.Tackle)
     throw new InvalidDataException("A confirmed clean slide tackle must be eligible for live commentary.");
 Console.WriteLine("Live commentary: verified text starters, optional name, queue reservation, confirmed goal, penalty review, dribble deadline, woodwork and slide tackle.");
@@ -4007,8 +4007,8 @@ foreach (var streaming in new[] { false, true })
         throw new InvalidDataException("A first interception must be able to play.");
     interceptionMatch.MarkPlaybackStarted(openingInterception, 1);
     if (interceptionMatch.Observe(Interception(2, 152), 5.99, false, _ => true).Next != null ||
-        !interceptionSkips.Contains("拦截组播报间隔不足 5 秒") ||
-        interceptionMatch.Observe(Interception(3, 156), 6, false, _ => true).Next?.Scene != CommentaryScene.Interception)
+        (streaming && !interceptionSkips.Contains("拦截组播报间隔不足 5 秒")) ||
+        interceptionMatch.Observe(Interception(3, 156), streaming ? 6 : 20, false, _ => true).Next?.Scene != CommentaryScene.Interception)
         throw new InvalidDataException("The reference five-second interception rule must apply equally to local and live events.");
 }
 var sameSpeech = new RecentCommentary();

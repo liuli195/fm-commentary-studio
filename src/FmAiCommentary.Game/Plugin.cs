@@ -1049,7 +1049,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
             {
                 var competition = ReadCompetition();
                 ObservePlayback(new MatchSnapshot(0, 0, 0, MatchMode.Idle, Array.Empty<MatchSignal>(), competition, true,
-                    aggregate: ReadAggregateScore(now, competition), weather: ReadWeather(), fixtureText: fixtureText, liveEnabled: CanStream), now);
+                    aggregate: ReadAggregateScore(now, competition), weather: ReadWeather(), fixtureText: fixtureText), now);
             }
             else if (IsOpeningIntroductionPlaying())
             {
@@ -1117,7 +1117,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
             frame.CurrentTimeSlice >= 22000 && ReadTrophyCutscene(now),
             mode == MatchMode.Replay ? aggregateScore : ReadAggregateScore(now, matchCompetition),
             atLineup ? ReadWeather() : "",
-            needLeagueFixture ? ReadLeagueFixture() : null, fixtureText: fixtureText, liveEnabled: CanStream);
+            needLeagueFixture ? ReadLeagueFixture() : null, fixtureText: fixtureText);
         ObservePlayback(snapshot, now, gameSpeed);
     }
 

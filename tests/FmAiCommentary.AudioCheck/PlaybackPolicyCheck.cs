@@ -7,6 +7,17 @@ internal static class PlaybackPolicyCheck
 {
     internal static void Run()
     {
+        var fixedMatch = new MatchCommentary();
+        var passOnAir = Step(fixedMatch, 1, 400, 1, "EventPassShortLeft").Next;
+        Check(passOnAir?.Scene == CommentaryScene.LeftPass, "Expected a fixed ordinary pass.");
+        fixedMatch.MarkPlaybackStarted(passOnAir, 1);
+        var shotOverPass = fixedMatch.Observe(new MatchSnapshot(460, 0, 0, MatchMode.Highlights,
+            new[] { new MatchSignal(2, 460, "EventDefaultShot") }), 2, true, _ => true).Next;
+        Check(shotOverPass?.Scene == CommentaryScene.Shot && shotOverPass.LiveLine == null,
+            "A fixed shot must be able to take over an ordinary pass.");
+        var ordinaryIntercept = Step(fixedMatch, 3, 500, 3, "EventGoodIntercept").Next;
+        Check(ordinaryIntercept == null, "A downgraded interception must respect the existing ordinary gap.");
+
         var reasons = new List<string>();
         var queuedTrends = new List<CommentaryScene>();
         var match = new MatchCommentary((_, reason) => reasons.Add(reason),
@@ -17,7 +28,7 @@ internal static class PlaybackPolicyCheck
         Check(queuedTrends.Count == 2 && queuedTrends[1] == CommentaryScene.SittingBack,
             "The log must distinguish two queued trends from a line that was never queued.");
         var pressure = Step(match, 2, 402).Next;
-        Check(pressure?.Scene == CommentaryScene.AttackingPressure, "Expected queued pressure.");
+        Check(pressure?.Scene == CommentaryScene.SittingBack, "Expected the higher-tier tactical observation.");
         match.MarkPlaybackStarted(pressure, 2);
         Check(Step(match, 2.5, 403).Next == null && reasons.Contains("开播前：走势播报间隔未到（0.500 / 15 秒）"),
             "An already queued state-of-play line must respect its interval.");

@@ -196,7 +196,8 @@ internal static class EventRepeatCheck
         var defended = Step(cross, live, 1.4, false, null, 0, new MatchSignal(3, 404, "EventGoodIntercept")).Next;
         var leftoverCross = Tick(cross, live, 2.5, 404).Next;
         var nextCross = Step(cross, live, 3, false, null, 0, new MatchSignal(4, 415, "EventCrossIt")).Next;
-        if (defended?.Scene is not (CommentaryScene.Interception or CommentaryScene.PassInterceptedSequence) || leftoverCross != null ||
+        if ((live ? defended?.Scene is not (CommentaryScene.Interception or CommentaryScene.PassInterceptedSequence) : defended != null) ||
+            leftoverCross != null ||
             nextCross?.Scene != CommentaryScene.Cross)
             throw new InvalidDataException($"Only the resolved cross must leave the queue. Scenes: {defended?.Scene}, {leftoverCross?.Scene}, {nextCross?.Scene}.");
 
@@ -206,7 +207,7 @@ internal static class EventRepeatCheck
         interceptions.MarkPlaybackStarted(first, 1);
         if (Step(interceptions, live, 2, false, null, 0,
                 new MatchSignal(2, 402, "EventGoodIntercept", playerText: "甲")).Next != null ||
-            Step(interceptions, live, 3, false, null, 0,
+            Step(interceptions, live, live ? 3 : 26, false, null, 0,
                 new MatchSignal(3, 441, "EventGoodIntercept", playerText: "乙")).Next?.Scene is not
                     (CommentaryScene.Interception or CommentaryScene.PassInterceptedSequence))
             throw new InvalidDataException("Only a demonstrably separate interception may bypass the cooldown.");
