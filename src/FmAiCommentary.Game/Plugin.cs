@@ -1742,6 +1742,8 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
         var audio = liveSpeech;
         liveSpeech = null;
         var playerPosition = audio.Started && speaker != null ? speaker.timeSamples : 0;
+        if (audio.Started)
+            reason = audio.EndReason(playerPosition, reason);
         const double sampleRate = DoubaoSpeechClient.SampleRate;
         var counts = audio.PlaybackCounts(playerPosition);
         var responseStatus = audio.Response.Status;
@@ -2772,6 +2774,8 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
     private void OnDestroy()
     {
         EndLiveSpeech("退出插件");
+        if (playingClip != null)
+            StopPlayback(Time.unscaledTime, "退出插件");
         StopStarterWriting();
         liveDraftStop?.Cancel();
         liveDraftStop?.Dispose();
@@ -2789,8 +2793,6 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
         readingVoice = null;
         transcriptHttp?.Dispose();
         speechHttp?.Dispose();
-        if (playingClip != null)
-            Destroy(playingClip);
     }
 
     private void Record(string message) => playbackLog.Write(message);

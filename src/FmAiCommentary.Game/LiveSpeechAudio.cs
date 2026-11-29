@@ -66,6 +66,9 @@ internal sealed class LiveSpeechAudio : IDisposable
             return Response.IsCompletedSuccessfully && read == written && playerPosition >= lastDataEnd;
     }
 
+    internal string EndReason(int playerPosition, string reason) =>
+        HasPlayedAll(playerPosition) ? "播完" : reason;
+
     internal double RemainingAudioSeconds(int playerPosition)
     {
         lock (sync)

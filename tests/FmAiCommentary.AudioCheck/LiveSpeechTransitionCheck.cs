@@ -100,6 +100,9 @@ internal static class LiveSpeechTransitionCheck
             throw new InvalidDataException("Receiving and buffering the last word is insufficient until the player has actually played it.");
         if (LiveSpeechTransition.Inspect(next, 1.6, _ => true, current, tailStart + 1) != LiveSpeechReadiness.Ready)
             throw new InvalidDataException("An eligible successor must start at the real playback end without any additional timed delay.");
+        if (current.EndReason(tailStart, "更新的精彩事件接管") != "更新的精彩事件接管" ||
+            current.EndReason(tailStart + 1, "更新的精彩事件接管") != "播完")
+            throw new InvalidDataException("The log must distinguish interruption from handing off after the last sample.");
         Console.WriteLine("Live handoff: 312ms head and network silence cannot cut speech; actual playback end releases the successor; goals interrupt; failed, expired and repeated candidates are rejected.");
     }
 }
