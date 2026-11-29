@@ -91,6 +91,7 @@ internal enum CommentaryScene
     EarlyGoalContext, FirstHalfGoalContext, SecondHalfGoalContext, LateGoalContext, GoAheadGoal,
     GoalPullsOneBack, LateGameOutOfReach, AddingInsultToInjury, QuickEqualiser, EarlyEqualiser,
     MidFirstHalfEqualiser, FirstHalfEqualiser, SecondHalfEqualiser, LateEqualiser,
+    TacticalAnalysis,
 }
 
 internal readonly struct MatchSignal
@@ -458,6 +459,23 @@ internal sealed class MatchCommentary
 
     internal bool HasFinished => finalWhistleClaimed || shootout.IsDecided;
 
+    internal string TacticalPhase(MatchSnapshot frame) =>
+        frame.LineupVisible || frame.Mode == MatchMode.Replay || shootout.Started || goalUnderReview ||
+            penaltyUnderReview || unmatchedScoreClock.HasValue ? null :
+        HasFinished ? "终场" :
+        frame.Mode == MatchMode.Idle ? lastHalftimePlayback.HasValue && frame.Clock <= 12000 ? "中场" : null :
+        extraTimeStarted ? (extraTimeIntervalReached ? "加时下半场" : "加时上半场") :
+        secondHalfStarted || frame.Clock >= 12000 ? "下半场" : "上半场";
+
+    internal bool CanQueueTactical(double now) => pending.Count == 0 &&
+        RoutineIntervalReason(new CommentaryCue(CommentaryScene.TacticalAnalysis, "tactics", 0, now), now, "") == null;
+
+    internal void QueueTactical(string line, int clock, double now) =>
+        Queue(new CommentaryCue(CommentaryScene.TacticalAnalysis, "tactics", clock, now)
+            { LiveLine = new LiveLineFacts(LiveScene.Tactics, Detail: line) }, _ => true);
+
+    internal void DiscardTactics() => DiscardPending(cue => BroadcastTier(cue.Scene) == 1, "本场战术播报暂停");
+
     internal void Reset()
     {
         lastPlaybackStarted = lastBuildUpPlayback = lastStateOfPlayPlayback = null;
@@ -775,7 +793,7 @@ internal sealed class MatchCommentary
             refereeCalledPlayerAt = null;
             if (deferredGoalVerdict is { Cue.Scene: CommentaryScene.DisallowedGoal })
                 deferredGoalVerdict = null;
-            DiscardPending(cue => !IsFullTime(cue.Scene) && !IsHalftimeScene(cue.Scene) &&
+            DiscardPending(cue => !IsFullTime(cue.Scene) && !IsHalftimeScene(cue.Scene) && cue.Scene != CommentaryScene.TacticalAnalysis &&
                 !(introductionPlayed && cue.Scene == CommentaryScene.Kickoff) &&
                 !CanCarryBoundaryGoal(frame, cue, now), "离开精彩片段");
             if (CanCarryBoundaryGoal(frame, goalAcrossBoundary, now))
@@ -1264,8 +1282,9 @@ internal sealed class MatchCommentary
                 WaitingForGoalDetails(now) && Priority(candidate) < 95 ||
                 playing && candidate == CommentaryScene.RefereeCallsPlayerOver && lastStartedCue is { } foul &&
                     foul.Clock == cue.Clock && IsFoulCall(foul) ||
-                liveReservation != null && !CanInterruptLive(candidate) &&
-                    !(playingHighlight && IsHighlightTakeover(liveReservation, cue)) ||
+                liveReservation != null && (liveReservation.Scene == CommentaryScene.TacticalAnalysis
+                    ? BroadcastTier(candidate) != 2
+                    : !CanInterruptLive(candidate) && !(playingHighlight && IsHighlightTakeover(liveReservation, cue))) ||
                 protectingIntroduction && (candidate == CommentaryScene.Kickoff || !CanInterruptLive(candidate)) ||
                 kickoffAfterIntroduction && !CanInterruptLive(candidate))
                 continue;
@@ -1284,6 +1303,7 @@ internal sealed class MatchCommentary
                 continue;
             }
             if ((permitted == null || permitted(pending[i])) &&
+                (candidate != CommentaryScene.TacticalAnalysis || !playing) &&
                 (!playing || protectingIntroduction || liveReservation != null || IsFullTime(candidate) || IsHalftimeScene(candidate) || CanInterrupt(candidate) ||
                     IsLiveAction(pending[i]) && current is { } playingScene && Priority(playingScene) < 45) &&
                 (nextIndex < 0 || QueuePriority(cue, playingHighlight).CompareTo(QueuePriority(pending[nextIndex], playingHighlight)) > 0))
@@ -1477,7 +1497,7 @@ internal sealed class MatchCommentary
     {
         var decision = TakeNext(now, playing);
         return decision.Next != null ? decision : new CommentaryDecision(null,
-            fadeCurrent: playing && !IsOpeningIntroductionPlaying(playing) && !IsFullTime(current) && !IsSecondHalfRestart(current) &&
+            fadeCurrent: playing && current != CommentaryScene.TacticalAnalysis && !IsOpeningIntroductionPlaying(playing) && !IsFullTime(current) && !IsSecondHalfRestart(current) &&
                          !(current.HasValue && IsHalftimeScene(current.Value)));
     }
 
@@ -2224,7 +2244,7 @@ internal sealed class MatchCommentary
         CommentaryScene.FullTimeMlsSignoff or CommentaryScene.FullTimeCupSignoff or CommentaryScene.FullTimePremierLeagueLevel or
         CommentaryScene.FullTimeCupLevel or CommentaryScene.FullTimeLeagueLevel or CommentaryScene.TrophyLift or
         CommentaryScene.AggregateHalfTime or CommentaryScene.AggregateFullTime => 2,
-        CommentaryScene.QuietSpell or CommentaryScene.ChasingEqualiser or CommentaryScene.SustainedPressure or
+        CommentaryScene.TacticalAnalysis or CommentaryScene.QuietSpell or CommentaryScene.ChasingEqualiser or CommentaryScene.SustainedPressure or
         CommentaryScene.OpenMatch or CommentaryScene.EndToEnd or CommentaryScene.RepeatedChances or
         CommentaryScene.ProtectingLead or CommentaryScene.LateSiege or CommentaryScene.ResponseAfterConceding or
         CommentaryScene.MomentumShift or CommentaryScene.SittingBack or CommentaryScene.SlowTempo or
@@ -2234,7 +2254,7 @@ internal sealed class MatchCommentary
     };
 
     private static (int Tier, int Clock, int Index, int Scene) QueuePriority(CommentaryCue cue, bool playingHighlight) =>
-        (cue.LiveLine == null ? BroadcastTier(cue.Scene) :
+        (cue.LiveLine == null || cue.Scene == CommentaryScene.TacticalAnalysis ? BroadcastTier(cue.Scene) :
             CanInterruptLive(cue.Scene) && cue.Scene != CommentaryScene.Kickoff ? 2 : IsLiveAction(cue) ? 1 : 0,
             playingHighlight && IsLiveAction(cue) ? cue.Clock : 0,
             playingHighlight && IsLiveAction(cue) ? cue.SignalIndex : -1, Priority(cue.Scene));
@@ -2814,6 +2834,8 @@ internal sealed class MatchCommentary
 
     internal static string RoutinePlaybackGroup(CommentaryCue cue)
     {
+        if (cue.Scene == CommentaryScene.TacticalAnalysis)
+            return "走势";
         if (cue.LiveLine != null)
             return "重点";
         if (IsStateOfPlay(cue.Scene))

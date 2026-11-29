@@ -750,6 +750,7 @@ internal static class AdaptiveSceneDescription
             "进球发生在下半场，原先落后的一方把比分扳平。",
         LateEqualiser =>
             "比赛进入尾声，落后一方打进扳平球，把比赛重新拖回平局。",
+        TacticalAnalysis => "根据本场已有统计和比赛阶段作一句战术点评。",
         _ => throw new ArgumentOutOfRangeException(nameof(scene), scene, "缺少写词场景说明。"),
     };
 }

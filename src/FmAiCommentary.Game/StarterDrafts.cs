@@ -16,7 +16,7 @@ internal sealed class StarterDrafts
     internal const int OrdinaryCount = 89;
     internal const int TotalCharacters = 2000;
     internal const int LinesPerLiveScene = 3;
-    internal static readonly LiveScene[] LiveScenes = Enum.GetValues<LiveScene>();
+    internal static readonly LiveScene[] LiveScenes = Enum.GetValues<LiveScene>().Where(scene => scene != LiveScene.Tactics).ToArray();
     private static readonly Lazy<StarterPosition[]> Manifest = new(ReadManifest);
     internal static IReadOnlyList<StarterPosition> Positions => Manifest.Value;
     private readonly string file;

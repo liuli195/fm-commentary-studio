@@ -3833,6 +3833,7 @@ var publicNames = new NameVoiceLibrary(".");
 await LiveSpeechTransitionCheck.Run();
 EventRepeatCheck.Run();
 PlaybackPolicyCheck.Run();
+await TacticalCommentaryCheck.Run();
 SentenceRepetitionCheck.Run();
 
 var streamingMatch = new MatchCommentary();
@@ -4047,7 +4048,7 @@ if (liveRotation.RotationCandidates(1.2, 1).SingleOrDefault().RepeatedStatement 
 var liveDraftPath = Directory.CreateTempSubdirectory("fm-live-draft-");
 try
 {
-    foreach (var scene in Enum.GetValues<LiveScene>())
+    foreach (var scene in StarterDrafts.LiveScenes)
         if (LiveCommentaryLines.Starters(scene).Any(line => !LiveLineLibrary.CanUse(scene, line)))
             throw new InvalidDataException($"Every packaged live template must survive persistence validation: {scene}.");
     if (LiveLineLibrary.CanUse(LiveScene.AddedTime, new LiveLineTemplate("bad-time",
