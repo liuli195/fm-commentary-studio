@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Linq;
 using System.Net;
 using System.Net.Http;
 using System.Text;
@@ -13,7 +14,8 @@ namespace FmAiCommentary;
 
 internal enum SpeechPurpose { Recording, Starter, Adaptive, Streaming }
 
-internal readonly record struct SpeechRequestUsage(Guid RequestId, SpeechPurpose Purpose, int Characters, string Result = null);
+internal readonly record struct SpeechRequestUsage(Guid RequestId, SpeechPurpose Purpose, int Characters, string Result = null,
+    string Diagnostic = null);
 
 internal sealed class DoubaoSpeechClient
 {
@@ -80,6 +82,7 @@ internal sealed class DoubaoSpeechClient
             EstimateBillableCharacters(text));
         var dispatched = false;
         var result = "异常中止";
+        string diagnostic = null;
         try
         {
             var pending = http.SendAsync(request, audioChunk != null
@@ -87,10 +90,27 @@ internal sealed class DoubaoSpeechClient
             dispatched = true;
             reportUsage?.Invoke(usage);
             using var response = await pending.ConfigureAwait(false);
+            var responseLogId = response.Headers.TryGetValues("X-Tt-Logid", out var values) ? values.FirstOrDefault() : null;
+            var logId = DiagnosticField("服务日志编号", responseLogId, profile);
+
+            VoiceServiceFailure? ReadFailure(JsonElement payload)
+            {
+                var detail = payload.ValueKind == JsonValueKind.Object && payload.TryGetProperty("error", out var error) ? error : payload;
+                var code = ReadString(detail, "code");
+                var bodyLogId = DiagnosticField("服务日志编号", ReadString(detail, "logid"), profile);
+                diagnostic = $"状态 {(int)response.StatusCode}" + DiagnosticField("错误码", code, profile) +
+                    DiagnosticField("错误字段", ReadString(detail, "param"), profile) +
+                    DiagnosticField("服务请求编号", ReadString(detail, "request_id"), profile) + (bodyLogId ?? logId);
+                return ClassifyServiceFailure(code);
+            }
+
             if (!response.IsSuccessStatusCode)
-                throw new VoiceServiceException(await ReadHttpFailureAsync(response, cancellation).ConfigureAwait(false));
+            {
+                diagnostic = $"状态 {(int)response.StatusCode}" + logId;
+                throw new VoiceServiceException(await ReadHttpFailureAsync(response, cancellation, ReadFailure).ConfigureAwait(false));
+            }
             using var content = await response.Content.ReadAsStreamAsync(cancellation).ConfigureAwait(false);
-            var audio = await ReadAudioAsync(content, cancellation, audioChunk).ConfigureAwait(false);
+            var audio = await ReadAudioAsync(content, cancellation, audioChunk, ReadFailure).ConfigureAwait(false);
             result = "已收到完整音频";
             return audio;
         }
@@ -118,7 +138,7 @@ internal sealed class DoubaoSpeechClient
         finally
         {
             if (dispatched)
-                reportUsage?.Invoke(usage with { Result = result });
+                reportUsage?.Invoke(usage with { Result = result, Diagnostic = diagnostic });
         }
     }
 
@@ -131,7 +151,8 @@ internal sealed class DoubaoSpeechClient
         return count;
     }
 
-    private static async Task<byte[]> ReadAudioAsync(Stream content, CancellationToken cancellation, Action<byte[]> audioChunk)
+    private static async Task<byte[]> ReadAudioAsync(Stream content, CancellationToken cancellation, Action<byte[]> audioChunk,
+        Func<JsonElement, VoiceServiceFailure?> readFailure)
     {
         using var reader = new StreamReader(content);
         using var samples = new MemoryStream();
@@ -156,7 +177,7 @@ internal sealed class DoubaoSpeechClient
                         throw new VoiceServiceException(VoiceServiceFailure.InvalidAudio);
                     return WavePcm.WrapMono16(samples, SampleRate);
                 case "error":
-                    throw new VoiceServiceException(ReadServiceFailure(segment) ?? VoiceServiceFailure.InvalidRequest);
+                    throw new VoiceServiceException(readFailure(segment) ?? VoiceServiceFailure.InvalidRequest);
                 case "audio":
                     if (!segment.TryGetProperty("audio", out var data) || data.ValueKind != JsonValueKind.String)
                         throw new VoiceServiceException(VoiceServiceFailure.InvalidAudio);
@@ -171,7 +192,8 @@ internal sealed class DoubaoSpeechClient
         throw new VoiceServiceException(VoiceServiceFailure.TryAgain);
     }
 
-    private static async Task<VoiceServiceFailure> ReadHttpFailureAsync(HttpResponseMessage response, CancellationToken cancellation)
+    private static async Task<VoiceServiceFailure> ReadHttpFailureAsync(HttpResponseMessage response, CancellationToken cancellation,
+        Func<JsonElement, VoiceServiceFailure?> readFailure)
     {
         var fallback = response.StatusCode switch
         {
@@ -186,7 +208,7 @@ internal sealed class DoubaoSpeechClient
         try
         {
             using var body = await JsonDocument.ParseAsync(content, cancellationToken: cancellation).ConfigureAwait(false);
-            return ReadServiceFailure(body.RootElement) ?? fallback;
+            return readFailure(body.RootElement) ?? fallback;
         }
         catch (JsonException)
         {
@@ -194,10 +216,8 @@ internal sealed class DoubaoSpeechClient
         }
     }
 
-    private static VoiceServiceFailure? ReadServiceFailure(JsonElement payload)
-    {
-        var detail = payload.ValueKind == JsonValueKind.Object && payload.TryGetProperty("error", out var error) ? error : payload;
-        return ReadString(detail, "code") switch
+    private static VoiceServiceFailure? ClassifyServiceFailure(string code) =>
+        code switch
         {
             "invalid_api_key" or "missing_api_key" or "invalid_authorization_header" or "unauthorized" => VoiceServiceFailure.InvalidCredentials,
             "insufficient_credits" => VoiceServiceFailure.NoBalance,
@@ -207,7 +227,11 @@ internal sealed class DoubaoSpeechClient
                 "model_access_denied" or "invalid_voice_id" or "voice_not_found" => VoiceServiceFailure.InvalidRequest,
             _ => null,
         };
-    }
+
+    private static string DiagnosticField(string label, string value, ModelChoice profile) =>
+        value != null && Regex.IsMatch(value, @"\A[A-Za-z0-9_.:\[\]-]{1,96}\z") &&
+        !value.Contains(profile.ApiKey, StringComparison.Ordinal) &&
+        !value.Contains(profile.Voice, StringComparison.Ordinal) ? $"，{label} {value}" : null;
 
     private static string ReadString(JsonElement element, string property) =>
         element.ValueKind == JsonValueKind.Object && element.TryGetProperty(property, out var value) &&

@@ -3721,7 +3721,10 @@ using (var speechClient = new System.Net.Http.HttpClient(new TestHttpHandler(asy
         body["text"].GetValue<string>() != "进了！<回放>&继续")
         throw new InvalidDataException("The app did not send the configured Doubao voice, format and original text.");
     speechHeaders.Add(requestId);
-    return new System.Net.Http.HttpResponseMessage(speechStatus) { Content = new System.Net.Http.StringContent(speechResponse) };
+    var reply = new System.Net.Http.HttpResponseMessage(speechStatus) { Content = new System.Net.Http.StringContent(speechResponse) };
+    if ((int)speechStatus == 403)
+        reply.Headers.Add("X-Tt-Logid", "service-header-403");
+    return reply;
 })))
 {
     var speech = new DoubaoSpeechClient(speechClient, speechUsage.Add);
@@ -3738,13 +3741,13 @@ using (var speechClient = new System.Net.Http.HttpClient(new TestHttpHandler(asy
     foreach (var (status, response, expectedFailure) in new[]
     {
         (401, "", VoiceServiceFailure.InvalidCredentials),
-        (403, "", VoiceServiceFailure.InvalidRequest),
+        (403, "<private response>", VoiceServiceFailure.InvalidRequest),
         (402, "", VoiceServiceFailure.NoBalance),
         (429, "", VoiceServiceFailure.TryAgain),
         (503, "", VoiceServiceFailure.TryAgain),
-        (400, "", VoiceServiceFailure.InvalidRequest),
-        (200, "{\"event\":\"error\",\"error\":{\"code\":\"voice_access_denied\"}}\n", VoiceServiceFailure.InvalidRequest),
-        (200, "{\"event\":\"error\",\"error\":{\"code\":\"invalid_api_key\"}}\n", VoiceServiceFailure.InvalidCredentials),
+        (400, "{\"code\":\"invalid_voice_settings\",\"param\":\"voice_settings.speed\",\"message\":\"private text\"}", VoiceServiceFailure.InvalidRequest),
+        (200, "{\"event\":\"error\",\"error\":{\"code\":\"voice_access_denied\",\"request_id\":\"request-456\",\"logid\":\"service-body-456\",\"param\":\"S_TestCommentary\",\"message\":\"private text\"}}\n", VoiceServiceFailure.InvalidRequest),
+        (200, "{\"event\":\"error\",\"error\":{\"code\":\"invalid_api_key\",\"request_id\":\"speech-sample-only\",\"param\":\"bad\\nfield\"}}\n", VoiceServiceFailure.InvalidCredentials),
         (200, "{\"event\":\"error\",\"error\":{\"code\":\"rate_limit_exceeded\"}}\n", VoiceServiceFailure.TryAgain),
         (429, "{\"error\":{\"code\":\"insufficient_credits\"}}\n", VoiceServiceFailure.NoBalance),
         (200, "{\"event\":\"error\",\"error\":{\"code\":\"service_unavailable\"}}\n", VoiceServiceFailure.TryAgain),
@@ -3761,6 +3764,17 @@ using (var speechClient = new System.Net.Http.HttpClient(new TestHttpHandler(asy
             throw new InvalidDataException("A rejected or incomplete Doubao reply was treated as a usable recording.");
         }
         catch (VoiceServiceException failure) when (failure.Failure == expectedFailure) { }
+        var expectedDiagnostic = status switch
+        {
+            403 => "状态 403，服务日志编号 service-header-403",
+            400 => "状态 400，错误码 invalid_voice_settings，错误字段 voice_settings.speed",
+            200 when response.Contains("voice_access_denied", StringComparison.Ordinal)
+                => "状态 200，错误码 voice_access_denied，服务请求编号 request-456，服务日志编号 service-body-456",
+            200 when expectedFailure == VoiceServiceFailure.InvalidCredentials => "状态 200，错误码 invalid_api_key",
+            _ => null,
+        };
+        if (expectedDiagnostic != null && speechUsage[^1].Diagnostic != expectedDiagnostic)
+            throw new InvalidDataException("A rejected Doubao request lost safe diagnostics or reported private fields.");
     }
     var invalidKey = new ModelChoice("invalid", "示例", new JsonObject
     {

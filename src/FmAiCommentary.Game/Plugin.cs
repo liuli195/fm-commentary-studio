@@ -232,6 +232,8 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
             modelLog.Enqueue(usage.Result == null
                 ? $"豆包用量：发起，{usage.RequestId}，{type}，{usage.Characters} 估算计费字符"
                 : $"豆包用量：结束，{usage.RequestId}，{type}，{usage.Result}");
+            if (usage.Diagnostic != null)
+                modelLog.Enqueue($"豆包错误：{usage.RequestId}，{type}，{usage.Diagnostic}");
         });
         adaptiveWriter = new TextModelClient(speechHttp, (input, output) =>
             modelLog.Enqueue($"写词用量：输入 {input} 词元，输出 {output} 词元。"));
