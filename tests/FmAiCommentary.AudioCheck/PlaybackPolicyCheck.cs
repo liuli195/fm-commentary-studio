@@ -64,6 +64,19 @@ internal static class PlaybackPolicyCheck
                 (Step(attack, 1.5, 4475).Next?.Scene == CommentaryScene.ShortPass) == (attackTeam == "Away"),
                 "A brief wait should prevent a fragment of the same attack while keeping an unrelated pass eligible.");
         }
+        attack = new MatchCommentary();
+        var separateAttacks = new MatchSnapshot(702, 0, 0, MatchMode.Highlights,
+            new[]
+            {
+                new MatchSignal(1, 700, "EventPassShortLeft", team: "Home"),
+                new MatchSignal(2, 701, "EventPassShortRight", team: "Away"),
+                new MatchSignal(3, 702, "EventInLeftAttack", team: "Home")
+            });
+        Check(attack.Observe(separateAttacks, 1, false, _ => true).Next?.Scene == CommentaryScene.DangerousAttack,
+            "The newest attack may speak first.");
+        var remainingPasses = new[] { Step(attack, 1.5, 702).Next?.Scene, Step(attack, 1.6, 702).Next?.Scene };
+        Check(Array.IndexOf(remainingPasses, CommentaryScene.LeftPass) >= 0,
+            "An intervening change of possession must prevent merging two attacks by the same team.");
 
         var unavailableResult = new MatchCommentary();
         Step(unavailableResult, 1, 8300, 1, "EventDefaultShot", busy);
@@ -155,10 +168,13 @@ internal static class PlaybackPolicyCheck
         match.MarkPlaybackStarted(first, 1.2);
         var waiting = Step(match, 1.5, 425, 2, "EventGoodIntercept", first, live: true).Next;
         Check(waiting?.LiveLine?.Scene == LiveScene.Interception, "Expected an independent waiting highlight.");
-        var updated = match.Observe(new MatchSnapshot(460, 0, 0, MatchMode.Highlights,
-            new[] { new MatchSignal(3, 460, "EventCreateSpaceWithSkillMove") }, liveEnabled: true),
-            1.6, true, _ => true, waiting, _ => true, highlightIsAudible: true).Next;
-        Check(updated?.LiveLine?.Scene == LiveScene.Skill, "The later clear highlight can replace the waiting request.");
+        var laterSkill = new MatchSnapshot(460, 0, 0, MatchMode.Highlights,
+            new[] { new MatchSignal(3, 460, "EventCreateSpaceWithSkillMove") }, liveEnabled: true);
+        var updated = match.Observe(laterSkill, 1.6, true, _ => true, waiting, _ => true).Next;
+        Check(updated == null, "Previous sound may be audible, but a still-valid waiting request must not be cancelled.");
+        match.MarkPlaybackStarted(waiting, 1.7);
+        updated = match.Observe(laterSkill, 1.8, true, _ => true, waiting, _ => true).Next;
+        Check(updated?.LiveLine?.Scene == LiveScene.Skill, "The later highlight can prepare once the waiting request has started.");
         Check(MatchCommentary.ShouldStopLiveForMotion(MatchMode.Highlights, true, false, false, false),
             "A waiting highlight cannot carry over a game-clock jump.");
 

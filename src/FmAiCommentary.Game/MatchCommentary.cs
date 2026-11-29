@@ -270,6 +270,7 @@ internal sealed class CommentaryCue
     internal bool ShotResultOnly { get; init; }
     internal string Team { get; init; }
     internal string Player { get; init; }
+    internal int PossessionPhase { get; init; }
 
     internal CommentaryCue(CommentaryScene scene, string source, int clock, double queuedAt, string audioPosition = null,
         IReadOnlyList<string> audioParts = null, bool requiresParts = false, string sharedBodyNamePosition = null)
@@ -360,7 +361,6 @@ internal sealed class MatchCommentary
     private string unmatchedScorerText;
     private string recentScorerText;
     private CommentaryCue liveReservation;
-    private bool highlightIsAudible;
     private Predicate<CommentaryCue> canReplaceHighlight;
     private (int Clock, string Team, string Player)? lastNamedShot;
     private CommentaryCue lastPlayedShotAction;
@@ -409,6 +409,8 @@ internal sealed class MatchCommentary
     private double? lastPlayerNameAt;
     private int? lastPassClock;
     private int? lastPassResolutionClock;
+    private int possessionPhase;
+    private string possessionTeam;
     private int? lastDefensiveActionClock;
     private int? lastThrowOutClock;
     private int? lastClearForThrowClock;
@@ -529,6 +531,8 @@ internal sealed class MatchCommentary
         lastFairPlayReturnAt = null;
         lastPlayerNameAt = null;
         lastPassClock = null;
+        possessionPhase = 0;
+        possessionTeam = null;
         lastPassResolutionClock = lastDefensiveActionClock = lastThrowOutClock = lastClearForThrowClock = null;
         lastTeamPassClock = null;
         passingTeam = null;
@@ -604,6 +608,8 @@ internal sealed class MatchCommentary
             lastStateOfPlayPlayback = now;
         if (routineGroup != "重点")
             lastBuildUpPlayback = now;
+        if (IsLiveAction(cue))
+            DiscardPending(item => IsLiveAction(item) && !IsHighlightTakeover(cue, item), "更新的精彩事件已开播");
     }
 
     internal void MarkPlaybackFailed(bool stillPlaying)
@@ -622,11 +628,9 @@ internal sealed class MatchCommentary
         jumped || spedUp && (!protectedIntroduction || introductionEnteredPlay && mode == MatchMode.Highlights);
 
     internal CommentaryDecision Observe(MatchSnapshot frame, double now, bool playing, Func<CommentaryCue, bool> hasRecording,
-        CommentaryCue liveReservation = null, Predicate<CommentaryCue> canReplaceHighlight = null,
-        bool highlightIsAudible = false)
+        CommentaryCue liveReservation = null, Predicate<CommentaryCue> canReplaceHighlight = null)
     {
         this.liveReservation = liveReservation;
-        this.highlightIsAudible = highlightIsAudible;
         this.canReplaceHighlight = canReplaceHighlight;
         if (frame.Mode != MatchMode.Replay)
         {
@@ -925,6 +929,7 @@ internal sealed class MatchCommentary
                 ? CommentaryScene.FoulFreeKickSequence
                 : ResolveCornerOutcome(signal) ?? (passingSequence ? CommentaryScene.PassingSequence : WeatherScene(signal.Code, now) ?? Classify(signal, frame));
             TrackBuildUp(signal, scene);
+            TrackPossession(signal, scene);
             if (scene == null)
                 continue;
             if (frame.LiveEnabled && scene == CommentaryScene.GoalCelebration)
@@ -1102,6 +1107,7 @@ internal sealed class MatchCommentary
                 ShotResultOnly = resultOnly,
                 Team = signal.Team,
                 Player = signal.PlayerText,
+                PossessionPhase = possessionPhase,
                 PlaybackDelay = frame.LiveEnabled && IsShotAction(scene.Value) ||
                     signal.Team is "Home" or "Away" && IsRoutineLeadIn(scene.Value) ? 0.4 : 0
             }, hasRecording);
@@ -1202,7 +1208,7 @@ internal sealed class MatchCommentary
         var kickoffAfterIntroduction = !playing && introductionPlayed &&
             pending.Any(cue => cue.Scene == CommentaryScene.Kickoff);
         var playingHighlight = playing && liveReservation != null && IsLiveAction(liveReservation) &&
-            (highlightIsAudible || ReferenceEquals(lastStartedCue, liveReservation));
+            ReferenceEquals(lastStartedCue, liveReservation);
         var nextIndex = -1;
         for (var i = 0; i < pending.Count; i++)
         {
@@ -1228,7 +1234,7 @@ internal sealed class MatchCommentary
                 continue;
             if (playingHighlight && IsHighlightTakeover(liveReservation, cue) && canReplaceHighlight?.Invoke(cue) == false)
             {
-                reportSkip?.Invoke(cue, "相邻同句无替代，保留当前精彩播报");
+                reportSkip?.Invoke(cue, "后句不可及时接续或无适用台词，保留当前精彩播报");
                 pending.RemoveAt(i--);
                 continue;
             }
@@ -1243,8 +1249,6 @@ internal sealed class MatchCommentary
             return new CommentaryDecision(null, stopCurrent: stopCurrent);
         var next = pending[nextIndex];
         pending.RemoveAt(nextIndex);
-        if (playingHighlight && IsLiveAction(next))
-            DiscardPending(cue => IsLiveAction(cue) && !IsHighlightTakeover(next, cue), "更新的精彩事件接管");
         if (protectingIntroduction)
             DiscardPending(cue => cue.Scene == CommentaryScene.Kickoff, "高优先级比赛事件接管开场");
         openingKickoffHeld = null;
@@ -2018,8 +2022,28 @@ internal sealed class MatchCommentary
     private static bool CoversRoutineLeadIn(CommentaryCue earlier, CommentaryCue later) =>
         IsRoutineLeadIn(earlier.Scene) && (IsAttackWarning(later.Scene) || IsShotAction(later.Scene)) &&
         earlier.Team is "Home" or "Away" && earlier.Team == later.Team &&
+        earlier.PossessionPhase == later.PossessionPhase &&
         earlier.SignalIndex >= 0 && later.SignalIndex > earlier.SignalIndex &&
         earlier.Clock <= later.Clock && WithinWindow(later.Clock, earlier.Clock, 8);
+
+    private void TrackPossession(MatchSignal signal, CommentaryScene? scene)
+    {
+        if (signal.Code.StartsWith("EventRestart", StringComparison.Ordinal) || MatchSignal.IsKickoff(signal.Code) ||
+            IsFoul(signal.Code) || scene is CommentaryScene.ThrowInTaken or CommentaryScene.GoalKickTaken)
+        {
+            possessionTeam = null;
+            possessionPhase++;
+            return;
+        }
+        if (!(MatchSignal.IsPass(signal.Code) || scene.HasValue && (IsBuildUp(scene.Value) ||
+            IsAttackWarning(scene.Value) || IsShotAction(scene.Value) || IsDefensiveResult(scene.Value))))
+            return;
+        var team = signal.Team is "Home" or "Away" ? signal.Team : null;
+        if (team == possessionTeam)
+            return;
+        possessionTeam = team;
+        possessionPhase++;
+    }
 
     internal void ReportMissing(CommentaryCue cue)
     {

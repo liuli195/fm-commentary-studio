@@ -1162,26 +1162,14 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
 
         var decision = commentary.Observe(snapshot, now, liveSpeech != null || pendingLiveSpeech != null || speaker != null && speaker.isPlaying,
             cue => voiceLock.ForCue(cue, requestedVoiceSignature).HasRecording(cue), (pendingLiveSpeech ?? liveSpeech)?.Cue,
-            cue => SelectLiveLine(cue.LiveLine, now) != null,
-            highlightIsAudible: liveSpeech?.Started == true && speaker != null && speaker.isPlaying);
+            cue => LiveSpeechTransition.CanStillStart(cue, now, liveSpeech, speaker != null ? speaker.timeSamples : 0) &&
+                SelectLiveLine(cue.LiveLine, now) != null);
         if (commentary.WaitingForGoalDetails(now))
             nextPoll = Math.Min(nextPoll, now + 0.05f);
         var preparingTakeover = decision.Next is { LiveLine: not null } replacement && StreamVoice != null &&
             liveSpeech is { Started: true } currentSpeech &&
             MatchCommentary.IsHighlightTakeover(currentSpeech.Cue, replacement) &&
             !decision.StopCurrent && !decision.FadeCurrent;
-        if (decision.Next is { LiveLine: not null } candidate && StreamVoice != null &&
-            !LiveSpeechTransition.CanStillStart(candidate, now, preparingTakeover ? liveSpeech : null,
-                speaker != null ? speaker.timeSamples : 0))
-        {
-            Record(playbackTimeline.Note(candidate, now, DateTimeOffset.UtcNow, "跳过", "无法在待播时限内接续"));
-            if ((pendingLiveSpeech ?? liveSpeech) is { } retained)
-                commentary.KeepPlayback(retained.Cue);
-            else
-                commentary.MarkPlaybackFailed(speaker != null && speaker.isPlaying);
-            decision = new CommentaryDecision(null, decision.FadeCurrent, decision.StopCurrent);
-            preparingTakeover = false;
-        }
         if (pendingLiveSpeech != null && (decision.StopCurrent || decision.FadeCurrent || decision.Next != null))
             EndPendingLiveSpeech("比赛事件接管");
         if (liveSpeech != null)
