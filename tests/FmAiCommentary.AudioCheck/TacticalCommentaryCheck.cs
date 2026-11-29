@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Net.Http;
 using System.Threading.Tasks;
@@ -14,6 +15,7 @@ internal static class TacticalCommentaryCheck
         data.Observe(frame);
         data.ObserveTrend(new CommentaryCue(CommentaryScene.RepeatedChances, "sample", 1885, 0) { Team = "Home" });
         var responseText = "【主队】这段时间可以更快把球送到门前。";
+        var expectCurrentStatistics = true;
         using var http = new HttpClient(new TestHttpHandler(async request =>
         {
             var payload = await request.Content.ReadAsStringAsync();
@@ -22,6 +24,17 @@ internal static class TacticalCommentaryCheck
             if (!prompt.Contains("示例主队") || !prompt.Contains("乙球员") || !prompt.Contains("EventDefaultShot") ||
                 !prompt.Contains("RepeatedChances"))
                 throw new InvalidDataException("The tactical request must carry both team rosters and observed events.");
+            using var matchData = System.Text.Json.JsonDocument.Parse(prompt[prompt.IndexOf('\n')..].Trim());
+            var board = matchData.RootElement.GetProperty("完整统计看板");
+            if (expectCurrentStatistics && (board.ValueKind != System.Text.Json.JsonValueKind.Object ||
+                board.GetProperty("采样时间刻").GetInt32() != 1800 ||
+                board.GetProperty("主队").GetProperty("成功传球").GetInt32() != 15 ||
+                board.GetProperty("客队").GetProperty("成功传球").GetInt32() != 11 ||
+                board.GetProperty("主队").GetProperty("射门").GetInt32() != 0 ||
+                board.GetProperty("客队").TryGetProperty("射门", out _)))
+                throw new InvalidDataException("The tactical request must carry the time, both teams and the difference between zero and unknown.");
+            if (!expectCurrentStatistics && board.ValueKind != System.Text.Json.JsonValueKind.Null)
+                throw new InvalidDataException("A future, stale or score-mismatched snapshot must be absent from the request.");
             return new HttpResponseMessage(System.Net.HttpStatusCode.OK)
             {
                 Content = new StringContent(System.Text.Json.JsonSerializer.Serialize(
@@ -30,22 +43,29 @@ internal static class TacticalCommentaryCheck
         }));
         var model = new ModelChoice("test", "test", System.Text.Json.Nodes.JsonNode.Parse(
             """{"endpoint":"https://example.invalid","model":"test"}""").AsObject());
-        Task<string> Write() => data.WriteAsync(new TextModelClient(http), model, frame, "上半场",
+        var statistics = new TacticalTeamStatistics(1800, 0, 1,
+            new Dictionary<string, double> { ["成功传球"] = 15, ["射门"] = 0 },
+            new Dictionary<string, double> { ["成功传球"] = 11 });
+        Task<string> Write(TacticalTeamStatistics board) => data.WriteAsync(new TextModelClient(http), model, frame, "上半场",
             new FixtureDisplayNames("示例主队", "示例客队", "示例赛事"),
-            new[] { new MatchPlayer(1, "Home", "甲球员"), new MatchPlayer(2, "Away", "乙球员") });
-        var line = await Write();
+            new[] { new MatchPlayer(1, "Home", "甲球员"), new MatchPlayer(2, "Away", "乙球员") },
+            teamStatistics: board);
+        var line = await Write(statistics);
         if (line != "示例主队这段时间可以更快把球送到门前。")
             throw new InvalidDataException("A single qualified tactical response must reach playback.");
         foreach (var invalid in new[] { "【主队】已经领先三球，可以稳住节奏。", "【主队】以【客队进球】比【主队进球】领先。",
             "【球员50】可以前插。" })
         {
             responseText = invalid;
-            if (await Write() != null)
+            if (await Write(statistics) != null)
                 throw new InvalidDataException("A model cannot invent a margin, swap the score, or refer to an unknown player.");
         }
         responseText = "【比分】，主队还能加强进攻。";
-        if (await Write() != "主队0比1客队，主队还能加强进攻。")
+        if (await Write(statistics) != "主队0比1客队，主队还能加强进攻。")
             throw new InvalidDataException("A requested score line must use its canonical orientation.");
+        expectCurrentStatistics = false;
+        foreach (var stale in new[] { statistics with { Clock = 1901 }, statistics with { Clock = 649 }, statistics with { AwayGoals = 0 } })
+            await Write(stale);
         var match = new MatchCommentary();
         match.QueueTactical(line, frame, "上半场", 1);
         var cue = match.Observe(frame, 1, false, _ => true).Next;
