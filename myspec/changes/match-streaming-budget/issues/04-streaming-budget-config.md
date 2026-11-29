@@ -36,4 +36,3 @@
 - [ ] 正式构建和离线播放检查通过。实机付费试听另获授权；记录费用估算、账单或资源包实际用量、真正开口与截断情况。
 
 [豆包字符计数说明](https://docs.volcengine.com/docs/doubao-voice/seed-tts-3-0-intro?lang=zh)
-
