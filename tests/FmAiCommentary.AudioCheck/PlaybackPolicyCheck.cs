@@ -165,6 +165,20 @@ internal static class PlaybackPolicyCheck
             Check(Array.IndexOf(remaining, CommentaryScene.LeftPass) >= 0,
                 $"The possession change {possessionChange} must prevent merging two attacks by the same team.");
         }
+        foreach (var available in new[] { false, true })
+        {
+            var move = new MatchCommentary();
+            var pass = new MatchSnapshot(19341, 0, 0, MatchMode.Highlights,
+                new[] { new MatchSignal(1, 19341, "EventOneTwoPass", team: "Home") });
+            var interception = new MatchSnapshot(19342, 0, 0, MatchMode.Highlights,
+                new[] { new MatchSignal(2, 19342, "EventGoodIntercept", team: "Away") });
+            Check(move.Observe(pass, 1, false, _ => true).Next == null, "Allow the brief follow-up window.");
+            var outcome = move.Observe(interception, 1.25, false, cue => available).Next;
+            var follow = Step(move, 1.5, 19342).Next;
+            Check(available ? outcome?.Scene == CommentaryScene.PassInterceptedSequence && follow == null :
+                outcome == null && follow?.Scene == CommentaryScene.OneTwoPass,
+                "A confirmed interception of the same pass should replace it only if it can speak.");
+        }
 
         var unavailableResult = new MatchCommentary();
         Step(unavailableResult, 1, 8300, 1, "EventDefaultShot", busy);

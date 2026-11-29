@@ -409,6 +409,7 @@ internal sealed class MatchCommentary
     private double? lastFairPlayReturnAt;
     private double? lastPlayerNameAt;
     private int? lastPassClock;
+    private int lastPassSignalIndex;
     private int? lastPassResolutionClock;
     private int possessionPhase;
     private string possessionTeam;
@@ -531,6 +532,7 @@ internal sealed class MatchCommentary
         lastFairPlayReturnAt = null;
         lastPlayerNameAt = null;
         lastPassClock = null;
+        lastPassSignalIndex = -1;
         possessionPhase = 0;
         possessionTeam = null;
         lastPassResolutionClock = lastDefensiveActionClock = lastThrowOutClock = lastClearForThrowClock = null;
@@ -935,7 +937,10 @@ internal sealed class MatchCommentary
                 DiscardPending(cue => cue == queuedFoul, "同一次犯规已有任意球结论");
             var pass = MatchSignal.IsPass(signal.Code);
             if (pass)
+            {
                 lastPassClock = signal.Clock;
+                lastPassSignalIndex = signal.Index;
+            }
             var scene = canCombineFoul || IsFoul(signal.Code) && combinedFouls.Fouls.Contains(signal.Clock)
                 ? CommentaryScene.FoulFreeKickSequence
                 : ResolveCornerOutcome(signal) ?? WeatherScene(signal.Code, now) ?? Classify(signal, frame);
@@ -2052,12 +2057,18 @@ internal sealed class MatchCommentary
     private static bool IsRoutineLeadIn(CommentaryScene scene) =>
         IsRoutinePass(scene) || scene == CommentaryScene.OneTwoPass;
 
-    private static bool CoversRoutineLeadIn(CommentaryCue earlier, CommentaryCue later) =>
-        IsRoutineLeadIn(earlier.Scene) && (IsAttackWarning(later.Scene) || IsShotAction(later.Scene)) &&
-        earlier.Team is "Home" or "Away" && earlier.Team == later.Team &&
-        earlier.PossessionPhase == later.PossessionPhase &&
-        earlier.SignalIndex >= 0 && later.SignalIndex > earlier.SignalIndex &&
-        earlier.Clock <= later.Clock && WithinWindow(later.Clock, earlier.Clock, 8);
+    private bool CoversRoutineLeadIn(CommentaryCue earlier, CommentaryCue later)
+    {
+        if (!IsRoutineLeadIn(earlier.Scene) || earlier.Team is not ("Home" or "Away") ||
+            earlier.SignalIndex < 0 || later.SignalIndex <= earlier.SignalIndex ||
+            earlier.Clock > later.Clock || !WithinWindow(later.Clock, earlier.Clock, 8))
+            return false;
+        if (IsAttackWarning(later.Scene) || IsShotAction(later.Scene))
+            return earlier.Team == later.Team && earlier.PossessionPhase == later.PossessionPhase;
+        return later.Scene == CommentaryScene.PassInterceptedSequence && later.Team is "Home" or "Away" &&
+            earlier.Team != later.Team && later.PossessionPhase == earlier.PossessionPhase + 1 &&
+            earlier.Clock == lastPassClock && earlier.SignalIndex == lastPassSignalIndex;
+    }
 
     private void TrackPossession(MatchSignal signal, CommentaryScene? scene)
     {
