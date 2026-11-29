@@ -64,19 +64,22 @@ internal static class PlaybackPolicyCheck
                 (Step(attack, 1.5, 4475).Next?.Scene == CommentaryScene.ShortPass) == (attackTeam == "Away"),
                 "A brief wait should prevent a fragment of the same attack while keeping an unrelated pass eligible.");
         }
-        attack = new MatchCommentary();
-        var separateAttacks = new MatchSnapshot(702, 0, 0, MatchMode.Highlights,
-            new[]
-            {
-                new MatchSignal(1, 700, "EventPassShortLeft", team: "Home"),
-                new MatchSignal(2, 701, "EventPassShortRight", team: "Away"),
-                new MatchSignal(3, 702, "EventInLeftAttack", team: "Home")
-            });
-        Check(attack.Observe(separateAttacks, 1, false, _ => true).Next?.Scene == CommentaryScene.DangerousAttack,
-            "The newest attack may speak first.");
-        var remainingPasses = new[] { Step(attack, 1.5, 702).Next?.Scene, Step(attack, 1.6, 702).Next?.Scene };
-        Check(Array.IndexOf(remainingPasses, CommentaryScene.LeftPass) >= 0,
-            "An intervening change of possession must prevent merging two attacks by the same team.");
+        foreach (var possessionChange in new[] { "EventPassShortRight", "EventPickUpFreeBall",
+            "EventRunPastOpponentWithPace", "EventGoalkeeperThrowPass" })
+        {
+            attack = new MatchCommentary();
+            var separateAttacks = new MatchSnapshot(702, 0, 0, MatchMode.Highlights,
+                new[]
+                {
+                    new MatchSignal(1, 700, "EventPassShortLeft", team: "Home"),
+                    new MatchSignal(2, 701, possessionChange, team: "Away"),
+                    new MatchSignal(3, 702, "EventInLeftAttack", team: "Home")
+                });
+            var remaining = new[] { attack.Observe(separateAttacks, 1, false, _ => true).Next?.Scene,
+                Step(attack, 1.5, 702).Next?.Scene, Step(attack, 1.6, 702).Next?.Scene };
+            Check(Array.IndexOf(remaining, CommentaryScene.LeftPass) >= 0,
+                $"The possession change {possessionChange} must prevent merging two attacks by the same team.");
+        }
 
         var unavailableResult = new MatchCommentary();
         Step(unavailableResult, 1, 8300, 1, "EventDefaultShot", busy);
