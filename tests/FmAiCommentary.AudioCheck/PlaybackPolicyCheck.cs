@@ -65,7 +65,8 @@ internal static class PlaybackPolicyCheck
                 "A brief wait should prevent a fragment of the same attack while keeping an unrelated pass eligible.");
         }
         foreach (var possessionChange in new[] { "EventPassShortRight", "EventPickUpFreeBall",
-            "EventRunPastOpponentWithPace", "EventGoalkeeperThrowPass" })
+            "EventRunPastOpponentWithPace", "EventGoalkeeperThrowPass", "EventGoalkeeperHeld",
+            "EventGoodSaveHeld", "EventGoalieCatchBall" })
         {
             attack = new MatchCommentary();
             var separateAttacks = new MatchSnapshot(702, 0, 0, MatchMode.Highlights,

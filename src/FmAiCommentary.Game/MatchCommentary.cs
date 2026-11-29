@@ -2038,7 +2038,8 @@ internal sealed class MatchCommentary
         if (!(MatchSignal.IsPass(signal.Code) || IsKeeperClaim(signal.Code) || scene.HasValue &&
             (IsBuildUp(scene.Value) || IsAttackWarning(scene.Value) || IsShotAction(scene.Value) ||
                 IsDefensiveResult(scene.Value) || IsDribble(scene.Value) ||
-                scene is CommentaryScene.LooseBallRecovery or CommentaryScene.GoalkeeperDistribution or CommentaryScene.GoalkeeperClearance)))
+                scene is CommentaryScene.LooseBallRecovery or CommentaryScene.HeldSave or
+                    CommentaryScene.GoalkeeperDistribution or CommentaryScene.GoalkeeperClearance)))
             return;
         var team = signal.Team is "Home" or "Away" ? signal.Team : null;
         if (team == possessionTeam)
