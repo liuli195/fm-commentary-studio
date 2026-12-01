@@ -12,17 +12,20 @@ internal sealed class RepetitionStore
 
     internal RepetitionStore(string directory) => this.directory = directory;
 
-    internal RepetitionState Read(string saveIdentity)
+    internal RepetitionState Read(string libraryIdentity) => TryRead(libraryIdentity, out var state) ? state : null;
+
+    internal bool TryRead(string libraryIdentity, out RepetitionState result)
     {
-        if (string.IsNullOrWhiteSpace(saveIdentity))
-            return null;
+        result = null;
+        if (string.IsNullOrWhiteSpace(libraryIdentity))
+            return true;
         try
         {
-            using var file = File.OpenRead(PathFor(saveIdentity));
+            using var file = File.OpenRead(PathFor(libraryIdentity));
             if (file.Length > MaxHistoryBytes)
-                return null;
+                return false;
             var state = JsonSerializer.Deserialize<RepetitionState>(file);
-            return state != null && state.Matches != null && state.Appearances != null && state.RotationMatches != null &&
+            result = state != null && state.Matches != null && state.Appearances != null && state.RotationMatches != null &&
                 state.FinishedTotal >= state.Matches.Length && state.Matches.All(match => match != null && match.All(ValidPlay)) &&
                 (state.SentenceMatches == null || state.SentenceMatches.All(match => match != null && match.All(ValidPlay))) &&
                 (state.PendingDemand == null || state.PendingDemand.All(pair => !string.IsNullOrWhiteSpace(pair.Key) &&
@@ -30,19 +33,24 @@ internal sealed class RepetitionStore
                     pair.Value.Inventory.All(sentence => !string.IsNullOrWhiteSpace(sentence)))) &&
                 state.Appearances.Values.All(history => history != null && history.All(play => !play.HasValue || ValidPlay(play.Value)))
                 ? state : null;
+            return result != null;
+        }
+        catch (IOException error) when (error is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return true;
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException)
         {
-            return null;
+            return false;
         }
     }
 
-    internal void Write(string saveIdentity, RepetitionState state)
+    internal void Write(string libraryIdentity, RepetitionState state)
     {
-        if (string.IsNullOrWhiteSpace(saveIdentity))
+        if (string.IsNullOrWhiteSpace(libraryIdentity))
             return;
         Directory.CreateDirectory(directory);
-        var path = PathFor(saveIdentity);
+        var path = PathFor(libraryIdentity);
         var pending = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {

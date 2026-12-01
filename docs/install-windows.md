@@ -23,7 +23,7 @@
 - `config.json` 保存个人设置和密钥，分享配置前请去掉密钥。
 - `voice-cache` 保存已生成的打底和通用变体录音。旧版本的名称录音可留作备份。
 - `starter-drafts` 保存首批文稿，以及各套写词设置的流式补写和换新。此前版本的 `live-lines.json` 可保留。
-- `repetition-history` 保存每个存档的滚动重复统计。
+- `repetition-history` 保存同一音色录音库跨存档共用的重复统计。
 - `probe.log` 保存本机播报日志，默认上限 10 MB（兆字节）。
 
 停用解说时，先退出游戏，再把 `BepInEx/plugins/FM-AI-Commentary` 移到游戏目录外。这个目录也包含个人配置和已生成录音，建议保留备份。其他插件可以继续使用加载器。

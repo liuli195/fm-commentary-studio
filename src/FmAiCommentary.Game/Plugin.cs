@@ -40,6 +40,8 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
     private readonly MissingAudio missingAudio = new();
     private readonly PlaybackRepetition repetition = new();
     private string repetitionVoice;
+    private string pendingHistoryVoice;
+    private float nextHistoryRead;
     private long repetitionGeneration;
     private string presentationFixture;
     private RepetitionStore repetitionStore;
@@ -1518,14 +1520,24 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
     {
         var voice = voiceLock.ActiveVoiceKey ??
             (requestedVoiceSignature == null ? null : BaseVoiceCache.VoiceKey(requestedVoiceSignature));
-        if (repetitionVoice == voice)
+        if (pendingHistoryVoice == voice && (repetitionVoice == voice || Time.unscaledTime < nextHistoryRead))
             return;
-        repetitionVoice = voice;
+        var changed = pendingHistoryVoice != voice;
+        pendingHistoryVoice = voice;
+        var ready = repetitionStore.TryRead(voice, out var history);
+        if (!ready)
+        {
+            nextHistoryRead = Time.unscaledTime + 2;
+            if (!changed)
+                return;
+            Record("音色库重复记录暂不可读，稍后重读。");
+        }
+        repetitionVoice = ready ? voice : null;
         repetitionGeneration++;
         repeatPlanningStop?.Cancel();
         liveDraftStop?.Cancel();
         ResetAdaptiveBatch();
-        repetition.Restore(repetitionStore.Read(voice));
+        repetition.Restore(history);
         liveDraftAttempts.Clear();
         liveDraftMissing = Array.Empty<LiveDraftTarget>();
         liveDraftRemaining.Clear();
