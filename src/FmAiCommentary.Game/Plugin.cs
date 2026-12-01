@@ -1057,7 +1057,8 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
             nextLineupScan = 0;
             lineupObject = null;
             nextLineupObjectScan = 0;
-            var closing = KeepClosingAcrossViewChange(matchView == null ? 0 : ReadFixtureId(out _));
+            var observedFixture = ReadFixtureId(out var observedController);
+            var closing = KeepClosingAcrossViewChange(observedFixture, observedController);
             if (matchView == null && closing)
                 return;
             if (matchView == null && IsOpeningIntroductionPlaying() &&
@@ -1103,7 +1104,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
                 ObservePlayback(new MatchSnapshot(0, 0, 0, MatchMode.Idle, Array.Empty<MatchSignal>(), competition, true,
                     aggregate: ReadAggregateScore(now, competition), weather: ReadWeather(), fixtureText: fixtureText), now);
             }
-            else if (IsOpeningIntroductionPlaying() || KeepClosingAcrossViewChange(matchId))
+            else if (IsOpeningIntroductionPlaying() || KeepClosingAcrossViewChange(matchId, matchController))
             {
                 if (liveSpeech != null)
                     AdvanceLiveSpeech(now);
@@ -1242,11 +1243,18 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
     }
 
     [HideFromIl2Cpp]
-    private bool KeepClosingAcrossViewChange(long observedFixture) =>
-        speaker != null && speaker.isPlaying && MatchCommentary.IsFullTime(playbackTimeline.Current?.Scene) &&
-        MatchCommentary.KeepClosing(playbackTimeline.Current.Scene,
-            MultiplayerManager.Exists() && MultiplayerManager.Instance.GameState == GameState.Match,
-            voiceLock.MatchId, observedFixture);
+    private bool KeepClosingAcrossViewChange(long observedFixture, MatchPlaybackController controller)
+    {
+        var scene = playbackTimeline.Current?.Scene;
+        if (speaker == null || !speaker.isPlaying || !MatchCommentary.IsFullTime(scene) ||
+            !MatchCommentary.KeepClosing(scene, MultiplayerManager.Exists() &&
+                MultiplayerManager.Instance.GameState == GameState.Match, voiceLock.MatchId, observedFixture))
+            return false;
+        if (controller == null || budgetMatch.Controller == IntPtr.Zero || controller.Pointer == budgetMatch.Controller)
+            return true;
+        var scope = tacticalStatisticsReader.ReadFixtureScope(controller);
+        return scope != null && presentationFixture == MatchStreamingBudget.KeyFor(scope, observedFixture);
+    }
 
     [HideFromIl2Cpp]
     private bool IsOpeningIntroductionPlaying() =>

@@ -17,12 +17,15 @@ internal sealed class MatchStreamingBudget
         season > 0 && home > 0 && away > 0 && home != away
             ? FormattableString.Invariant($"{season}/{competition}/{division}/{home}/{away}") : null;
 
+    internal static string KeyFor(string scope, long fixture) =>
+        BaseVoiceCache.VoiceKey(scope) + "-" + fixture.ToString(System.Globalization.CultureInfo.InvariantCulture) + ".json";
+
     internal MatchStreamingBudget(string directory, string fixtureScope, long fixture, decimal yuan)
     {
         if (string.IsNullOrWhiteSpace(fixtureScope) || fixture <= 0 || yuan < 0 || yuan > MaxYuan)
             return;
         var suffix = "-" + fixture.ToString(System.Globalization.CultureInfo.InvariantCulture) + ".json";
-        FixtureKey = BaseVoiceCache.VoiceKey(fixtureScope) + suffix;
+        FixtureKey = KeyFor(fixtureScope, fixture);
         path = Path.Combine(directory, "fixtures", FixtureKey);
         var limit = (int)decimal.Floor(yuan / YuanPerCharacter);
         Change(existing =>
