@@ -268,6 +268,7 @@ internal sealed class CommentaryCue
     internal double PlaybackDelay { get; init; }
     internal int SignalIndex { get; init; } = -1;
     internal (int Index, int Clock)? ShotAttempt { get; init; }
+    internal bool SecondHalfRestart { get; init; }
     internal bool ShotResultOnly { get; init; }
     internal string Team { get; init; }
     internal string Player { get; init; }
@@ -1179,6 +1180,7 @@ internal sealed class MatchCommentary
                 sharedBodyNamePosition: sharedBodyName)
             {
                 LiveLine = liveLine,
+                SecondHalfRestart = secondHalfRestart,
                 SignalIndex = signal.Index,
                 ShotAttempt = shotAttempt,
                 ResolvedPass = scene == CommentaryScene.PassInterceptedSequence &&
@@ -2870,7 +2872,7 @@ internal sealed class MatchCommentary
             return "重点";
         if (tier == 1 || IsStateOfPlay(cue.Scene))
             return "走势";
-        if (tier == 2 || MatchIntroduction.IsLineupScene(cue.Scene))
+        if (tier == 2 || cue.SecondHalfRestart || MatchIntroduction.IsLineupScene(cue.Scene))
             return "重点";
         return "日常";
     }
