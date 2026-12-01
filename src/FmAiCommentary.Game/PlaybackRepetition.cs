@@ -45,7 +45,7 @@ internal sealed class PlaybackRepetition
         Revision++;
     }
 
-    internal void Clear()
+    internal void Clear(bool preserveCurrent = false)
     {
         if (finished.Count > 0)
             Revision++;
@@ -54,10 +54,13 @@ internal sealed class PlaybackRepetition
         appearances.Clear();
         rotationMatches.Clear();
         sentenceMatches.Clear();
-        unmet.Clear();
-        shortageInventory.Clear();
         FinishedTotal = 0;
-        BeginMatch();
+        if (!preserveCurrent)
+        {
+            unmet.Clear();
+            shortageInventory.Clear();
+            BeginMatch();
+        }
     }
 
     internal bool Played(RecordingSelection selection, CommentaryScene scene = default)
@@ -255,11 +258,11 @@ internal sealed class PlaybackRepetition
     private static bool IsGeneralPlay(RepetitionPlay play) =>
         !play.Position.StartsWith("names/", StringComparison.Ordinal);
 
-    internal void Restore(RepetitionState state)
+    internal void Restore(RepetitionState state, bool preserveCurrent = false)
     {
         // Invalidate any plan prepared for the previous save, even if its window was empty.
         var nextRevision = Revision + 1;
-        Clear();
+        Clear(preserveCurrent);
         Revision = nextRevision;
         if (state == null)
             return;
@@ -277,8 +280,11 @@ internal sealed class PlaybackRepetition
                 rotationMatches.Add(voice, match);
         foreach (var (position, demand) in state.PendingDemand ?? new Dictionary<string, RepetitionDemand>())
         {
-            unmet[position] = (demand.Scene, demand.Count);
-            shortageInventory[position] = new HashSet<string>(demand.Inventory, StringComparer.Ordinal);
+            unmet[position] = (demand.Scene, demand.Count + unmet.GetValueOrDefault(position).Count);
+            if (shortageInventory.TryGetValue(position, out var pendingInventory))
+                pendingInventory.UnionWith(demand.Inventory);
+            else
+                shortageInventory[position] = new HashSet<string>(demand.Inventory, StringComparer.Ordinal);
         }
     }
 

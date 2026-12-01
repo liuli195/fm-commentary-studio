@@ -1537,7 +1537,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
         repeatPlanningStop?.Cancel();
         liveDraftStop?.Cancel();
         ResetAdaptiveBatch();
-        repetition.Restore(history);
+        repetition.Restore(history, preserveCurrent: !changed);
         liveDraftAttempts.Clear();
         liveDraftMissing = Array.Empty<LiveDraftTarget>();
         liveDraftRemaining.Clear();

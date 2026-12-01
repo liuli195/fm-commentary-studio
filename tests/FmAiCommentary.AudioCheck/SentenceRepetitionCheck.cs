@@ -23,6 +23,10 @@ internal static class SentenceRepetitionCheck
         if (history.SentenceCount(phrase) != 3)
             throw new InvalidDataException("Player names must not hide repeated words in live speech.");
 
+        history.Restore(new PlaybackRepetition().Export(), preserveCurrent: true);
+        if (history.SentenceCount(phrase) != 3)
+            throw new InvalidDataException("Loading history after a read retry must retain this fixture's heard lines.");
+
         var position = "test/pass";
         var shortage = new PlaybackRepetition();
         var original = new[] { SpokenLine.TextKey("原有说法") };
