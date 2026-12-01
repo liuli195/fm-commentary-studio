@@ -1338,7 +1338,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
                 commentary.MarkPlaybackFailed(speaker != null && speaker.isPlaying);
         }
         UpdateTactics(snapshot, now, keepTacticalTiming, decision.Next == null);
-        if (commentary.HasFinished && repetitionVoice != null && presentationFixture is { } fixtureKey &&
+        if (commentary.HasFinished && repetitionVoice != null && tacticalBudget?.FixtureKey is { } fixtureKey &&
             repetition.FinishMatch(fixtureKey))
         {
             Record($"终场重复统计：已登记本次比赛，最近 {repetition.CompletedMatches} 场。");
@@ -2886,14 +2886,11 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
                 Array.Empty<string>(), configuration.SentencePlaysPerMatch);
             if (adaptiveIsRepeat)
                 repeatBacklog.Complete(adaptiveRequest.VoiceKey, adaptiveRequest.Position);
+            if (adaptiveIsRotation)
+                repetition.MarkRotated(adaptiveRequest.VoiceKey);
             SaveRepetition();
         }
         missingAudio.Complete(adaptiveRequest);
-        if (adaptiveIsRotation && adaptiveStatisticsGeneration == repetitionGeneration)
-        {
-            repetition.MarkRotated(adaptiveRequest.VoiceKey);
-            SaveRepetition();
-        }
         Record($"{(adaptiveIsRotation ? "换新" : "补录")}已就绪：{line.Scene}，{line.Position}");
         return true;
     }
