@@ -21,13 +21,7 @@ internal sealed class TacticalTeamStatisticsReader
     {
         try
         {
-            if (controller == null)
-                return null;
-            if (cache == null || !cache.gameObject.activeInHierarchy || cache.m_controller?.Pointer != controller.Pointer)
-                cache = Resources.FindObjectsOfTypeAll<MatchStateCache>()
-                    .FirstOrDefault(candidate => candidate != null && candidate.gameObject.activeInHierarchy &&
-                        candidate.m_controller?.Pointer == controller.Pointer);
-            if (cache?.m_bindings?.RootNode is not { } root)
+            if (CacheFor(controller)?.m_bindings?.RootNode is not { } root)
                 return null;
 
             var pairs = new Dictionary<ulong, (Dictionary<string, double> Home, Dictionary<string, double> Away)>();
@@ -48,6 +42,43 @@ internal sealed class TacticalTeamStatisticsReader
         catch (Exception)
         {
             // Native bindings can disappear during screen and match transitions.
+            return null;
+        }
+    }
+
+    private MatchStateCache CacheFor(MatchPlaybackController controller)
+    {
+        if (controller == null)
+            return null;
+        if (cache == null || !cache.gameObject.activeInHierarchy || cache.m_controller?.Pointer != controller.Pointer)
+            cache = Resources.FindObjectsOfTypeAll<MatchStateCache>().FirstOrDefault(candidate =>
+                candidate != null && candidate.gameObject.activeInHierarchy && candidate.m_controller?.Pointer == controller.Pointer);
+        return cache;
+    }
+
+    internal string ReadFixtureScope(MatchPlaybackController controller)
+    {
+        try
+        {
+            var setup = controller?.Setup;
+            var match = CacheFor(controller);
+            if (setup == null || match?.m_bindings == null)
+                return null;
+            int TeamId(string field)
+            {
+                var key = match.m_matchReferenceKey;
+                var buffer = new Il2CppInterop.Runtime.InteropTypes.Arrays.Il2CppStructArray<char>(field.ToCharArray());
+                var span = new Il2CppSystem.ReadOnlySpan<char>(buffer);
+                var team = match.m_bindings.Get(ref key, ref span)?.Get()?.TryCast<TeamReference>();
+                var id = team != null && team.TryGetValue(TeamReference.UID, out var value) ? value : 0;
+                GC.KeepAlive(buffer);
+                return id;
+            }
+            return MatchStreamingBudget.FixtureScope(setup.MatchInfo.competitionYear, setup.UniqueIds.parentCompUniqueId,
+                setup.UniqueIds.subCompUniqueId, TeamId("HomeTeam"), TeamId("AwayTeam"));
+        }
+        catch (Exception)
+        {
             return null;
         }
     }

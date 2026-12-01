@@ -142,7 +142,9 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
     private float nextTacticalStatisticsRead;
     private string speakingTacticalPhase;
     private bool tacticalOpportunity;
-    private (string Scope, long Fixture) tacticalBudgetKey;
+    private long budgetFixture;
+    private float nextBudgetRead;
+    private string budgetStatus;
     private MatchStreamingBudget tacticalBudget;
     private ModelChoice StreamVoice
     {
@@ -1142,7 +1144,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
             Record(FormattableString.Invariant($"比赛播放状态：{gameMode}，速度 {gameSpeed:0.##}，{frame.CurrentTimeSlice}"));
         }
         PrepareMatchNames(now);
-        ObserveTacticalBudget(matchId);
+        ObserveTacticalBudget(matchId, now);
         var signals = ReadSignals(frame, terminalOnly: mode != MatchMode.Highlights);
         foreach (var signal in signals)
             if (reportedSignals.Add(signal.Code))
@@ -1184,6 +1186,9 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
         tacticalInput = null;
         tacticalRequestedAt = float.NegativeInfinity;
         tacticalStatisticsReader.Reset();
+        tacticalBudget = null;
+        budgetFixture = 0;
+        budgetStatus = null;
         nextTacticalStatisticsRead = 0;
         tacticalOpportunity = false;
         tactics.Reset();
@@ -1412,22 +1417,24 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
     }
 
     [HideFromIl2Cpp]
-    private void ObserveTacticalBudget(long fixture)
+    private void ObserveTacticalBudget(long fixture, float now)
     {
-        var setup = matchView?.m_controller?.Setup;
-        if (setup == null || fixture <= 0 || configuration == null || fixtureText is not { } teams)
-        {
-            tacticalBudget = null;
-            tacticalBudgetKey = default;
+        if (budgetFixture == fixture && (tacticalBudget is { UnavailableReason: null } || now < nextBudgetRead))
             return;
-        }
-        var scope = FormattableString.Invariant($"{setup.MatchInfo.competitionYear}/{setup.UniqueIds.parentCompUniqueId}/{teams.Home.Length}:{teams.Home}/{teams.Away}");
-        if (tacticalBudgetKey == (scope, fixture))
+        budgetFixture = fixture;
+        tacticalBudget = null;
+        nextBudgetRead = now + 1;
+        if (fixture <= 0 || configuration == null)
             return;
-        tacticalBudgetKey = (scope, fixture);
-        tacticalBudget = new MatchStreamingBudget(Path.Combine(Path.GetDirectoryName(configPath), "streaming-budget"),
-            scope, fixture, configuration.MatchStreamingBudgetYuan);
-        Record(tacticalBudget.UnavailableReason ?? $"本场流式配音额度：已用 {tacticalBudget.Used} / {tacticalBudget.Limit} 估算计费字符。");
+        var scope = tacticalStatisticsReader.ReadFixtureScope(matchView.m_controller);
+        if (scope != null)
+            tacticalBudget = new MatchStreamingBudget(Path.Combine(Path.GetDirectoryName(configPath), "streaming-budget"),
+                scope, fixture, configuration.MatchStreamingBudgetYuan);
+        var status = tacticalBudget == null ? "等待游戏提供本场赛程资料。" : tacticalBudget.UnavailableReason ??
+            $"本场流式配音额度：已用 {tacticalBudget.Used} / {tacticalBudget.Limit} 估算计费字符。";
+        if (status != budgetStatus)
+            Record(status);
+        budgetStatus = status;
     }
 
     [HideFromIl2Cpp]

@@ -13,6 +13,10 @@ internal sealed class MatchStreamingBudget
     private State state;
     private sealed record State(int Limit, int Used, bool Stopped);
 
+    internal static string FixtureScope(int season, int competition, int division, int home, int away) =>
+        season > 0 && home > 0 && away > 0 && home != away
+            ? FormattableString.Invariant($"{season}/{competition}/{division}/{home}/{away}") : null;
+
     internal MatchStreamingBudget(string directory, string fixtureScope, long fixture, decimal yuan)
     {
         if (string.IsNullOrWhiteSpace(fixtureScope) || fixture <= 0 || yuan < 0 || yuan > MaxYuan)

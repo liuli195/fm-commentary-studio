@@ -172,16 +172,39 @@ internal static class TacticalCommentaryCheck
                 throw new InvalidDataException("An unattributed legacy ledger must not issue another fixture allowance.");
             if (ambiguous.UnavailableReason != "旧额度归属尚未确认。")
                 throw new InvalidDataException("A blocked legacy balance must be distinguishable from a spent allowance.");
-            var budget = new MatchStreamingBudget(directory, "save", 3, 0.15m);
+            var scope = MatchStreamingBudget.FixtureScope(2026, 7, 0, 12, 34);
+            if (scope == null || scope == MatchStreamingBudget.FixtureScope(2026, 7, 0, 34, 12) ||
+                MatchStreamingBudget.FixtureScope(2026, 7, 0, 0, 34) != null)
+                throw new InvalidDataException("A fixture uses stable home and away IDs, never a screen label.");
+            var budget = new MatchStreamingBudget(directory, scope, 3, 0.15m);
             if (!budget.TryReserve(999) || !budget.CanRequest)
                 throw new InvalidDataException("The default budget must admit just below 1,000 billable characters.");
-            var reopened = new MatchStreamingBudget(directory, "save", 3, 1m);
+            var reopened = new MatchStreamingBudget(directory, scope, 3, 1m);
             if (reopened.TryReserve(2) || reopened.CanRequest)
                 throw new InvalidDataException("The same fixture must retain its original balance and stop if one character short.");
             var next = new MatchStreamingBudget(directory, "save", 4, 0.15m);
             if (!next.TryReserve(1000) || next.CanRequest ||
                 new MatchStreamingBudget(directory, "save", 5, 0).CanRequest)
                 throw new InvalidDataException("A new fixture gets its own budget and a zero setting suppresses commentary.");
+            var reverse = MatchStreamingBudget.FixtureScope(2026, 7, 0, 34, 12);
+            var other = new MatchStreamingBudget(directory, reverse, 3, 0.15m);
+            if (!other.TryReserve(100) || reopened.CanRequest)
+                throw new InvalidDataException("A different fixture sharing a number must not consume the original allowance.");
+
+            var contender = new MatchStreamingBudget(directory, reverse, 3, 0.15m);
+            var reservations = await Task.WhenAll(Task.Run(() => other.TryReserve(700)),
+                Task.Run(() => contender.TryReserve(700)));
+            var restored = new MatchStreamingBudget(directory, reverse, 3, 1m);
+            if (reservations[0] == reservations[1] || restored.Used != 800 || restored.Limit != 1000)
+                throw new InvalidDataException("Two callers must never reserve more than one fixture allowance.");
+            var lockFile = Path.Combine(directory, "fixtures", BaseVoiceCache.VoiceKey(reverse) + "-3.json.lock");
+            using (File.Open(lockFile, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            {
+                if (new MatchStreamingBudget(directory, reverse, 3, 1m).CanRequest)
+                    throw new InvalidDataException("An unreadable allowance must block dispatch.");
+            }
+            if (new MatchStreamingBudget(directory, reverse, 3, 1m).Used != 800)
+                throw new InvalidDataException("Retrying after a lock releases must retain all usage.");
             var custom = Path.Combine(directory, "config.json");
             File.WriteAllText(custom, """{"matchStreamingBudgetYuan":0.10}""");
             if (PluginConfiguration.Load(custom).MatchStreamingBudgetYuan != 0.10m)
