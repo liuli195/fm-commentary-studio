@@ -464,6 +464,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
         if (adaptiveRequestSettings != requestSettings)
         {
             configurationGeneration++;
+            StopStarterWriting();
             DiscardUnplayedAnalysis();
             tacticalInput = null;
             adaptiveJobStop?.Cancel();
