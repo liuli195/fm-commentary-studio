@@ -1068,7 +1068,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
             }
         }
 
-        var matchId = ReadFixtureId();
+        var matchId = ReadFixtureId(out var matchController);
         var frame = matchView.m_currentMatchFrame;
         if (frame == null)
         {
@@ -1146,7 +1146,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
             Record(FormattableString.Invariant($"比赛播放状态：{gameMode}，速度 {gameSpeed:0.##}，{frame.CurrentTimeSlice}"));
         }
         PrepareMatchNames(now);
-        ObserveTacticalBudget(matchId, now);
+        ObserveTacticalBudget(matchId, matchController, now);
         var signals = ReadSignals(frame, terminalOnly: mode != MatchMode.Highlights);
         foreach (var signal in signals)
             if (reportedSignals.Add(signal.Code))
@@ -1419,9 +1419,8 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
     }
 
     [HideFromIl2Cpp]
-    private void ObserveTacticalBudget(long fixture, float now)
+    private void ObserveTacticalBudget(long fixture, MatchPlaybackController controller, float now)
     {
-        var controller = matchView.m_controller;
         var match = (fixture, controller?.Pointer ?? IntPtr.Zero);
         if (budgetMatch == match && (tacticalBudget is { UnavailableReason: null } || now < nextBudgetRead))
             return;
@@ -1735,14 +1734,16 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
     }
 
     [HideFromIl2Cpp]
-    private long ReadFixtureId()
+    private long ReadFixtureId(out MatchPlaybackController controller)
     {
         try
         {
-            return matchView?.m_controller?.Setup?.UniqueIds.matchUniqueId ?? 0;
+            controller = matchView?.m_controller;
+            return controller?.Setup?.UniqueIds.matchUniqueId ?? 0;
         }
         catch (Exception)
         {
+            controller = null;
             return 0;
         }
     }
