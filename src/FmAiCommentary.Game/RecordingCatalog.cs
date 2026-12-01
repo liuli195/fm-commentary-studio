@@ -527,6 +527,7 @@ internal sealed class MatchVoiceLock
     private string previous;
     private string remembered;
     private long matchId;
+    internal long MatchId => matchId;
 
     internal string ActiveVoiceKey => lockedVoice == null ? null : LibraryKey(lockedVoice);
 

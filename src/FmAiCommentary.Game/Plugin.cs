@@ -1057,6 +1057,9 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
             nextLineupScan = 0;
             lineupObject = null;
             nextLineupObjectScan = 0;
+            var closing = KeepClosingAcrossViewChange(matchView == null ? 0 : ReadFixtureId(out _));
+            if (matchView == null && closing)
+                return;
             if (matchView == null && IsOpeningIntroductionPlaying() &&
                 MultiplayerManager.Exists() && MultiplayerManager.Instance.GameState == GameState.Match)
             {
@@ -1064,7 +1067,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
                     AdvanceLiveSpeech(now);
                 return;
             }
-            if ((matchView == null || !IsOpeningIntroductionPlaying()) &&
+            if (!closing && (matchView == null || !IsOpeningIntroductionPlaying()) &&
                 speaker != null && speaker.isPlaying && fadeStarted < 0f)
                 Fade(now);
             if (matchView == null)
@@ -1099,7 +1102,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
                 ObservePlayback(new MatchSnapshot(0, 0, 0, MatchMode.Idle, Array.Empty<MatchSignal>(), competition, true,
                     aggregate: ReadAggregateScore(now, competition), weather: ReadWeather(), fixtureText: fixtureText), now);
             }
-            else if (IsOpeningIntroductionPlaying())
+            else if (IsOpeningIntroductionPlaying() || KeepClosingAcrossViewChange(matchId))
             {
                 if (liveSpeech != null)
                     AdvanceLiveSpeech(now);
@@ -1211,6 +1214,8 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
     [HideFromIl2Cpp]
     private void ClearMatchPresentationData()
     {
+        if (MatchCommentary.IsFullTime(playbackTimeline.Current?.Scene))
+            StopPlayback(Time.unscaledTime, "离开本场比赛");
         ResetTacticalMatch();
         presentationFixture = null;
         if (starterDrafts != null && StarterProfileReady && starterDrafts.Key == lastReadyStarters?.DraftKey)
@@ -1234,6 +1239,13 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
         requestedVoiceLibrary?.RemoveNames();
         voiceLock.ReleaseNames();
     }
+
+    [HideFromIl2Cpp]
+    private bool KeepClosingAcrossViewChange(long observedFixture) =>
+        speaker != null && speaker.isPlaying && MatchCommentary.IsFullTime(playbackTimeline.Current?.Scene) &&
+        MatchCommentary.KeepClosing(playbackTimeline.Current.Scene,
+            MultiplayerManager.Exists() && MultiplayerManager.Instance.GameState == GameState.Match,
+            voiceLock.MatchId, observedFixture);
 
     [HideFromIl2Cpp]
     private bool IsOpeningIntroductionPlaying() =>

@@ -8,6 +8,13 @@ internal static class PlaybackPolicyCheck
     internal static void Run()
     {
         var fixedMatch = new MatchCommentary();
+        var signoff = CommentaryScene.FullTimeSignoff;
+        Check(MatchCommentary.KeepClosing(signoff, true, 41, 0) &&
+            MatchCommentary.KeepClosing(CommentaryScene.FullTimeAwayOneGoalWin, true, 41, 41) &&
+            !MatchCommentary.KeepClosing(signoff, false, 41, 0) &&
+            !MatchCommentary.KeepClosing(signoff, true, 41, 42) &&
+            !MatchCommentary.KeepClosing(CommentaryScene.Cross, true, 41, 0),
+            "Only closing audio in the same match may survive a disappearing view.");
         var delivery = new MatchCommentary();
         var cross = Step(delivery, 1, 400, 1, "EventCrossIt").Next;
         Check(cross != null, "Expected cross.");

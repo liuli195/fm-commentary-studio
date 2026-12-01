@@ -3315,7 +3315,10 @@ internal sealed class MatchCommentary
         _ => CommentaryScene.FullTimeAwayComfortableWin,
     };
 
-    private static bool IsFullTime(CommentaryScene? scene) => MatchClosing.IsSignoff(scene) || scene is
+    internal static bool KeepClosing(CommentaryScene? playingScene, bool stillInMatch, long previousFixture, long observedFixture) =>
+        IsFullTime(playingScene) && stillInMatch && (observedFixture <= 0 || previousFixture == observedFixture);
+
+    internal static bool IsFullTime(CommentaryScene? scene) => MatchClosing.IsSignoff(scene) || scene is
         CommentaryScene.AggregateFullTime or CommentaryScene.FullTimeLevel or CommentaryScene.FullTimeHomeOneGoalWin or CommentaryScene.FullTimeAwayOneGoalWin
         or CommentaryScene.FullTimeHomeComfortableWin or CommentaryScene.FullTimeAwayComfortableWin or CommentaryScene.FullTimeChampionsLeagueLevel
         or CommentaryScene.FullTimePremierLeagueLevel or CommentaryScene.FullTimeCupLevel or CommentaryScene.FullTimeLeagueLevel;
