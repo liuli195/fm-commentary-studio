@@ -1250,7 +1250,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
             !MatchCommentary.KeepClosing(scene, MultiplayerManager.Exists() &&
                 MultiplayerManager.Instance.GameState == GameState.Match, voiceLock.MatchId, observedFixture))
             return false;
-        if (controller == null || budgetMatch.Controller == IntPtr.Zero || controller.Pointer == budgetMatch.Controller)
+        if (controller == null || controller.Pointer == budgetMatch.Controller)
             return true;
         var scope = tacticalStatisticsReader.ReadFixtureScope(controller);
         return scope != null && presentationFixture == MatchStreamingBudget.KeyFor(scope, observedFixture);
