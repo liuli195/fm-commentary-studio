@@ -41,6 +41,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
     private readonly PlaybackRepetition repetition = new();
     private string repetitionVoice;
     private long repetitionGeneration;
+    private string presentationFixture;
     private RepetitionStore repetitionStore;
     private readonly RepeatBacklog repeatBacklog = new();
     private Task<RepetitionPlanItem[]> repeatPlanning;
@@ -1200,6 +1201,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
     private void ClearMatchPresentationData()
     {
         ResetTacticalMatch();
+        presentationFixture = null;
         if (starterDrafts != null && StarterProfileReady && starterDrafts.Key == lastReadyStarters?.DraftKey)
             liveLineLibrary = starterDrafts.Live;
         retainedMatchVoice = null;
@@ -1334,7 +1336,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
                 commentary.MarkPlaybackFailed(speaker != null && speaker.isPlaying);
         }
         UpdateTactics(snapshot, now, keepTacticalTiming, decision.Next == null);
-        if (commentary.HasFinished && repetitionVoice != null && tacticalBudget?.FixtureKey is { } fixtureKey &&
+        if (commentary.HasFinished && repetitionVoice != null && presentationFixture is { } fixtureKey &&
             repetition.FinishMatch(fixtureKey))
         {
             Record($"终场重复统计：已登记本次比赛，最近 {repetition.CompletedMatches} 场。");
@@ -1438,8 +1440,19 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
             return;
         var scope = tacticalStatisticsReader.ReadFixtureScope(controller);
         if (scope != null)
-            tacticalBudget = new MatchStreamingBudget(Path.Combine(Path.GetDirectoryName(configPath), "streaming-budget"),
+        {
+            var opened = new MatchStreamingBudget(Path.Combine(Path.GetDirectoryName(configPath), "streaming-budget"),
                 scope, fixture, configuration.MatchStreamingBudgetYuan);
+            if (presentationFixture != null && presentationFixture != opened.FixtureKey)
+            {
+                ClearMatchPresentationData();
+                commentary.Reset();
+                voiceLock.ResetMatch();
+                budgetMatch = match;
+            }
+            presentationFixture = opened.FixtureKey;
+            tacticalBudget = opened;
+        }
         var status = tacticalBudget == null ? "等待游戏提供本场赛程资料。" : tacticalBudget.UnavailableReason ??
             $"本场流式配音额度：已用 {tacticalBudget.Used} / {tacticalBudget.Limit} 估算计费字符。";
         if (status != budgetStatus)
@@ -2855,11 +2868,14 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
             adaptiveInventoryRevision++;
         }
         voiceLock.PublishRecording(adaptiveVoiceSignature, line, recording, adaptiveRetired);
-        repetition.CurrentAdditionsNeeded(line.Position, requestedVoiceLibrary?.SentenceKeys(line.Position) ??
-            Array.Empty<string>(), configuration.SentencePlaysPerMatch);
-        SaveRepetition();
-        if (adaptiveIsRepeat && adaptiveStatisticsGeneration == repetitionGeneration)
-            repeatBacklog.Complete(adaptiveRequest.VoiceKey, adaptiveRequest.Position);
+        if (adaptiveRequest.VoiceKey == repetitionVoice && adaptiveStatisticsGeneration == repetitionGeneration)
+        {
+            repetition.CurrentAdditionsNeeded(line.Position, requestedVoiceLibrary?.SentenceKeys(line.Position) ??
+                Array.Empty<string>(), configuration.SentencePlaysPerMatch);
+            if (adaptiveIsRepeat)
+                repeatBacklog.Complete(adaptiveRequest.VoiceKey, adaptiveRequest.Position);
+            SaveRepetition();
+        }
         missingAudio.Complete(adaptiveRequest);
         if (adaptiveIsRotation && adaptiveStatisticsGeneration == repetitionGeneration)
         {
