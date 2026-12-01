@@ -30,7 +30,6 @@
     <Compile Include="../../src/FmAiCommentary.Game/PlaybackLog.cs" Link="PlaybackLog.cs" />
     <Compile Include="../../src/FmAiCommentary.Game/PlaybackRepetition.cs" Link="PlaybackRepetition.cs" />
     <Compile Include="../../src/FmAiCommentary.Game/RepetitionStore.cs" Link="RepetitionStore.cs" />
-    <Compile Include="../../src/FmAiCommentary.Game/SaveStatisticsSession.cs" Link="SaveStatisticsSession.cs" />
     <Compile Include="../../src/FmAiCommentary.Game/MissingAudio.cs" Link="MissingAudio.cs" />
     <Compile Include="../../src/FmAiCommentary.Game/BaseVoiceCache.cs" Link="BaseVoiceCache.cs" />
     <Compile Include="../../src/FmAiCommentary.Game/TextModelClient.cs" Link="TextModelClient.cs" />

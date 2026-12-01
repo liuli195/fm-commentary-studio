@@ -22,7 +22,8 @@ internal sealed class MatchStreamingBudget
         if (string.IsNullOrWhiteSpace(fixtureScope) || fixture <= 0 || yuan < 0 || yuan > MaxYuan)
             return;
         var suffix = "-" + fixture.ToString(System.Globalization.CultureInfo.InvariantCulture) + ".json";
-        path = Path.Combine(directory, "fixtures", BaseVoiceCache.VoiceKey(fixtureScope) + suffix);
+        FixtureKey = BaseVoiceCache.VoiceKey(fixtureScope) + suffix;
+        path = Path.Combine(directory, "fixtures", FixtureKey);
         var limit = (int)decimal.Floor(yuan / YuanPerCharacter);
         Change(existing =>
         {
@@ -44,6 +45,7 @@ internal sealed class MatchStreamingBudget
         });
     }
 
+    internal string FixtureKey { get; }
     internal bool CanRequest => state is { Stopped: false } && state.Used < state.Limit;
     internal int Used => state?.Used ?? 0;
     internal int Limit => state?.Limit ?? 0;

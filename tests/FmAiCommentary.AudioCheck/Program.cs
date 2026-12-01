@@ -2502,118 +2502,16 @@ try
     if (reopened.Read("test/save-a") != null || reopened.Read("test/save-b") == null)
         throw new InvalidDataException("A corrupt history must not affect another save.");
 
-    var saveA = Path.Combine(historyDirectory.FullName, "a.fm");
-    var saveB = Path.Combine(historyDirectory.FullName, "b.fm");
-    File.WriteAllText(saveA, "original a");
-    File.WriteAllText(saveB, "original b");
-    var identityA = SaveStatisticsSession.Identify(new[] { saveA, saveA, "old.fm", historyDirectory.FullName });
-    var identityB = SaveStatisticsSession.Identify(new[] { saveB });
-    if (identityA == null || identityB == null || identityA == identityB ||
-        SaveStatisticsSession.Identify(new[] { saveA, saveB }) != null ||
-        SaveStatisticsSession.Identify(new[] { "a.fm", historyDirectory.FullName }) != null)
-        throw new InvalidDataException("A load record must identify one existing absolute save path.");
-    var selectedFile = SaveStatisticsSession.FileEntryPath(historyDirectory.FullName, "a.fm");
-    if (SaveStatisticsSession.Identify(new[] { selectedFile }) != identityA ||
-        SaveStatisticsSession.FileEntryPath(saveA, null) != saveA ||
-        SaveStatisticsSession.FileEntryPath("relative", "a.fm") != null ||
-        SaveStatisticsSession.FileEntryPath(historyDirectory.FullName, "../a.fm") != null)
-        throw new InvalidDataException("A selected file browser entry must identify its own save directly.");
-    if (!SaveStatisticsSession.MatchesSelectedFileName("a.fm", saveA) ||
-        SaveStatisticsSession.MatchesSelectedFileName("b.fm", saveA) ||
-        SaveStatisticsSession.MatchesSelectedFileName("another/a.fm", saveA))
-        throw new InvalidDataException("A selected file mapped by the game can only corroborate the name in the actual read record.");
-    var otherDirectory = Directory.CreateDirectory(Path.Combine(historyDirectory.FullName, "other"));
-    try
-    {
-        var duplicate = Path.Combine(otherDirectory.FullName, "a.fm");
-        if (SaveStatisticsSession.Identify(new[] { "comment", "a.fm" }, new[] { historyDirectory.FullName, historyDirectory.FullName }) != identityA ||
-            SaveStatisticsSession.Identify(new[] { "../a.fm" }, new[] { otherDirectory.FullName }) != null ||
-            SaveStatisticsSession.Identify(new[] { "a.fm" }, new[] { otherDirectory.FullName, historyDirectory.FullName }) != null ||
-            SaveStatisticsSession.Identify(new[] { "a.fm", "b.fm" }, new[] { historyDirectory.FullName }) != null)
-            throw new InvalidDataException("Only the selected leaf file name should use known browser directories.");
-        File.WriteAllText(duplicate, "independent save");
-        if (SaveStatisticsSession.Identify(new[] { "a.fm" }, new[] { historyDirectory.FullName, otherDirectory.FullName }) != null ||
-            SaveStatisticsSession.Identify(new[] { saveA, "a.fm" }, new[] { otherDirectory.FullName }) != identityA)
-            throw new InvalidDataException("Two different matching files must remain ambiguous unless the game supplied an exact path.");
-        var explicitSubfolder = SaveStatisticsSession.Identify(new[] { "other/a.fm" }, new[] { historyDirectory.FullName });
-        if (explicitSubfolder != SaveStatisticsSession.Identify(new[] { duplicate }) ||
-            SaveStatisticsSession.Identify(new[] { "other/../a.fm" }, new[] { historyDirectory.FullName }) != null)
-            throw new InvalidDataException("A relative path must stay under the game directory and retain its declared folder.");
-        if (OperatingSystem.IsWindows() &&
-            (SaveStatisticsSession.Identify(new[] { @"other\a.fm" }, new[] { historyDirectory.FullName }) != explicitSubfolder ||
-             SaveStatisticsSession.Identify(new[] { @"other.\a.fm" }, new[] { historyDirectory.FullName }) != null ||
-             SaveStatisticsSession.Identify(new[] { @"other \a.fm" }, new[] { historyDirectory.FullName }) != null))
-            throw new InvalidDataException("Windows path separators are allowed, while ambiguous directory aliases must be rejected.");
-        var localized = Path.Combine(otherDirectory.FullName, "球队 名称.fm");
-        File.WriteAllText(localized, "localized sample");
-        var listedName = SaveStatisticsSession.SplitRecordPath(new[] { "球队 名称", "", ".fm" });
-        var ambiguousName = SaveStatisticsSession.SplitRecordPath(new[] { "a", "", ".fm" });
-        if (SaveStatisticsSession.SplitRecordPath(new[] { "球队 名称", ".fm", otherDirectory.FullName }) != localized ||
-            SaveStatisticsSession.SplitRecordPath(new[] { historyDirectory.FullName, ".fm", "a" }) != saveA ||
-            SaveStatisticsSession.SplitRecordPath(new[] { otherDirectory.FullName, "a", ".fm" }) != duplicate ||
-            SaveStatisticsSession.SplitRecordPath(new[] { "not-present", ".fm", otherDirectory.FullName }) != null ||
-            SaveStatisticsSession.SplitRecordPath(new[] { "../a", ".fm", otherDirectory.FullName }) != null ||
-            SaveStatisticsSession.SplitRecordPath(new[] { historyDirectory.FullName, ".fm", otherDirectory.FullName }) != null ||
-            listedName != "球队 名称.fm" ||
-            SaveStatisticsSession.Identify(new[] { listedName }, new[] { otherDirectory.FullName, historyDirectory.FullName }) !=
-                SaveStatisticsSession.Identify(new[] { localized }) ||
-            SaveStatisticsSession.Identify(new[] { listedName }, new[] { historyDirectory.FullName, otherDirectory.FullName }) != null ||
-            SaveStatisticsSession.Identify(new[] { ambiguousName }, new[] { historyDirectory.FullName, otherDirectory.FullName }) != null ||
-            SaveStatisticsSession.SplitRecordPath(new[] { "a", "relative-dir", ".fm" }) != null ||
-            SaveStatisticsSession.SplitRecordPath(new[] { "../a", "", ".fm" }) != null ||
-            SaveStatisticsSession.Identify(new[] { ".fm", localized }, new[] { historyDirectory.FullName }) !=
-                SaveStatisticsSession.Identify(new[] { localized }) ||
-            SaveStatisticsSession.Identify(new[] { localized, saveA }) != null)
-            throw new InvalidDataException("Native save records must resolve their directory, name and extension without confusing same-name saves.");
-    }
-    finally
-    {
-        foreach (var file in otherDirectory.GetFiles()) file.Delete();
-        otherDirectory.Delete();
-    }
-    var loadSession = new SaveStatisticsSession();
-    loadSession.Loading(identityA, currentlyInWorld: false);
-    if (!loadSession.Observe(inWorld: true, atMenu: false) || loadSession.Active != identityA)
-        throw new InvalidDataException("A confirmed file may be bound after successful loading.");
-    var roundTrip = new PlaybackRepetition();
-    roundTrip.Played("shot", "normal-shot.wav");
-    roundTrip.FinishMatch();
-    store.Write(loadSession.Active, roundTrip.Export());
-    var restarted = new SaveStatisticsSession();
-    restarted.Loading(identityA, currentlyInWorld: false);
-    if (!restarted.Observe(inWorld: true, atMenu: false))
-        throw new InvalidDataException("A restarted plugin did not accept its confirmed save selection.");
-    var readAfterRestart = new PlaybackRepetition();
-    readAfterRestart.Restore(new RepetitionStore(historyDirectory.FullName).Read(restarted.Active));
-    if (readAfterRestart.Measure("shot") is not { Matches: 1, Appeared: 1 } ||
-        new RepetitionStore(historyDirectory.FullName).Read(identityB) != null)
-        throw new InvalidDataException("Playback statistics must survive a full simulated relaunch and remain isolated from other saves.");
-    loadSession.Observe(inWorld: false, atMenu: true);
-    loadSession.Loading(identityA, currentlyInWorld: false);
-    if (loadSession.Observe(inWorld: false, atMenu: true) || loadSession.Active != null ||
-        !loadSession.Observe(inWorld: true, atMenu: false) || loadSession.Active != identityA)
-        throw new InvalidDataException("A selected save may only activate when the game enters the world.");
-    loadSession.Loading(identityB, currentlyInWorld: true);
-    if (loadSession.Observe(inWorld: true, atMenu: false) || loadSession.Active != identityA || loadSession.WritableIdentity != null)
-        throw new InvalidDataException("An in-world selection must wait for the actual world to change.");
-    loadSession.ConfirmLoaded();
-    loadSession.Failed();
-    if (loadSession.Observe(inWorld: true, atMenu: false) || loadSession.WritableIdentity != identityA)
-        throw new InvalidDataException("A failed load must not activate the new save.");
-    var generation = loadSession.Generation;
-    loadSession.Loading(identityB, currentlyInWorld: true);
-    loadSession.Observe(inWorld: false, atMenu: false);
-    if (!loadSession.Observe(inWorld: true, atMenu: false) || loadSession.Active != identityB ||
-        loadSession.Generation == generation || !loadSession.Observe(inWorld: false, atMenu: true) ||
-        loadSession.Active != null || loadSession.Observe(inWorld: true, atMenu: false) ||
-        File.ReadAllText(saveA) != "original a" || File.ReadAllText(saveB) != "original b")
-        throw new InvalidDataException("A successful switch must isolate the two saves and leave their files unchanged.");
-    loadSession.Loading(identityA, currentlyInWorld: false);
-    loadSession.Observe(inWorld: true, atMenu: false);
-    loadSession.Loading(identityB, currentlyInWorld: true);
-    loadSession.ConfirmLoaded();
-    if (!loadSession.Observe(inWorld: true, atMenu: false) || loadSession.WritableIdentity != identityB)
-        throw new InvalidDataException("An in-world load can complete on the game's successful load notification.");
+    var shared = new PlaybackRepetition();
+    shared.Played("shot", "shared-voice.wav");
+    if (!shared.FinishMatch("season/fixture"))
+        throw new InvalidDataException("The first completed fixture must be recorded.");
+    store.Write("library-a", shared.Export());
+    var anotherSave = new PlaybackRepetition();
+    anotherSave.Restore(store.Read("library-a"));
+    if (anotherSave.FinishMatch("season/fixture") || anotherSave.FinishedTotal != 1 ||
+        anotherSave.Measure("shot").Appeared != 1 || store.Read("library-b") != null)
+        throw new InvalidDataException("The same voice keeps history across loads without double counting a fixture.");
 }
 finally
 {

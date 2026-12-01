@@ -39,9 +39,9 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
     private MatchVoiceLock voiceLock;
     private readonly MissingAudio missingAudio = new();
     private readonly PlaybackRepetition repetition = new();
-    private readonly SaveStatisticsSession statisticsSession = new();
+    private string repetitionVoice;
+    private long repetitionGeneration;
     private RepetitionStore repetitionStore;
-    private bool reportedStatisticsStateFailure;
     private readonly RepeatBacklog repeatBacklog = new();
     private Task<RepetitionPlanItem[]> repeatPlanning;
     private CancellationTokenSource repeatPlanningStop;
@@ -130,7 +130,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
     private bool retryingLiveDraft;
 
     private CancellationTokenSource liveDraftStop;
-    private (long Configuration, long Save, long Revision) liveDraftRequest;
+    private (long Configuration, long Voice, long Revision) liveDraftRequest;
     private (int Home, int Away) liveScore;
     private float liveSpeed;
     private readonly TacticalCommentary tactics = new();
@@ -231,8 +231,6 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
         liveLineLibrary = lastReadyStarters == null
             ? new LiveLineLibrary(Path.Combine(directory, "live-lines.json"), packagedFallback: false)
             : new StarterDrafts(starterDirectory, lastReadyStarters.DraftKey).Live;
-        try { SaveLoadObserver.Install(statisticsSession, Record); }
-        catch (Exception) { Record("当前游戏版本无法确认读档来源，解说统计暂存于本次运行。"); }
         transcriptHttp = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false, UseProxy = false })
         {
             Timeout = TimeSpan.FromSeconds(45),
@@ -412,6 +410,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
                 Record($"无法打开解说设置：{error.GetType().Name}，可再次按 F8 重试。");
             }
             PublishReadVoice(now);
+            ObserveRepetitionVoice();
             UpdateAdaptiveVoice(now);
             UpdateStarterPreparation(now);
             UpdateLiveDrafts();
@@ -1031,7 +1030,6 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
     private void Poll(float now)
     {
         nextPoll = now + (liveSpeech != null || pendingLiveSpeech != null ? 0.05f : 0.25f);
-        ObserveStatisticsSave();
         if (matchView == null || !matchView.gameObject.activeInHierarchy)
         {
             matchView = null;
@@ -1281,6 +1279,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
         if (decision.Next is { } next)
         {
             var activeRecordings = voiceLock.ForCue(next, requestedVoiceSignature);
+            ObserveRepetitionVoice();
             var tacticalCue = next.Scene == CommentaryScene.TacticalAnalysis;
             if (next.LiveLine is { } facts && (tacticalCue ? ReadTacticalVoice() : StreamVoice) is { } streamVoice)
             {
@@ -1335,13 +1334,11 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
                 commentary.MarkPlaybackFailed(speaker != null && speaker.isPlaying);
         }
         UpdateTactics(snapshot, now, keepTacticalTiming, decision.Next == null);
-        if (commentary.HasFinished && repetition.FinishMatch())
+        if (commentary.HasFinished && repetitionVoice != null && tacticalBudget?.FixtureKey is { } fixtureKey &&
+            repetition.FinishMatch(fixtureKey))
         {
             Record($"终场重复统计：已登记本次比赛，最近 {repetition.CompletedMatches} 场。");
-            if (statisticsSession.WritableIdentity == null)
-                Record("终场重复统计：未确认存档，只记录在本次运行中。");
-            else
-                SaveRepetition(reportFinish: true);
+            SaveRepetition(reportFinish: true);
         }
     }
 
@@ -1504,45 +1501,34 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
             SaveRepetition();
     }
 
-    private void ObserveStatisticsSave()
+    private void ObserveRepetitionVoice()
     {
-        try
-        {
-            if (!MultiplayerManager.Exists())
-                return;
-            var state = MultiplayerManager.Instance.GameState;
-            if (!statisticsSession.Observe(state is GameState.GameWorld or GameState.Match, state == GameState.MainMenu))
-                return;
-            repeatPlanningStop?.Cancel();
-            liveDraftStop?.Cancel();
-            ResetAdaptiveBatch();
-            repetition.Restore(repetitionStore.Read(statisticsSession.Active));
-            liveDraftAttempts.Clear();
-            liveDraftMissing = Array.Empty<LiveDraftTarget>();
-            liveDraftRemaining.Clear();
-            liveDraftScan = null;
-            repeatBacklog.Replace(null, Array.Empty<RepetitionPlanItem>());
-            if (state != GameState.MainMenu)
-                Record(statisticsSession.Active == null ? "未确认本次载入的存档，统计暂存于本次运行。" :
-                    $"已识别本次载入存档，恢复最近 {repetition.CompletedMatches} 场统计。");
-        }
-        catch (Exception)
-        {
-            if (!reportedStatisticsStateFailure)
-                Record("暂时无法读取游戏的读档状态，播放继续。");
-            reportedStatisticsStateFailure = true;
-        }
+        var voice = voiceLock.ActiveVoiceKey ??
+            (requestedVoiceSignature == null ? null : BaseVoiceCache.VoiceKey(requestedVoiceSignature));
+        if (repetitionVoice == voice)
+            return;
+        repetitionVoice = voice;
+        repetitionGeneration++;
+        repeatPlanningStop?.Cancel();
+        liveDraftStop?.Cancel();
+        ResetAdaptiveBatch();
+        repetition.Restore(repetitionStore.Read(voice));
+        liveDraftAttempts.Clear();
+        liveDraftMissing = Array.Empty<LiveDraftTarget>();
+        liveDraftRemaining.Clear();
+        liveDraftScan = null;
+        repeatBacklog.Replace(null, Array.Empty<RepetitionPlanItem>());
     }
 
     private void SaveRepetition(bool reportFinish = false)
     {
-        if (statisticsSession.WritableIdentity is not { } identity)
+        if (repetitionVoice is not { } identity)
             return;
         try
         {
             repetitionStore.Write(identity, repetition.Export());
             if (reportFinish)
-                Record("终场重复统计：已保存到当前存档的统计文件。");
+                Record("终场重复统计：已保存到当前音色库。");
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
@@ -1769,7 +1755,6 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
                 commentary.ClearRecentForm();
                 repeatPlanningStop?.Cancel();
                 ResetAdaptiveBatch();
-                repetition.Clear();
                 repeatBacklog.Replace(null, Array.Empty<RepetitionPlanItem>());
                 voiceLock.ObserveMatch(0, startsAgain: true);
                 lastLiveClock = 0;
@@ -2038,7 +2023,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
             liveDraftStop.Dispose();
             liveDraftStop = null;
             var currentRequest = liveDraftRequest.Configuration == liveDraftConfiguration &&
-                liveDraftRequest.Save == statisticsSession.Generation;
+                liveDraftRequest.Voice == repetitionGeneration;
             if (finished.IsFaulted)
             {
                 var failure = finished.Exception.GetBaseException();
@@ -2127,7 +2112,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
             return;
         liveDraftTargets = targets;
         retryingLiveDraft = retry;
-        liveDraftRequest = (liveDraftConfiguration, statisticsSession.Generation, repetition.Revision);
+        liveDraftRequest = (liveDraftConfiguration, repetitionGeneration, repetition.Revision);
         foreach (var target in targets)
             liveDraftAttempts[target.Scene] = repetition.Revision;
         var tasks = targets.Select(target => AdaptiveWritingTask.ForLive(target.Scene, target.Count,
@@ -2608,7 +2593,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
                 adaptiveCapacity.Defer(adaptiveJobProfile, adaptiveRequest.Position, adaptiveRetired, finishedAudio))
             {
                 if (finishedAudio == null && adaptiveIsRepeat && adaptiveDraft is { } waitingDraft &&
-                    adaptiveStatisticsGeneration == statisticsSession.Generation)
+                    adaptiveStatisticsGeneration == repetitionGeneration)
                     adaptiveBatchDrafts.Add(new AdaptiveBatchTarget(adaptiveRequest.Scene, adaptiveRequest.Position,
                         adaptiveIsRotation, adaptiveRetired, adaptiveSupersededStarter), new[] { waitingDraft });
                 adaptiveRetry.Reset();
@@ -2679,7 +2664,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
             adaptiveIsRotation = repeating?.Rotation == true;
             adaptiveRetired = repeating?.Retired;
             adaptiveSupersededStarter = repeating?.SupersededStarter;
-            adaptiveStatisticsGeneration = statisticsSession.Generation;
+            adaptiveStatisticsGeneration = repetitionGeneration;
         }
         var request = adaptiveRequest;
         var retired = adaptiveRetired;
@@ -2873,10 +2858,10 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
         repetition.CurrentAdditionsNeeded(line.Position, requestedVoiceLibrary?.SentenceKeys(line.Position) ??
             Array.Empty<string>(), configuration.SentencePlaysPerMatch);
         SaveRepetition();
-        if (adaptiveIsRepeat && adaptiveStatisticsGeneration == statisticsSession.Generation)
+        if (adaptiveIsRepeat && adaptiveStatisticsGeneration == repetitionGeneration)
             repeatBacklog.Complete(adaptiveRequest.VoiceKey, adaptiveRequest.Position);
         missingAudio.Complete(adaptiveRequest);
-        if (adaptiveIsRotation && adaptiveStatisticsGeneration == statisticsSession.Generation)
+        if (adaptiveIsRotation && adaptiveStatisticsGeneration == repetitionGeneration)
         {
             repetition.MarkRotated(adaptiveRequest.VoiceKey);
             SaveRepetition();
@@ -3010,7 +2995,6 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
         StopStarterWriting();
         liveDraftStop?.Cancel();
         liveDraftStop?.Dispose();
-        SaveLoadObserver.Detach();
         adaptiveStop.Cancel();
         repeatPlanningStop?.Dispose();
         adaptiveBatchStop?.Dispose();

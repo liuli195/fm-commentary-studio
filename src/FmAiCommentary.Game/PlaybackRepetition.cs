@@ -14,7 +14,7 @@ internal readonly record struct RotationCandidate(CommentaryScene Scene, string 
 internal sealed record RepetitionDemand(CommentaryScene Scene, int Count, string[] Inventory);
 internal sealed record RepetitionState(long FinishedTotal, RepetitionPlay[][] Matches,
     Dictionary<string, RepetitionPlay?[]> Appearances, Dictionary<string, long> RotationMatches,
-    RepetitionPlay[][] SentenceMatches = null, Dictionary<string, RepetitionDemand> PendingDemand = null);
+    RepetitionPlay[][] SentenceMatches = null, Dictionary<string, RepetitionDemand> PendingDemand = null, string[] CompletedFixtures = null);
 
 internal sealed class PlaybackRepetition
 {
@@ -27,6 +27,7 @@ internal sealed class PlaybackRepetition
     private readonly Dictionary<string, (CommentaryScene Scene, int Count)> unmet = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, HashSet<string>> shortageInventory = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<(string Position, string Source, int Clock, int Index)> unmetEvents = new();
+    private readonly HashSet<string> completedFixtures = new(StringComparer.Ordinal);
     private bool counted;
 
     internal int Window { get; set; } = 5;
@@ -49,6 +50,7 @@ internal sealed class PlaybackRepetition
         if (finished.Count > 0)
             Revision++;
         finished.Clear();
+        completedFixtures.Clear();
         appearances.Clear();
         rotationMatches.Clear();
         sentenceMatches.Clear();
@@ -186,11 +188,13 @@ internal sealed class PlaybackRepetition
             history.RemoveRange(0, history.Count - CrossMatchWindow);
     }
 
-    internal bool FinishMatch()
+    internal bool FinishMatch(string fixture = null)
     {
         if (counted)
             return false;
         counted = true;
+        if (fixture != null && !completedFixtures.Add(fixture))
+            return false;
         FinishedTotal++;
         finished.Enqueue(current);
         sentenceMatches.Enqueue(current);
@@ -246,7 +250,7 @@ internal sealed class PlaybackRepetition
         new Dictionary<string, long>(rotationMatches, StringComparer.Ordinal),
         sentenceMatches.Select(match => match.Where(IsGeneralPlay).ToArray()).ToArray(),
         unmet.ToDictionary(pair => pair.Key, pair => new RepetitionDemand(pair.Value.Scene, pair.Value.Count,
-            shortageInventory[pair.Key].ToArray()), StringComparer.OrdinalIgnoreCase));
+            shortageInventory[pair.Key].ToArray()), StringComparer.OrdinalIgnoreCase), completedFixtures.ToArray());
 
     private static bool IsGeneralPlay(RepetitionPlay play) =>
         !play.Position.StartsWith("names/", StringComparison.Ordinal);
@@ -260,6 +264,8 @@ internal sealed class PlaybackRepetition
         if (state == null)
             return;
         FinishedTotal = state.FinishedTotal;
+        if (state.CompletedFixtures != null)
+            completedFixtures.UnionWith(state.CompletedFixtures);
         foreach (var match in state.Matches.TakeLast(Window))
             finished.Enqueue(new List<RepetitionPlay>(match));
         foreach (var match in (state.SentenceMatches ?? state.Matches).TakeLast(CrossMatchWindow))
