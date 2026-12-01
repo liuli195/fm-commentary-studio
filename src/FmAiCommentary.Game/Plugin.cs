@@ -142,7 +142,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
     private float nextTacticalStatisticsRead;
     private string speakingTacticalPhase;
     private bool tacticalOpportunity;
-    private long budgetFixture;
+    private (long Fixture, IntPtr Controller) budgetMatch;
     private float nextBudgetRead;
     private string budgetStatus;
     private MatchStreamingBudget tacticalBudget;
@@ -1059,6 +1059,8 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
                 Fade(now);
             if (matchView == null)
             {
+                budgetMatch = default;
+                tacticalBudget = null;
                 EndLiveSpeech("离开比赛");
                 ClearFormAtMainMenu();
                 nextPoll = now + 1f;
@@ -1187,7 +1189,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
         tacticalRequestedAt = float.NegativeInfinity;
         tacticalStatisticsReader.Reset();
         tacticalBudget = null;
-        budgetFixture = 0;
+        budgetMatch = default;
         budgetStatus = null;
         nextTacticalStatisticsRead = 0;
         tacticalOpportunity = false;
@@ -1419,14 +1421,16 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
     [HideFromIl2Cpp]
     private void ObserveTacticalBudget(long fixture, float now)
     {
-        if (budgetFixture == fixture && (tacticalBudget is { UnavailableReason: null } || now < nextBudgetRead))
+        var controller = matchView.m_controller;
+        var match = (fixture, controller?.Pointer ?? IntPtr.Zero);
+        if (budgetMatch == match && (tacticalBudget is { UnavailableReason: null } || now < nextBudgetRead))
             return;
-        budgetFixture = fixture;
+        budgetMatch = match;
         tacticalBudget = null;
         nextBudgetRead = now + 1;
         if (fixture <= 0 || configuration == null)
             return;
-        var scope = tacticalStatisticsReader.ReadFixtureScope(matchView.m_controller);
+        var scope = tacticalStatisticsReader.ReadFixtureScope(controller);
         if (scope != null)
             tacticalBudget = new MatchStreamingBudget(Path.Combine(Path.GetDirectoryName(configPath), "streaming-budget"),
                 scope, fixture, configuration.MatchStreamingBudgetYuan);
