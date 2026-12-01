@@ -465,6 +465,8 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
         {
             configurationGeneration++;
             StopStarterWriting();
+            starterWriterPaused = false;
+            starterRetry.Reset();
             DiscardUnplayedAnalysis();
             tacticalInput = null;
             adaptiveJobStop?.Cancel();

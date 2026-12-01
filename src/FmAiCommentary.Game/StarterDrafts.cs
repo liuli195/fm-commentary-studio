@@ -37,15 +37,17 @@ internal sealed class StarterDrafts
     internal static string ResolveKey(string root, ModelChoice writer, IReadOnlyList<ModelChoice> choices,
         string style, ReadyStarterProfile ready)
     {
-        if (ready != null && (ready.Style == style || ready.Style == null && string.IsNullOrEmpty(style)))
-            return ready.DraftKey;
         var key = ProfileKey(writer, style);
+        var legacyKeys = choices.OrderByDescending(choice => choice.Id == writer.Id)
+            .Select(choice => BaseVoiceCache.VoiceKey(JsonSerializer.Serialize(new[] {
+                "zh", "starter-v1", choice.Id, choice.Endpoint, choice.Model, style }))).ToArray();
+        if (ready != null && (ready.Style != null && ready.Style == style ||
+            ready.DraftKey == key || legacyKeys.Contains(ready.DraftKey)))
+            return ready.DraftKey;
         if (Directory.Exists(Path.Combine(root, key)))
             return key;
-        foreach (var choice in choices.OrderByDescending(choice => choice.Id == writer.Id))
+        foreach (var legacy in legacyKeys)
         {
-            var legacy = BaseVoiceCache.VoiceKey(JsonSerializer.Serialize(new[] {
-                "zh", "starter-v1", choice.Id, choice.Endpoint, choice.Model, style }));
             if (Directory.Exists(Path.Combine(root, legacy)))
                 return legacy;
         }
