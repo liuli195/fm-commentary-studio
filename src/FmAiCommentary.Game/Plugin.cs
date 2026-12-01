@@ -142,7 +142,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
     private float nextTacticalStatisticsRead;
     private string speakingTacticalPhase;
     private bool tacticalOpportunity;
-    private (string Save, long Fixture) tacticalBudgetKey;
+    private (string Scope, long Fixture) tacticalBudgetKey;
     private MatchStreamingBudget tacticalBudget;
     private ModelChoice StreamVoice
     {
@@ -1065,7 +1065,6 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
         }
 
         var matchId = ReadFixtureId();
-        ObserveTacticalBudget(matchId);
         var frame = matchView.m_currentMatchFrame;
         if (frame == null)
         {
@@ -1143,6 +1142,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
             Record(FormattableString.Invariant($"比赛播放状态：{gameMode}，速度 {gameSpeed:0.##}，{frame.CurrentTimeSlice}"));
         }
         PrepareMatchNames(now);
+        ObserveTacticalBudget(matchId);
         var signals = ReadSignals(frame, terminalOnly: mode != MatchMode.Highlights);
         foreach (var signal in signals)
             if (reportedSignals.Add(signal.Code))
@@ -1414,19 +1414,20 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
     [HideFromIl2Cpp]
     private void ObserveTacticalBudget(long fixture)
     {
-        var save = statisticsSession.WritableIdentity;
-        if (save == null || fixture <= 0 || configuration == null)
+        var setup = matchView?.m_controller?.Setup;
+        if (setup == null || fixture <= 0 || configuration == null || fixtureText is not { } teams)
         {
             tacticalBudget = null;
             tacticalBudgetKey = default;
             return;
         }
-        if (tacticalBudgetKey == (save, fixture))
+        var scope = FormattableString.Invariant($"{setup.MatchInfo.competitionYear}/{setup.UniqueIds.parentCompUniqueId}/{teams.Home.Length}:{teams.Home}/{teams.Away}");
+        if (tacticalBudgetKey == (scope, fixture))
             return;
-        tacticalBudgetKey = (save, fixture);
+        tacticalBudgetKey = (scope, fixture);
         tacticalBudget = new MatchStreamingBudget(Path.Combine(Path.GetDirectoryName(configPath), "streaming-budget"),
-            save, fixture, configuration.MatchStreamingBudgetYuan);
-        Record($"本场流式配音额度：已用 {tacticalBudget.Used} / {tacticalBudget.Limit} 估算计费字符。");
+            scope, fixture, configuration.MatchStreamingBudgetYuan);
+        Record(tacticalBudget.UnavailableReason ?? $"本场流式配音额度：已用 {tacticalBudget.Used} / {tacticalBudget.Limit} 估算计费字符。");
     }
 
     [HideFromIl2Cpp]

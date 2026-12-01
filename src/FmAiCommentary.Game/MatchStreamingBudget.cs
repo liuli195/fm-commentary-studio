@@ -13,19 +13,37 @@ internal sealed class MatchStreamingBudget
     private State state;
     private sealed record State(int Limit, int Used, bool Stopped);
 
-    internal MatchStreamingBudget(string directory, string saveIdentity, long fixture, decimal yuan)
+    internal MatchStreamingBudget(string directory, string fixtureScope, long fixture, decimal yuan)
     {
-        if (string.IsNullOrWhiteSpace(saveIdentity) || fixture <= 0 || yuan < 0 || yuan > MaxYuan)
+        if (string.IsNullOrWhiteSpace(fixtureScope) || fixture <= 0 || yuan < 0 || yuan > MaxYuan)
             return;
-        path = Path.Combine(directory, BaseVoiceCache.VoiceKey(saveIdentity) + "-" +
-            fixture.ToString(System.Globalization.CultureInfo.InvariantCulture) + ".json");
+        var suffix = "-" + fixture.ToString(System.Globalization.CultureInfo.InvariantCulture) + ".json";
+        path = Path.Combine(directory, "fixtures", BaseVoiceCache.VoiceKey(fixtureScope) + suffix);
         var limit = (int)decimal.Floor(yuan / YuanPerCharacter);
-        Change(existing => existing ?? new State(limit, 0, limit == 0));
+        Change(existing =>
+        {
+            if (existing != null)
+                return existing;
+            // Older files identify the save only by a hash and carry no fixture facts.
+            // A matching fixture number alone cannot establish ownership of that allowance.
+            foreach (var legacy in Directory.EnumerateFiles(directory, "*" + suffix))
+            {
+                using var stored = File.OpenRead(legacy);
+                var prior = JsonSerializer.Deserialize<State>(stored);
+                if (prior == null || prior.Used != 0 || prior.Stopped || prior.Limit != limit)
+                {
+                    UnavailableReason = "旧额度归属尚未确认。";
+                    throw new IOException(UnavailableReason);
+                }
+            }
+            return new State(limit, 0, limit == 0);
+        });
     }
 
     internal bool CanRequest => state is { Stopped: false } && state.Used < state.Limit;
     internal int Used => state?.Used ?? 0;
     internal int Limit => state?.Limit ?? 0;
+    internal string UnavailableReason { get; private set; }
 
     internal bool TryReserve(int characters)
     {
@@ -81,11 +99,13 @@ internal sealed class MatchStreamingBudget
                 }
             }
             state = next;
+            UnavailableReason = null;
             return true;
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException)
         {
             state = null;
+            UnavailableReason ??= "无法读写本场额度记录。";
             return false;
         }
     }

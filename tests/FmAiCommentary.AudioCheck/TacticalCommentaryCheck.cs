@@ -164,6 +164,14 @@ internal static class TacticalCommentaryCheck
         {
             if (PluginConfiguration.Load(Path.Combine(directory, "old.json")).MatchStreamingBudgetYuan != 0.15m)
                 throw new InvalidDataException("Old configurations must use the default match budget.");
+            Directory.CreateDirectory(directory);
+            var legacy = Path.Combine(directory, BaseVoiceCache.VoiceKey("old-save") + "-9.json");
+            File.WriteAllText(legacy, """{"Limit":1000,"Used":950,"Stopped":false}""");
+            var ambiguous = new MatchStreamingBudget(directory, "season-and-teams", 9, 0.15m);
+            if (ambiguous.CanRequest || ambiguous.TryReserve(51))
+                throw new InvalidDataException("An unattributed legacy ledger must not issue another fixture allowance.");
+            if (ambiguous.UnavailableReason != "旧额度归属尚未确认。")
+                throw new InvalidDataException("A blocked legacy balance must be distinguishable from a spent allowance.");
             var budget = new MatchStreamingBudget(directory, "save", 3, 0.15m);
             if (!budget.TryReserve(999) || !budget.CanRequest)
                 throw new InvalidDataException("The default budget must admit just below 1,000 billable characters.");
