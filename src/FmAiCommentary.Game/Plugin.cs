@@ -1088,7 +1088,8 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
             var lineup = ReadLineup(now);
             if (lineup || matchId > 0)
             {
-                if (voiceLock.ObserveMatch(matchId, startsAgain: lineup && commentary.IsNewLiveOpening(0, 0, 0, MatchMode.Idle)))
+                var startsAgain = lineup && commentary.IsNewLiveOpening(0, 0, 0, MatchMode.Idle);
+                if (voiceLock.ObserveMatch(matchId, startsAgain) || startsAgain)
                 {
                     ClearMatchPresentationData();
                     commentary.Reset();
