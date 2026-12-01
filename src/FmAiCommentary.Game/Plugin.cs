@@ -98,6 +98,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
     private bool starterWriterPaused;
     private string starterMessage;
     private ReadyStarterProfile lastReadyStarters;
+    private string starterStyle;
     private string requestedVoiceSignature;
     private ModelChoice requestedVoiceChoice;
     private ModelChoice retainedMatchVoice;
@@ -630,8 +631,11 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
     private bool SelectStarterProfile()
     {
         var writer = configuration?.SelectedTextModel;
+        var style = configuration?.CommentaryStyle;
         var key = string.IsNullOrWhiteSpace(writer?.Endpoint) || string.IsNullOrWhiteSpace(writer.Model)
-            ? null : StarterDrafts.ProfileKey(writer, configuration.CommentaryStyle);
+            ? null : starterDrafts != null && starterStyle == style ? starterDrafts.Key :
+                StarterDrafts.ResolveKey(starterDirectory, writer, configuration.TextModels, style, lastReadyStarters);
+        starterStyle = style;
         if (key == starterDrafts?.Key)
         {
             if (key == null)
@@ -673,7 +677,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
     {
         if (!StarterProfileReady)
             return;
-        var ready = new ReadyStarterProfile(starterDrafts.Key, BaseVoiceCache.VoiceKey(requestedVoiceSignature));
+        var ready = new ReadyStarterProfile(starterDrafts.Key, BaseVoiceCache.VoiceKey(requestedVoiceSignature), starterStyle);
         if (ready == lastReadyStarters)
             return;
         voiceLock.Offer(requestedVoiceSignature, requestedVoiceLibrary, complete: true);
@@ -2759,6 +2763,11 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
     {
         modelLog.Enqueue(FormattableString.Invariant($"{label}开始：{DateTimeOffset.UtcNow:O}"));
         try { return await write().ConfigureAwait(false); }
+        catch (TextModelRejection rejection)
+        {
+            modelLog.Enqueue($"{label}失败。{rejection.Message}");
+            throw;
+        }
         finally { modelLog.Enqueue(FormattableString.Invariant($"{label}结束：{DateTimeOffset.UtcNow:O}")); }
     }
 

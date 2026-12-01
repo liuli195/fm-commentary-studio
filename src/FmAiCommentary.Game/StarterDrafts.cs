@@ -9,7 +9,7 @@ using System.Threading.Tasks;
 namespace FmAiCommentary;
 
 internal sealed record StarterPosition(CommentaryScene Scene, string Position, string LegacyFile);
-internal sealed record ReadyStarterProfile(string DraftKey, string VoiceKey);
+internal sealed record ReadyStarterProfile(string DraftKey, string VoiceKey, string Style = null);
 
 internal sealed class StarterDrafts
 {
@@ -32,7 +32,25 @@ internal sealed class StarterDrafts
         !ordinary.ContainsKey(position) && IsStarterPosition(position);
 
     internal static string ProfileKey(ModelChoice profile, string style) => profile == null ? null :
-        BaseVoiceCache.VoiceKey(JsonSerializer.Serialize(new[] { "zh", "starter-v1", profile.Id, profile.Endpoint, profile.Model, style }));
+        BaseVoiceCache.VoiceKey(JsonSerializer.Serialize(new[] { "zh", "starter-style-v1", style }));
+
+    internal static string ResolveKey(string root, ModelChoice writer, IReadOnlyList<ModelChoice> choices,
+        string style, ReadyStarterProfile ready)
+    {
+        if (ready != null && (ready.Style == style || ready.Style == null && string.IsNullOrEmpty(style)))
+            return ready.DraftKey;
+        var key = ProfileKey(writer, style);
+        if (Directory.Exists(Path.Combine(root, key)))
+            return key;
+        foreach (var choice in choices.OrderByDescending(choice => choice.Id == writer.Id))
+        {
+            var legacy = BaseVoiceCache.VoiceKey(JsonSerializer.Serialize(new[] {
+                "zh", "starter-v1", choice.Id, choice.Endpoint, choice.Model, style }));
+            if (Directory.Exists(Path.Combine(root, legacy)))
+                return legacy;
+        }
+        return key;
+    }
 
     internal static string VoiceSignature(string voice, string starterKey) =>
         starterKey == null ? voice : voice + "\nstarter:" + starterKey;

@@ -18,6 +18,10 @@ internal static class GeneratedStarterCheck
         {
             const string style = "把惊喜放在精彩动作，普通动作说得自然。";
             var key = StarterDrafts.ProfileKey(writer, style);
+            var switched = new ModelChoice("another", "another", System.Text.Json.Nodes.JsonNode.Parse(
+                """{"model":"another","endpoint":"http://localhost/write"}""").AsObject());
+            if (StarterDrafts.ProfileKey(switched, style) != key)
+                throw new InvalidDataException("Changing only the writer must retain the same base recordings and missing queue.");
             var drafts = new StarterDrafts(scratch.FullName, key);
             var next = drafts.Next();
             if (drafts.Words != 0 || drafts.LiveWords != 0 || next.All(task => task.Position != "kickoff"))
