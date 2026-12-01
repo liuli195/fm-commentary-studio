@@ -3052,7 +3052,7 @@ try
     File.WriteAllText(configPath, """
         {
           "enabled": true,
-          "textModels": [{"id":"a","name":"First","model":"test-a","endpoint":"https://example.invalid/v1/chat/completions","apiKey":"sample-only"},{"id":"b","name":"Second","model":"test-b"}],
+          "textModels": [{"id":"a","name":"First","model":"test-a","endpoint":"https://example.invalid/v1/chat/completions","apiKey":"sample-only"},{"id":"b","name":"Second","model":"test-b","endpoint":"http://localhost/v1/chat/completions"}],
           "voiceProfiles": [
             {"id":"voice","name":"Voice","voice":"sample","provider":"sample-provider","apiKey":"voice-sample-only"},
             {"id":"voice-alt","name":"Other voice","voice":"sample-alt","style":"excited","provider":"sample-provider","apiKey":"other-sample-only"}
@@ -3082,12 +3082,36 @@ try
             Content = new System.Net.Http.StringContent("""{"choices":[{"message":{"content":"哨响了，比赛开始。"}}]}"""),
         };
     }));
+    using var rejectingClient = new HttpClient(new TestHttpHandler(async req =>
+        JsonNode.Parse(await req.Content.ReadAsStringAsync())["model"].GetValue<string>() == "test-b"
+        ? new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent("""{"choices":[{"message":{"content":"补录恢复"}}]}""")
+        }
+        : new HttpResponseMessage(HttpStatusCode.BadRequest)
+        {
+            Content = new StringContent("""{"error":{"code":"invalid_model","message":"sample-only"}}""")
+        }));
+    var recoveringWriter = new TextModelClient(rejectingClient);
+    try
+    {
+        await recoveringWriter.WriteAsync(loaded.SelectedTextModel, "补录测试");
+        throw new InvalidDataException("The rejected write unexpectedly succeeded.");
+    }
+    catch (HttpRequestException error)
+    {
+        var reason = AdaptiveRetry.PauseReason(error);
+        if (reason == null || !reason.Contains("test-a") || !reason.Contains("400") || reason.Contains("sample-only"))
+            throw new InvalidDataException("A rejected write must identify the actual model and status without secrets.");
+    }
     var writtenLine = await new TextModelClient(fakeTextClient).WriteAsync(loaded.SelectedTextModel, "写一句开球解说");
     if (writtenLine != "哨响了，比赛开始。")
         throw new InvalidDataException("The text-writing response did not supply the generated line.");
     var expectedConfig = JsonNode.Parse(File.ReadAllText(configPath));
     expectedConfig["activeTextModel"] = "b";
     var selected = PluginConfiguration.Select(configPath, ModelChoices.Text, "b");
+    if (await recoveringWriter.WriteAsync(PluginConfiguration.Load(configPath).SelectedTextModel, "补录测试") != "补录恢复")
+        throw new InvalidDataException("The existing writer must resume with the reloaded model.");
     var saved = JsonNode.Parse(File.ReadAllText(configPath));
     if (selected.ActiveTextModel != "b" || selected.SelectedVoice.VoiceSignature != loaded.SelectedVoice.VoiceSignature ||
         !JsonNode.DeepEquals(saved, expectedConfig))

@@ -463,6 +463,8 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
         if (adaptiveRequestSettings != requestSettings)
         {
             configurationGeneration++;
+            DiscardUnplayedAnalysis();
+            tacticalInput = null;
             adaptiveJobStop?.Cancel();
             repeatPlanningStop?.Cancel();
             ResetAdaptiveBatch();
@@ -1386,7 +1388,8 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
             if (ready.IsCompletedSuccessfully && ready.Result is { } line)
                 commentary.QueueTactical(line, snapshot, phase, tacticalRequestedAt);
             else if (ready.IsFaulted)
-                Record("战术写词失败，继续比赛解说。");
+                Record(ready.Exception?.GetBaseException() is TextModelRejection rejected
+                    ? $"战术写词失败。{rejected.Message}" : "战术写词失败，继续比赛解说。");
             return;
         }
         if (tacticalRequest == null && (input.Observations > 0 || input.StatisticsRevision > 0) && tacticalInput != input &&
