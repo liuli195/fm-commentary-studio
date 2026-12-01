@@ -195,7 +195,7 @@ internal static class EventRepeatCheck
             throw new InvalidDataException("The cross should be pending in the test.");
         var defended = Step(cross, live, 1.4, false, null, 0, new MatchSignal(3, 404, "EventGoodIntercept")).Next;
         var leftoverCross = Tick(cross, live, 2.5, 404).Next;
-        var nextCross = Step(cross, live, 3, false, null, 0, new MatchSignal(4, 415, "EventCrossIt")).Next;
+        var nextCross = Step(cross, live, 19, false, null, 0, new MatchSignal(4, 415, "EventCrossIt")).Next;
         if ((live ? defended?.Scene is not (CommentaryScene.Interception or CommentaryScene.PassInterceptedSequence) : defended != null) ||
             leftoverCross != null ||
             nextCross?.Scene != CommentaryScene.Cross)

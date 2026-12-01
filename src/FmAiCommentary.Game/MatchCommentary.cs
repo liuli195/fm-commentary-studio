@@ -2865,18 +2865,14 @@ internal sealed class MatchCommentary
 
     internal static string RoutinePlaybackGroup(CommentaryCue cue)
     {
-        if (cue.Scene == CommentaryScene.TacticalAnalysis)
-            return "走势";
-        if (cue.LiveLine != null)
+        var tier = BroadcastTier(cue.Scene);
+        if (cue.LiveLine != null && cue.Scene != CommentaryScene.TacticalAnalysis)
             return "重点";
-        if (IsStateOfPlay(cue.Scene))
+        if (tier == 1 || IsStateOfPlay(cue.Scene))
             return "走势";
-        return IsBuildUp(cue.Scene) || cue.Scene is CommentaryScene.Clearance or CommentaryScene.HeadedClearance or
-            CommentaryScene.GoalkeeperClearance or CommentaryScene.GoalkeeperDistribution or CommentaryScene.Tackle or
-            CommentaryScene.Run or CommentaryScene.LooseBallRecovery or CommentaryScene.CounterAttack or
-            CommentaryScene.Interception or CommentaryScene.PassInterceptedSequence or CommentaryScene.ClearanceAfterInterception or
-            CommentaryScene.ImportantChallenge or CommentaryScene.RunStopped or CommentaryScene.RunAtPace or CommentaryScene.Dribble or
-            CommentaryScene.ThrowInTaken or CommentaryScene.GoalKickTaken ? "日常" : "重点";
+        if (tier == 2 || MatchIntroduction.IsLineupScene(cue.Scene))
+            return "重点";
+        return "日常";
     }
 
     private string RoutineIntervalReason(CommentaryCue cue, double now, string stage)

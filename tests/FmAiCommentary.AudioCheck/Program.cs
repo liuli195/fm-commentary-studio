@@ -3002,9 +3002,9 @@ if (match.Observe(new MatchSnapshot(1001, 0, 0, MatchMode.Highlights,
         new[] { new MatchSignal(3, 1002, "EventSittingBack") }), 25, false, _ => true).Next?.Scene != CommentaryScene.SittingBack)
     throw new InvalidDataException("Match-flow commentary did not observe the twenty-five-second interval.");
 match.Reset();
-var initialFoul = new MatchSnapshot(1000, 0, 0, MatchMode.Highlights,
-    new[] { new MatchSignal(1, 1000, "EventFoulTrip") });
-match.MarkPlaybackStarted(match.Observe(initialFoul, 0, false, _ => true).Next, 0);
+var initialShot = new MatchSnapshot(1000, 0, 0, MatchMode.Highlights,
+    new[] { new MatchSignal(1, 1000, "EventDefaultShot") });
+match.MarkPlaybackStarted(match.Observe(initialShot, 0, false, _ => true).Next, 0);
 var shortGapActions = new MatchSnapshot(1010, 0, 0, MatchMode.Highlights,
     new[] { new MatchSignal(2, 1009, "EventCrossIt"), new MatchSignal(3, 1010, "EventFoulPush") });
 if (match.Observe(shortGapActions, 0.1, false, _ => true).Next != null ||

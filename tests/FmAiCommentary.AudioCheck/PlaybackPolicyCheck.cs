@@ -8,6 +8,12 @@ internal static class PlaybackPolicyCheck
     internal static void Run()
     {
         var fixedMatch = new MatchCommentary();
+        var delivery = new MatchCommentary();
+        var cross = Step(delivery, 1, 400, 1, "EventCrossIt").Next;
+        Check(cross != null, "Expected cross.");
+        delivery.MarkPlaybackStarted(cross, 1);
+        Check(Step(delivery, 4.75, 450, 2, "EventRestartCorner").Next == null,
+            "A corner after a cross must respect the ordinary interval.");
         var passOnAir = Step(fixedMatch, 1, 400, 1, "EventPassShortLeft").Next;
         Check(passOnAir?.Scene == CommentaryScene.LeftPass, "Expected a fixed ordinary pass.");
         fixedMatch.MarkPlaybackStarted(passOnAir, 1);
