@@ -164,9 +164,56 @@ internal static class TacticalCommentaryCheck
         await Write();
         data.ObserveStatistics(statistics with { Clock = 1810 });
         await Write();
+        var isolated = new MatchCommentary();
+        var gap = new MatchSnapshot(1900, 0, 0, MatchMode.Highlights, Array.Empty<MatchSignal>());
+        isolated.Observe(gap, 0, false, _ => true);
+        isolated.QueueTactical(line, gap, "上半场", 2);
+        var unplayed = isolated.Observe(gap, 2, false, _ => true).Next;
+        if (unplayed?.LiveLine != line || !isolated.CanQueueTactical(3))
+            throw new InvalidDataException("Selecting a tactical line without starting it must not consume the interval.");
+        isolated.MarkPlaybackStarted(unplayed, 3);
+        if (isolated.CanQueueTactical(27.99) || !isolated.CanQueueTactical(28))
+            throw new InvalidDataException("The default tactical interval starts at actual opening.");
+        var trendFrame = new MatchSnapshot(1910, 0, 0, MatchMode.Highlights,
+            new[] { new MatchSignal(90, 1910, "EventSittingBack") });
+        if (isolated.Observe(trendFrame, 4, false, _ => true).Next?.Scene != CommentaryScene.SittingBack)
+            throw new InvalidDataException("Tactical speech must not postpone a fixed trend.");
+        var configPath = Path.GetTempFileName();
+        try
+        {
+            void LoadIntervals(string json)
+            {
+                File.WriteAllText(configPath, json);
+                var config = PluginConfiguration.Load(configPath);
+                isolated.SetPlaybackIntervals(config.RoutineCommentaryIntervalSeconds, config.StateOfPlayIntervalSeconds,
+                    config.TacticalAnalysisIntervalSeconds);
+            }
+
+            LoadIntervals("""{"stateOfPlayIntervalSeconds":45,"tacticalAnalysisIntervalSeconds":10.5}""");
+            if (isolated.CanStartPreparedTactical(unplayed, 13.49) || !isolated.CanStartPreparedTactical(unplayed, 13.5))
+                throw new InvalidDataException("Reload must apply the fractional tactical interval to actual opening.");
+            LoadIntervals("""{"tacticalAnalysisIntervalSeconds":0}""");
+            if (!isolated.CanStartPreparedTactical(unplayed, 4))
+                throw new InvalidDataException("Zero must disable the tactical opening interval.");
+            try
+            {
+                LoadIntervals("""{"tacticalAnalysisIntervalSeconds":-1}""");
+                throw new Exception("Invalid tactical interval accepted.");
+            }
+            catch (InvalidDataException) { }
+            if (!isolated.CanStartPreparedTactical(unplayed, 4))
+                throw new InvalidDataException("Rejected configuration must preserve the effective tactical interval.");
+            LoadIntervals("""{"stateOfPlayIntervalSeconds":45}""");
+            if (isolated.CanStartPreparedTactical(unplayed, 27.99) || !isolated.CanStartPreparedTactical(unplayed, 28))
+                throw new InvalidDataException("Legacy configurations must keep a separate default of 25 tactical seconds.");
+        }
+        finally { File.Delete(configPath); }
+
+        isolated.Reset();
+        if (!isolated.CanQueueTactical(4))
+            throw new InvalidDataException("A new entry must clear the tactical opening interval.");
+
         var match = new MatchCommentary();
-        if (match.CanQueueTactical(24.99, lastAnalysisRequest: 0) || !match.CanQueueTactical(25, lastAnalysisRequest: 0))
-            throw new InvalidDataException("An unanswered model request must reuse the existing tactical interval.");
         var slowWriter = new MatchCommentary();
         var quietAfterShot = new MatchSnapshot(1980, 0, 1, MatchMode.Highlights, Array.Empty<MatchSignal>());
         slowWriter.Observe(quietAfterShot, 0, false, _ => false);

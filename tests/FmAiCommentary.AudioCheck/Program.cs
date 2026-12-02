@@ -542,12 +542,12 @@ foreach (var gap in new[] { 0, 1 })
     if (injuryCue?.Scene != CommentaryScene.InjurySubstitution)
         throw new InvalidDataException("The injury replacement must be reported.");
     match.MarkPlaybackStarted(injuryCue, 1);
-    match.SetPlaybackIntervals(0, 0);
+    match.SetPlaybackIntervals(0, 0, PluginConfiguration.DefaultTacticalAnalysisInterval);
     if (match.Observe(new MatchSnapshot(14010 + gap, 0, 0, MatchMode.Highlights,
             new[] { new MatchSignal(3, 14010 + gap, "EventReplacingInjuredPlayer", team: "Home") }), 2, false, _ => true)
             .Next != null)
         throw new InvalidDataException("An explicit notice must not repeat a matching injury replacement already played.");
-    match.SetPlaybackIntervals(18, 25);
+    match.SetPlaybackIntervals(18, 25, PluginConfiguration.DefaultTacticalAnalysisInterval);
 }
 
 foreach (var (clock, home, away, code, team, expectedPosition) in new[]
@@ -3817,6 +3817,7 @@ EventRepeatCheck.Run();
 
 PlaybackPolicyCheck.Run();
 await TacticalCommentaryCheck.Run(doubaoProfile, completedResponse);
+await TacticalFollowUpCheck.Run(doubaoProfile, completedResponse);
 SentenceRepetitionCheck.Run();
 
 

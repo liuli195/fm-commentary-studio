@@ -3,6 +3,7 @@
   "matchStreamingBudgetYuan": 0.15,
   "routineCommentaryIntervalSeconds": 18,
   "stateOfPlayIntervalSeconds": 25,
+  "tacticalAnalysisIntervalSeconds": 25,
   "commentaryStyle": "",
   "voiceLibraryCapacityMb": 256,
   "sentencePlaysPerMatch": 2,

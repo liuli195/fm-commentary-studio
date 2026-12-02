@@ -274,7 +274,7 @@ internal static class EventRepeatCheck
             throw new InvalidDataException("The same batch should keep a single foul and free-kick call without the referee preamble.");
 
         var throwIns = new MatchCommentary();
-        throwIns.SetPlaybackIntervals(0, 0);
+        throwIns.SetPlaybackIntervals(0, 0, PluginConfiguration.DefaultTacticalAnalysisInterval);
         var firstThrow = Step(throwIns, 1, false, null, 0,
             new MatchSignal(1, 400, "EventClearForThrow", team: "Home")).Next;
         if (firstThrow?.Scene != CommentaryScene.ThrowInAwarded ||
@@ -285,7 +285,7 @@ internal static class EventRepeatCheck
             throw new InvalidDataException("An executed throw-in must not suppress the next independent award.");
 
         var injuryChange = new MatchCommentary();
-        injuryChange.SetPlaybackIntervals(0, 0);
+        injuryChange.SetPlaybackIntervals(0, 0, PluginConfiguration.DefaultTacticalAnalysisInterval);
         var replacement = Step(injuryChange, 1, false, null, 0, new MatchSignal(1, 14000,
             "EventReplacingInjuredPlayer", team: "Home", playerText: "Player")).Next;
         injuryChange.MarkPlaybackStarted(replacement, 1);

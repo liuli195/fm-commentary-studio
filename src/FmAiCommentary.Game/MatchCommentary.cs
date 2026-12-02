@@ -258,6 +258,7 @@ internal sealed class CommentaryCue
     internal CommentaryScene? RecordingScene { get; init; }
     internal HashSet<string> FailedRecordings { get; set; }
     internal LiveLine LiveLine { get; init; }
+    internal CommentaryCue AnalysisOriginal { get; init; }
     internal double PlaybackDelay { get; set; }
     internal int SignalIndex { get; init; } = -1;
     internal int? ReviewReasonClock { get; init; }
@@ -307,6 +308,7 @@ internal sealed class MatchCommentary
     private CommentaryCue lastStartedCue;
     private double? lastBuildUpPlayback;
     private double? lastStateOfPlayPlayback;
+    private double? lastTacticalAnalysisPlayback;
     private CommentaryCue lastPlayedMiss;
     private readonly List<CommentaryCue> pending = new();
     private readonly HashSet<(int Index, int Clock, string Code)> seen = new();
@@ -320,6 +322,7 @@ internal sealed class MatchCommentary
     private static readonly string[] WeatherQualifiedActions = { "Tackle", "Run", "Pass", "Cross", "Shot", "Save", "Block", "Clear" };
     private readonly Action<CommentaryCue, string> reportSkip;
     private readonly Action<CommentaryCue> reportTrendQueued;
+    private readonly Action<CommentaryCue> reportHighlightQueued;
     private readonly Action<CommentaryCue> reportMissing;
     private readonly Action<CommentaryCue, bool> reportDedicatedMissing;
     private readonly GoalScoreContext goalContext = new();
@@ -451,10 +454,11 @@ internal sealed class MatchCommentary
 
     internal MatchCommentary(Action<CommentaryCue, string> reportSkip = null,
         Action<CommentaryCue> reportMissing = null, Action<CommentaryCue, bool> reportDedicatedMissing = null,
-        Action<CommentaryCue> reportTrendQueued = null)
+        Action<CommentaryCue> reportTrendQueued = null, Action<CommentaryCue> reportHighlightQueued = null)
     {
         this.reportSkip = reportSkip;
         this.reportTrendQueued = reportTrendQueued;
+        this.reportHighlightQueued = reportHighlightQueued;
         this.reportMissing = reportMissing;
         this.reportDedicatedMissing = reportDedicatedMissing;
     }
@@ -470,7 +474,7 @@ internal sealed class MatchCommentary
         !HasFinished && frame.Mode == MatchMode.Idle && frame.Clock != tacticalIntervalClock ? null :
         TacticalContentPhase(frame);
 
-    private string TacticalContentPhase(MatchSnapshot frame) =>
+    internal string TacticalContentPhase(MatchSnapshot frame) =>
         HasFinished ? "终场" :
         frame.Mode == MatchMode.Idle && frame.Clock == tacticalIntervalClock ? extraTimeStarted ? "加时中场" : "中场" :
         extraTimeStarted ? (extraTimeIntervalReached ? "加时下半场" : "加时上半场") :
@@ -487,7 +491,7 @@ internal sealed class MatchCommentary
     internal bool CanContinueTactical(CommentaryCue cue, MatchSnapshot frame, bool normalTacticalTiming) =>
         frame.FastForwarding || normalTacticalTiming && TacticalPhase(frame) != null && TacticalContentApplies(cue, frame);
 
-    private bool HasTacticalHighlight(double now) => goalUnderReview || penaltyUnderReview || WaitingForGoalDetails(now) ||
+    internal bool HasTacticalHighlight(double now) => goalUnderReview || penaltyUnderReview || WaitingForGoalDetails(now) ||
         pending.Any(other => BroadcastTier(other.Scene) == 2 && !HasExpired(other, now)) ||
         tacticalFrame is { Mode: MatchMode.Highlights } frame && lastShotClock is int shotClock &&
             (lastShotOutcome is not { } outcome || outcome.Clock < shotClock ||
@@ -502,21 +506,30 @@ internal sealed class MatchCommentary
             cue.TacticalContext is { } context && context.HighlightRevision != TacticalHighlightRevision ||
             selected != null && BroadcastTier(selected.Scene) == 2 || playing != null && BroadcastTier(playing.Scene) == 2);
 
+    internal bool TacticalIntervalElapsed(double time) =>
+        lastTacticalAnalysisPlayback is not double started || time - started >= tacticalAnalysisInterval;
+
+    internal bool HasQueuedTacticalAnalysis => pending.Any(cue => cue.Scene == CommentaryScene.TacticalAnalysis);
+
+    internal bool HasPendingPlayback(CommentaryCue cue) => pending.Contains(cue);
+
     internal bool CanStartPreparedTactical(CommentaryCue cue, double now) =>
         !WaitingForTacticalOpening(now) && !(now - lastPlaybackStarted < MinimumPlaybackGap) &&
         RoutineIntervalReason(cue, now, "开播前") == null;
 
     private double routineInterval = PluginConfiguration.DefaultRoutineInterval;
     private double stateOfPlayInterval = PluginConfiguration.DefaultStateOfPlayInterval;
+    private double tacticalAnalysisInterval = PluginConfiguration.DefaultTacticalAnalysisInterval;
 
-    internal void SetPlaybackIntervals(double routineSeconds, double stateOfPlaySeconds)
+    internal void SetPlaybackIntervals(double routineSeconds, double stateOfPlaySeconds, double tacticalAnalysisSeconds)
     {
         routineInterval = routineSeconds;
         stateOfPlayInterval = stateOfPlaySeconds;
+        tacticalAnalysisInterval = tacticalAnalysisSeconds;
     }
 
-    internal bool CanQueueTactical(double now, double lastAnalysisRequest = double.NegativeInfinity) =>
-        pending.Count == 0 && !WaitingForTacticalOpening(now) && now - lastAnalysisRequest >= stateOfPlayInterval &&
+    internal bool CanQueueTactical(double now) =>
+        pending.Count == 0 && !WaitingForTacticalOpening(now) &&
         RoutineIntervalReason(new CommentaryCue(CommentaryScene.TacticalAnalysis, "tactics", 0, now), now, "") == null;
 
     internal static bool IsFastForwarding(MatchMode mode, float speed, float? normalHighlightSpeed) =>
@@ -554,7 +567,7 @@ internal sealed class MatchCommentary
     internal void Reset()
     {
         TacticalHighlightRevision++;
-        lastPlaybackStarted = lastBuildUpPlayback = lastStateOfPlayPlayback = null;
+        lastPlaybackStarted = lastBuildUpPlayback = lastStateOfPlayPlayback = lastTacticalAnalysisPlayback = null;
         lastStartedCue = null;
         lastPlayedMiss = null;
         pending.Clear();
@@ -710,6 +723,8 @@ internal sealed class MatchCommentary
         if (ReferenceEquals(selectedCue, cue))
             selectedCue = null;
         var routineGroup = RoutinePlaybackGroup(cue);
+        if (routineGroup == "战术")
+            lastTacticalAnalysisPlayback = now;
         if (routineGroup == "走势")
         {
             lastStateOfPlayPlayback = now;
@@ -1284,6 +1299,8 @@ internal sealed class MatchCommentary
         DiscardPending(cue => RoutineIntervalReason(cue, now, "开播前"));
         if (tacticalFrame is { FastForwarding: true })
             return new CommentaryDecision(null, stopCurrent: stopCurrent);
+        var holdForLiveSpeech = liveReservation != null && (liveReservation.AnalysisOriginal == null ||
+            !stopCurrent && !HasTacticalHighlight(now));
         var kickoffAfterIntroduction = !playing && introductionPlayed &&
             pending.Any(cue => cue.Scene == CommentaryScene.Kickoff);
         var nextIndex = -1;
@@ -1296,7 +1313,7 @@ internal sealed class MatchCommentary
                 WaitingForGoalDetails(now) && Priority(candidate) < 95 ||
                 playing && candidate == CommentaryScene.RefereeCallsPlayerOver && lastStartedCue is { } foul &&
                     foul.Clock == cue.Clock && IsFoulCall(foul) ||
-                liveReservation != null && QueuePriority(cue).Tier != 2 ||
+                holdForLiveSpeech && QueuePriority(cue).Tier != 2 ||
                 protectingIntroduction && (candidate == CommentaryScene.Kickoff || !CanInterruptLive(candidate)) ||
                 kickoffAfterIntroduction && !CanInterruptLive(candidate))
                 continue;
@@ -2002,6 +2019,8 @@ internal sealed class MatchCommentary
         {
             SignalIndex = goal.Index,
             ShotAttempt = unmatchedGoalShot,
+            Team = goal.Team,
+            Player = goal.PlayerText,
         };
         var confirmedByReview = videoConfirmedGoal is { } confirmed && confirmed.ScoreTotal == scoreTotal &&
             Math.Abs((long)confirmed.Clock - goal.Clock) <= 60;
@@ -2016,6 +2035,8 @@ internal sealed class MatchCommentary
             {
                 SignalIndex = recentGoal.SignalIndex,
                 ShotAttempt = recentGoal.ShotAttempt,
+                Team = recentGoal.Team,
+                Player = recentGoal.Player,
             };
             var outcome = recentGoal;
             if (unmatchedGoalScene is CommentaryScene.CounterAttackGoal or CommentaryScene.SoloRunGoal &&
@@ -2072,7 +2093,8 @@ internal sealed class MatchCommentary
             if (HasVarOffsideVerdict(signal.Clock, now))
                 return true;
             DiscardUnconfirmedGoal();
-            var verdict = new CommentaryCue(CommentaryScene.DisallowedGoal, signal.Code, signal.Clock, now);
+            var verdict = new CommentaryCue(CommentaryScene.DisallowedGoal, signal.Code, signal.Clock, now)
+                { SignalIndex = signal.Index, Team = signal.Team, Player = signal.PlayerText };
             if (deferredGoalVerdict is { Cue.Scene: CommentaryScene.IllegalGoal } illegal &&
                 now - illegal.Cue.QueuedAt < 2)
                 deferredGoalVerdict = (verdict, now + 5.5);
@@ -2086,7 +2108,8 @@ internal sealed class MatchCommentary
         if (signal.Code is "EventIllegalGoalScored" or "EventScoredIllegalPenalty")
         {
             DiscardUnconfirmedGoal();
-            deferredGoalVerdict ??= (new CommentaryCue(CommentaryScene.IllegalGoal, signal.Code, signal.Clock, now), now + 4.5);
+            deferredGoalVerdict ??= (new CommentaryCue(CommentaryScene.IllegalGoal, signal.Code, signal.Clock, now)
+                { SignalIndex = signal.Index, Team = signal.Team, Player = signal.PlayerText }, now + 4.5);
             return true;
         }
         return false;
@@ -2247,6 +2270,8 @@ internal sealed class MatchCommentary
         {
             ReviewReasonClock = reviewClock,
             SignalIndex = signal.Index,
+            Team = signal.Team,
+            Player = signal.PlayerText,
         };
         if (!question)
             DiscardPending(item => ReplacesReview(cue, item), "已收到本次视频复核结论");
@@ -2297,6 +2322,8 @@ internal sealed class MatchCommentary
                 SignalIndex = outcome.SignalIndex,
                 ShotAttempt = outcome.ShotAttempt,
                 ShootoutKick = outcome.ShootoutKick,
+                Team = outcome.Team,
+                Player = outcome.Player,
             };
         }
         Queue(outcome, hasRecording);
@@ -2403,8 +2430,13 @@ internal sealed class MatchCommentary
             pending.RemoveAt(0);
         }
         pending.Add(cue);
-        if (reportTrendQueued != null && RoutinePlaybackGroup(cue) == "走势")
-            reportTrendQueued(cue);
+        if (RoutinePlaybackGroup(cue) == "走势")
+            reportTrendQueued?.Invoke(cue);
+        if (tacticalFrame is { FastForwarding: false, Mode: not MatchMode.Replay } && cue.SignalIndex >= 0 && BroadcastTier(cue.Scene) == 2 &&
+            (IsShotOutcome(cue.Scene) || cue.Scene is CommentaryScene.VarGoalConfirmed or CommentaryScene.VarGoalOverturnedOffside or
+                CommentaryScene.PenaltyAwarded or CommentaryScene.VarPenaltyConfirmed or CommentaryScene.RedCard or
+                CommentaryScene.RefereeRedAfterWarning))
+            reportHighlightQueued?.Invoke(cue);
     }
 
     private static bool IsRoutineLeadIn(CommentaryScene scene) =>
@@ -2474,7 +2506,11 @@ internal sealed class MatchCommentary
         if (playing || deferredGoalVerdict is not { } verdict || now < verdict.DueAt)
             return;
         deferredGoalVerdict = null;
-        Queue(new CommentaryCue(verdict.Cue.Scene, verdict.Cue.Source, verdict.Cue.Clock, now), hasRecording);
+        Queue(new CommentaryCue(verdict.Cue.Scene, verdict.Cue.Source, verdict.Cue.Clock, now)
+        {
+            SignalIndex = verdict.Cue.SignalIndex, ReviewReasonClock = verdict.Cue.ReviewReasonClock,
+            Team = verdict.Cue.Team, Player = verdict.Cue.Player,
+        }, hasRecording);
     }
 
     private void DiscardPending(Predicate<CommentaryCue> matches, string reason) =>
@@ -3127,6 +3163,8 @@ internal sealed class MatchCommentary
 
     internal static string RoutinePlaybackGroup(CommentaryCue cue)
     {
+        if (cue.Scene == CommentaryScene.TacticalAnalysis)
+            return "战术";
         var tier = BroadcastTier(cue.Scene);
         if (tier == 1 || IsStateOfPlay(cue.Scene))
             return "走势";
@@ -3144,6 +3182,8 @@ internal sealed class MatchCommentary
             "走势" => (lastStateOfPlayPlayback, stateOfPlayInterval),
             _ => ((double?)null, 0),
         };
+        if (group == "战术" && !TacticalIntervalElapsed(now))
+            return $"{stage}：战术分析间隔未到";
         return previous is double started && now - started < minimum
             ? FormattableString.Invariant($"{stage}：{group}播报间隔未到（{now - started:F3} / {minimum} 秒）")
             : null;
