@@ -232,6 +232,19 @@ internal static class EventRepeatCheck
                 .Next?.Scene != CommentaryScene.ThrowInAwarded)
             throw new InvalidDataException("An executed throw-in must not suppress the next independent award.");
 
+        var injuryChange = new MatchCommentary();
+        injuryChange.SetPlaybackIntervals(0, 0);
+        var replacement = Step(injuryChange, 1, false, null, 0, new MatchSignal(1, 14000,
+            "EventReplacingInjuredPlayer", team: "Home", playerText: "Player")).Next;
+        injuryChange.MarkPlaybackStarted(replacement, 1);
+        if (Step(injuryChange, 2, false, null, 0, new MatchSignal(2, 14000,
+                "EventSubstitution", team: "Home", playerText: "Player")).Next != null)
+            throw new InvalidDataException("A matching generic message cannot replay a known injury substitution.");
+        if (throwIns.Observe(new MatchSnapshot(430, 0, 0, MatchMode.Highlights,
+                new[] { new MatchSignal(4, 400, "EventRestartThrowIn", team: "Away") }),
+                2.5, false, _ => true).Next != null)
+            throw new InvalidDataException("A delayed award for the completed throw-in must not play again.");
+
         var ambiguousAward = new MatchCommentary();
         var waitingFoul = Step(ambiguousAward, 1, true, null, 0,
             new MatchSignal(1, 400, "EventFoulObstruct", team: "Home")).Next;

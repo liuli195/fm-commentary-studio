@@ -378,6 +378,7 @@ internal sealed class MatchCommentary
     private readonly HashSet<(int Index, int Clock)> playedShots = new();
     private (int Clock, int SignalIndex)? lastShotOutcome;
     private int? lastHalfTransitionClock;
+    private bool halftimeWhistleSeen;
     private int? lastKeyChallengeClock;
     private int? lastVolleyClock;
     private int? lastCrossClock;
@@ -395,7 +396,7 @@ internal sealed class MatchCommentary
     private (CommentaryCue Cue, double At)? lastDefensivePlayback;
     private (CommentaryCue Cue, double At)? lastDribblePlayback;
     private readonly Dictionary<string, int> forcedOffByTeam = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, int> reportedInjuryReplacementByTeam = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, (int Clock, string Player)> reportedInjuryReplacementByTeam = new(StringComparer.Ordinal);
     private double? lastFairPlayReturnAt;
     private int? lastPassClock;
     private int lastPassSignalIndex;
@@ -405,6 +406,7 @@ internal sealed class MatchCommentary
     private int? lastDefensiveActionClock;
     private int? lastThrowOutClock;
     private int? lastClearForThrowClock;
+    private int? lastThrowInTakenClock;
     private int? lastTeamPassClock;
     private int passingPhase;
     private readonly List<(int Clock, int SignalIndex)> passingChain = new();
@@ -602,6 +604,7 @@ internal sealed class MatchCommentary
         playedShots.Clear();
         lastShotOutcome = null;
         lastHalfTransitionClock = null;
+        halftimeWhistleSeen = false;
         tacticalIntervalClock = null;
         lastKeyChallengeClock = null;
         lastVolleyClock = null;
@@ -620,7 +623,7 @@ internal sealed class MatchCommentary
         lastPassSignalIndex = -1;
         possessionPhase = 0;
         possessionTeam = null;
-        lastPassResolutionClock = lastDefensiveActionClock = lastThrowOutClock = lastClearForThrowClock = null;
+        lastPassResolutionClock = lastDefensiveActionClock = lastThrowOutClock = lastClearForThrowClock = lastThrowInTakenClock = null;
         lastTeamPassClock = null;
         passingPhase = 0;
         passingChain.Clear();
@@ -674,7 +677,7 @@ internal sealed class MatchCommentary
             lastPlayedMiss = cue;
         if ((recording?.Scene ?? cue.RecordingScene ?? cue.Scene) == CommentaryScene.InjurySubstitution &&
             cue.Team is "Home" or "Away")
-            reportedInjuryReplacementByTeam[cue.Team] = cue.Clock;
+            reportedInjuryReplacementByTeam[cue.Team] = (cue.Clock, cue.Player);
         if (IsHalftimeScene(cue.Scene))
             lastHalftimePlayback = now;
         if (ReferenceEquals(selectedCue, cue))
@@ -940,7 +943,7 @@ internal sealed class MatchCommentary
                 continue;
             }
             if (signal.Code == "EventTeamHadBetterOfHalfWinning" && signal.Clock is >= 11250 and < 12000)
-                lastHalfTransitionClock = signal.Clock;
+                lastHalfTransitionClock ??= signal.Clock;
             if (IsFoul(signal.Code) || MatchSignal.IsKickoff(signal.Code) ||
                 signal.Code == "EventRestartPenalty" || IsFreeKickAward(signal.Code))
                 lastPenaltyIncidentBreak = Math.Max(lastPenaltyIncidentBreak ?? signal.Clock, signal.Clock);
@@ -2762,7 +2765,7 @@ internal sealed class MatchCommentary
         "EventPlayersRaceForLongBall" => IsCornerActive(signal.Clock) ? CommentaryScene.CornerTaken : CommentaryScene.LongBallChase,
         "EventClearForThrow" => NoteClearForThrow(signal.Clock),
         "EventRestartThrowIn" or "EventRestartGoalKick" => BallOutScene(signal),
-        "EventTakeThrowIn" or "EventTakeThrowInNoDest" => NoteThrowInTaken(),
+        "EventTakeThrowIn" or "EventTakeThrowInNoDest" => NoteThrowInTaken(signal.Clock),
         "EventTakeGoalKick" => CommentaryScene.GoalKickTaken,
         "EventRestartPenalty" => CommentaryScene.PenaltyAwarded,
         "EventPenaltyClaimSound" => CommentaryScene.PenaltyAppeal,
@@ -3026,7 +3029,7 @@ internal sealed class MatchCommentary
 
     private CommentaryScene ConfirmHalftimeSubstitution(int clock)
     {
-        lastHalfTransitionClock = clock;
+        lastHalfTransitionClock ??= clock;
         secondHalfStarted = true;
         return CommentaryScene.HalfTimeSubstitution;
     }
@@ -3071,16 +3074,18 @@ internal sealed class MatchCommentary
         return CommentaryScene.ThrowInAwarded;
     }
 
-    private CommentaryScene NoteThrowInTaken()
+    private CommentaryScene NoteThrowInTaken(int clock)
     {
-        lastClearForThrowClock = lastThrowOutClock = null;
+        lastThrowInTakenClock = clock;
         return CommentaryScene.ThrowInTaken;
     }
 
     private CommentaryScene? BallOutScene(MatchSignal signal)
     {
         var throwIn = signal.Code == "EventRestartThrowIn";
-        if (throwIn && (WithinWindow(signal.Clock, lastClearForThrowClock, 150) || lastThrowOutClock == signal.Clock))
+        if (throwIn && (lastClearForThrowClock == signal.Clock || lastThrowOutClock == signal.Clock ||
+            (!lastThrowInTakenClock.HasValue || lastClearForThrowClock >= lastThrowInTakenClock) &&
+            WithinWindow(signal.Clock, lastClearForThrowClock, 150)))
             return null;
         if (WithinWindow(signal.Clock, lastPassClock, 10) &&
             (!lastPassResolutionClock.HasValue || lastPassClock > lastPassResolutionClock))
@@ -3140,18 +3145,24 @@ internal sealed class MatchCommentary
     {
         var injuredPlayerConfirmed = ConsumeForcedOffInjury(signal);
         if (!injuredPlayerConfirmed && signal.Team is "Home" or "Away" &&
-            (reportedInjuryReplacementByTeam.TryGetValue(signal.Team, out var reportedClock) &&
-             WithinWindow(signal.Clock, reportedClock, 1) ||
+            (reportedInjuryReplacementByTeam.TryGetValue(signal.Team, out var reported) &&
+             WithinWindow(signal.Clock, reported.Clock, 1) ||
              pending.Any(cue => cue.Scene == CommentaryScene.InjurySubstitution && cue.Team == signal.Team &&
                  WithinWindow(signal.Clock, cue.Clock, 1))))
             return null;
         return CommentaryScene.InjurySubstitution;
     }
 
-    private CommentaryScene SubstitutionScene(MatchSignal signal, MatchSnapshot frame)
+    private CommentaryScene? SubstitutionScene(MatchSignal signal, MatchSnapshot frame)
     {
         if (ConsumeForcedOffInjury(signal))
             return CommentaryScene.InjurySubstitution;
+        if (!string.IsNullOrWhiteSpace(signal.PlayerText) &&
+            (reportedInjuryReplacementByTeam.TryGetValue(signal.Team, out var reported) &&
+             reported == (signal.Clock, signal.PlayerText) ||
+             pending.Any(cue => cue.Scene == CommentaryScene.InjurySubstitution && cue.Team == signal.Team &&
+                 cue.Clock == signal.Clock && cue.Player == signal.PlayerText)))
+            return null;
         if (signal.Clock is >= 11250 and <= 13125)
             return CommentaryScene.HalfTimeSubstitution;
         if (signal.Clock <= 6250)
@@ -3215,6 +3226,11 @@ internal sealed class MatchCommentary
 
     private void QueueHalftime(MatchSnapshot frame, MatchSignal signal, double now, Func<CommentaryCue, bool> hasRecording)
     {
+        if (signal.Code == "EventHalfTimeWhistle" && !halftimeWhistleSeen && !secondHalfKickoffClock.HasValue)
+        {
+            lastHalfTransitionClock = signal.Clock;
+            halftimeWhistleSeen = true;
+        }
         if (now - lastHalftimePlayback < 20 || pending.Any(cue => IsHalftimeScene(cue.Scene)))
             return;
         secondHalfStarted = true;

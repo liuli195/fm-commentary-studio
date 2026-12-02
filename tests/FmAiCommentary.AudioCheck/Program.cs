@@ -2418,6 +2418,20 @@ var halfSummaryWithSwap = new MatchSnapshot(11364, 0, 0, MatchMode.Highlights,
 if (match.Observe(halfSummaryWithSwap, 0, false, _ => true).Next?.Scene != CommentaryScene.HalfTimeScoreless ||
     match.Observe(halfSummaryWithSwap, 1, false, _ => true).Next?.Scene != CommentaryScene.HalfTimeSubstitution)
     throw new InvalidDataException("An independent substitution must remain eligible after a halftime summary.");
+match.Reset();
+var earlySummary = new MatchSnapshot(11800, 0, 0, MatchMode.Highlights,
+    new[] { new MatchSignal(1, 11800, "EventTeamHadBetterOfHalfWinning") });
+match.Observe(earlySummary, 0, false, _ => true);
+var firstHalfLateGoal = new MatchSnapshot(11825, 1, 0, MatchMode.Highlights,
+    new[] { new MatchSignal(2, 11825, "EventGoalScored") });
+match.ObserveAfterGoalDetails(firstHalfLateGoal, 1, false, _ => true);
+var actualHalfWhistle = new MatchSnapshot(11950, 1, 0, MatchMode.Highlights,
+    new[] { new MatchSignal(3, 11950, "EventHalfTimeWhistle") });
+match.Observe(actualHalfWhistle, 2, false, _ => true);
+var actualHalfKickoff = new MatchSnapshot(11951, 1, 0, MatchMode.Highlights,
+    new[] { new MatchSignal(4, 11951, "EventKickOff") });
+if (match.Observe(actualHalfKickoff, 3, false, _ => true).Next?.Scene != CommentaryScene.SecondHalfRestartOneGoal)
+    throw new InvalidDataException("The actual halftime whistle supersedes an earlier summary before a first-half goal.");
 Console.WriteLine("Restarts: verified six scorelines, three second-half groups and closely spaced halftime announcements.");
 
 foreach (var (competition, position) in new[]
