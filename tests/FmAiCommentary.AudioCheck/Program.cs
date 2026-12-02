@@ -3814,6 +3814,7 @@ using (var speechClient = new System.Net.Http.HttpClient(new TestHttpHandler(asy
 }
 await LiveSpeechTransitionCheck.Run();
 EventRepeatCheck.Run();
+MatchPhasePlaybackCheck.Run();
 
 PlaybackPolicyCheck.Run();
 await TacticalCommentaryCheck.Run(doubaoProfile, completedResponse);

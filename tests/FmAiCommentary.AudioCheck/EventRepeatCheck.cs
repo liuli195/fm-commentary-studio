@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using FmAiCommentary;
 
@@ -6,6 +7,7 @@ internal static class EventRepeatCheck
 {
     internal static void Run()
     {
+        CheckLiveShotResults();
         var goalDetail = new MatchCommentary();
         if (Step(goalDetail, 1, false, null, 1,
                 new MatchSignal(1, 400, "EventGoalScored", team: "Away")).Next != null ||
@@ -364,6 +366,69 @@ internal static class EventRepeatCheck
             Tick(expiredInterception, 6.1, 441).Next != null)
             throw new InvalidDataException("A separate but expired interception must not be played.");
 
+    }
+
+    private static void CheckLiveShotResults()
+    {
+        var failures = new List<string>();
+        var match = new MatchCommentary();
+        var preparation = new TacticalPreparation();
+        CommentaryDecision Observe(int clock, double now, bool playing, params MatchSignal[] signals) =>
+            preparation.Observe(match, new MatchSnapshot(clock, 0, 0, MatchMode.Highlights, signals),
+                now, playing, _ => true, null, highlightReady: false, keepTiming: true, allowTactics: true, out _);
+
+        foreach (var together in new[] { true, false })
+        {
+            match.Reset();
+            var shot = new MatchSignal(1002, 12746, "EventShotHopeRightFoot");
+            var held = new MatchSignal(1003, 12748, "EventGoalkeeperHeld");
+            var miss = new MatchSignal(1004, 12748, "EventSoloGoalMissed");
+            var first = Observe(12748, 1, false, together ? new[] { shot, held, miss } : new[] { shot, held }).Next;
+            if (first?.Scene != CommentaryScene.HeldSave)
+                throw new InvalidDataException("The keeper holding the shot must be selected first.");
+            match.MarkPlaybackStarted(first, 1);
+            var afterSave = Observe(12748, 1.25, true, miss);
+            if (afterSave.Next != null || afterSave.StopCurrent || afterSave.FadeCurrent || Observe(12748, 2, false).Next != null)
+                failures.Add($"The same open-play shot must produce one result (same read: {together}).");
+            if (Observe(12748, 3, false, new MatchSignal(1005, 12748, "EventDefaultShot"),
+                    new MatchSignal(1006, 12748, "EventShotHitsPost")).Next?.Scene != CommentaryScene.Woodwork)
+                failures.Add("A new rebound shot at the same match clock must keep its own result.");
+
+            match.Reset();
+            var setup = Observe(20227, 1, false, new MatchSignal(1645, 20227, "EventTakePenaltyForHattrick")).Next;
+            if (setup?.Scene != CommentaryScene.PenaltyTaken)
+                throw new InvalidDataException("The penalty run-up must remain audible.");
+            match.MarkPlaybackStarted(setup, 1);
+            var chance = new MatchSignal(1646, 20244, "EventSilentClearCutChance");
+            var saved = new MatchSignal(1647, 20247, "EventSavesPenalty");
+            var chipped = new MatchSignal(1648, 20247, "EventSavedPenaltyChipped");
+            var result = Observe(20247, 4.33, true, together ? new[] { chance, saved, chipped } : new[] { chance, saved }).Next;
+            if (result?.Scene != CommentaryScene.PenaltySave)
+                throw new InvalidDataException("The first save must be able to take over from the penalty run-up.");
+            match.MarkPlaybackStarted(result, 4.33);
+            var afterPenalty = Observe(20247, 4.58, true, chipped);
+            if (afterPenalty.Next != null || afterPenalty.StopCurrent || afterPenalty.FadeCurrent || Observe(20247, 5, false).Next != null)
+                failures.Add($"A second description of the penalty save must not play (same read: {together}).");
+            var nextSetup = Observe(20247, 6, false, new MatchSignal(1649, 20247, "EventTakePenalty")).Next;
+            if (nextSetup?.Scene != CommentaryScene.PenaltyTaken)
+                throw new InvalidDataException("An explicit new penalty must have its own run-up.");
+            match.MarkPlaybackStarted(nextSetup, 6);
+            if (Observe(20247, 7, true, new MatchSignal(1650, 20247, "EventSavesPenalty")).Next?.Scene != CommentaryScene.PenaltySave)
+                failures.Add("An explicit new penalty at the same clock must get its own result.");
+        }
+
+        match.Reset();
+        var nativeSetup = Observe(20227, 1, false,
+            new MatchSignal(1645, 20227, "EventAnotherPenalty", nativePenaltyContext: true)).Next;
+        match.MarkPlaybackStarted(nativeSetup, 1);
+        var nativeSave = Observe(20247, 4.33, true, new MatchSignal(1647, 20247, "EventSavesPenalty")).Next;
+        match.MarkPlaybackStarted(nativeSave, 4.33);
+        if (Observe(20247, 4.58, true, new MatchSignal(1648, 20247, "EventSavedPenaltyChipped")).Next != null)
+            failures.Add("A penalty reported by the game's native flag must also be treated as one attempt.");
+
+        if (failures.Count > 0)
+            throw new InvalidDataException(string.Join(Environment.NewLine, failures));
+        Console.WriteLine("Live shot results: checked the reported open-play shot and penalty sequences, in one read and split across reads.");
     }
 
     private static void OneCall(string first, string second)
