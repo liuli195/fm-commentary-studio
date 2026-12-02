@@ -39,7 +39,8 @@ internal sealed class DoubaoSpeechClient
 
     internal async Task<byte[]> SynthesizeAsync(ModelChoice profile, string text, CancellationToken cancellation,
         string direction = "", VoiceDelivery delivery = default,
-        Action<byte[]> audioChunk = null, SpeechPurpose purpose = SpeechPurpose.Recording, Func<int, bool> allowDispatch = null)
+        Action<byte[]> audioChunk = null, SpeechPurpose purpose = SpeechPurpose.Recording, Func<int, bool> allowDispatch = null,
+        Action<SpeechRequestUsage> onDispatch = null)
     {
         if (profile.Provider != Provider || profile.Model != Model || !delivery.IsValid ||
             !Regex.IsMatch(profile.Voice, @"\A[A-Za-z0-9_-]+\z") || string.IsNullOrWhiteSpace(text))
@@ -91,6 +92,7 @@ internal sealed class DoubaoSpeechClient
             var pending = http.SendAsync(request, audioChunk != null
                 ? HttpCompletionOption.ResponseHeadersRead : HttpCompletionOption.ResponseContentRead, cancellation);
             dispatched = true;
+            onDispatch?.Invoke(usage);
             reportUsage?.Invoke(usage);
             using var response = await pending.ConfigureAwait(false);
             responseStatus = (int)response.StatusCode;

@@ -59,6 +59,7 @@ internal sealed class LiveSpeechAudio : IDisposable
     internal double RequestedAt { get; }
     internal LiveLine Line { get; }
     internal Task<byte[]> Response { get; }
+    internal SpeechRequestUsage? Dispatched { get; private set; }
     internal bool Started { get; set; }
     internal bool Deferred { get; set; }
     internal double? FirstSoundMs { get; private set; }
@@ -101,7 +102,7 @@ internal sealed class LiveSpeechAudio : IDisposable
         }
         cancellation.CancelAfter(TimeSpan.FromSeconds(20));
         Response = speech.SynthesizeAsync(voice, line.Text, cancellation.Token, line.Direction, line.Delivery,
-            audioChunk: Add, allowDispatch: allowDispatch);
+            audioChunk: Add, allowDispatch: allowDispatch, onDispatch: usage => Dispatched = usage);
     }
 
     private void Add(byte[] pcm)
