@@ -176,11 +176,13 @@ internal static class LiveSpeechTransitionCheck
             LiveSpeechTransition.Inspect(next, 7.6, _ => false) != LiveSpeechReadiness.Repeated ||
             LiveSpeechTransition.Inspect(next, 12, _ => true) != LiveSpeechReadiness.Expired)
             throw new InvalidDataException("Only ready, timely, nonrepeating tactical audio may start.");
-        if (LiveSpeechTransition.Inspect(next, 8, _ => true, canStart: false) != LiveSpeechReadiness.Deferred ||
-            LiveSpeechTransition.Inspect(next, 12, _ => true, canStart: false) != LiveSpeechReadiness.Deferred ||
+        var canStartDuringSlowerFastForward = MatchCommentary.CanUseTacticalPlaybackSpeed(MatchMode.Idle, 20, null);
+        var canStartDuringFasterFastForward = MatchCommentary.CanUseTacticalPlaybackSpeed(MatchMode.Idle, 40, null);
+        if (LiveSpeechTransition.Inspect(next, 8, _ => true, canStart: canStartDuringFasterFastForward) != LiveSpeechReadiness.Deferred ||
+            LiveSpeechTransition.Inspect(next, 12, _ => true, canStart: canStartDuringSlowerFastForward) != LiveSpeechReadiness.Deferred ||
             LiveSpeechTransition.Inspect(next, 16, _ => true) != LiveSpeechReadiness.Ready ||
             requests != 1 || reservations != 1)
-            throw new InvalidDataException("Waiting through multiple highlights must keep the same paid response available.");
+            throw new InvalidDataException("Prepared tactical audio must wait through both fast-forward speeds and reuse the same response.");
         if (exhausted.CanRequest || exhausted.Used != exhausted.Limit ||
             !LiveSpeechTransition.NeedsStatisticsRefresh(exhausted, next) ||
             LiveSpeechTransition.NeedsStatisticsRefresh(exhausted, null))
