@@ -896,7 +896,10 @@ internal sealed class MatchCommentary
 
         matchFlow.StartFrame(frame.Clock);
 
-        var combinedFouls = FindCombinedFouls(frame.Signals, now, hasRecording);
+        // Repeated notifications can still be listed in a new frame. They have already
+        // passed selection and can only be paired through their pending candidate.
+        var newSignals = frame.Signals.Where(signal => !seen.Contains((signal.Index, signal.Clock, signal.Code))).ToArray();
+        var combinedFouls = FindCombinedFouls(newSignals, now, hasRecording);
         var penaltyAwards = frame.Signals.Where(signal => signal.Code == "EventRestartPenalty")
             .Select(signal => signal.Clock).ToHashSet();
         var keyChallenges = frame.Signals.Where(signal => signal.Code == "EventKeyChallenge")
@@ -963,7 +966,9 @@ internal sealed class MatchCommentary
                 ? pending.Where(cue => cue.Clock == signal.Clock && OpposingMatchTeams(cue.Team, signal.Team) &&
                     IsFoulCall(cue) && !HasExpired(cue, now)).Take(2).ToArray()
                 : Array.Empty<CommentaryCue>();
-            var queuedFoul = queuedFouls.Length == 1 ? queuedFouls[0] : null;
+            var queuedFoul = queuedFouls.Length == 1 &&
+                newSignals.Count(candidate => candidate.Clock == signal.Clock && IsFreeKickAward(candidate.Code) &&
+                    OpposingMatchTeams(queuedFouls[0].Team, candidate.Team)) == 1 ? queuedFouls[0] : null;
             var canCombineFoul = queuedFoul != null &&
                 hasRecording(new CommentaryCue(CommentaryScene.FoulFreeKickSequence, queuedFoul.Source, signal.Clock, now));
             if (canCombineFoul)
