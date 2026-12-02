@@ -148,11 +148,24 @@ internal static class EventRepeatCheck
             new MatchSignal(2, 400, "EventShotHitsPost"),
             new MatchSignal(3, 400, "EventGoalScored", team: "Away"));
         var confirmedGoal = goalAndPost.Next ?? Tick(sameShotGoal, 1.05, 400, away: 1).Next;
-        if (confirmedGoal == null)
+        if (confirmedGoal?.Scene != CommentaryScene.ShotGoalSequence)
             throw new InvalidDataException("The confirmed goal must replace the same shot's woodwork report.");
         sameShotGoal.MarkPlaybackStarted(confirmedGoal, 1.05);
         if (Tick(sameShotGoal, 1.6, 400, away: 1).Next != null)
             throw new InvalidDataException("A single confirmed goal must not be followed by the same shot's woodwork.");
+
+        var twoShots = new MatchCommentary();
+        var scored = Step(twoShots, 1, false, null, 1,
+            new MatchSignal(1, 400, "EventDefaultShot"),
+            new MatchSignal(2, 400, "EventGoalScored", team: "Away"),
+            new MatchSignal(3, 400, "EventDefaultShot"),
+            new MatchSignal(4, 400, "EventGoalkeeperHeld"));
+        var firstShotGoal = scored.Next ?? Tick(twoShots, 1.05, 400, away: 1).Next;
+        if (firstShotGoal?.Scene != CommentaryScene.ShotGoalSequence)
+            throw new InvalidDataException("The first shot must be announced as a goal.");
+        twoShots.MarkPlaybackStarted(firstShotGoal, 1.05);
+        if (Tick(twoShots, 1.6, 400, away: 1).Next?.Scene != CommentaryScene.HeldSave)
+            throw new InvalidDataException("Confirming the goal must not consume the next shot's result.");
 
         var rebound = Step(match, 2.5, false, null, 0,
             new(5, 405, "EventDefaultShot"), new(6, 406, "EventShotHitsPost")).Next;

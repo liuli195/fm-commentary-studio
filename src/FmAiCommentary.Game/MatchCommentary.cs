@@ -342,6 +342,7 @@ internal sealed class MatchCommentary
     private (int Home, int Away) scoreBeforeGoal;
     private int? unmatchedScoreClock;
     private MatchSignal? unmatchedGoal;
+    private (int Index, int Clock)? unmatchedGoalShot;
     private CommentaryScene unmatchedGoalScene;
     private double firstGoalSignalAt;
     private (MatchSnapshot Frame, double Since)? goalDetailsWait;
@@ -1444,6 +1445,8 @@ internal sealed class MatchCommentary
             {
                 firstGoalSignalAt = now;
                 goalDetailsWait = null;
+                unmatchedGoalShot = lastShotIndex is int shotIndex && shotIndex < signal.Index &&
+                    WithinWindow(signal.Clock, lastShotClock, 8) ? (shotIndex, lastShotClock.Value) : null;
                 unmatchedGoalSetPiece = activeSetPiece is { } piece && piece.Team == signal.Team &&
                     WithinWindow(signal.Clock, piece.Clock, 24) ? (piece.Kind, piece.Team) : null;
                 unmatchedGoalWoodwork = activeWoodwork is { } woodwork && woodwork.Team == signal.Team &&
@@ -1813,11 +1816,11 @@ internal sealed class MatchCommentary
         recentGoal = new CommentaryCue(unmatchedGoalScene, goal.Code, goal.Clock, scoreConfirmedAt, position)
         {
             SignalIndex = goal.Index,
-            ShotAttempt = lastShotIndex is int shotIndex && WithinWindow(goal.Clock, lastShotClock, 8)
-                ? (shotIndex, lastShotClock.Value) : null,
+            ShotAttempt = unmatchedGoalShot,
         };
         var confirmedByReview = videoConfirmedGoal is { } confirmed && confirmed.ScoreTotal == scoreTotal &&
             Math.Abs((long)confirmed.Clock - goal.Clock) <= 60;
+        unmatchedGoalShot = null;
         recentGoalReviewAt = confirmedByReview ? videoConfirmedGoal?.ObservedAt : null;
         var context = goalContext.Describe(goal.Clock, scoreBeforeGoal.Home, scoreBeforeGoal.Away, frame, scoreConfirmedAt);
         if (!confirmedByReview)
