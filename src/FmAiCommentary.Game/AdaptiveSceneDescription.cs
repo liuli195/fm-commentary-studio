@@ -122,6 +122,14 @@ internal static class AdaptiveSceneDescription
 
     private static string DescribePosition(string position) => position switch
     {
+        "shootoutfirstadvantage/result-scored" => "这一脚罚进，主罚的一方第一次领先。",
+        "shootoutlevel/result-scored" => "这一脚罚进，点球大战再次打平。",
+        "shootoutfirstmiss/result-saved" => "门将扑出这一脚，点球大战出现第一次罚失。",
+        "shootoutreprieve/result-missed" => "这一脚罚丢了，主罚一方没能终结比赛，对手仍有机会。",
+        "shootoutreprieve/result-saved" => "门将扑出了可能决定胜负的一脚，点球大战还要继续。",
+        "shootoutmatchpoint/result-scored" => "这一脚已经罚进，下一位主罚的一方如果罚进，就能赢下点球大战。",
+        "shootoutmatchpoint/result-missed" => "这一脚罚丢，下一位主罚的一方如果罚进，就能赢下点球大战。",
+        "shootoutmatchpoint/result-saved" => "这一脚被门将扑出，下一位主罚的一方如果罚进，就能赢下点球大战。",
         RecordingCatalog.GeneralSavePosition => "门将完成了扑救。只确认扑到了来球，是否抱稳、是否出界和后续落点均未知。",
         "goallinetechnology/not-goal" => "射门后的画面切到门线，球是否整体越过球门线还没有确认，裁判开始门线复核。",
         "goallinetechnology/sequence/wait" => "裁判正在等门线复核的信号，画面已经显示球与门线的位置，但还没有给出结果。",

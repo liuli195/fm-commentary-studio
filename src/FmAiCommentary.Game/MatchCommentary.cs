@@ -1546,11 +1546,28 @@ internal sealed class MatchCommentary
                 CommentaryScene.ShootoutDecidingKick when frame.IsFinal => "shootoutdecidingkick/final",
                 _ => null,
             };
-            Queue(new CommentaryCue(scene.Value, signal.Code, signal.Clock, publishAt, position), hasRecording);
+            var outcome = new CommentaryCue(scene.Value, signal.Code, signal.Clock, publishAt, position)
+            {
+                SignalIndex = signal.Index,
+            };
+            var detail = followUp is { } detailScene ? ShootoutResultDetail(detailScene, outcome) : null;
+            QueuePreferred(outcome, hasRecording, detail);
         }
-        if (followUp.HasValue)
-            Queue(new CommentaryCue(followUp.Value, signal.Code, signal.Clock, publishAt), hasRecording);
         return true;
+    }
+
+    private static CommentaryCue ShootoutResultDetail(CommentaryScene scene, CommentaryCue outcome)
+    {
+        if (scene == CommentaryScene.ShootoutFirstMiss && outcome.Scene == CommentaryScene.ShootoutMissed)
+            return new CommentaryCue(scene, outcome.Source, outcome.Clock, outcome.QueuedAt);
+        var result = outcome.Scene switch
+        {
+            CommentaryScene.ShootoutScored => "scored",
+            CommentaryScene.PenaltySave => "saved",
+            _ => "missed",
+        };
+        return ExactPositionCue(scene, outcome.Source, outcome.Clock, outcome.QueuedAt,
+            $"{RecordingCatalog.DefaultPosition(scene)}/result-{result}");
     }
 
     private bool HandleTrophy(MatchSnapshot frame, double now, Func<CommentaryCue, bool> hasRecording)
@@ -1608,11 +1625,7 @@ internal sealed class MatchCommentary
             lastGoalLineSequenceClock = signal.Clock;
             DiscardUnconfirmedGoal();
             DiscardPending(_ => true, "开始门线复核");
-            Queue(ExactPositionCue(CommentaryScene.VarReview, source, signal.Clock, now,
-                "goallinetechnology/not-goal"), hasRecording);
-            Queue(ExactPositionCue(CommentaryScene.VarReview, source, signal.Clock, now + 2.75,
-                "goallinetechnology/sequence/wait"), hasRecording);
-            Queue(ExactPositionCue(CommentaryScene.VarGoalOverturnedOffside, source, signal.Clock, now + 5.5,
+            Queue(ExactPositionCue(CommentaryScene.DisallowedGoal, source, signal.Clock, now,
                 "goallinetechnology/sequence/no-goal"), hasRecording);
             decision = TakeNext(now, false, cue => cue.Source == source);
             if (decision.Next == null && playing)
@@ -2079,7 +2092,7 @@ internal sealed class MatchCommentary
                 preferred.QueuedAt, position));
             if (!available)
             {
-                available = position != defaultPosition &&
+                available = !preferred.ExactPositionOnly && position != defaultPosition &&
                     hasRecording(ExactPositionCue(preferred.Scene, preferred.Source, preferred.Clock,
                         preferred.QueuedAt, defaultPosition));
                 ReportDedicatedMissing(preferred, available || hasRecording(outcome));

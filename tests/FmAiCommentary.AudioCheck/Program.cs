@@ -956,13 +956,14 @@ var goalLineReview = new MatchSnapshot(1100, 0, 0, MatchMode.Highlights,
     new[] { new MatchSignal(5, 1100, "EventHawkeyeProvesItDidNotCrossLine") });
 var beforeDecision = new MatchSnapshot(1101, 0, 0, MatchMode.Replay,
     new[] { new MatchSignal(6, 1101, "EventDefaultShot") });
-if (match.Observe(goalLineReview, 0, false, _ => true).Next?.AudioPosition != "goallinetechnology/not-goal" ||
-    match.Observe(beforeDecision, 2.7, false, _ => true).Next != null ||
-    match.Observe(beforeDecision, 2.75, false, _ => true).Next?.AudioPosition != "goallinetechnology/sequence/wait" ||
-    match.Observe(beforeDecision, 5.5, true, _ => true).Next != null ||
-    match.Observe(beforeDecision, 6, false, _ => true).Next?.AudioPosition != "goallinetechnology/sequence/no-goal" ||
+var lineVerdict = match.Observe(goalLineReview, 0, false, _ => true).Next;
+if (lineVerdict?.AudioPosition != "goallinetechnology/sequence/no-goal")
+    throw new InvalidDataException("The confirmed goal-line result must open with the verdict.");
+match.MarkPlaybackStarted(lineVerdict, 0);
+if (match.Observe(beforeDecision, 2.75, false, _ => true).Next != null ||
     match.Observe(goalLineReview, 7, false, _ => true).Next != null)
-    throw new InvalidDataException("Goal-line technology did not preserve the close call, check and verdict sequence across replay.");
+    throw new InvalidDataException("A confirmed goal-line result must not be followed by the same review.");
+
 
 var refereeCases = new[]
 {
@@ -1954,19 +1955,18 @@ if (ObserveKick("EventShootoutScored", 29990, "Home") != null ||
     ObserveKick("EventAnnouncePenalties", 30000) != CommentaryScene.ShootoutIntroduction ||
     ObserveKick("EventTakePenalty", 30001, "Home") != CommentaryScene.ShootoutFirstKick ||
     ObserveKick("EventShootoutScored", 30002, "Home") != CommentaryScene.ShootoutScored ||
-    ObserveKick("EventShootoutScoredComment", 30002, "Home") != CommentaryScene.ShootoutFirstAdvantage ||
+    ObserveKick("EventShootoutScoredComment", 30002, "Home") != null ||
     ObserveKick("EventTakePenalty", 30003, "Away") != CommentaryScene.ShootoutKick ||
     ObserveKick("EventSavesPenalty", 30004, "Home") != CommentaryScene.PenaltySave ||
-    ObserveKick("EventMissedInShootout", 30005, "Away") != CommentaryScene.ShootoutFirstMiss ||
+    ObserveKick("EventMissedInShootout", 30005, "Away") != null ||
     ObserveKick("EventTakePenalty", 30007, "Home") != CommentaryScene.ShootoutKick)
     throw new InvalidDataException("Shootout flow confused the first kick, a result, or the duplicate following a save.");
 
 match.Reset();
 ObserveKick("EventAnnouncePenalties", 30000);
 if (ObserveKick("EventMissedInShootout", 30002, "Home") != CommentaryScene.ShootoutMissed ||
-    ObserveKick("EventMissedInShootout", 30002, "Home") != CommentaryScene.ShootoutFirstMiss ||
     ObserveKick("EventMissedInShootout", 30002, "Home") != null)
-    throw new InvalidDataException("A missed kick did not play once before the first-miss follow-up.");
+    throw new InvalidDataException("A missed kick must be announced only once.");
 
 match.Reset();
 ObserveKick("EventAnnouncePenalties", 30000);
@@ -2026,7 +2026,7 @@ if (resultHold.Next != null || !resultHold.StopCurrent ||
     match.Observe(scoredWhilePreparing, 30002.2, false, _ => true).Next?.Scene != CommentaryScene.ShootoutScored ||
     match.Observe(new MatchSnapshot(30002, 1, 1, MatchMode.Idle,
             new[] { new MatchSignal(3, 30002, "EventShootoutScoredComment") }), 30002.21, false, _ => true)
-        .Next?.Scene != CommentaryScene.ShootoutFirstAdvantage ||
+        .Next != null ||
     match.Observe(scoredWhilePreparing, 30002.5, false, _ => true).Next != null)
     throw new InvalidDataException("A shootout result was blocked by preparation or counted again without team details.");
 match.Reset();
@@ -3045,8 +3045,10 @@ if (audio.Channels != 1 || audio.SampleRate != 22050 ||
 
 match.Reset();
 var shootoutRecordings = new RecordingCatalog(new Random(1));
-foreach (var scene in new[] { CommentaryScene.ShootoutDecidingKick, CommentaryScene.ShootoutReprieve, CommentaryScene.ShootoutMatchPoint })
+foreach (var scene in new[] { CommentaryScene.ShootoutDecidingKick, CommentaryScene.ShootoutScored, CommentaryScene.ShootoutMissed })
     shootoutRecordings.Add(scene, scene + ".wav", audio);
+shootoutRecordings.Add(CommentaryScene.ShootoutReprieve, "ShootoutReprieve.wav", audio, "shootoutreprieve/result-missed");
+shootoutRecordings.Add(CommentaryScene.ShootoutMatchPoint, "ShootoutMatchPoint.wav", audio, "shootoutmatchpoint/result-scored");
 List<string> ChooseShootoutRecordings(string code, int clock, string team = "")
 {
     var frame = new MatchSnapshot(clock, 1, 1, MatchMode.Idle, new[] { new MatchSignal(clock, clock, code, team: team) });
@@ -4061,18 +4063,13 @@ try
     await cache.PrepareAsync("verdict-voice", verdictLines, VerdictAudio);
     verdictCatalog = cache.ReadAvailable("verdict-voice", verdictLines);
     match.Reset();
-    foreach (var (at, position) in new[]
-    {
-        (0.0, "goallinetechnology/not-goal"),
-        (2.75, "goallinetechnology/sequence/wait"),
-        (5.5, "goallinetechnology/sequence/no-goal"),
-    })
-    {
-        var verdict = match.Observe(goalLineReview, at, false, verdictCatalog.HasRecording).Next;
-        if (verdict?.AudioPosition != position || verdictCatalog.Reserve(verdict) is not { } selected ||
-            selected.Position != position)
-            throw new InvalidDataException($"A generated verdict did not select its own recording position: {position}.");
-    }
+    var verdict = match.Observe(goalLineReview, 0, false, verdictCatalog.HasRecording).Next;
+    if (verdict?.AudioPosition != "goallinetechnology/sequence/no-goal" ||
+        verdictCatalog.Reserve(verdict)?.Position != verdict.AudioPosition)
+        throw new InvalidDataException("A known goal-line verdict did not select its own recording position.");
+    match.MarkPlaybackStarted(verdict, 0);
+    if (match.Observe(goalLineReview, 5.5, false, verdictCatalog.HasRecording).Next != null)
+        throw new InvalidDataException("A known goal-line verdict was followed by an outdated review.");
 Console.WriteLine("Baseline recordings: verified legacy samples, partial initialization, failures, retries and match locking.");
 }
 finally
