@@ -25,7 +25,7 @@
 ## 本机文件
 
 - `config.json` 保存个人设置和密钥，分享配置前请去掉密钥。
-- `routineCommentaryIntervalSeconds` 是日常解说最短间隔，默认 18 秒。`stateOfPlayIntervalSeconds` 是走势解说最短间隔，也控制两次战术分析请求的最短间隔，默认 25 秒。旧配置可在最外层手动添加这两项，数值支持小数，填 0 取消对应的最短等待。保存后重新打开 F8 设置面板，或重启游戏，即可生效。
+- `routineCommentaryIntervalSeconds` 是日常解说最短间隔，默认 18 秒。`stateOfPlayIntervalSeconds` 是走势解说最短间隔，默认 25 秒。`tacticalAnalysisIntervalSeconds` 是战术分析实际开口之间的最短间隔，默认 25 秒，单独计时。旧配置可在最外层手动添加这些设置，数值支持小数，填 0 取消对应的最短等待。保存后重新打开 F8 设置面板，或重启游戏，即可生效。
 - `voice-cache` 保存已生成的打底和通用变体录音。旧版本的名称录音可留作备份。
 - `starter-drafts` 保存按解说风格生成的固定打底文稿。此前版本的 `live-lines.json` 可保留。
 - `repetition-history` 保存同一音色录音库跨存档共用的重复统计。

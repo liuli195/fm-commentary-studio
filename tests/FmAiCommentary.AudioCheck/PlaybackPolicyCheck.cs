@@ -688,7 +688,8 @@ internal static class PlaybackPolicyCheck
             {
                 File.WriteAllText(path, json);
                 var config = PluginConfiguration.Load(path);
-                match.SetPlaybackIntervals(config.RoutineCommentaryIntervalSeconds, config.StateOfPlayIntervalSeconds);
+                match.SetPlaybackIntervals(config.RoutineCommentaryIntervalSeconds, config.StateOfPlayIntervalSeconds,
+                    config.TacticalAnalysisIntervalSeconds);
             }
             Load("""{"routineCommentaryIntervalSeconds":30,"stateOfPlayIntervalSeconds":45}""");
             var first = Step(match, 1, 400, 1, "EventPassShortLeft").Next;
@@ -697,9 +698,9 @@ internal static class PlaybackPolicyCheck
                 "A highlight must remain available during the configured routine gap.");
             Check(Step(match, 30.99, 500, 3, "EventPassShortLeft").Next == null &&
                 Step(match, 31, 501, 4, "EventPassShortLeft").Next != null, "Configured routine interval must be 30 seconds.");
-            Check(!match.CanQueueTactical(44.99, 0) && match.CanQueueTactical(45, 0), "Tactical requests must use 45 seconds.");
             var trend = Step(match, 32, 520, 5, "EventSittingBack").Next;
             match.MarkPlaybackStarted(trend, 32);
+            Check(match.CanQueueTactical(33), "A fixed trend must not postpone tactical analysis.");
             Check(Step(match, 76.99, 600, 6, "EventSittingBack").Next == null &&
                 Step(match, 77, 601, 7, "EventSittingBack").Next != null, "Configured trend interval must be 45 seconds.");
             Load("""{"stateOfPlayIntervalSeconds":50.5}""");
@@ -707,9 +708,8 @@ internal static class PlaybackPolicyCheck
             match.MarkPlaybackStarted(routine, 78);
             Check(Step(match, 95.99, 680, 9, "EventPassShortLeft").Next == null &&
                 Step(match, 96, 681, 10, "EventPassShortLeft").Next != null, "A missing routine interval must restore 18 seconds.");
-            Check(!match.CanQueueTactical(82.49) && match.CanQueueTactical(82.5), "Reload must preserve elapsed playback time.");
             Load("""{"routineCommentaryIntervalSeconds":0,"stateOfPlayIntervalSeconds":0}""");
-            Check(match.CanQueueTactical(32, 32), "Zero interval must allow an immediate request.");
+            Check(match.CanQueueTactical(100), "Zero interval must allow an immediate request.");
             foreach (var json in new[] { """{"stateOfPlayIntervalSeconds":-1}""", """{"routineCommentaryIntervalSeconds":"oops"}""",
                 """{"stateOfPlayIntervalSeconds":null}""", """{"routineCommentaryIntervalSeconds":1e400}""" })
             {
@@ -717,14 +717,14 @@ internal static class PlaybackPolicyCheck
                 catch (InvalidDataException) { continue; }
                 throw new Exception("Invalid playback interval accepted.");
             }
-            Check(match.CanQueueTactical(32, 32), "A rejected reload must preserve the previous limits.");
+            Check(match.CanQueueTactical(100), "A rejected reload must preserve the previous limits.");
             var afterReload = Step(match, 100, 730, 11, "EventPassShortForward").Next;
             Check(afterReload != null, "Expected an ordinary line after reload.");
             match.MarkPlaybackStarted(afterReload, 100);
             Check(Step(match, 102, 820, 12, "EventHeadClear").Next != null,
                 "A rejected reload must preserve the zero routine interval. " + string.Join(", ", skips));
             Load("{}");
-            Check(!match.CanQueueTactical(56.99) && match.CanQueueTactical(57), "Legacy configuration must use 25 seconds.");
+            Check(match.CanQueueTactical(103), "Fixed trends and unplayed analyses must not start the tactical interval.");
         }
         finally { File.Delete(path); }
     }

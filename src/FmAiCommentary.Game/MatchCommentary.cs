@@ -294,6 +294,7 @@ internal sealed class MatchCommentary
     private CommentaryCue lastStartedCue;
     private double? lastBuildUpPlayback;
     private double? lastStateOfPlayPlayback;
+    private double? lastTacticalAnalysisPlayback;
     private CommentaryCue lastPlayedMiss;
     private readonly List<CommentaryCue> pending = new();
     private readonly HashSet<(int Index, int Clock, string Code)> seen = new();
@@ -485,15 +486,17 @@ internal sealed class MatchCommentary
 
     private double routineInterval = PluginConfiguration.DefaultRoutineInterval;
     private double stateOfPlayInterval = PluginConfiguration.DefaultStateOfPlayInterval;
+    private double tacticalAnalysisInterval = PluginConfiguration.DefaultTacticalAnalysisInterval;
 
-    internal void SetPlaybackIntervals(double routineSeconds, double stateOfPlaySeconds)
+    internal void SetPlaybackIntervals(double routineSeconds, double stateOfPlaySeconds, double tacticalAnalysisSeconds)
     {
         routineInterval = routineSeconds;
         stateOfPlayInterval = stateOfPlaySeconds;
+        tacticalAnalysisInterval = tacticalAnalysisSeconds;
     }
 
-    internal bool CanQueueTactical(double now, double lastAnalysisRequest = double.NegativeInfinity) =>
-        pending.Count == 0 && !WaitingForTacticalOpening(now) && now - lastAnalysisRequest >= stateOfPlayInterval &&
+    internal bool CanQueueTactical(double now) =>
+        pending.Count == 0 && !WaitingForTacticalOpening(now) &&
         RoutineIntervalReason(new CommentaryCue(CommentaryScene.TacticalAnalysis, "tactics", 0, now), now, "") == null;
 
     internal static bool IsFastForwarding(MatchMode mode, float speed, float? normalHighlightSpeed) =>
@@ -531,7 +534,7 @@ internal sealed class MatchCommentary
     internal void Reset()
     {
         TacticalHighlightRevision++;
-        lastPlaybackStarted = lastBuildUpPlayback = lastStateOfPlayPlayback = null;
+        lastPlaybackStarted = lastBuildUpPlayback = lastStateOfPlayPlayback = lastTacticalAnalysisPlayback = null;
         lastStartedCue = null;
         lastPlayedMiss = null;
         pending.Clear();
@@ -667,6 +670,8 @@ internal sealed class MatchCommentary
         if (IsScoredGoal(cue.Scene) || cue.Scene == CommentaryScene.VarGoalConfirmed)
             lastGoalPlayback = now;
         var routineGroup = RoutinePlaybackGroup(cue);
+        if (routineGroup == "战术")
+            lastTacticalAnalysisPlayback = now;
         if (routineGroup == "走势")
         {
             lastStateOfPlayPlayback = now;
@@ -2868,6 +2873,8 @@ internal sealed class MatchCommentary
 
     internal static string RoutinePlaybackGroup(CommentaryCue cue)
     {
+        if (cue.Scene == CommentaryScene.TacticalAnalysis)
+            return "战术";
         var tier = BroadcastTier(cue.Scene);
         if (tier == 1 || IsStateOfPlay(cue.Scene))
             return "走势";
@@ -2883,6 +2890,7 @@ internal sealed class MatchCommentary
         {
             "日常" => (lastBuildUpPlayback, routineInterval),
             "走势" => (lastStateOfPlayPlayback, stateOfPlayInterval),
+            "战术" => (lastTacticalAnalysisPlayback, tacticalAnalysisInterval),
             _ => ((double?)null, 0),
         };
         return previous is double started && now - started < minimum

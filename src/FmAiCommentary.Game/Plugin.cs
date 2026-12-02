@@ -122,7 +122,6 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
     private readonly TacticalCommentary tactics = new();
     private CancellationTokenSource tacticalCancellation;
     private Task<LiveLine> tacticalRequest;
-    private float tacticalRequestedAt = float.NegativeInfinity;
     private (string Phase, int Home, int Away, int Observations, int StatisticsRevision)? tacticalInput;
     private (int Clock, long HighlightRevision, int? StatisticsRevision) tacticalWritingOrigin;
     private readonly TacticalTeamStatisticsReader tacticalStatisticsReader = new();
@@ -401,7 +400,8 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
     [HideFromIl2Cpp]
     private void ApplyConfiguration(PluginConfiguration updated)
     {
-        commentary.SetPlaybackIntervals(updated.RoutineCommentaryIntervalSeconds, updated.StateOfPlayIntervalSeconds);
+        commentary.SetPlaybackIntervals(updated.RoutineCommentaryIntervalSeconds, updated.StateOfPlayIntervalSeconds,
+            updated.TacticalAnalysisIntervalSeconds);
         tacticalBudget?.SetLimit(updated.MatchStreamingBudgetYuan);
         configuration = updated;
     }
@@ -1193,7 +1193,6 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
     {
         CancelTacticalRequest();
         tacticalInput = null;
-        tacticalRequestedAt = float.NegativeInfinity;
         tacticalStatisticsReader.Reset();
         tacticalBudget = null;
         playbackController = IntPtr.Zero;
@@ -1348,7 +1347,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
             previous.Home != input.Home || previous.Away != input.Away))
             CancelTacticalRequest();
         if (!noSelectedCue || liveSpeech != null || (speaker != null && speaker.isPlaying) ||
-            !commentary.CanQueueTactical(now, tacticalRequest == null ? tacticalRequestedAt : float.NegativeInfinity))
+            !commentary.CanQueueTactical(now))
             return;
         if (tacticalRequest is { IsCompleted: true } ready)
         {
@@ -1368,7 +1367,6 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
             tacticalOpportunity = false;
             tacticalInput = input;
             tacticalWritingOrigin = (snapshot.Clock, commentary.TacticalHighlightRevision, input.StatisticsRevision);
-            tacticalRequestedAt = now;
             tacticalCancellation = new CancellationTokenSource();
             tacticalRequest = tactics.WriteAsync(adaptiveWriter, writer, snapshot, phase, fixtureText, roster, tacticalCancellation.Token, configuration.CommentaryStyle);
         }
