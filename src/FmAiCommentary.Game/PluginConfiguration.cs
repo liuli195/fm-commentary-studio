@@ -36,6 +36,10 @@ internal sealed class ModelChoice
 internal sealed class PluginConfiguration
 {
     internal const int DefaultVoiceLibraryCapacityMb = 256;
+    internal const double DefaultRoutineInterval = 18;
+    internal const double DefaultStateOfPlayInterval = 25;
+    internal double RoutineCommentaryIntervalSeconds { get; }
+    internal double StateOfPlayIntervalSeconds { get; }
     private static readonly JsonSerializerOptions Formatting = new() { WriteIndented = true };
     internal bool Enabled { get; }
     internal bool CaptureLiveSpeech { get; }
@@ -57,6 +61,8 @@ internal sealed class PluginConfiguration
     private PluginConfiguration(JsonObject root)
     {
         Enabled = root["enabled"]?.GetValue<bool>() ?? true;
+        RoutineCommentaryIntervalSeconds = ReadInterval(root, "routineCommentaryIntervalSeconds", DefaultRoutineInterval);
+        StateOfPlayIntervalSeconds = ReadInterval(root, "stateOfPlayIntervalSeconds", DefaultStateOfPlayInterval);
         CaptureLiveSpeech = root["captureLiveSpeech"]?.GetValue<bool>() ?? false;
         MatchStreamingBudgetYuan = root.ContainsKey("matchStreamingBudgetYuan")
             ? root["matchStreamingBudgetYuan"]?.GetValue<decimal>() ?? throw new InvalidDataException("单场配音预算须为数字。")
@@ -86,6 +92,15 @@ internal sealed class PluginConfiguration
     }
 
     internal static PluginConfiguration Load(string path) => new(ReadFile(path));
+
+    private static double ReadInterval(JsonObject root, string key, double fallback)
+    {
+        if (!root.TryGetPropertyValue(key, out var node))
+            return fallback;
+        if (node is JsonValue value && value.TryGetValue<double>(out var seconds) && double.IsFinite(seconds) && seconds >= 0)
+            return seconds;
+        throw new InvalidDataException($"{key} 须为大于或等于零的秒数。");
+    }
 
     internal static PluginConfiguration Select(string path, ModelChoices kind, string id)
     {

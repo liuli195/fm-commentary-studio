@@ -398,6 +398,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
     [HideFromIl2Cpp]
     private void ApplyConfiguration(PluginConfiguration updated)
     {
+        commentary.SetPlaybackIntervals(updated.RoutineCommentaryIntervalSeconds, updated.StateOfPlayIntervalSeconds);
         tacticalBudget?.SetLimit(updated.MatchStreamingBudgetYuan);
         configuration = updated;
     }
