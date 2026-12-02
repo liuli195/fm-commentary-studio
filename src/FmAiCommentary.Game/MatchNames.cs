@@ -1,0 +1,149 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Text;
+using System.Text.RegularExpressions;
+
+namespace FmAiCommentary;
+
+internal readonly record struct MatchPlayer(int Id, string Side, string Name)
+{
+    internal static string ReadSpokenName(string displayName, string shirtName)
+    {
+        var display = displayName?.Trim();
+        var shirt = shirtName?.Trim();
+        if (string.IsNullOrEmpty(display))
+            return shirt;
+        var latin = false;
+        foreach (var rune in display.EnumerateRunes())
+        {
+            var character = rune.Value;
+            if (character is >= 0x3400 and <= 0x9fff or >= 0x20000 and <= 0x323af)
+                return display;
+            if (Rune.IsLetter(rune) &&
+                character is >= 'A' and <= 'Z' or >= 'a' and <= 'z' or >= 0x00c0 and <= 0x024f or >= 0x1e00 and <= 0x1eff)
+                latin = true;
+        }
+        return latin ? shirt : display;
+    }
+
+    internal static MatchPlayer? Resolve(string side, IEnumerable<int> eventPlayers, IReadOnlyList<MatchPlayer> roster,
+        bool requireSingleParticipant = false)
+    {
+        if (side is not ("Home" or "Away"))
+            return null;
+        MatchPlayer? found = null;
+        var participants = 0;
+        foreach (var id in eventPlayers.Where(id => id > 0).Distinct())
+        {
+            if (requireSingleParticipant && ++participants > 1)
+                return null;
+            var matches = roster.Where(player => player.Id == id).ToArray();
+            if (matches.Length != 1)
+                return null;
+            var player = matches[0];
+            if (player.Side != side)
+                continue;
+            if (found.HasValue || string.IsNullOrWhiteSpace(player.Name))
+                return null;
+            found = player;
+        }
+        return found;
+    }
+
+    internal static MatchPlayer[] UpdateRoster(IEnumerable<MatchPlayer> current, IEnumerable<MatchPlayer> added) =>
+        current.Concat(added).GroupBy(player => (player.Id, player.Side)).Select(group => group.Last()).ToArray();
+
+    internal static MatchPlayer? ResolvePrimaryScorer(string side, IReadOnlyList<int> goalSlots, IReadOnlyList<MatchPlayer> roster)
+    {
+        if (goalSlots.Count == 0 || goalSlots[0] <= 0)
+            return null;
+        var player = Resolve(side, goalSlots, roster);
+        return player?.Id == goalSlots[0] ? player : null;
+    }
+
+    internal static MatchPlayer? ConfirmScorer(string side, IReadOnlyList<int> goalPlayers, IReadOnlyList<MatchPlayer> roster,
+        MatchPlayer? precedingShooter, long slicesSinceShot)
+    {
+        if (precedingShooter is not { } shooter || shooter.Side != side || slicesSinceShot is < 0 or > 8 ||
+            goalPlayers.Count != 2 || goalPlayers[0] != shooter.Id || goalPlayers[1] == shooter.Id ||
+            Resolve(side, new[] { goalPlayers[1] }, roster) == null)
+            return null;
+        return Resolve(side, new[] { goalPlayers[0] }, roster);
+    }
+
+    internal const string InterceptionEvent = "EventGoodIntercept";
+
+    internal static PlayerNameUse? PlayerUseForEvent(string code, bool goal) => code switch
+    {
+        "EventDefaultShot" or "EventShotLowDrive" or "EventShotBanana" or "EventShotVolley" or "EventShotVolleyLeftFoot" or
+            "EventShotVolleyRightFoot" or "EventShotHalfVolley" or "EventShotFromDistanceBanana" or
+            "EventShotFromDistanceHope" => PlayerNameUse.Attack,
+        "EventTakePenalty" => PlayerNameUse.Penalty,
+        "EventRunPastOpponent" or "EventRunPastOpponentWithPace" or "EventCreateSpaceWithSkillMove" or
+            "EventPlayBallAheadAndRunOntoWithSkillMoveBasic" or InterceptionEvent or "EventPerfectSlideTackle" => PlayerNameUse.Possession,
+        _ when MatchSignal.IsLiveSave(code) => PlayerNameUse.Possession,
+        _ when goal && !code.Contains("OwnGoal", StringComparison.Ordinal) => PlayerNameUse.Goal,
+        _ => null,
+    };
+
+    internal static bool CanBreakScoringAttribution(string code) =>
+        code.StartsWith("EventShot", StringComparison.Ordinal) ||
+        code.StartsWith("EventHeaderDeflected", StringComparison.Ordinal) ||
+        code.StartsWith("EventBlockShot", StringComparison.Ordinal) ||
+        code == "EventKeeperDropsBallToPreventHandlingOutOfArea" || MatchSignal.NeedsSaveDescription(code);
+}
+
+internal enum PlayerNameUse { Possession, Attack, Goal, Penalty }
+
+internal readonly record struct FixtureDisplayNames(string Home, string Away, string Competition)
+{
+    private static readonly Regex RichText = new(@"</?(?:link|style|color|b|i|size)(?:=[^<>]*)?>",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    internal static string ReadName(string label)
+    {
+        if (string.IsNullOrWhiteSpace(label))
+            return null;
+        var name = RichText.Replace(label, "").Trim();
+        return name.Length == 0 ? null : name;
+    }
+
+    internal static bool TryMerge(ref FixtureDisplayNames? current, FixtureDisplayNames next)
+    {
+        if (current is { } previous)
+        {
+            if (previous.Home != next.Home || previous.Away != next.Away ||
+                previous.Competition != null && next.Competition != null && previous.Competition != next.Competition)
+                return false;
+            next = next with { Competition = next.Competition ?? previous.Competition };
+        }
+        current = next;
+        return true;
+    }
+}
+
+internal static class CommentaryNumbers
+{
+    private const string Digits = "零一二三四五六七八九";
+
+    internal static int ReadChinese(string text)
+    {
+        static int Digit(string value) => value.Length != 1 ? -1 : value[0] switch
+        {
+            '两' => 2,
+            '〇' => 0,
+            _ => Digits.IndexOf(value[0]),
+        };
+
+        var digits = text.Split('十');
+        if (digits.Length == 1)
+            return Digit(text);
+        if (digits.Length != 2)
+            return -1;
+        var tens = digits[0].Length == 0 ? 1 : Digit(digits[0]);
+        var ones = digits[1].Length == 0 ? 0 : Digit(digits[1]);
+        return tens >= 1 && ones >= 0 ? tens * 10 + ones : -1;
+    }
+
+}

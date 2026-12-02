@@ -35,16 +35,17 @@ internal sealed class ModelChoice
 
 internal sealed class PluginConfiguration
 {
-    internal const int DefaultNameLibraryCapacityMb = 64;
     internal const int DefaultVoiceLibraryCapacityMb = 256;
+    internal const double DefaultRoutineInterval = 18;
+    internal const double DefaultStateOfPlayInterval = 25;
+    internal double RoutineCommentaryIntervalSeconds { get; }
+    internal double StateOfPlayIntervalSeconds { get; }
     private static readonly JsonSerializerOptions Formatting = new() { WriteIndented = true };
     internal bool Enabled { get; }
     internal bool CaptureLiveSpeech { get; }
+    internal decimal MatchStreamingBudgetYuan { get; }
     internal string CommentaryStyle { get; }
-    internal int NameLibraryCapacityMb { get; }
     internal int VoiceLibraryCapacityMb { get; }
-    internal int RepeatWindowMatches { get; }
-    internal double AverageRepeatsTarget { get; }
     internal int SentencePlaysPerMatch { get; }
     internal int CrossMatchWindow { get; }
     internal double CrossMatchRepeatRatio { get; }
@@ -60,27 +61,25 @@ internal sealed class PluginConfiguration
     private PluginConfiguration(JsonObject root)
     {
         Enabled = root["enabled"]?.GetValue<bool>() ?? true;
+        RoutineCommentaryIntervalSeconds = ReadInterval(root, "routineCommentaryIntervalSeconds", DefaultRoutineInterval);
+        StateOfPlayIntervalSeconds = ReadInterval(root, "stateOfPlayIntervalSeconds", DefaultStateOfPlayInterval);
         CaptureLiveSpeech = root["captureLiveSpeech"]?.GetValue<bool>() ?? false;
+        MatchStreamingBudgetYuan = root.ContainsKey("matchStreamingBudgetYuan")
+            ? root["matchStreamingBudgetYuan"]?.GetValue<decimal>() ?? throw new InvalidDataException("单场配音预算须为数字。")
+            : 0.15m;
+        if (MatchStreamingBudgetYuan < 0 || MatchStreamingBudgetYuan > MatchStreamingBudget.MaxYuan)
+            throw new InvalidDataException("单场配音预算超出有效范围。");
         CommentaryStyle = root["commentaryStyle"]?.GetValue<string>()?.Trim() ?? "";
         if (CommentaryStyle.Length > 2000)
             throw new InvalidDataException("解说风格最多 2000 个字符。");
-        NameLibraryCapacityMb = root["nameLibraryCapacityMb"]?.GetValue<int>() ?? DefaultNameLibraryCapacityMb;
         VoiceLibraryCapacityMb = root["voiceLibraryCapacityMb"]?.GetValue<int>() ?? DefaultVoiceLibraryCapacityMb;
-        RepeatWindowMatches = root["repeatWindowMatches"]?.GetValue<int>() ?? 5;
-        AverageRepeatsTarget = root["averageRepeatsTarget"]?.GetValue<double>() ?? 1.2;
         SentencePlaysPerMatch = root["sentencePlaysPerMatch"]?.GetValue<int>() ?? 2;
         CrossMatchWindow = root["crossMatchWindow"]?.GetValue<int>() ?? 6;
         CrossMatchRepeatRatio = root["crossMatchRepeatRatio"]?.GetValue<double>() ?? 1;
         CrossMatchRotationGap = root["crossMatchRotationGap"]?.GetValue<int>() ?? 1;
         VoiceTranscriptEndpoint = root["voiceTranscriptEndpoint"]?.GetValue<string>()?.Trim() ?? "";
-        if (NameLibraryCapacityMb <= 0)
-            throw new InvalidDataException("名称库容量必须大于零。");
         if (VoiceLibraryCapacityMb <= 0)
             throw new InvalidDataException("通用语音库容量必须大于零。");
-        if (RepeatWindowMatches <= 0)
-            throw new InvalidDataException("重复统计的比赛场数必须大于零。");
-        if (!double.IsFinite(AverageRepeatsTarget) || AverageRepeatsTarget <= 0)
-            throw new InvalidDataException("场均重复目标必须大于零。");
         if (SentencePlaysPerMatch < 1)
             throw new InvalidDataException("同一句每场最多播出的次数必须至少为一。");
         if (CrossMatchWindow < 2 || !double.IsFinite(CrossMatchRepeatRatio) ||
@@ -93,6 +92,15 @@ internal sealed class PluginConfiguration
     }
 
     internal static PluginConfiguration Load(string path) => new(ReadFile(path));
+
+    private static double ReadInterval(JsonObject root, string key, double fallback)
+    {
+        if (!root.TryGetPropertyValue(key, out var node))
+            return fallback;
+        if (node is JsonValue value && value.TryGetValue<double>(out var seconds) && double.IsFinite(seconds) && seconds >= 0)
+            return seconds;
+        throw new InvalidDataException($"{key} 须为大于或等于零的秒数。");
+    }
 
     internal static PluginConfiguration Select(string path, ModelChoices kind, string id)
     {

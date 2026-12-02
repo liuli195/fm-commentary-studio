@@ -12,37 +12,58 @@ internal sealed class RepetitionStore
 
     internal RepetitionStore(string directory) => this.directory = directory;
 
-    internal RepetitionState Read(string saveIdentity)
+    internal RepetitionState Read(string libraryIdentity) => TryRead(libraryIdentity, out var state) ? state : null;
+
+    internal bool TryRead(string libraryIdentity, out RepetitionState result)
     {
-        if (string.IsNullOrWhiteSpace(saveIdentity))
-            return null;
+        result = null;
+        if (string.IsNullOrWhiteSpace(libraryIdentity))
+            return true;
         try
         {
-            using var file = File.OpenRead(PathFor(saveIdentity));
+            using var file = File.OpenRead(PathFor(libraryIdentity));
             if (file.Length > MaxHistoryBytes)
-                return null;
+                return false;
             var state = JsonSerializer.Deserialize<RepetitionState>(file);
-            return state != null && state.Matches != null && state.Appearances != null && state.RotationMatches != null &&
-                state.FinishedTotal >= state.Matches.Length && state.Matches.All(match => match != null && match.All(ValidPlay)) &&
-                (state.SentenceMatches == null || state.SentenceMatches.All(match => match != null && match.All(ValidPlay))) &&
-                (state.PendingDemand == null || state.PendingDemand.All(pair => !string.IsNullOrWhiteSpace(pair.Key) &&
-                    pair.Value != null && pair.Value.Count > 0 && pair.Value.Inventory != null &&
-                    pair.Value.Inventory.All(sentence => !string.IsNullOrWhiteSpace(sentence)))) &&
-                state.Appearances.Values.All(history => history != null && history.All(play => !play.HasValue || ValidPlay(play.Value)))
-                ? state : null;
+            if (state != null && (state.Matches != null || state.SentenceMatches != null) && state.RotationMatches != null &&
+                ValidMatches(state.Matches, state.FinishedTotal) && ValidMatches(state.SentenceMatches, state.FinishedTotal) &&
+                (state.PendingDemand == null || state.PendingDemand.All(pair => BaseVoiceLine.IsLegacyPosition(pair.Key) ||
+                    !string.IsNullOrWhiteSpace(pair.Key) && pair.Value != null && pair.Value.Count > 0 &&
+                    pair.Value.Inventory != null && pair.Value.Inventory.All(sentence => !string.IsNullOrWhiteSpace(sentence)))))
+            {
+                var matches = state.Matches ?? Array.Empty<RepetitionPlay[]>();
+                if (state.SentenceMatches is { } sentences)
+                {
+                    // Both older windows end at FinishedTotal. Keep any earlier matches and prefer
+                    // the sentence window for their common suffix.
+                    matches = matches.Take(Math.Max(0, matches.Length - sentences.Length)).Concat(sentences).ToArray();
+                }
+                result = state with
+                {
+                    Matches = matches.Select(match => match.Where(play => !BaseVoiceLine.IsLegacyPosition(play.Position)).ToArray()).ToArray(),
+                    SentenceMatches = null,
+                    PendingDemand = state.PendingDemand?.Where(pair => !BaseVoiceLine.IsLegacyPosition(pair.Key))
+                        .ToDictionary(pair => pair.Key, pair => pair.Value),
+                };
+            }
+            return result != null;
+        }
+        catch (IOException error) when (error is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return true;
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException)
         {
-            return null;
+            return false;
         }
     }
 
-    internal void Write(string saveIdentity, RepetitionState state)
+    internal void Write(string libraryIdentity, RepetitionState state)
     {
-        if (string.IsNullOrWhiteSpace(saveIdentity))
+        if (string.IsNullOrWhiteSpace(libraryIdentity))
             return;
         Directory.CreateDirectory(directory);
-        var path = PathFor(saveIdentity);
+        var path = PathFor(libraryIdentity);
         var pending = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {
@@ -62,6 +83,9 @@ internal sealed class RepetitionStore
 
     private string PathFor(string identity) => Path.Combine(directory, BaseVoiceCache.VoiceKey(identity) + ".json");
 
-    private static bool ValidPlay(RepetitionPlay play) => !string.IsNullOrWhiteSpace(play.Position) &&
-        !string.IsNullOrWhiteSpace(play.Statement) && !play.Position.StartsWith("names/", StringComparison.Ordinal);
+    private static bool ValidMatches(RepetitionPlay[][] matches, long finishedTotal) =>
+        finishedTotal >= (matches?.Length ?? 0) && (matches == null || matches.All(match => match != null && match.All(ValidPlay)));
+
+    private static bool ValidPlay(RepetitionPlay play) => BaseVoiceLine.IsLegacyPosition(play.Position) ||
+        !string.IsNullOrWhiteSpace(play.Position) && !string.IsNullOrWhiteSpace(play.Statement);
 }

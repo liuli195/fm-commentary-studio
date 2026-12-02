@@ -1,5 +1,7 @@
 using System;
 using System.IO;
+using System.Linq;
+using System.Net;
 using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Text;
@@ -8,6 +10,28 @@ using System.Threading;
 using System.Threading.Tasks;
 
 namespace FmAiCommentary;
+
+internal sealed class TextModelRejection : HttpRequestException
+{
+    internal TextModelRejection(ModelChoice choice, HttpStatusCode status)
+        : base(Describe(choice, status), null, status) { }
+
+    private static string Describe(ModelChoice choice, HttpStatusCode status)
+    {
+        var model = choice.Model;
+        if (model.Length > 128 || model.Any(c => !(char.IsLetterOrDigit(c) || "-_.:/".Contains(c))) ||
+            choice.ApiKey.Length > 0 && model.Contains(choice.ApiKey, StringComparison.Ordinal))
+            model = "（名称已隐藏）";
+        var reason = (int)status switch
+        {
+            401 or 403 => "请检查服务访问权限。",
+            402 => "请检查写词服务额度。",
+            400 or 404 or 422 => "请检查模型名和请求设置。",
+            _ => "服务暂未接受请求。",
+        };
+        return $"写词模型 {model} 返回状态码 {(int)status}。{reason}";
+    }
+}
 
 internal sealed class TextModelClient
 {
@@ -41,7 +65,7 @@ internal sealed class TextModelClient
         request.Content = new StringContent(payload, Encoding.UTF8, "application/json");
         using var response = await http.SendAsync(request, cancellation).ConfigureAwait(false);
         if (!response.IsSuccessStatusCode)
-            throw new HttpRequestException($"写词服务返回错误 {(int)response.StatusCode}。", null, response.StatusCode);
+            throw new TextModelRejection(choice, response.StatusCode);
         using var body = await response.Content.ReadAsStreamAsync(cancellation).ConfigureAwait(false);
         using var result = await JsonDocument.ParseAsync(body, cancellationToken: cancellation).ConfigureAwait(false);
         if (reportUsage != null && result.RootElement.ValueKind == JsonValueKind.Object &&

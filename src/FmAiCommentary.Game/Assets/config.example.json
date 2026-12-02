@@ -1,15 +1,14 @@
 {
   "enabled": true,
+  "matchStreamingBudgetYuan": 0.15,
+  "routineCommentaryIntervalSeconds": 18,
+  "stateOfPlayIntervalSeconds": 25,
   "commentaryStyle": "",
-  "nameLibraryCapacityMb": 64,
   "voiceLibraryCapacityMb": 256,
-  "repeatWindowMatches": 5,
-  "averageRepeatsTarget": 1.2,
   "sentencePlaysPerMatch": 2,
   "crossMatchWindow": 6,
   "crossMatchRepeatRatio": 1.0,
   "crossMatchRotationGap": 1,
-  "voiceTranscriptEndpoint": "",
   "activeTextModel": "",
   "activeVoiceProfile": "",
   "textModels": [

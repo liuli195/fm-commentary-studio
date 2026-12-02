@@ -1,0 +1,161 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Text.Encodings.Web;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
+
+namespace FmAiCommentary;
+
+internal sealed record TacticalTeamStatistics(int Clock, int HomeGoals, int AwayGoals,
+    IReadOnlyDictionary<string, double> Home, IReadOnlyDictionary<string, double> Away)
+{
+    internal const int MaximumAge = 5 * 250;
+    internal IReadOnlyDictionary<int, double> PlayerRatings { get; init; }
+
+    internal bool AppliesTo(MatchSnapshot frame) =>
+        Clock <= frame.Clock && frame.Clock - Clock <= MaximumAge && HomeGoals == frame.HomeGoals && AwayGoals == frame.AwayGoals;
+
+    internal bool HasSameValues(TacticalTeamStatistics previous) => previous != null &&
+        HomeGoals == previous.HomeGoals && AwayGoals == previous.AwayGoals &&
+        SameValues(Home, previous.Home) && SameValues(Away, previous.Away) && SameValues(PlayerRatings, previous.PlayerRatings);
+
+    private static bool SameValues<TKey>(IReadOnlyDictionary<TKey, double> left, IReadOnlyDictionary<TKey, double> right) =>
+        ReferenceEquals(left, right) || left != null && right != null && left.Count == right.Count &&
+        left.All(pair => right.TryGetValue(pair.Key, out var value) && pair.Value.Equals(value));
+}
+
+internal sealed class TacticalCommentary
+{
+    private const int StatisticsSegmentTicks = 5 * 250;
+    private static readonly JsonSerializerOptions readably = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
+    private readonly Dictionary<(int Index, int Clock, string Code), MatchSignal> observations = new();
+    private readonly HashSet<(int Clock, string Team, CommentaryScene Scene)> observedTrends = new();
+    private readonly List<string> spoken = new();
+    private readonly SortedDictionary<int, TacticalTeamStatistics> statisticsBySegment = new();
+    private TacticalTeamStatistics teamStatistics;
+    private TacticalTeamStatistics invalidatedStatistics;
+    private int lastObservedClock;
+
+    internal void ObserveStatistics(TacticalTeamStatistics statistics)
+    {
+        if (statistics.HasSameValues(invalidatedStatistics) || statistics.HasSameValues(teamStatistics))
+            return;
+        invalidatedStatistics = null;
+        StatisticsRevision++;
+        teamStatistics = statistics;
+        statisticsBySegment[statistics.Clock / StatisticsSegmentTicks] = statistics;
+    }
+
+    internal int StatisticsRevision { get; private set; }
+
+    internal int CurrentStatisticsRevision(MatchSnapshot frame) =>
+        teamStatistics?.AppliesTo(frame) == true ? StatisticsRevision : 0;
+
+    internal bool HasNewCurrentStatistics(MatchSnapshot frame, int? analyzedRevision)
+    {
+        var revision = CurrentStatisticsRevision(frame);
+        return revision > 0 && revision != analyzedRevision;
+    }
+
+    internal bool Observe(MatchSnapshot frame)
+    {
+        if (frame.Mode == MatchMode.Replay)
+            return false;
+        var rewound = frame.Clock < lastObservedClock;
+        if (rewound)
+        {
+            invalidatedStatistics = teamStatistics ?? invalidatedStatistics;
+            teamStatistics = null;
+            foreach (var key in observations.Keys.Where(key => key.Clock > frame.Clock).ToArray())
+                observations.Remove(key);
+            foreach (var sample in statisticsBySegment.Where(sample => sample.Value.Clock >= frame.Clock).ToArray())
+                statisticsBySegment.Remove(sample.Key);
+            observedTrends.RemoveWhere(trend => trend.Clock > frame.Clock);
+        }
+        lastObservedClock = frame.Clock;
+        foreach (var signal in frame.Signals)
+            if (signal.Clock <= frame.Clock)
+                observations.TryAdd((signal.Index, signal.Clock, signal.Code), signal);
+        return rewound;
+    }
+
+    internal void Reset()
+    {
+        observations.Clear();
+        observedTrends.Clear();
+        spoken.Clear();
+        statisticsBySegment.Clear();
+        teamStatistics = null;
+        invalidatedStatistics = null;
+        StatisticsRevision = 0;
+        lastObservedClock = 0;
+    }
+
+    internal int ObservationCount => observations.Count;
+
+    internal void MarkSpoken(string text) => spoken.Add(text);
+
+    internal void ObserveTrend(CommentaryCue cue) => observedTrends.Add((cue.Clock, cue.Team, cue.Scene));
+
+    private static object Describe(TacticalTeamStatistics statistics, IReadOnlyList<MatchPlayer> players) => new
+    {
+        采样时间刻 = statistics.Clock,
+        主队进球 = statistics.HomeGoals,
+        客队进球 = statistics.AwayGoals,
+        主队 = statistics.Home,
+        客队 = statistics.Away,
+        本场球员评分 = players.Where(player => statistics.PlayerRatings?.ContainsKey(player.Id) == true)
+            .Select(player => new { 球队 = player.Side, 姓名 = player.Name, 评分 = statistics.PlayerRatings[player.Id] }),
+    };
+
+    internal async Task<LiveLine> WriteAsync(TextModelClient writer, ModelChoice model, MatchSnapshot frame,
+        string phase, FixtureDisplayNames? fixture, IReadOnlyList<MatchPlayer> players, CancellationToken cancellation = default, string style = null)
+    {
+        var previousComments = spoken.ToArray();
+        var playerRows = players.Select(player => new { 球队 = player.Side, 姓名 = player.Name }).ToArray();
+        var currentStatistics = CurrentStatisticsRevision(frame) > 0;
+        var evidence = JsonSerializer.Serialize(new
+        {
+            比赛阶段 = phase,
+            当前时间刻 = frame.Clock,
+            主队 = fixture?.Home,
+            客队 = fixture?.Away,
+            赛事 = fixture?.Competition ?? frame.Competition,
+            主队进球 = frame.HomeGoals,
+            客队进球 = frame.AwayGoals,
+            总比分 = frame.Aggregate.HasValue ? new[] { frame.Aggregate.Value.Home, frame.Aggregate.Value.Away } : null,
+            球员 = playerRows,
+            精彩画面观察 = observations.Values.Where(signal => signal.Clock <= frame.Clock)
+                .OrderBy(signal => signal.Clock).ThenBy(signal => signal.Index)
+                .Select(signal => new { 时间刻 = signal.Clock, 事件 = signal.Code, 球队 = signal.Team, 球员 = signal.PlayerText }),
+            已观察到的阶段走势 = observedTrends.Where(trend => trend.Clock <= frame.Clock).OrderBy(trend => trend.Clock)
+                .Select(trend => new { 时间刻 = trend.Clock, 球队 = trend.Team, 走势 = trend.Scene.ToString() }),
+            已播战术评论 = previousComments,
+            完整统计看板 = currentStatistics ? Describe(teamStatistics, players) : null,
+            较早的统计看板 = !currentStatistics && teamStatistics is { } earlier && earlier.Clock < frame.Clock
+                ? Describe(earlier, players) : null,
+            分段球队统计 = statisticsBySegment.Values
+                .Where(sample => sample.Clock < frame.Clock && !ReferenceEquals(teamStatistics, sample))
+                .Select(sample => Describe(sample, players)),
+        }, readably);
+        var prompt = AdaptiveLineWriter.FormatPrompt(style,
+            "【场景描述】\n\n战术解说：在比赛空档，像和观众聊球一样自然地说一句。综合本场截至现在的全部资料，自己决定聊什么、怎么看、怎么说。\n\n" + evidence,
+            "精彩画面只是不完整观察，约250时间刻为一个比赛分钟。统计以采样时刻和当时比分为准，历史统计不能当作当前数字。" +
+            "次数是截至采样时刻的累计值，比较相邻样本才能得出这段的增量。本场球员评分只对应采样时刻。没提供的字段是未知。" +
+            "正文用一句自然的中文给出战术评论，最多90个字符。没有足够的新依据时正文填「无」。" +
+            "根据所给资料自主决定是否引用数字以及怎么表达。只用有依据的事实，不从片段推算全场统计，分清事实和推测。" +
+            "需要点名时直接写资料中的球队名和球员名，名字未知就略去，不用主队、客队、球员编号或占位符代称。" +
+            "不复述事件列表，不重复已播评论，正文不加标签、分行或英文事件名。", tactical: true);
+        var output = await writer.WriteAsync(model, prompt, cancellation).ConfigureAwait(false);
+        var draft = AdaptiveLineWriter.Parse(CommentaryScene.TacticalAnalysis, "tactics", output, out var canDeferAcrossHighlight);
+        var text = draft.Text;
+        if (text is "无" or "「无」" || text.IndexOfAny(new[] { '【', '】', '`' }) >= 0 ||
+            text.TrimEnd('。', '！', '？', '!', '?').IndexOfAny(new[] { '。', '！', '？', '!', '?' }) >= 0 ||
+            text.Contains("Event", StringComparison.Ordinal) || previousComments.Contains(text))
+            return null;
+        return new LiveLine("tactics/" + BaseVoiceCache.VoiceKey(text), text, draft.Direction, draft.Delivery,
+            new SpokenLine(text), canDeferAcrossHighlight);
+    }
+}

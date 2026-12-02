@@ -1,0 +1,281 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Net.Http;
+using System.Threading.Tasks;
+using FmAiCommentary;
+
+internal static class TacticalCommentaryCheck
+{
+    internal static async Task Run(ModelChoice testVoice, string speechResponse)
+    {
+        var frame = new MatchSnapshot(1900, 0, 1, MatchMode.Highlights,
+            new[] { new MatchSignal(7, 1880, "EventDefaultShot", team: "Home", playerText: "亚马尔") });
+        var data = new TacticalCommentary();
+        data.Observe(frame);
+        data.ObserveTrend(new CommentaryCue(CommentaryScene.RepeatedChances, "sample", 1885, 0) { Team = "Home" });
+        var responseText = "巴塞罗那可以让亚马尔更早接球。";
+        var speed = 1.12;
+        var expectCurrentStatistics = true;
+        (int Clock, int AwayGoals)? expectedHistory = null;
+        int? expectedEarlierSegment = 500;
+        using var http = new HttpClient(new TestHttpHandler(async request =>
+        {
+            var payload = await request.Content.ReadAsStringAsync();
+            using var json = System.Text.Json.JsonDocument.Parse(payload);
+            var prompt = json.RootElement.GetProperty("messages")[0].GetProperty("content").GetString();
+            if (!prompt.Contains("canDeferAcrossHighlight"))
+                throw new InvalidDataException("The tactical writer must mark whether the unchanged line can follow another highlight.");
+            if (!prompt.Contains("巴塞罗那") || !prompt.Contains("杜罗") || !prompt.Contains("EventDefaultShot") ||
+                expectCurrentStatistics && !prompt.Contains("RepeatedChances"))
+                throw new InvalidDataException("The tactical request must carry both team rosters and observed events.");
+            if (!prompt.Contains("direction：") || !prompt.Contains("parameters：") || !prompt.Contains("text：") ||
+                !prompt.Contains("截至采样时刻的累计值"))
+                throw new InvalidDataException("The tactical prompt must distinguish cumulative totals from each segment's increment.");
+            var sceneAt = prompt.IndexOf("【场景描述】\n\n", StringComparison.Ordinal);
+            var rulesAt = prompt.IndexOf("\n\n【输出规范】", StringComparison.Ordinal);
+            if (!prompt.StartsWith("【解说风格】\n\n测试解说风格\n\n【场景描述】") || sceneAt < 0 || rulesAt <= sceneAt)
+                throw new InvalidDataException("Tactics must share the configured style and the three prompt sections.");
+            const string sceneOpening = "【场景描述】\n\n战术解说：在比赛空档，像和观众聊球一样自然地说一句。综合本场截至现在的全部资料，自己决定聊什么、怎么看、怎么说。\n\n";
+            if (!prompt[sceneAt..rulesAt].StartsWith(sceneOpening, StringComparison.Ordinal))
+                throw new InvalidDataException("The tactical scene must open with the agreed wording, followed by match data.");
+            using var matchData = System.Text.Json.JsonDocument.Parse(prompt[(sceneAt + sceneOpening.Length)..rulesAt]);
+            var board = matchData.RootElement.GetProperty("完整统计看板");
+            if (expectCurrentStatistics && (board.ValueKind != System.Text.Json.JsonValueKind.Object ||
+                board.GetProperty("采样时间刻").GetInt32() != 1800 ||
+                board.GetProperty("主队").GetProperty("成功传球").GetInt32() != 15 ||
+                board.GetProperty("客队").GetProperty("成功传球").GetInt32() != 11 ||
+                board.GetProperty("主队").GetProperty("射门").GetInt32() != 0 ||
+                board.GetProperty("客队").TryGetProperty("射门", out _)))
+                throw new InvalidDataException("The tactical request must carry the time, both teams and the difference between zero and unknown.");
+            if (expectCurrentStatistics)
+            {
+                var ratings = board.GetProperty("本场球员评分");
+                if (ratings.GetArrayLength() != 2 || ratings[0].GetProperty("姓名").GetString() != "亚马尔" ||
+                    ratings[0].GetProperty("评分").GetDouble() != 7.3 || ratings[1].GetProperty("姓名").GetString() != "杜罗" ||
+                    ratings[1].GetProperty("评分").GetDouble() != 6.8)
+                    throw new InvalidDataException("Ratings must belong to the matching player references on both teams.");
+            }
+            var trend = matchData.RootElement.GetProperty("分段球队统计");
+            if (expectedEarlierSegment is int earlier && (trend.GetArrayLength() != 1 ||
+                trend[0].GetProperty("采样时间刻").GetInt32() != earlier || trend[0].GetProperty("客队进球").GetInt32() != 0 ||
+                trend[0].GetProperty("主队").GetProperty("成功传球").GetInt32() != 4) ||
+                !expectedEarlierSegment.HasValue && trend.GetArrayLength() != 0)
+                throw new InvalidDataException("The model must receive only retained and time-ordered earlier team data.");
+            if (!expectCurrentStatistics && board.ValueKind != System.Text.Json.JsonValueKind.Null)
+                throw new InvalidDataException("A future, stale or score-mismatched snapshot must be absent from the request.");
+            var history = matchData.RootElement.GetProperty("较早的统计看板");
+            if (expectedHistory is { } expected && (history.GetProperty("采样时间刻").GetInt32() != expected.Clock ||
+                history.GetProperty("客队进球").GetInt32() != expected.AwayGoals ||
+                history.GetProperty("客队").GetProperty("成功传球").GetInt32() != 11) ||
+                !expectedHistory.HasValue && history.ValueKind != System.Text.Json.JsonValueKind.Null)
+                throw new InvalidDataException("A trustworthy past board must retain its own time and score, and must not return after rewinding.");
+            return new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+            {
+                Content = new StringContent(System.Text.Json.JsonSerializer.Serialize(
+                    new { choices = new[] { new { message = new { content = System.Text.Json.JsonSerializer.Serialize(new { text = responseText, canDeferAcrossHighlight = true, direction = "平静地说出判断。", parameters = new { speed, volume = 0.9, pitch = -1 } }) } } } })),
+            };
+        }));
+        var model = new ModelChoice("test", "test", System.Text.Json.Nodes.JsonNode.Parse(
+            """{"endpoint":"https://example.invalid","model":"test"}""").AsObject());
+        var statistics = new TacticalTeamStatistics(1800, 0, 1,
+            new Dictionary<string, double> { ["成功传球"] = 15, ["射门"] = 0, ["控球率"] = 63 },
+            new Dictionary<string, double> { ["成功传球"] = 11 })
+        {
+            PlayerRatings = new Dictionary<int, double> { [1] = 7.3, [2] = 6.8, [99] = 9.9 },
+        };
+        Task<LiveLine> Write() => data.WriteAsync(new TextModelClient(http), model, frame, "上半场",
+            new FixtureDisplayNames("巴塞罗那", "瓦伦西亚", "示例赛事"),
+            new[] { new MatchPlayer(1, "Home", "亚马尔"), new MatchPlayer(2, "Away", "杜罗"), new MatchPlayer(3, "Home", "替补") }, style: "测试解说风格");
+        data.ObserveStatistics(statistics with
+        {
+            Clock = 500,
+            AwayGoals = 0,
+            Home = new Dictionary<string, double> { ["成功传球"] = 4 },
+        });
+        data.ObserveStatistics(statistics);
+        if (!data.HasNewCurrentStatistics(frame, null) || data.HasNewCurrentStatistics(frame, data.StatisticsRevision))
+            throw new InvalidDataException("A fresh team board alone must qualify for the existing quiet slot, once for each revision.");
+        var line = await Write();
+        foreach (var optionalFlag in new[] { "", ",\"canDeferAcrossHighlight\":false", ",\"canDeferAcrossHighlight\":\"true\"" })
+        {
+            var reply = """{"text":"双方还没射门。","direction":"平静地说。","parameters":{"speed":1,"volume":1,"pitch":0}""" + optionalFlag + "}";
+            AdaptiveLineWriter.Parse(CommentaryScene.TacticalAnalysis, "tacticalanalysis", reply, out var mayWait);
+            if (mayWait)
+                throw new InvalidDataException("Only an explicit true can authorize playing the same sentence after a highlight.");
+        }
+        if (line?.Text != responseText || !line.CanDeferAcrossHighlight || line.Direction != "平静地说出判断。" || line.Delivery != new VoiceDelivery(1.12, 0.9, -1))
+            throw new InvalidDataException("A single qualified tactical response must reach playback.");
+        foreach (var numeric in new[] { "控球率到了63%，但巴塞罗那还得把球送进危险区域。", "百分之六十三的控球，巴塞罗那还有提速的空间。", "15次成功传球给了巴塞罗那重新组织的机会。", "评分7.3的亚马尔是巴塞罗那值得利用的接应点。", "0比1落后的巴塞罗那需要更有耐心。" })
+        {
+            responseText = numeric;
+            if ((await Write())?.Text != numeric)
+                throw new InvalidDataException("A tactical line can freely quote figures from its evidence.");
+        }
+        foreach (var invalid in new[] { "【主队】以【客队进球】比【主队进球】领先。",
+            "【球员50】可以前插。" })
+        {
+            responseText = invalid;
+            if (await Write() != null)
+                throw new InvalidDataException("Unknown score and player references must not reach playback.");
+        }
+        responseText = "无";
+        if (await Write() != null)
+            throw new InvalidDataException("An empty opportunity must not open a speech request.");
+        responseText = "亚马尔可以更早接球。";
+        speed = 3;
+        try
+        {
+            await Write();
+            throw new Exception("The shared delivery validation must reject invalid tactical speed.");
+        }
+        catch (InvalidDataException) { }
+        speed = 1.12;
+        expectCurrentStatistics = false;
+        expectedEarlierSegment = null;
+        foreach (var stale in new[] { statistics with { Clock = 1901 }, statistics with { Clock = 649 }, statistics with { AwayGoals = 0 } })
+        {
+            expectedHistory = stale.Clock <= frame.Clock ? (stale.Clock, stale.AwayGoals) : null;
+            data.Reset();
+            data.Observe(frame);
+            data.ObserveStatistics(stale);
+            if (data.HasNewCurrentStatistics(frame, null))
+                throw new InvalidDataException("Unavailable current data must not create a new tactical opportunity.");
+            await Write();
+        }
+        expectedHistory = null;
+        data.Reset();
+        data.Observe(frame);
+        data.ObserveStatistics(statistics with
+        {
+            Clock = 800,
+            AwayGoals = 0,
+            Home = new Dictionary<string, double> { ["成功传球"] = 4 },
+        });
+        data.ObserveStatistics(statistics);
+        var expires = new MatchSnapshot(3100, 0, 1, MatchMode.Highlights, Array.Empty<MatchSignal>());
+        data.ObserveStatistics(statistics with { Clock = 3100 });
+        if (data.HasNewCurrentStatistics(expires, null))
+            throw new InvalidDataException("A clock change alone must not revive already analyzed statistics.");
+        data.ObserveStatistics(statistics);
+        data.Observe(new MatchSnapshot(1750, 0, 1, MatchMode.Highlights, Array.Empty<MatchSignal>()));
+        data.Observe(frame);
+        expectedEarlierSegment = 800;
+        await Write();
+        data.ObserveStatistics(statistics with { Clock = 1810 });
+        await Write();
+        var match = new MatchCommentary();
+        if (match.CanQueueTactical(24.99, lastAnalysisRequest: 0) || !match.CanQueueTactical(25, lastAnalysisRequest: 0))
+            throw new InvalidDataException("An unanswered model request must reuse the existing tactical interval.");
+        var slowWriter = new MatchCommentary();
+        var quietAfterShot = new MatchSnapshot(1980, 0, 1, MatchMode.Highlights, Array.Empty<MatchSignal>());
+        slowWriter.Observe(quietAfterShot, 0, false, _ => false);
+        slowWriter.QueueTactical(line, quietAfterShot, "上半场", queuedAt: 6);
+        if (slowWriter.Observe(quietAfterShot, 6.1, false, _ => false).Next?.Scene != CommentaryScene.TacticalAnalysis)
+            throw new InvalidDataException("A fresh reply can enter the queue after six seconds of model writing.");
+        match.QueueTactical(line, frame, "上半场", 1);
+        var resultFrame = new MatchSnapshot(frame.Clock, 0, 1, MatchMode.Highlights,
+            new[] { new MatchSignal(1, frame.Clock, "EventShotHitsPost") });
+        var cue = match.Observe(resultFrame, 1, false, _ => true).Next;
+        if (cue?.Scene != CommentaryScene.Woodwork)
+            throw new InvalidDataException("The live shot must come before a tactical response.");
+        var quiet = new MatchSnapshot(1901, 0, 1, MatchMode.Highlights, Array.Empty<MatchSignal>());
+        var tacticalCue = match.Observe(quiet, 2, false, _ => true).Next;
+        if (tacticalCue?.LiveLine != line)
+            throw new InvalidDataException("The shared queue must offer the tactical response in the next gap.");
+        match.MarkPlaybackStarted(tacticalCue, 2);
+        var missingHighlight = new MatchSnapshot(1910, 0, 1, MatchMode.Highlights,
+            new[] { new MatchSignal(2, 1910, "EventShotHitsBar") });
+        var keepSpeech = match.Observe(missingHighlight, 2.1, true, _ => false, tacticalCue);
+        if (keepSpeech.Next != null || keepSpeech.StopCurrent || keepSpeech.FadeCurrent)
+            throw new InvalidDataException("A highlight without a fixed recording must leave the current tactical line playing.");
+        var recordedHighlight = new MatchSnapshot(1950, 0, 1, MatchMode.Highlights,
+            new[] { new MatchSignal(3, 1950, "EventShotHitsPost") });
+        var replaceSpeech = match.Observe(recordedHighlight, 2.2, true, _ => true, tacticalCue);
+        if (replaceSpeech.Next?.Scene != CommentaryScene.Woodwork)
+            throw new InvalidDataException("A playable highlight can replace the current tactical line.");
+        using var speechHttp = new HttpClient(new TestHttpHandler(async request =>
+        {
+            using var body = System.Text.Json.JsonDocument.Parse(await request.Content.ReadAsStringAsync());
+            var settings = body.RootElement.GetProperty("voice_settings");
+            if (body.RootElement.GetProperty("text").GetString() != "巴塞罗那可以让亚马尔更早接球。" ||
+                settings.GetProperty("instructions")[0].GetString() != BaseVoiceLine.CommentaryBackground + " 平静地说出判断。" ||
+                settings.GetProperty("speed").GetDouble() != 1.12 || settings.GetProperty("volume").GetDouble() != 0.9 ||
+                settings.GetProperty("pitch").GetInt32() != -1)
+                throw new InvalidDataException("Tactical names and expression must reach the streaming voice request intact.");
+            return new HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = new StringContent(speechResponse) };
+        }));
+        using (var audio = new LiveSpeechAudio(new DoubaoSpeechClient(speechHttp), testVoice, tacticalCue, tacticalCue.LiveLine))
+            await audio.Response;
+        var review = new MatchCommentary();
+        review.QueueTactical(line, frame, "上半场", 1);
+        var checkingScore = new MatchSnapshot(1901, 0, 1, MatchMode.Highlights,
+            new[] { new MatchSignal(8, 1901, "EventVarPreDecisionWasItOffside") });
+        if (review.Observe(checkingScore, 2, false, _ => false).Next?.Scene == CommentaryScene.TacticalAnalysis)
+            throw new InvalidDataException("A pending review invalidates tactical commentary even without a local review clip.");
+        var changedPhase = new MatchCommentary();
+        changedPhase.QueueTactical(line, frame, "上半场", 1);
+        var nextHalf = new MatchSnapshot(12500, 0, 1, MatchMode.Highlights, Array.Empty<MatchSignal>());
+        if (changedPhase.Observe(nextHalf, 2, false, _ => true).Next?.Scene == CommentaryScene.TacticalAnalysis)
+            throw new InvalidDataException("A queued sentence must not cross into the next half.");
+        var late = new MatchCommentary();
+        late.QueueTactical(line, frame, "上半场", 1);
+        if (late.Observe(frame, 6, false, _ => false).Next?.Scene == CommentaryScene.TacticalAnalysis ||
+            MatchCommentary.CanUseTacticalPlaybackSpeed(MatchMode.Highlights, 3, 1.5f) ||
+            MatchCommentary.CanUseTacticalPlaybackSpeed(MatchMode.Highlights, 3, null) ||
+            MatchCommentary.CanUseTacticalPlaybackSpeed(MatchMode.Idle, 12, 1.5f))
+            throw new InvalidDataException("Late replies and sustained fast playback must not create tactical audio.");
+
+        var directory = Path.Combine(Path.GetTempPath(), "fm-budget-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            if (PluginConfiguration.Load(Path.Combine(directory, "old.json")).MatchStreamingBudgetYuan != 0.15m)
+                throw new InvalidDataException("Old configurations must use the default match budget.");
+            Directory.CreateDirectory(directory);
+            var budget = new MatchStreamingBudget(0.15m);
+            if (!budget.TryReserve(91) || budget.Used != 91)
+                throw new InvalidDataException("Reserve the first sentence in this visit.");
+            budget.SetLimit(0.30m);
+            if (budget.Limit != 2000 || budget.Used != 91)
+                throw new InvalidDataException("Changing settings must preserve usage within the visit.");
+            var next = new MatchStreamingBudget(0.15m);
+            if (next.Used != 0 || !next.TryReserve(1000) || next.CanRequest ||
+                new MatchStreamingBudget(0).CanRequest || budget.Used != 91)
+                throw new InvalidDataException("Each entry must have its own full allowance.");
+            var attempts = await Task.WhenAll(Task.Run(() => budget.TryReserve(1200)),
+                Task.Run(() => budget.TryReserve(1200)));
+            if (attempts[0] == attempts[1] || budget.Used != 1291 || budget.CanRequest)
+                throw new InvalidDataException("Concurrent sentences must share the current allowance.");
+            var custom = Path.Combine(directory, "config.json");
+            File.WriteAllText(custom, """{"matchStreamingBudgetYuan":0.10}""");
+            if (PluginConfiguration.Load(custom).MatchStreamingBudgetYuan != 0.10m)
+                throw new InvalidDataException("A custom amount must load as a decimal.");
+            using var deniedHttp = new HttpClient(new TestHttpHandler(_ =>
+                throw new InvalidDataException("A request rejected by the match budget must never reach the service.")));
+            var voice = new ModelChoice("test", "test", System.Text.Json.Nodes.JsonNode.Parse(
+                """{"provider":"doubao-voice","model":"doubao-seed-tts-3.0","voice":"test","apiKey":"test-key"}""").AsObject());
+            try
+            {
+                await new DoubaoSpeechClient(deniedHttp).SynthesizeAsync(voice, "不发这句", default,
+                    audioChunk: _ => { }, allowDispatch: next.TryReserve);
+                throw new InvalidDataException("The exhausted budget must cancel the request.");
+            }
+            catch (OperationCanceledException)
+            {
+            }
+            var suppressed = new MatchCommentary();
+            suppressed.QueueTactical(line, frame, "上半场", 1);
+            if (suppressed.Observe(quiet, 2, false, _ => true, allowTactics: false).Next != null)
+                throw new InvalidDataException("An exhausted budget must remove an unplayed tactical cue.");
+            var fixedTrend = new MatchSnapshot(1920, 0, 1, MatchMode.Highlights,
+                new[] { new MatchSignal(4, 1920, "EventSittingBack") });
+            if (suppressed.Observe(fixedTrend, 30, false, _ => true, allowTactics: false).Next?.Scene != CommentaryScene.SittingBack)
+                throw new InvalidDataException("Exhausting streaming credit must still allow a fixed trend recording.");
+        }
+        finally
+        {
+            if (Directory.Exists(directory))
+                Directory.Delete(directory, recursive: true);
+        }
+    }
+}

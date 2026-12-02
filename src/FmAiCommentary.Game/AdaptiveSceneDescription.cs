@@ -122,10 +122,10 @@ internal static class AdaptiveSceneDescription
 
     private static string DescribePosition(string position) => position switch
     {
+        RecordingCatalog.GeneralSavePosition => "门将完成了扑救。只确认扑到了来球，是否抱稳、是否出界和后续落点均未知。",
         "goallinetechnology/not-goal" => "射门后的画面切到门线，球是否整体越过球门线还没有确认，裁判开始门线复核。",
         "goallinetechnology/sequence/wait" => "裁判正在等门线复核的信号，画面已经显示球与门线的位置，但还没有给出结果。",
         "goallinetechnology/sequence/no-goal" => "门线复核已经完成，球没有整体越过球门线，进球无效。",
-        "varreview/consulting" => "裁判来到场边观看回放，正在复核刚才的动作，最终判罚还没有给出。",
         "varreview/offside-doubt" => "进球相关的跑位可能越位，视频裁判在核对传球时刻和防线位置，结果还没有给出。",
         "varreview/penalty-not-awarded" => "此前场上出现了点球争议，复核结束后裁判决定不给点球。",
         "varreview/penalty-doubt" => "禁区内的动作可能构成点球，裁判正在等待视频复核，还没有判罚。",
@@ -136,6 +136,9 @@ internal static class AdaptiveSceneDescription
         "woodwork/post" => "球奔向球门一侧，击中了门柱。镜头只交代击中门柱这一刻，接下来球去了哪里还没有给出。",
         "shotmisssequence/close" => "进攻球员起脚，球离球门很近却没有进去，这次射门已经落空。",
         "shotmisssequence/normal" => "进攻球员完成射门，球没有进入球门，这次机会结束了。",
+        "shotmisssequence/high" => "射门高出横梁，球没有进门。只知道球打高了，不能判断高了多少。",
+        "shotmisssequence/wide" => "射门从球门一侧偏出，球没有进门。只知道球打偏了，不能判断偏了多少。",
+        "shotmisssequence/side-netting" => "射门击中球门外侧的边网，球没有进门。",
         "dangerousattack/alert" => "球被推到危险地带，防线正在收紧，有进攻队员可以接应；射门和结果都还没有出现。",
         "pressure/against" => "一方正承受对手持续进攻，防守球员在本方危险地带反复应对来球。",
         "yellowcard/early" => "比赛才开始不久，裁判已经掏出黄牌警告一名球员。",
@@ -206,7 +209,7 @@ internal static class AdaptiveSceneDescription
         ShortPass =>
             "持球球员把球短距离送给身边的接应队友，进攻继续组织。",
         MediumPass =>
-            "持球球员把球送向有一段距离的队友，传球跨过了部分场地，接应和下一步处理还在展开。",
+            "持球球员送出一脚中距离传球。这个镜头只确认已经出球，方向、谁接到和后续结果都还没有确定。",
         LeftPass =>
             "持球球员把球传向场地左侧，球队从左面寻找接应。",
         RightPass =>
@@ -750,6 +753,7 @@ internal static class AdaptiveSceneDescription
             "进球发生在下半场，原先落后的一方把比分扳平。",
         LateEqualiser =>
             "比赛进入尾声，落后一方打进扳平球，把比赛重新拖回平局。",
+        TacticalAnalysis => "根据本场已有统计和比赛阶段作一句战术点评。",
         _ => throw new ArgumentOutOfRangeException(nameof(scene), scene, "缺少写词场景说明。"),
     };
 }

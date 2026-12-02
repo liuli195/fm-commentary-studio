@@ -5,7 +5,7 @@
       {
         "id": "build.replay-help",
         "command": [
-          ".venv/Scripts/python.exe",
+          "python",
           "-m",
           "src.fm_ai_commentary.replay",
           "--help"
@@ -30,7 +30,7 @@
       {
         "id": "verify.replay-tests",
         "command": [
-          ".venv/Scripts/python.exe",
+          "python",
           "-m",
           "unittest",
           "discover",

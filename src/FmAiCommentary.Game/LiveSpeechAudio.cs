@@ -56,9 +56,11 @@ internal sealed class LiveSpeechAudio : IDisposable
     }
 
     internal CommentaryCue Cue { get; }
+    internal double RequestedAt { get; }
     internal LiveLine Line { get; }
     internal Task<byte[]> Response { get; }
     internal bool Started { get; set; }
+    internal bool Deferred { get; set; }
     internal double? FirstSoundMs { get; private set; }
     internal bool HasPlayedAll(int playerPosition)
     {
@@ -69,12 +71,6 @@ internal sealed class LiveSpeechAudio : IDisposable
     internal string EndReason(int playerPosition, string reason) =>
         HasPlayedAll(playerPosition) ? "播完" : reason;
 
-    internal double RemainingAudioSeconds(int playerPosition)
-    {
-        lock (sync)
-            return (Math.Max(0, lastDataEnd - playerPosition) + written - read) /
-                (double)DoubaoSpeechClient.SampleRate;
-    }
     internal bool Ready
     {
         get
@@ -92,9 +88,10 @@ internal sealed class LiveSpeechAudio : IDisposable
     }
 
     internal LiveSpeechAudio(DoubaoSpeechClient speech, ModelChoice voice, CommentaryCue cue, LiveLine line,
-        bool capture = false)
+        bool capture = false, Func<int, bool> allowDispatch = null, double? requestedAt = null)
     {
         Cue = cue;
+        RequestedAt = requestedAt ?? cue.QueuedAt;
         Line = line;
         if (capture)
         {
@@ -104,7 +101,7 @@ internal sealed class LiveSpeechAudio : IDisposable
         }
         cancellation.CancelAfter(TimeSpan.FromSeconds(20));
         Response = speech.SynthesizeAsync(voice, line.Text, cancellation.Token, line.Direction, line.Delivery,
-            audioChunk: Add);
+            audioChunk: Add, allowDispatch: allowDispatch);
     }
 
     private void Add(byte[] pcm)
@@ -196,7 +193,6 @@ internal sealed record LiveSpeechTrace(float[] Received, float[] Played, int Lea
         {
             CapturedUtc = DateTimeOffset.UtcNow,
             line.Id,
-            line.Named,
             RequestedText = line.Text,
             Clock = clock,
             Reason = reason,

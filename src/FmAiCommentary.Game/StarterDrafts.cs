@@ -9,83 +9,79 @@ using System.Threading.Tasks;
 namespace FmAiCommentary;
 
 internal sealed record StarterPosition(CommentaryScene Scene, string Position, string LegacyFile);
-internal sealed record ReadyStarterProfile(string DraftKey, string VoiceKey);
+internal sealed record ReadyStarterProfile(string DraftKey, string VoiceKey, string Style = null, string LegacyVoiceKey = null);
 
 internal sealed class StarterDrafts
 {
     internal const int OrdinaryCount = 89;
     internal const int TotalCharacters = 2000;
-    internal const int LinesPerLiveScene = 3;
-    internal static readonly LiveScene[] LiveScenes = Enum.GetValues<LiveScene>();
     private static readonly Lazy<StarterPosition[]> Manifest = new(ReadManifest);
     internal static IReadOnlyList<StarterPosition> Positions => Manifest.Value;
     private readonly string file;
     private Dictionary<string, BaseVoiceLine> ordinary;
-    internal LiveLineLibrary Live { get; }
     internal BaseVoiceLine[] Ordinary => Positions.Where(position => ordinary.ContainsKey(position.Position))
         .Select(position => ordinary[position.Position]).ToArray();
     internal int Words => ordinary.Count;
-    internal int LiveWords => LiveScenes.Sum(scene => Math.Min(LinesPerLiveScene, Live.Lines(scene).Length));
     internal string Key { get; }
     internal bool IsStarterPosition(string position) => Positions.Any(slot => slot.Position == position);
     internal bool IsUnwrittenStarter(string position) =>
         !ordinary.ContainsKey(position) && IsStarterPosition(position);
 
     internal static string ProfileKey(ModelChoice profile, string style) => profile == null ? null :
-        BaseVoiceCache.VoiceKey(JsonSerializer.Serialize(new[] { "zh", "starter-v1", profile.Id, profile.Endpoint, profile.Model, style }));
+        BaseVoiceCache.VoiceKey(JsonSerializer.Serialize(new[] { "zh", "starter-style-v1", style }));
+
+    internal static string ResolveKey(string root, ModelChoice writer, IReadOnlyList<ModelChoice> choices,
+        string style, ReadyStarterProfile ready)
+    {
+        var key = ProfileKey(writer, style);
+        var legacyKeys = choices.OrderByDescending(choice => choice.Id == writer.Id)
+            .Select(choice => BaseVoiceCache.VoiceKey(JsonSerializer.Serialize(new[] {
+                "zh", "starter-v1", choice.Id, choice.Endpoint, choice.Model, style }))).ToArray();
+        if (ready != null && (ready.Style != null && ready.Style == style ||
+            ready.DraftKey == key || legacyKeys.Contains(ready.DraftKey)))
+            return ready.DraftKey;
+        if (Directory.Exists(Path.Combine(root, key)))
+            return key;
+        foreach (var legacy in legacyKeys)
+        {
+            if (Directory.Exists(Path.Combine(root, legacy)))
+                return legacy;
+        }
+        return key;
+    }
 
     internal static string VoiceSignature(string voice, string starterKey) =>
         starterKey == null ? voice : voice + "\nstarter:" + starterKey;
+
+    internal static string LegacyVoiceKey(string voice, string style) =>
+        voice != null && string.IsNullOrEmpty(style) ? BaseVoiceCache.VoiceKey(voice) : null;
 
     internal StarterDrafts(string root, string key)
     {
         Key = key;
         var directory = Path.Combine(root, key);
         file = Path.Combine(directory, "ordinary.json");
-        Live = new LiveLineLibrary(Path.Combine(directory, "live.json"), packagedFallback: false);
         ordinary = ReadOrdinary();
     }
 
-    internal AdaptiveWritingTask[] Next(string urgentPosition = null)
+    internal AdaptiveWritingTask[] Next(string urgentPosition = null, ISet<string> recorded = null)
     {
-        var firstPositions = new[] { "kickoff", "goal", "halftimelevel", "fulltimelevel", "shortpass", "shot" };
-        var missing = Positions.Where(slot => !ordinary.ContainsKey(slot.Position))
+        var firstPositions = new[] { "kickoff", "goal", "halftimelevel", "fulltimelevel", "shortpass" };
+        var missing = Positions.Where(slot => !ordinary.ContainsKey(slot.Position) && recorded?.Contains(slot.Position) != true)
             .OrderByDescending(slot => firstPositions.Contains(slot.Position, StringComparer.Ordinal)).ToArray();
         if (urgentPosition != null && missing.FirstOrDefault(slot => slot.Position == urgentPosition) is { } urgent)
             return new[] { new AdaptiveWritingTask(urgent.Scene, urgent.Position, 1, null, Initial: true) };
-        var tasks = missing.Take(AdaptiveLineWriter.BackgroundLinesPerRequest)
-            .Select(slot => new AdaptiveWritingTask(slot.Scene, slot.Position, 1, null, Initial: true)).ToList();
-        var space = AdaptiveLineWriter.BackgroundLinesPerRequest - tasks.Count;
-        foreach (var scene in LiveScenes)
-        {
-            if (space == 0)
-                break;
-            var lines = Live.Lines(scene);
-            var count = Math.Min(space, LinesPerLiveScene - lines.Length);
-            if (count > 0)
-            {
-                tasks.Add(AdaptiveWritingTask.ForLive(scene, count, lines) with { Initial = true });
-                space -= count;
-            }
-        }
-        return tasks.ToArray();
+        return missing.Take(AdaptiveLineWriter.BackgroundLinesPerRequest)
+            .Select(slot => new AdaptiveWritingTask(slot.Scene, slot.Position, 1, null, Initial: true)).ToArray();
     }
 
     internal int Publish(AdaptiveWritingTask[] tasks, BaseVoiceLine[][] generated)
     {
         var next = new Dictionary<string, BaseVoiceLine>(ordinary, StringComparer.Ordinal);
         var characters = next.Values.Sum(line => line.Text.Length);
-        var addedLive = 0;
         for (var index = 0; index < tasks.Length; index++)
         {
             var task = tasks[index];
-            if (task.Live is { } scene)
-            {
-                var remaining = LinesPerLiveScene - Live.Lines(scene).Length;
-                if (remaining > 0)
-                    addedLive += Live.Apply(scene, generated[index].Take(remaining).Select(line => LiveLineLibrary.Draft(scene, line)));
-                continue;
-            }
             if (next.ContainsKey(task.Position))
                 continue;
             if (generated[index].FirstOrDefault() is var line && Usable(line) && characters + line.Text.Length <= TotalCharacters)
@@ -100,7 +96,20 @@ internal sealed class StarterDrafts
             Write(file, next.Values.ToArray());
             ordinary = next;
         }
-        return added + addedLive;
+        return added;
+    }
+
+    internal static bool TryRememberReady(string directory, ReadyStarterProfile ready)
+    {
+        try
+        {
+            Write(Path.Combine(directory, "last-ready.json"), ready);
+            return true;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
     }
 
     internal static void Write<T>(string path, T value)
@@ -152,8 +161,8 @@ internal sealed class StarterDrafts
         while (reader.ReadLine() is { } row)
         {
             var fields = row.Split('\t');
-            if (fields.Length == 3 && Enum.TryParse<CommentaryScene>(fields[0], out var scene))
-                result.Add(new StarterPosition(scene, fields[1], fields[2]));
+            if (fields.Length is 2 or 3 && Enum.TryParse<CommentaryScene>(fields[0], out var scene))
+                result.Add(new StarterPosition(scene, fields[1], fields.Length == 3 ? fields[2] : null));
         }
         if (result.Count != OrdinaryCount || result.Select(item => item.Position).Distinct().Count() != result.Count)
             throw new InvalidDataException("首批打底位置清单有缺失或重复。");
