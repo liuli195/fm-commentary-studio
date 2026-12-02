@@ -1,0 +1,26 @@
+name: Commentary tests
+
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  commentary-tests:
+    name: Commentary tests
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version-file: .python-version
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: 10.0.x
+      - name: Test match replay
+        run: python -m unittest discover -s tests -v
+      - name: Test audio and commentary selection
+        run: dotnet run --project tests/FmAiCommentary.AudioCheck --configuration Release
