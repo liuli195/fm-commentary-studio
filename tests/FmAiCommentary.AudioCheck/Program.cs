@@ -3971,7 +3971,7 @@ if (liveRotation.RotationCandidates(1.2, 1).SingleOrDefault().RepeatedStatement 
 var liveDraftPath = Directory.CreateTempSubdirectory("fm-live-draft-");
 try
 {
-    foreach (var scene in StarterDrafts.LiveScenes)
+    foreach (var scene in Enum.GetValues<LiveScene>().Where(scene => scene != LiveScene.Tactics))
         if (LiveCommentaryLines.Starters(scene).Any(line => !LiveLineLibrary.CanUse(scene, line)))
             throw new InvalidDataException($"Every packaged live template must survive persistence validation: {scene}.");
     if (LiveLineLibrary.CanUse(LiveScene.AddedTime, new LiveLineTemplate("bad-time",

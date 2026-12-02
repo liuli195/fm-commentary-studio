@@ -24,7 +24,7 @@ internal static class GeneratedStarterCheck
                 throw new InvalidDataException("Changing only the writer must retain the same base recordings and missing queue.");
             var drafts = new StarterDrafts(scratch.FullName, key);
             var next = drafts.Next();
-            if (drafts.Words != 0 || drafts.LiveWords != 0 || next.All(task => task.Position != "kickoff"))
+            if (drafts.Words != 0 || next.All(task => task.Position != "kickoff"))
                 throw new InvalidDataException("A clean install must have an empty library and schedule the opening in its first batch.");
 
             AdaptiveWritingTask[] active = null;
@@ -35,6 +35,8 @@ internal static class GeneratedStarterCheck
                 requestCount++;
                 using var sent = JsonDocument.Parse(await request.Content.ReadAsStringAsync());
                 var prompt = sent.RootElement.GetProperty("messages")[0].GetProperty("content").GetString();
+                if (active.Any(task => task.Live.HasValue))
+                    throw new InvalidDataException("Fixed starter preparation must never request event streaming drafts.");
                 if (!prompt.Contains(style, StringComparison.Ordinal) ||
                     active.Any(task => !task.Live.HasValue) && !prompt.Contains("首次打底，预先整句录制", StringComparison.Ordinal))
                     throw new InvalidDataException("Initial writing must send the selected style and speakable starter requirements.");
@@ -63,7 +65,7 @@ internal static class GeneratedStarterCheck
             var client = new TextModelClient(http);
             active = next;
             drafts.Publish(active, await AdaptiveLineWriter.WriteAsync(client, writer, active, default, style: style));
-            if (drafts.Words != 2 || drafts.LiveWords != 0)
+            if (drafts.Words != 2)
                 throw new InvalidDataException("A partial shuffled initial reply must keep the two valid starter drafts.");
             var written = drafts.Ordinary.Select(line => line.Position).ToHashSet();
             drafts = new StarterDrafts(scratch.FullName, key);
@@ -86,19 +88,18 @@ internal static class GeneratedStarterCheck
 
             while ((active = drafts.Next()).Length > 0 && requestCount < 20)
                 drafts.Publish(active, await AdaptiveLineWriter.WriteAsync(client, writer, active, default, style: style));
-            if (drafts.Words != 89 || drafts.LiveWords != 30 || drafts.Next().Length != 0 ||
+            if (drafts.Words != 89 || drafts.Next().Length != 0 ||
                 drafts.Ordinary.Sum(line => line.Text.Length) > 2000)
-                throw new InvalidDataException("The generated library must satisfy the 89/30 quota and character limit.");
+                throw new InvalidDataException("The generated library must satisfy the fixed starter quota and character limit.");
             var finalAudio = await audioCache.PrepareAsync("voice-a", drafts.Ordinary, Synthesize);
             if (finalAudio.Ready != 89 || audioCalls != 89)
                 throw new InvalidDataException("Only ordinary starter lines should submit speech requests, once per missing recording.");
-            var draft = LiveCommentaryLines.Choose(new LiveLineFacts(LiveScene.Skill, Player: "明远"), null, drafts.Live.Lines(LiveScene.Skill));
-            var unnamed = LiveCommentaryLines.Choose(new LiveLineFacts(LiveScene.Skill), null, drafts.Live.Lines(LiveScene.Skill));
-            if (draft is not { Named: true } || !draft.Text.StartsWith("明远", StringComparison.Ordinal) ||
-                unnamed is not { Named: false } || unnamed.Text.Contains('{'))
-                throw new InvalidDataException("The generated live library must be speakable with and without an identified player.");
+            var oldDraftPath = Path.Combine(scratch.FullName, key, "live.json");
+            if (File.Exists(oldDraftPath))
+                throw new InvalidDataException("Fresh installations only persist fixed starter drafts.");
+            File.WriteAllText(oldDraftPath, "existing event drafts");
             if (new StarterDrafts(scratch.FullName, StarterDrafts.ProfileKey(writer, "另一种写法")).Words != 0 ||
-                new StarterDrafts(scratch.FullName, key).LiveWords != 30)
+                new StarterDrafts(scratch.FullName, key).Next().Length != 0 || File.ReadAllText(oldDraftPath) != "existing event drafts")
                 throw new InvalidDataException("A different writing style must not reuse the previous drafts, and the original draft must persist.");
 
             const string legacyVoice = "legacy-voice";
@@ -122,7 +123,7 @@ internal static class GeneratedStarterCheck
             if (StarterDrafts.VoiceSignature("voice-a", key) ==
                 StarterDrafts.VoiceSignature("voice-a", StarterDrafts.ProfileKey(writer, "另一种写法")))
                 throw new InvalidDataException("A genuine writing profile switch must isolate its ordinary recording pool.");
-            Console.WriteLine("Generated startup: blank install, partial reply, resume, 89 ordinary audio + 30 live text, style isolation, legacy 89.");
+            Console.WriteLine("Generated startup: blank install, partial reply, resume, fixed recordings only, style isolation, legacy 89.");
         }
         finally
         {

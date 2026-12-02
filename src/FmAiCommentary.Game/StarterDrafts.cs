@@ -15,17 +15,13 @@ internal sealed class StarterDrafts
 {
     internal const int OrdinaryCount = 89;
     internal const int TotalCharacters = 2000;
-    internal const int LinesPerLiveScene = 3;
-    internal static readonly LiveScene[] LiveScenes = Enum.GetValues<LiveScene>().Where(scene => scene != LiveScene.Tactics).ToArray();
     private static readonly Lazy<StarterPosition[]> Manifest = new(ReadManifest);
     internal static IReadOnlyList<StarterPosition> Positions => Manifest.Value;
     private readonly string file;
     private Dictionary<string, BaseVoiceLine> ordinary;
-    internal LiveLineLibrary Live { get; }
     internal BaseVoiceLine[] Ordinary => Positions.Where(position => ordinary.ContainsKey(position.Position))
         .Select(position => ordinary[position.Position]).ToArray();
     internal int Words => ordinary.Count;
-    internal int LiveWords => LiveScenes.Sum(scene => Math.Min(LinesPerLiveScene, Live.Lines(scene).Length));
     internal string Key { get; }
     internal bool IsStarterPosition(string position) => Positions.Any(slot => slot.Position == position);
     internal bool IsUnwrittenStarter(string position) =>
@@ -62,7 +58,6 @@ internal sealed class StarterDrafts
         Key = key;
         var directory = Path.Combine(root, key);
         file = Path.Combine(directory, "ordinary.json");
-        Live = new LiveLineLibrary(Path.Combine(directory, "live.json"), packagedFallback: false);
         ordinary = ReadOrdinary();
     }
 
@@ -73,39 +68,17 @@ internal sealed class StarterDrafts
             .OrderByDescending(slot => firstPositions.Contains(slot.Position, StringComparer.Ordinal)).ToArray();
         if (urgentPosition != null && missing.FirstOrDefault(slot => slot.Position == urgentPosition) is { } urgent)
             return new[] { new AdaptiveWritingTask(urgent.Scene, urgent.Position, 1, null, Initial: true) };
-        var tasks = missing.Take(AdaptiveLineWriter.BackgroundLinesPerRequest)
-            .Select(slot => new AdaptiveWritingTask(slot.Scene, slot.Position, 1, null, Initial: true)).ToList();
-        var space = AdaptiveLineWriter.BackgroundLinesPerRequest - tasks.Count;
-        foreach (var scene in LiveScenes)
-        {
-            if (space == 0)
-                break;
-            var lines = Live.Lines(scene);
-            var count = Math.Min(space, LinesPerLiveScene - lines.Length);
-            if (count > 0)
-            {
-                tasks.Add(AdaptiveWritingTask.ForLive(scene, count, lines) with { Initial = true });
-                space -= count;
-            }
-        }
-        return tasks.ToArray();
+        return missing.Take(AdaptiveLineWriter.BackgroundLinesPerRequest)
+            .Select(slot => new AdaptiveWritingTask(slot.Scene, slot.Position, 1, null, Initial: true)).ToArray();
     }
 
     internal int Publish(AdaptiveWritingTask[] tasks, BaseVoiceLine[][] generated)
     {
         var next = new Dictionary<string, BaseVoiceLine>(ordinary, StringComparer.Ordinal);
         var characters = next.Values.Sum(line => line.Text.Length);
-        var addedLive = 0;
         for (var index = 0; index < tasks.Length; index++)
         {
             var task = tasks[index];
-            if (task.Live is { } scene)
-            {
-                var remaining = LinesPerLiveScene - Live.Lines(scene).Length;
-                if (remaining > 0)
-                    addedLive += Live.Apply(scene, generated[index].Take(remaining).Select(line => LiveLineLibrary.Draft(scene, line)));
-                continue;
-            }
             if (next.ContainsKey(task.Position))
                 continue;
             if (generated[index].FirstOrDefault() is var line && Usable(line) && characters + line.Text.Length <= TotalCharacters)
@@ -120,7 +93,7 @@ internal sealed class StarterDrafts
             Write(file, next.Values.ToArray());
             ordinary = next;
         }
-        return added + addedLive;
+        return added;
     }
 
     internal static void Write<T>(string path, T value)
