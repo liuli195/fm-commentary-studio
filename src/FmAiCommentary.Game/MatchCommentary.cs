@@ -1433,7 +1433,8 @@ internal sealed class MatchCommentary
         var shotIndex = WithinWindow(signal.Clock, lastShotClock, ReviewWindow) ? lastShotIndex : null;
         if (recentOffside is { } previous)
         {
-            var newAction = previous.ShotIndex.HasValue && shotIndex.HasValue && previous.ShotIndex != shotIndex ||
+            var newAction = lastShotClock is int shotClock && shotClock > previous.Clock && shotClock <= signal.Clock ||
+                previous.ShotIndex.HasValue && shotIndex.HasValue && previous.ShotIndex != shotIndex ||
                 !reviewVerdict && OpposingMatchTeams(previous.Team, signal.Team);
             if (!newAction && (previous.Clock == signal.Clock || reviewVerdict && InSameReview(signal.Clock, previous.Clock)))
             {

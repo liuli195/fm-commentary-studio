@@ -76,6 +76,16 @@ internal static class EventRepeatCheck
         if (independentOffsides.Observe(offsideReplay, 4, false, _ => true).Next?.Scene != CommentaryScene.OffsideReplay)
             throw new InvalidDataException("An independent offside at the same clock must keep its own replay.");
 
+        var separatedOffsides = new MatchCommentary();
+        Step(separatedOffsides, 1, false, null, 0, new MatchSignal(1, 1000, "EventAssistantRefRaisesFlagForOffside"));
+        var oldOffsideReplay = separatedOffsides.Observe(offsideReplay, 2, false, _ => true).Next;
+        separatedOffsides.MarkPlaybackStarted(oldOffsideReplay, 2);
+        Step(separatedOffsides, 3, false, null, 0, new MatchSignal(2, 1020, "EventDefaultShot"));
+        Step(separatedOffsides, 4, false, null, 0, new MatchSignal(3, 1030, "EventVarResultRefIsNotGoalOffside"));
+        var newOffsideView = new MatchSnapshot(1030, 0, 0, MatchMode.Replay, Array.Empty<MatchSignal>());
+        if (separatedOffsides.Observe(newOffsideView, 5, false, _ => true).Next?.Scene != CommentaryScene.OffsideReplay)
+            throw new InvalidDataException("A new shot between offside reports separates otherwise anonymous events.");
+
         var rapidIdle = new MatchCommentary();
         Step(rapidIdle, 1, false, null, 1, new MatchSignal(1, 400, "EventGoalScored", team: "Away"));
         var sameScoreIdle = new MatchSnapshot(401, 0, 1, MatchMode.Idle, Array.Empty<MatchSignal>());
