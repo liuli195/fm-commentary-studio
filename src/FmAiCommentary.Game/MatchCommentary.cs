@@ -367,8 +367,8 @@ internal sealed class MatchCommentary
     private bool goalUnderReview;
     private (CommentaryCue Cue, double DueAt)? deferredGoalVerdict;
     private (int Clock, int ScoreTotal, double ObservedAt)? videoConfirmedGoal;
-    private (int Clock, int? ReasonClock, bool Resolved, VideoReviewEvent Verdict)? goalReview;
-    private (int Clock, int? ReasonClock, bool Resolved, VideoReviewEvent Verdict)? penaltyReview;
+    private (int Clock, int? ReasonClock, bool Resolved, VideoReviewEvent Verdict, int Index)? goalReview;
+    private (int Clock, int? ReasonClock, bool Resolved, VideoReviewEvent Verdict, int Index)? penaltyReview;
     private int? lastPenaltyIncidentBreak;
     private (int Clock, int Index)? goalConsultation;
     private const int ReviewWindow = 96;
@@ -959,9 +959,11 @@ internal sealed class MatchCommentary
             if (IsFreeKickAward(signal.Code) &&
                 (combinedFouls.Restarts.Contains((signal.Index, signal.Clock)) || lastOffsideFlagClock == signal.Clock))
                 continue;
-            var queuedFoul = IsFreeKickAward(signal.Code)
-                ? pending.Find(cue => cue.Clock == signal.Clock && IsFoulCall(cue) && !HasExpired(cue, now))
-                : null;
+            var queuedFouls = IsFreeKickAward(signal.Code)
+                ? pending.Where(cue => cue.Clock == signal.Clock && OpposingMatchTeams(cue.Team, signal.Team) &&
+                    IsFoulCall(cue) && !HasExpired(cue, now)).Take(2).ToArray()
+                : Array.Empty<CommentaryCue>();
+            var queuedFoul = queuedFouls.Length == 1 ? queuedFouls[0] : null;
             var canCombineFoul = queuedFoul != null &&
                 hasRecording(new CommentaryCue(CommentaryScene.FoulFreeKickSequence, queuedFoul.Source, signal.Clock, now));
             if (canCombineFoul)
@@ -1631,8 +1633,6 @@ internal sealed class MatchCommentary
             Queue(ExactPositionCue(CommentaryScene.DisallowedGoal, source, signal.Clock, now,
                 "goallinetechnology/sequence/no-goal"), hasRecording);
             decision = TakeNext(now, false, cue => cue.Source == source);
-            if (decision.Next == null && playing && IsScoredGoal(current))
-                decision = new CommentaryDecision(null, stopCurrent: true);
             return true;
         }
         decision = default;
@@ -1939,7 +1939,7 @@ internal sealed class MatchCommentary
     private static bool InSameReview(int clock, int? earlier) =>
         earlier.HasValue && Math.Abs((long)clock - earlier.Value) <= ReviewWindow;
 
-    private static bool BelongsToReview(int clock, (int Clock, int? ReasonClock, bool Resolved, VideoReviewEvent Verdict) incident, int? separator) =>
+    private static bool BelongsToReview(int clock, (int Clock, int? ReasonClock, bool Resolved, VideoReviewEvent Verdict, int Index) incident, int? separator) =>
         !(separator is int latestPlay && latestPlay > incident.Clock && latestPlay <= clock) &&
         (!incident.Resolved || InSameReview(clock, incident.Clock));
 
@@ -2000,7 +2000,8 @@ internal sealed class MatchCommentary
         ref var incident = ref (penalty ? ref penaltyReview : ref goalReview);
         var separator = penalty ? lastPenaltyIncidentBreak : lastShotClock;
         var sameIncident = incident is { } previous && BelongsToReview(signal.Clock, previous, separator);
-        if (sameIncident && (question || incident.Value.Verdict == review))
+        if (sameIncident && (question || incident.Value.Verdict == review ||
+            incident.Value.Resolved && (signal.Clock, signal.Index).CompareTo((incident.Value.Clock, incident.Value.Index)) <= 0))
             return true;
         var reviewClock = sameIncident ? incident.Value.ReasonClock : null;
         if (sameIncident && incident.Value.Resolved)
@@ -2011,7 +2012,7 @@ internal sealed class MatchCommentary
         }
         if (InSameReview(signal.Clock, goalConsultation?.Clock))
             ClearGoalConsultation();
-        incident = (signal.Clock, question ? signal.Clock : reviewClock, !question, question ? VideoReviewEvent.None : review);
+        incident = (signal.Clock, question ? signal.Clock : reviewClock, !question, question ? VideoReviewEvent.None : review, signal.Index);
 
         CommentaryScene scene;
         string position = null;
@@ -3003,8 +3004,10 @@ internal sealed class MatchCommentary
     }
 
     private static bool LinksFoulAndRestart(MatchSignal foul, MatchSignal restart) =>
-        WithinWindow(restart.Clock, foul.Clock, 12) &&
-        (foul.Team is not ("Home" or "Away") || foul.Team != restart.Team);
+        WithinWindow(restart.Clock, foul.Clock, 12) && OpposingMatchTeams(foul.Team, restart.Team);
+
+    private static bool OpposingMatchTeams(string first, string second) =>
+        first is "Home" or "Away" && second is "Home" or "Away" && first != second;
 
     private CommentaryScene ConfirmHalftimeSubstitution()
     {

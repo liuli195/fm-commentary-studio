@@ -978,8 +978,11 @@ var reversedCue = match.Observe(reversedOnReview, 0.5, false, _ => true).Next;
 if (reversedCue?.Scene != CommentaryScene.VarGoalOverturnedOffside)
     throw new InvalidDataException("A revised verdict is a new fact about the same incident.");
 match.MarkPlaybackStarted(reversedCue, 0.5);
-if (match.Observe(reversedOnReview, 1, false, _ => true).Next != null)
-    throw new InvalidDataException("The same revised verdict must not be repeated.");
+var delayedOldVerdict = new MatchSnapshot(1102, 0, 0, MatchMode.Highlights,
+    new[] { new MatchSignal(3, 1100, "EventVarResultRefIsGoal") });
+if (match.Observe(reversedOnReview, 1, false, _ => true).Next != null ||
+    match.Observe(delayedOldVerdict, 1.1, false, _ => true).Next != null)
+    throw new InvalidDataException("A duplicate verdict or an older message must not replay an obsolete result.");
 
 var refereeCases = new[]
 {
@@ -1940,8 +1943,8 @@ foreach (var (gap, combined) in new[] { (0, true), (12, true), (13, false) })
     var decisionClock = 14000 + gap;
     var actionBatch = new MatchSnapshot(decisionClock, 0, 0, MatchMode.Highlights, new[]
     {
-        new MatchSignal(1, decisionClock, "EventRestartFreekick"),
-        new MatchSignal(2, 14000, "EventFoulTrip"),
+        new MatchSignal(1, decisionClock, "EventRestartFreekick", team: "Away"),
+        new MatchSignal(2, 14000, "EventFoulTrip", team: "Home"),
     });
     var firstCall = match.Observe(actionBatch, 0, false, _ => true).Next?.Scene;
     var secondCall = match.Observe(actionBatch, 0.5, false, _ => true).Next?.Scene;
@@ -1961,8 +1964,8 @@ if (match.Observe(penaltyDecision, 0, false, _ => true).Next?.Scene != Commentar
 match.Reset();
 var unavailableCombination = new MatchSnapshot(14000, 0, 0, MatchMode.Highlights, new[]
 {
-    new MatchSignal(1, 14000, "EventFoulTrip"),
-    new MatchSignal(2, 14000, "EventRestartFreekick"),
+    new MatchSignal(1, 14000, "EventFoulTrip", team: "Home"),
+    new MatchSignal(2, 14000, "EventRestartFreekick", team: "Away"),
 });
 if (match.Observe(unavailableCombination, 0, false,
         cue => cue.Scene == CommentaryScene.FreeKickAwarded).Next?.Scene != CommentaryScene.FreeKickAwarded)
@@ -4106,7 +4109,11 @@ try
     await cache.PrepareAsync("verdict-voice", genericVerdicts, VerdictAudio);
     var verdictCatalog = cache.ReadAvailable("verdict-voice", verdictLines);
     match.Reset();
-    var missingVerdict = match.Observe(goalLineReview, 0, true, verdictCatalog.HasRecording);
+    var independentGoal = new MatchSnapshot(800, 1, 0, MatchMode.Highlights,
+        new[] { new MatchSignal(2, 800, "EventGoalScored") });
+    var independentCue = match.ObserveAfterGoalDetails(independentGoal, 0, false, _ => true).Next;
+    match.MarkPlaybackStarted(independentCue, 0);
+    var missingVerdict = match.Observe(goalLineReview, 1, true, verdictCatalog.HasRecording);
     if (missingVerdict.Next != null || missingVerdict.StopCurrent)
         throw new InvalidDataException("An incomplete goal-line sequence could play an offside or generic review verdict.");
     await cache.PrepareAsync("verdict-voice", verdictLines, VerdictAudio);

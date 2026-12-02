@@ -216,8 +216,8 @@ internal static class EventRepeatCheck
         var batchedFoul = new MatchCommentary();
         if (Step(batchedFoul, 1, false, null, 0,
                 new MatchSignal(1, 400, "EventRefereeCallsPlayerOver"),
-                new MatchSignal(2, 400, "EventFoulObstruct"),
-                new MatchSignal(3, 400, "EventRestartFreekick")).Next?.Scene != CommentaryScene.FoulFreeKickSequence ||
+                new MatchSignal(2, 400, "EventFoulObstruct", team: "Home"),
+                new MatchSignal(3, 400, "EventRestartFreekick", team: "Away")).Next?.Scene != CommentaryScene.FoulFreeKickSequence ||
             Tick(batchedFoul, 2.5, 400).Next != null)
             throw new InvalidDataException("The same batch should keep a single foul and free-kick call without the referee preamble.");
 
