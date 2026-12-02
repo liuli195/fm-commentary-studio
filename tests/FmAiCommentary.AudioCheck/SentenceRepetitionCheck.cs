@@ -26,6 +26,18 @@ internal static class SentenceRepetitionCheck
         history.Restore(new PlaybackRepetition().Export(), preserveCurrent: true);
         if (history.SentenceCount(phrase) != 3)
             throw new InvalidDataException("Loading history after a read retry must retain this fixture's heard lines.");
+        var delayed = new PlaybackRepetition();
+        delayed.Played("shot", "first");
+        delayed.BeginMatch();
+        delayed.Played("shot", "second");
+        delayed.Restore(history.Export(), preserveCurrent: true);
+        delayed.Played("shot", "third");
+        if (delayed.Export() is not { FinishedTotal: 3, Matches: [[_, _, _], [_], [_, _]] })
+            throw new InvalidDataException("Recovery must combine all heard entries and extend the active entry.");
+        delayed.Restore(new RepetitionState(3, new[] { Array.Empty<RepetitionPlay>(), history.Export().Matches[0],
+            Array.Empty<RepetitionPlay>() }, new()));
+        if (delayed.CompletedMatches != 1)
+            throw new InvalidDataException("Historical silent entries must not displace audible entries.");
 
         var position = "test/pass";
         var shortage = new PlaybackRepetition();
@@ -84,7 +96,6 @@ internal static class SentenceRepetitionCheck
             stoppageHistory.BeginMatch();
             stoppageHistory.Played(stoppage.Reserve(exactTime), stoppageScene);
             stoppageHistory.Played(stoppage.Reserve(genericTime), stoppageScene);
-            stoppageHistory.FinishMatch();
         }
         if (!stoppage.SentenceRotations(stoppageHistory, 2, 1).Select(item => item.Position).SequenceEqual(new[] { genericMinute }))
             throw new InvalidDataException("Only the generic stoppage line may be renewed after repeated matches.");
@@ -181,23 +192,23 @@ internal static class SentenceRepetitionCheck
         {
             across.BeginMatch();
             across.Played(match % 2 == 0 ? "one" : "two", "same", phrase);
-            across.FinishMatch();
         }
         var restored = new PlaybackRepetition();
         restored.Restore(across.Export());
         if (restored.SentenceRotations(1).Length != 1 || restored.SentenceExposure(phrase) != 6)
             throw new InvalidDataException("Cross-match repeats must share a sentence key across scenes and survive persistence.");
         restored.BeginMatch();
-        restored.FinishMatch();
+        if (restored.SentenceExposure(phrase) != 6)
+            throw new InvalidDataException("A silent entry must not displace a heard match.");
+        restored.Played("other", "different.wav");
         if (restored.SentenceRotations(1).Length != 0 || restored.SentenceRotations(0.8).Length != 1)
-            throw new InvalidDataException("A silent match must count in the window and honor the configured share.");
+            throw new InvalidDataException("An entry with different commentary must count in the window and honor the configured share.");
         var frequent = new PlaybackRepetition();
         for (var match = 0; match < 6; match++)
         {
             frequent.BeginMatch();
             for (var play = 0; play <= match % 4; play++)
                 frequent.Played(position, "same.wav", phrase);
-            frequent.FinishMatch();
         }
         if (frequent.SentenceRotations(1) is not [{ Share: 1 }])
             throw new InvalidDataException("A sentence present in all six matches must renew even if played more than once in a match.");

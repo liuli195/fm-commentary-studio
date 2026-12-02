@@ -2362,20 +2362,32 @@ var historyDirectory = Directory.CreateTempSubdirectory("fm-repetition-");
 try
 {
     var store = new RepetitionStore(historyDirectory.FullName);
+    var partialEntry = new PlaybackRepetition();
+    partialEntry.BeginMatch();
+    partialEntry.BeginMatch();
+    if (partialEntry.Export().FinishedTotal != 0)
+        throw new InvalidDataException("Silent entries must not count.");
+    partialEntry.Played("live/tactics", "first", new SpokenLine("first"));
+    partialEntry.Played("shot", "second");
+    store.Write("partial", partialEntry.Export());
+    var partial = store.Read("partial");
+    if (partial is not { FinishedTotal: 1, Matches: [[_, _]] })
+        throw new InvalidDataException("A partial entry must persist both started lines before the final whistle.");
+    File.Delete(Path.Combine(historyDirectory.FullName, BaseVoiceCache.VoiceKey("partial") + ".json"));
     var history = new PlaybackRepetition();
     for (var completed = 0; completed < 6; completed++)
     {
         history.Played(new RecordingSelection(new Recording("same-shot.wav", null), "shot"), CommentaryScene.Shot);
-        if (!history.FinishMatch() || history.FinishMatch())
+        if (history.FinishedTotal != completed + 1)
             throw new InvalidDataException("Each completed run counts once, even when the terminal event repeats.");
         var beforeSignoff = history.Revision;
-        if (!history.Played(new RecordingSelection(new Recording("goodnight.wav", null), "fulltimesignoff"),
-                CommentaryScene.FullTimeSignoff) || history.Revision == beforeSignoff)
+        history.Played(new RecordingSelection(new Recording("goodnight.wav", null), "fulltimesignoff"),
+                CommentaryScene.FullTimeSignoff);
+        if (history.Revision == beforeSignoff || history.FinishedTotal != completed + 1)
             throw new InvalidDataException("A closing line played after the terminal signal must update the completed match.");
         history.BeginMatch();
     }
     history.MarkRotated("voice-a");
-    history.Played("shot", "unfinished.wav");
     store.Write("test/save-a", history.Export());
     var legacyPath = Path.Combine(historyDirectory.FullName, BaseVoiceCache.VoiceKey("test/save-a") + ".json");
     var legacyState = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(legacyPath)).AsObject();
@@ -2388,7 +2400,6 @@ try
     File.WriteAllText(legacyPath, legacyState.ToJsonString());
     var otherCareer = new PlaybackRepetition();
     otherCareer.Played("shot", "separate.wav");
-    otherCareer.FinishMatch();
     store.Write("test/save-b", otherCareer.Export());
     var reopened = new RepetitionStore(historyDirectory.FullName);
     var reconstructed = new PlaybackRepetition();
@@ -2400,7 +2411,7 @@ try
         throw new InvalidDataException("Completed matches, cross-match observations and the last rotation must survive restart.");
     reconstructed.Played("shot", "same-shot.wav");
     reconstructed.Played("shot", "same-shot.wav");
-    if (!reconstructed.FinishMatch() || reconstructed.FinishMatch() || reconstructed.FinishedTotal != 7 ||
+    if (reconstructed.FinishedTotal != 7 ||
         reconstructed.CompletedMatches != 6)
         throw new InvalidDataException("A new playthrough counts against the six-match window after reloading old history.");
     store.Write("test/save-a", reconstructed.Export());
@@ -2445,7 +2456,7 @@ try
 
     var shared = new PlaybackRepetition();
     shared.Played("shot", "shared-voice.wav");
-    if (!shared.FinishMatch())
+    if (shared.FinishedTotal != 1)
         throw new InvalidDataException("The first completed fixture must be recorded.");
     store.Write("library-a", shared.Export());
     var sharedPath = Path.Combine(historyDirectory.FullName, BaseVoiceCache.VoiceKey("library-a") + ".json");
@@ -2455,7 +2466,7 @@ try
     var anotherSave = new PlaybackRepetition();
     anotherSave.Restore(store.Read("library-a"));
     anotherSave.Played("shot", "shared-voice.wav");
-    if (!anotherSave.FinishMatch() || anotherSave.FinishMatch() || anotherSave.FinishedTotal != 2 ||
+    if (anotherSave.FinishedTotal != 2 ||
         anotherSave.CompletedMatches != 2 || store.Read("library-b") != null)
         throw new InvalidDataException("A fully replayed fixture must count, while repeated signals in one visit must not.");
 }

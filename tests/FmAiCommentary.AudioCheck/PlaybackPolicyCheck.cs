@@ -330,7 +330,6 @@ internal static class PlaybackPolicyCheck
         var activeRepetition = new PlaybackRepetition();
         var oldSpeech = new SpokenLine(SpokenLine.TextKey("这球被挡住了。"));
         activeRepetition.Played("blockedshot", "blocked.wav", oldSpeech);
-        activeRepetition.FinishMatch();
         activeRepetition.BeginMatch();
         activeRepetition.Played("blockedshot", "blocked.wav", oldSpeech);
         var sessionBudget = new MatchStreamingBudget(0.15m);
@@ -351,7 +350,7 @@ internal static class PlaybackPolicyCheck
             "A missing view during a match or an unknown game state must not reset the entry.");
         reentry.ResetAfterExit(false, ResetPresentation);
         Check(sessionBudget.Used == 0 && activeRepetition.SentenceCount(oldSpeech) == 0 &&
-            activeRepetition.CompletedMatches == 1 &&
+            activeRepetition.CompletedMatches == 2 &&
             reentry.Observe(beforeReentry, 2, false, _ => true).Next?.Scene == CommentaryScene.HeldSave,
             "A confirmed exit before minute one must reset budget, speech counts and event history together.");
 

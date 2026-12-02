@@ -25,7 +25,6 @@ internal sealed class PlaybackRepetition
     private readonly Dictionary<string, (CommentaryScene Scene, int Count)> unmet = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, HashSet<string>> shortageInventory = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<(string Position, string Source, int Clock, int Index)> unmetEvents = new();
-    private bool counted;
     private int crossMatchWindow = 6;
 
     internal int CrossMatchWindow
@@ -37,7 +36,6 @@ internal sealed class PlaybackRepetition
             TrimMatches();
         }
     }
-    internal bool HasCountedCurrent => counted;
     internal int CompletedMatches => sentenceMatches.Count;
     internal long Revision { get; private set; }
     internal long FinishedTotal { get; private set; }
@@ -46,7 +44,6 @@ internal sealed class PlaybackRepetition
     {
         current = new List<RepetitionPlay>();
         unmetEvents.Clear();
-        counted = false;
         Revision++;
     }
 
@@ -65,10 +62,9 @@ internal sealed class PlaybackRepetition
         }
     }
 
-    internal bool Played(RecordingSelection selection, CommentaryScene scene = default)
+    internal void Played(RecordingSelection selection, CommentaryScene scene = default)
     {
         AppendPlay(new RepetitionPlay(selection.Position, selection.Clip.Name, IsBody: true, scene, selection.Speech.Full));
-        return IsRecordedMatch;
     }
 
     internal void Played(string position, string statement) =>
@@ -181,24 +177,19 @@ internal sealed class PlaybackRepetition
             .ToArray();
     }
 
-    private bool IsRecordedMatch => counted && sentenceMatches.Count > 0 && ReferenceEquals(sentenceMatches.Last(), current);
-
     private void AppendPlay(RepetitionPlay play)
     {
         current.Add(play);
+        if (current.Count == 1)
+            RegisterCurrentEntry();
         Revision++;
     }
 
-    internal bool FinishMatch()
+    private void RegisterCurrentEntry()
     {
-        if (counted)
-            return false;
-        counted = true;
         FinishedTotal++;
         sentenceMatches.Enqueue(current);
         TrimMatches();
-        Revision++;
-        return true;
     }
 
     private void TrimMatches()
@@ -222,16 +213,25 @@ internal sealed class PlaybackRepetition
     {
         // Invalidate any plan prepared for the previous save, even if its window was empty.
         var nextRevision = Revision + 1;
+        var recentEntries = preserveCurrent ? sentenceMatches.ToArray() : Array.Empty<List<RepetitionPlay>>();
+        var recentCount = preserveCurrent ? FinishedTotal : 0;
         Clear(preserveCurrent);
         Revision = nextRevision;
+        var history = state?.Matches ?? Array.Empty<RepetitionPlay[]>();
+        var silentOrdinals = history.Select((match, index) => (match, index))
+            .Where(entry => entry.match.Length == 0)
+            .Select(entry => state.FinishedTotal - history.Length + entry.index + 1).ToArray();
+        FinishedTotal = (state?.FinishedTotal ?? 0) - silentOrdinals.Length + recentCount;
+        foreach (var match in history.Where(match => match.Length > 0).TakeLast(CrossMatchWindow))
+            sentenceMatches.Enqueue(new List<RepetitionPlay>(match));
+        foreach (var match in recentEntries)
+            sentenceMatches.Enqueue(match);
+        TrimMatches();
         if (state == null)
             return;
-        FinishedTotal = state.FinishedTotal;
-        foreach (var match in state.Matches.TakeLast(CrossMatchWindow))
-            sentenceMatches.Enqueue(new List<RepetitionPlay>(match));
         foreach (var (voice, match) in state.RotationMatches)
-            if (match >= 0 && match <= FinishedTotal)
-                rotationMatches.Add(voice, match);
+            if (match >= 0 && match <= state.FinishedTotal)
+                rotationMatches.Add(voice, match - silentOrdinals.Count(ordinal => ordinal <= match));
         foreach (var (position, demand) in state.PendingDemand ?? new Dictionary<string, RepetitionDemand>())
         {
             if (MissingAudio.UsesExistingRecordingOnly(position))

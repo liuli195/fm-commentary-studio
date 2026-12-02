@@ -38,8 +38,11 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
     private readonly RecordingCatalog recordings = new(new System.Random());
     private MatchVoiceLock voiceLock;
     private readonly MissingAudio missingAudio = new();
-    private readonly PlaybackRepetition repetition = new();
+    private PlaybackRepetition repetition = new();
+    private readonly Dictionary<string, PlaybackRepetition> unreadVoiceHistories = new();
     private string repetitionVoice;
+    private readonly Dictionary<string, RepetitionState> pendingHistoryWrites = new();
+    private float nextHistoryWrite;
     private string pendingHistoryVoice;
     private float nextHistoryRead;
     private long repetitionGeneration;
@@ -376,6 +379,8 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
                 Record($"无法打开解说设置：{error.GetType().Name}，可再次按 F8 重试。");
             }
             PublishReadVoice(now);
+            if (pendingHistoryWrites.Count > 0 && now >= nextHistoryWrite)
+                RetryHistoryWrites();
             ObserveRepetitionVoice();
             UpdateAdaptiveVoice(now);
             UpdateStarterPreparation(now);
@@ -1151,11 +1156,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
             tacticalInput = null;
         }
         ObservePlayback(snapshot, now, gameSpeed, keepTacticalTiming);
-        if (commentary.HasFinished && repetitionVoice != null && repetition.FinishMatch())
-        {
-            Record($"终场重复统计：已登记本次比赛，最近 {repetition.CompletedMatches} 场。");
-            SaveRepetition(reportFinish: true);
-        }
+
     }
 
     [HideFromIl2Cpp]
@@ -1419,8 +1420,24 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
         if (pendingHistoryVoice == voice && (repetitionVoice == voice || Time.unscaledTime < nextHistoryRead))
             return;
         var changed = pendingHistoryVoice != voice;
+        var resumeHistory = !changed;
+        if (changed)
+        {
+            if (pendingHistoryVoice != null && repetitionVoice == null)
+            {
+                repetition.BeginMatch();
+                unreadVoiceHistories[pendingHistoryVoice] = repetition;
+            }
+            PlaybackRepetition pending = null;
+            resumeHistory = voice != null && unreadVoiceHistories.Remove(voice, out pending);
+            repetition = pending ?? new PlaybackRepetition();
+            repetition.CrossMatchWindow = configuration?.CrossMatchWindow ?? 6;
+            sentenceAliasCatalog = null;
+        }
         pendingHistoryVoice = voice;
-        var ready = repetitionStore.TryRead(voice, out var history);
+        RepetitionState history = null;
+        var ready = voice != null && pendingHistoryWrites.TryGetValue(voice, out history) ||
+            repetitionStore.TryRead(voice, out history);
         if (!ready)
         {
             nextHistoryRead = Time.unscaledTime + 2;
@@ -1432,23 +1449,38 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
         repetitionGeneration++;
         repeatPlanningStop?.Cancel();
         ResetAdaptiveBatch();
-        repetition.Restore(history, preserveCurrent: !changed);
+        repetition.Restore(history, preserveCurrent: resumeHistory);
+        if (ready && resumeHistory)
+            SaveRepetition();
         repeatBacklog.Replace(null, Array.Empty<RepetitionPlanItem>());
     }
 
-    private void SaveRepetition(bool reportFinish = false)
+    private void SaveRepetition()
     {
         if (repetitionVoice is not { } identity)
             return;
+        WriteHistory(identity, repetition.Export());
+    }
+
+    private void RetryHistoryWrites()
+    {
+        foreach (var (identity, history) in pendingHistoryWrites.ToArray())
+            WriteHistory(identity, history);
+    }
+
+    private void WriteHistory(string identity, RepetitionState history)
+    {
         try
         {
-            repetitionStore.Write(identity, repetition.Export());
-            if (reportFinish)
-                Record("终场重复统计：已保存到当前音色库。");
+            repetitionStore.Write(identity, history);
+            pendingHistoryWrites.Remove(identity);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
-            Record("本次未能保存解说统计，播放继续。");
+            if (!pendingHistoryWrites.ContainsKey(identity))
+                Record("本次未能保存解说统计，稍后重试。");
+            pendingHistoryWrites[identity] = history;
+            nextHistoryWrite = Time.unscaledTime + 2;
         }
     }
 
@@ -1747,7 +1779,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
         }
         tactics.MarkSpoken(audio.Line.Text);
         repetition.Played("live/tactics", audio.Line.Id, audio.Line.Speech);
-        CommitStartedPlayback(audio.Cue, audio.Line.Speech, now, repetition.HasCountedCurrent);
+        CommitStartedPlayback(audio.Cue, audio.Line.Speech, now, true);
         Record(FormattableString.Invariant($"流式开播：{audio.Line.Id}，{audio.Cue.Clock}，入队后 {now - audio.Cue.QueuedAt:F3} 秒，首段有声 {audio.FirstSoundMs:F0} 毫秒"));
     }
 
@@ -1883,7 +1915,9 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
                 if (repetition.RegisterUnserved(cue, position, activeRecordings.SentenceKeys(position)))
                     SaveRepetition();
             }
-            CommitStartedPlayback(cue, selection.Speech, now, recordRepetition && repetition.Played(selection, cue.Scene));
+            if (recordRepetition)
+                repetition.Played(selection, cue.Scene);
+            CommitStartedPlayback(cue, selection.Speech, now, recordRepetition);
             Record($"已开播：{name}，{cue.Scene}，{cue.Source}，{cue.Clock}");
             return true;
         }
@@ -2634,6 +2668,17 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
 
     private void OnDestroy()
     {
+        if (pendingHistoryVoice != null && repetitionVoice == null)
+            unreadVoiceHistories[pendingHistoryVoice] = repetition;
+        foreach (var (voice, pending) in unreadVoiceHistories)
+        {
+            if (repetitionStore.TryRead(voice, out var previous))
+            {
+                pending.Restore(previous, preserveCurrent: true);
+                WriteHistory(voice, pending.Export());
+            }
+        }
+        RetryHistoryWrites();
         CancelTacticalRequest();
         EndLiveSpeech("退出插件");
         if (playingClip != null)
