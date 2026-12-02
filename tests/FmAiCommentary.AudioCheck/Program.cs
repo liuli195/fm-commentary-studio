@@ -875,7 +875,8 @@ if (match.Observe(overturned, 2, false, _ => true).Next?.Scene != CommentaryScen
     match.Observe(replayFromGoal, 3, false, _ => true).Next?.Scene != CommentaryScene.OffsideReplay)
     throw new InvalidDataException("The offside verdict did not replace the provisional goal.");
 match.Reset();
-match.Observe(review, 0, false, _ => true);
+var reasonToReplace = match.Observe(review, 0, false, _ => true).Next;
+match.MarkPlaybackStarted(reasonToReplace, 0);
 var videoConfirmed = new MatchSnapshot(116, 1, 0, MatchMode.Highlights,
     new[] { new MatchSignal(32, 116, "EventVarResultRefIsGoal") });
 if (match.Observe(videoConfirmed, 1, true, _ => true).Next?.Scene != CommentaryScene.VarGoalConfirmed ||
@@ -919,7 +920,6 @@ if (offsideCue?.Scene != CommentaryScene.PostGoalVarReview || offsideCue.AudioPo
 
 var varCases = new[]
 {
-    ("EventVarDecisionRefIsConsultingWithTheVar", 1000, CommentaryScene.VarReview, "varreview/consulting"),
     ("EventVarResultFoulNotInTheBox", 1001, CommentaryScene.VarReview, "varreview/penalty-not-awarded"),
     ("EventVarPreDecisionWasFoulInTheBox", 1000, CommentaryScene.VarPenaltyReview, "varreview/penalty-doubt"),
     ("EventVarPreDecisionWasFoulInTheBox", 21250, CommentaryScene.VarPenaltyReview, "varreview/penalty-doubt/late"),

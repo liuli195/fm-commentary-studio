@@ -95,6 +95,7 @@ internal static class LegacyRecordingSamples
             {
                 [fragment] = new RepetitionDemand(CommentaryScene.AddedTimeLevel, 1, Array.Empty<string>()),
                 [name] = null,
+                ["varreview/consulting"] = new RepetitionDemand(CommentaryScene.VarReview, 1, Array.Empty<string>()),
                 [current] = new RepetitionDemand(CommentaryScene.Goal, 1, new[] { "goal.wav" }),
             });
             store.Write(voice, saved);

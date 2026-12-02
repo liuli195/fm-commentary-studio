@@ -7,6 +7,189 @@ internal static class PlaybackPolicyCheck
 {
     internal static void Run()
     {
+        var reviewSequence = new MatchCommentary();
+        foreach (var (index, questionClock, consultingClock, verdictClock, time) in new[]
+        {
+            (111, 1545, 1592, 1608, 1),
+            (544, 7373, 7410, 7426, 10),
+        })
+        {
+            var offsideQuestion = Step(reviewSequence, time, questionClock, index, "EventVarPreDecisionWasItOffside").Next;
+            Check(offsideQuestion?.Scene == CommentaryScene.VarPreReview, "A separate review must explain the reason once.");
+            reviewSequence.MarkPlaybackStarted(offsideQuestion, time);
+            CommentaryDecision DuringReason(int clock, int eventIndex, string code, double at) =>
+                reviewSequence.Observe(new MatchSnapshot(clock, 0, 0, MatchMode.Highlights,
+                    new[] { new MatchSignal(eventIndex, clock, code) }), at, true, _ => true);
+            Check(DuringReason(questionClock + 2, 700 + index, "EventVarPreDecisionWasItOffside", time + 0.5).Next == null,
+                "Another event number within the same review must not repeat the explanation.");
+            Check(DuringReason(consultingClock, index + 1, "EventVarDecisionRefIsConsultingWithTheVar", time + 1).Next == null,
+                "Replayed reviews: consulting status is silent.");
+            var result = DuringReason(verdictClock, index + 2, "EventVarResultRefIsGoal", time + 2);
+            Check(result.Next?.Scene == CommentaryScene.VarGoalConfirmed,
+                "Replayed reviews: the confirmed ruling replaces an explanation still playing.");
+            Check(Step(reviewSequence, time + 2.5, verdictClock + 3, 800 + index, "EventVarResultRefIsGoal").Next == null,
+                "A repeated confirmed verdict with a different event number must stay silent.");
+            Step(reviewSequence, time + 4, verdictClock + 30, 900 + index, "EventKickOff");
+        }
+
+        var silentStatus = new MatchCommentary(reportMissing: _ =>
+            throw new InvalidDataException("A consultation status must never ask for a recording."));
+        Check(silentStatus.Observe(new MatchSnapshot(1000, 0, 0, MatchMode.Highlights,
+            new[] { new MatchSignal(1, 1000, "EventVarDecisionRefIsConsultingWithTheVar") }), 1, false, _ => false).Next == null,
+            "A consultation is silent even when the library is empty.");
+
+        foreach (var (verdict, verdictScene) in new[]
+        {
+            ("EventVarResultFoulNotInTheBox", CommentaryScene.VarReview),
+            ("EventVarResultRefIsPenalty", CommentaryScene.VarPenaltyConfirmed),
+        })
+        {
+            var penalty = new MatchCommentary();
+            var reason = Step(penalty, 1, 1700, 1, "EventVarPreDecisionWasFoulInTheBox").Next;
+            penalty.MarkPlaybackStarted(reason, 1);
+            var cut = new MatchSnapshot(1724, 0, 0, MatchMode.Idle, new[] { new MatchSignal(2, 1724, verdict) });
+            Check(penalty.Observe(cut, 2, true, _ => true).Next?.Scene == verdictScene,
+                "A positive or negative penalty verdict must replace its explanation across the cut.");
+            Check(Step(penalty, 3, 1726, 3, "EventVarPreDecisionWasFoulInTheBox").Next == null,
+                "A late reason may not reopen the same resolved penalty review.");
+            Check(Step(penalty, 4, 1728, 4, "EventVarPreDecisionWasItOffside").Next?.Scene == CommentaryScene.VarPreReview,
+                "A nearby goal review is independent of the penalty review.");
+        }
+
+        var resultFirst = new MatchCommentary();
+        Check(Step(resultFirst, 1, 1608, 113, "EventVarResultRefIsNotGoalOffside").Next?.Scene ==
+            CommentaryScene.VarGoalOverturnedOffside, "An early verdict is still announced.");
+        var lateReason = new MatchSnapshot(1610, 0, 0, MatchMode.Highlights, new[]
+        {
+            new MatchSignal(111, 1545, "EventVarPreDecisionWasItOffside"),
+            new MatchSignal(112, 1592, "EventVarDecisionRefIsConsultingWithTheVar"),
+        });
+        Check(resultFirst.Observe(lateReason, 2, false, _ => true).Next == null,
+            "An earlier reason and consulting status arriving late must not reopen the verdict.");
+        Check(resultFirst.Observe(new MatchSnapshot(1900, 0, 0, MatchMode.Highlights,
+            new[] { new MatchSignal(114, 1611, "EventVarPreDecisionWasItOffside") }), 4, false, _ => true).Next == null,
+            "An expired highlight must not regain a review cue from an old event.");
+
+        var successivePenalties = new MatchCommentary();
+        Step(successivePenalties, 1, 1800, 1, "EventVarPreDecisionWasFoulInTheBox");
+        Step(successivePenalties, 2, 1820, 2, "EventVarResultFoulNotInTheBox");
+        Step(successivePenalties, 3, 1825, 3, "EventRestartFreekick");
+        Step(successivePenalties, 4, 1835, 4, "EventFoulPush");
+        Check(Step(successivePenalties, 5, 1840, 5, "EventVarPreDecisionWasFoulInTheBox").Next?.Scene ==
+            CommentaryScene.VarPenaltyReview &&
+            Step(successivePenalties, 6, 1850, 6, "EventVarResultRefIsPenalty").Next?.Scene == CommentaryScene.VarPenaltyConfirmed,
+            "A fresh foul after a restart creates a different penalty review even if the match-clock gap is short.");
+
+        var splitDecisions = new MatchCommentary();
+        Step(splitDecisions, 1, 1900, 1, "EventDefaultShot");
+        var consultationBeforePenalty = new MatchSnapshot(1903, 1, 0, MatchMode.Highlights, new[]
+        {
+            new MatchSignal(2, 1903, "EventVarDecisionRefIsConsultingWithTheVar"),
+            new MatchSignal(3, 1903, "EventVarPreDecisionWasFoulInTheBox"),
+            new MatchSignal(4, 1903, "EventGoalScored", team: "Home"),
+        });
+        Check(splitDecisions.ObserveAfterGoalDetails(consultationBeforePenalty, 2, false, _ => true).Next?.Scene ==
+            CommentaryScene.ShotGoalSequence, "A known penalty consultation must not hold a separately confirmed goal.");
+
+        var separatePlayback = new MatchCommentary();
+        var activeFoul = Step(separatePlayback, 1, 1950, 1, "EventVarPreDecisionWasFoulInTheBox").Next;
+        separatePlayback.MarkPlaybackStarted(activeFoul, 1);
+        var differentVerdict = new MatchSnapshot(1960, 0, 0, MatchMode.Highlights,
+            new[] { new MatchSignal(2, 1960, "EventVarResultRefIsGoal") });
+        Check(separatePlayback.Observe(differentVerdict, 2, true, _ => true).Next == null &&
+            separatePlayback.Observe(differentVerdict, 2.5, false, _ => true).Next?.Scene == CommentaryScene.VarGoalConfirmed,
+            "An unrelated decision must wait for the current explanation to finish.");
+
+        var simultaneousVerdicts = new MatchCommentary();
+        Step(simultaneousVerdicts, 1, 2000, 1, "EventVarPreDecisionWasItOffside");
+        Step(simultaneousVerdicts, 1.5, 2002, 2, "EventVarPreDecisionWasFoulInTheBox");
+        var bothVerdicts = new MatchSnapshot(2012, 0, 0, MatchMode.Idle, new[]
+        {
+            new MatchSignal(3, 2010, "EventVarResultRefIsGoal"),
+            new MatchSignal(4, 2011, "EventVarResultFoulNotInTheBox"),
+        });
+        Check(simultaneousVerdicts.Observe(bothVerdicts, 2, false, _ => true).Next?.Scene == CommentaryScene.VarGoalConfirmed &&
+            simultaneousVerdicts.Observe(bothVerdicts, 2.5, false, _ => true).Next?.AudioPosition == "varreview/penalty-not-awarded",
+            "Two independent results arriving in the same idle frame must each play once in their existing priority order.");
+
+        var pendingConsultation = new MatchCommentary();
+        Step(pendingConsultation, 0.7, 2990, 1, "EventVarResultRefIsNotGoalOffside");
+        Step(pendingConsultation, 1, 3000, 11, "EventDefaultShot");
+        var beforeScore = new MatchSnapshot(3003, 0, 0, MatchMode.Highlights, new[]
+        {
+            new MatchSignal(2, 3003, "EventVarDecisionRefIsConsultingWithTheVar"),
+            new MatchSignal(3, 3003, "EventGoalScored", team: "Away"),
+        });
+        Check(pendingConsultation.Observe(beforeScore, 1.5, false, _ => true).Next == null &&
+            Step(pendingConsultation, 2, 3007, away: 1).Next == null,
+            "A consultation before the goal signal must still hold the later scoreboard update.");
+
+        var separateReads = new MatchCommentary();
+        Step(separateReads, 1, 3020, 1, "EventDefaultShot");
+        Check(Step(separateReads, 1.5, 3022, 2, "EventVarDecisionRefIsConsultingWithTheVar").Next == null &&
+            separateReads.ObserveAfterGoalDetails(new MatchSnapshot(3025, 1, 0, MatchMode.Highlights,
+                new[] { new MatchSignal(3, 3024, "EventGoalScored", team: "Home") }), 2, false, _ => true).Next == null,
+            "Consultation in a separate scoreless read must hold an emerging goal from the same attempt.");
+        Check(separateReads.Observe(new MatchSnapshot(3033, 1, 0, MatchMode.Highlights,
+                new[] { new MatchSignal(4, 3033, "EventVarResultRefIsGoal") }), 3, false, _ => true).Next?.Scene ==
+            CommentaryScene.VarGoalConfirmed, "The decision releases the three-read review once.");
+
+        foreach (var intervention in new[] { "EventDefaultShot", "EventVarPreDecisionWasFoulInTheBox" })
+        {
+            var otherAttempt = new MatchCommentary();
+            Step(otherAttempt, 1, 3040, 1, "EventDefaultShot");
+            Step(otherAttempt, 1.5, 3042, 2, "EventVarDecisionRefIsConsultingWithTheVar");
+            Step(otherAttempt, 1.7, 3044, 3, intervention);
+            var confirmed = new MatchSnapshot(3047, 1, 0, MatchMode.Highlights,
+                new[] { new MatchSignal(4, 3047, "EventGoalScored", team: "Home") });
+            Check(otherAttempt.ObserveAfterGoalDetails(confirmed, 2, false, _ => true).Next?.Scene ==
+                CommentaryScene.ShotGoalSequence,
+                "An independent shot or a clarified penalty must release an untyped consultation.");
+        }
+
+        foreach (var haveFirstKick in new[] { false, true })
+        {
+            var consecutiveShots = new MatchCommentary();
+            Step(consecutiveShots, 1, 3050, 10, haveFirstKick ? "EventDefaultShot" : "EventGoalScored");
+            Step(consecutiveShots, 1.5, 3051, 11, "EventVarDecisionRefIsConsultingWithTheVar");
+            consecutiveShots.Observe(new MatchSnapshot(3052, 0, 0, MatchMode.Highlights,
+                new[] { new MatchSignal(12, haveFirstKick ? 3050 : 3052, "EventDefaultShot") }), 1.7, false, _ => true);
+            var nextGoal = new MatchSnapshot(3054, 1, 0, MatchMode.Highlights,
+                new[] { new MatchSignal(13, 3054, "EventGoalScored", team: "Home") });
+            Check(consecutiveShots.ObserveAfterGoalDetails(nextGoal, 2, false, _ => true).Next?.Scene ==
+                CommentaryScene.ShotGoalSequence,
+                $"The independent shot after consultation must announce its goal (previous kick received: {haveFirstKick}).");
+        }
+
+        var lateKick = new MatchCommentary();
+        Step(lateKick, 1, 3060, 8, "EventGoalScored");
+        Step(lateKick, 1.5, 3061, 9, "EventVarDecisionRefIsConsultingWithTheVar");
+        var originalLateKick = new MatchSnapshot(3062, 0, 0, MatchMode.Highlights,
+            new[] { new MatchSignal(7, 3059, "EventDefaultShot") });
+        lateKick.Observe(originalLateKick, 1.7, false, _ => true);
+        Check(lateKick.ObserveAfterGoalDetails(new MatchSnapshot(3063, 0, 1, MatchMode.Highlights,
+                Array.Empty<MatchSignal>()), 2, false, _ => true).Next == null,
+            "The preceding kick arriving late cannot release review of its own goal.");
+        Check(lateKick.Observe(new MatchSnapshot(3063, 0, 1, MatchMode.Replay,
+            Array.Empty<MatchSignal>()), 2.5, false, _ => true).Next == null,
+            "Replay must not confirm the unresolved last attempt.");
+        Step(lateKick, 3, 3070, 10, "EventDefaultShot", away: 1);
+        Check(lateKick.ObserveAfterGoalDetails(new MatchSnapshot(3074, 1, 1, MatchMode.Highlights,
+                new[] { new MatchSignal(11, 3074, "EventGoalScored", team: "Home") }), 3.5, false, _ => true).Next?.Scene ==
+            CommentaryScene.ShotGoalSequence, "A fresh live shot after replay releases the old consultation.");
+
+        var backToBackVerdicts = new MatchCommentary();
+        Step(backToBackVerdicts, 1, 3100, 1, "EventVarResultFoulNotInTheBox");
+        Step(backToBackVerdicts, 2, 3105, 2, "EventFoulPush");
+        Check(Step(backToBackVerdicts, 3, 3110, 3, "EventVarResultRefIsPenalty").Next?.Scene == CommentaryScene.VarPenaltyConfirmed,
+            "A real intervening foul also separates two decisions that arrive without reason signals.");
+
+        var longReview = new MatchCommentary();
+        Step(longReview, 1, 3200, 1, "EventVarPreDecisionWasItOffside");
+        Check(Step(longReview, 6, 3310, 2, "EventVarPreDecisionWasItOffside").Next == null &&
+            Step(longReview, 7, 3320, 3, "EventVarResultRefIsNotGoalOffside").Next?.Scene == CommentaryScene.VarGoalOverturnedOffside,
+            "The same review stays open while play remains stopped, even beyond a numeric time window.");
+
         foreach (var directKick in new[] { "EventShotFreeKick", "EventShotFromDistanceFreeKick", "EventShotFromAngleFreeKick" })
         {
             var shots = new MatchCommentary();
@@ -130,7 +313,7 @@ internal static class PlaybackPolicyCheck
                 new MatchSignal(3, 3143, "EventGoalScored", team: "Home"),
             });
             var atReview = sequence.ObserveAfterGoalDetails(reviewed, 1.5, false, _ => true).Next;
-            Check(atReview?.Scene == CommentaryScene.VarReview &&
+            Check(atReview == null &&
                 sequence.Observe(reviewed, 2, false, _ => true).Next == null,
                 "A generic consultation at the goal waits for a verdict even if the score changed.");
             var isGoal = verdict == "EventVarResultRefIsGoal";

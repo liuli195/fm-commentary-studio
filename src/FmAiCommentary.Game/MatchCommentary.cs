@@ -94,6 +94,11 @@ internal enum CommentaryScene
     TacticalAnalysis,
 }
 
+internal enum VideoReviewEvent
+{
+    None, Consultation, GoalQuestion, OffsideQuestion, GoalAllowed, OffsideConfirmed, PenaltyQuestion, PenaltyAwarded, NoPenalty,
+}
+
 internal readonly struct MatchSignal
 {
     internal int Index { get; }
@@ -141,8 +146,20 @@ internal readonly struct MatchSignal
     internal static bool IsPenaltyTaken(string code) => code is "EventTakePenalty" or "EventTakePenaltyForHattrick";
 
     internal static bool IsGoalVerdictOrReview(string code) => code is "EventGoalDisallowed" or "EventIllegalGoalScored" or
-        "EventScoredIllegalPenalty" or "EventVarPreDecisionWasItAGoal" or "EventVarPreDecisionWasItOffside" or
-        "EventVarResultRefIsNotGoalOffside" or "EventVarResultRefIsGoal" or "EventVarDecisionRefIsConsultingWithTheVar" || IsGoalLineNoGoal(code);
+        "EventScoredIllegalPenalty" || ReviewEvent(code) != VideoReviewEvent.None || IsGoalLineNoGoal(code);
+
+    internal static VideoReviewEvent ReviewEvent(string code) => code switch
+    {
+        "EventVarDecisionRefIsConsultingWithTheVar" => VideoReviewEvent.Consultation,
+        "EventVarPreDecisionWasItAGoal" => VideoReviewEvent.GoalQuestion,
+        "EventVarPreDecisionWasItOffside" => VideoReviewEvent.OffsideQuestion,
+        "EventVarResultRefIsGoal" => VideoReviewEvent.GoalAllowed,
+        "EventVarResultRefIsNotGoalOffside" => VideoReviewEvent.OffsideConfirmed,
+        "EventVarPreDecisionWasFoulInTheBox" => VideoReviewEvent.PenaltyQuestion,
+        "EventVarResultRefIsPenalty" => VideoReviewEvent.PenaltyAwarded,
+        "EventVarResultFoulNotInTheBox" => VideoReviewEvent.NoPenalty,
+        _ => VideoReviewEvent.None,
+    };
 
     internal static bool IsGoalLineNoGoal(string code) => code == "EventHawkeyeProvesItDidNotCrossLine";
 
@@ -231,6 +248,7 @@ internal sealed class CommentaryCue
     internal LiveLine LiveLine { get; init; }
     internal double PlaybackDelay { get; set; }
     internal int SignalIndex { get; init; } = -1;
+    internal int? ReviewReasonClock { get; init; }
     internal (int Index, int Clock)? ShotAttempt { get; init; }
     internal bool SecondHalfRestart { get; init; }
     internal string Team { get; init; }
@@ -341,8 +359,11 @@ internal sealed class MatchCommentary
     private bool goalUnderReview;
     private (CommentaryCue Cue, double DueAt)? deferredGoalVerdict;
     private (int Clock, int ScoreTotal, double ObservedAt)? videoConfirmedGoal;
-    private int? lastConfirmedVerdictClock;
-    private int? lastReviewQuestionClock;
+    private (int Clock, int? ReasonClock, bool Resolved)? goalReview;
+    private (int Clock, int? ReasonClock, bool Resolved)? penaltyReview;
+    private int? lastPenaltyIncidentBreak;
+    private (int Clock, int Index)? goalConsultation;
+    private const int ReviewWindow = 96;
     private int? lastRunClock;
     private int? lastShotClock;
     private int? lastShotIndex;
@@ -512,8 +533,10 @@ internal sealed class MatchCommentary
         varOffsideVerdictPlayed = false;
         deferredGoalVerdict = null;
         videoConfirmedGoal = null;
-        lastConfirmedVerdictClock = null;
-        lastReviewQuestionClock = null;
+        goalReview = null;
+        penaltyReview = null;
+        lastPenaltyIncidentBreak = null;
+        goalConsultation = null;
         lastRunClock = null;
         lastShotClock = null;
         lastShotIndex = null;
@@ -696,6 +719,8 @@ internal sealed class MatchCommentary
             DiscardPending(cue => MatchIntroduction.IsLineupScene(cue.Scene), "已离开赛前阵容画面");
         var justLeftHighlight = frame.Mode == MatchMode.Idle && highlight.ClosedAt is double closedAt &&
             now - closedAt <= Lifetime(CommentaryScene.Goal) && WithinWindow(frame.Clock, highlight.End, 96);
+        if (!goalUnderReview && (frame.Mode == MatchMode.Replay || frame.Mode == MatchMode.Idle && !justLeftHighlight))
+            goalConsultation = null;
         if (justLeftHighlight)
         {
             foreach (var signal in frame.Signals.OrderBy(item => item.Clock))
@@ -706,21 +731,27 @@ internal sealed class MatchCommentary
                     TrackGoalSignal(signal, frame, now);
         }
         var knownGoalClock = unmatchedGoal?.Clock ?? recentGoal?.Clock;
-        var knownBoundaryIncident = WithinWindow(frame.Clock, knownGoalClock, 96);
-        var boundaryIncident = frame.Mode == MatchMode.Idle && (knownBoundaryIncident || justLeftHighlight);
+        var knownBoundaryIncident = WithinWindow(frame.Clock, knownGoalClock, ReviewWindow) ||
+            WithinWindow(frame.Clock, goalReview?.Clock, ReviewWindow) ||
+            WithinWindow(frame.Clock, penaltyReview?.Clock, ReviewWindow);
+        var boundaryIncident = frame.Mode == MatchMode.Idle && (knownBoundaryIncident || justLeftHighlight ||
+            goalUnderReview || penaltyUnderReview);
         if (frame.Mode == MatchMode.Highlights || leavingHighlight || boundaryIncident)
             ObserveScore(frame);
         if (boundaryIncident)
         {
-            var incidentClock = knownBoundaryIncident ? knownGoalClock.Value : highlight.End;
             foreach (var signal in frame.Signals.OrderBy(item => item.Clock))
             {
                 if (!MatchSignal.IsGoalVerdictOrReview(signal.Code) || signal.Clock > frame.Clock ||
-                    !(WithinWindow(signal.Clock, incidentClock, 96) ||
-                        justLeftHighlight && signal.Clock >= highlight.Start && signal.Clock <= highlight.End) ||
+                    !(WithinWindow(signal.Clock, knownGoalClock, ReviewWindow) ||
+                        WithinWindow(signal.Clock, goalReview?.Clock, ReviewWindow) ||
+                        WithinWindow(signal.Clock, penaltyReview?.Clock, ReviewWindow) ||
+                        ClosesOutstandingReview(MatchSignal.ReviewEvent(signal.Code)) ||
+                        justLeftHighlight && signal.Clock >= highlight.Start) ||
                     !seen.Add((signal.Index, signal.Clock, signal.Code)))
                     continue;
                 if (HandleGoalVerdict(signal, frame, now, hasRecording) &&
+                    !IsReviewVerdict(MatchSignal.ReviewEvent(signal.Code)) &&
                     pending.FindLast(cue => cue.Source == signal.Code && cue.Clock == signal.Clock) is { } verdict)
                     goalAcrossBoundary = (verdict, frame.HomeGoals, frame.AwayGoals);
             }
@@ -780,7 +811,7 @@ internal sealed class MatchCommentary
             DiscardPending(cue => !IsFullTime(cue.Scene) && !IsHalftimeScene(cue.Scene) && cue.Scene != CommentaryScene.TacticalAnalysis &&
                 !(introductionPlayed && cue.Scene == CommentaryScene.Kickoff) &&
                 !CanCarryBoundaryGoal(frame, cue, now), "离开精彩片段");
-            if (CanCarryBoundaryGoal(frame, goalAcrossBoundary?.Cue, now))
+            if (pending.Any(cue => CanCarryBoundaryGoal(frame, cue, now)))
                 return TakeNext(now, playing);
             return FinishMatch(now, playing);
         }
@@ -824,6 +855,9 @@ internal sealed class MatchCommentary
             }
             if (signal.Code == "EventTeamHadBetterOfHalfWinning" && signal.Clock is >= 11250 and < 12000)
                 lastHalfSummaryClock = signal.Clock;
+            if (IsFoul(signal.Code) || MatchSignal.IsKickoff(signal.Code) ||
+                signal.Code == "EventRestartPenalty" || IsFreeKickAward(signal.Code))
+                lastPenaltyIncidentBreak = Math.Max(lastPenaltyIncidentBreak ?? signal.Clock, signal.Clock);
             if (HandleGoalVerdict(signal, frame, now, hasRecording))
                 continue;
             if (TrackGoalSignal(signal, frame, now))
@@ -969,6 +1003,10 @@ internal sealed class MatchCommentary
                 lastVolleyClock = signal.Clock;
             if (IsShotAction(scene.Value))
             {
+                if (goalConsultation is { } consultation &&
+                    (signal.Clock >= consultation.Clock || signal.Clock == lastShotClock) &&
+                    (signal.Index >= 0 && consultation.Index >= 0 ? signal.Index > consultation.Index : signal.Clock > consultation.Clock))
+                    ClearGoalConsultation();
                 lastShotClock = signal.Clock;
                 lastShotIndex = signal.Index >= 0 ? signal.Index : null;
                 DiscardPending(item => item.Scene == CommentaryScene.LooseBall && item.Clock == signal.Clock, "同一时刻已有射门");
@@ -1152,7 +1190,7 @@ internal sealed class MatchCommentary
                 continue;
             if ((permitted == null || permitted(cue)) &&
                 (candidate != CommentaryScene.TacticalAnalysis || !playing) &&
-                (!playing || protectingIntroduction || liveReservation != null || IsFullTime(candidate) || IsHalftimeScene(candidate) || CanInterrupt(candidate)) &&
+                (!playing || protectingIntroduction || liveReservation != null || IsFullTime(candidate) || IsHalftimeScene(candidate) || CanInterrupt(cue)) &&
                 (nextIndex < 0 || QueuePriority(cue).CompareTo(QueuePriority(pending[nextIndex])) > 0))
                 nextIndex = i;
         }
@@ -1326,6 +1364,9 @@ internal sealed class MatchCommentary
             deferredGoalVerdict = null;
             if (recentGoal?.Clock == signal.Clock)
                 return true;
+            if (goalConsultation is { } consultation && InSameReview(signal.Clock, consultation.Clock) &&
+                WithinWindow(signal.Clock, lastShotClock, 8) && !HasPenaltyConsultation(frame, consultation.Clock))
+                HoldGoalForReview();
             var goalDetail = GoalSignalDetail(signal.Code);
             if (unmatchedGoal?.Clock != signal.Clock)
             {
@@ -1661,11 +1702,12 @@ internal sealed class MatchCommentary
     private string ScoringTeam(MatchSnapshot frame) => frame.HomeGoals > scoreBeforeGoal.Home ? "Home" : "Away";
 
     internal bool CanCarryBoundaryGoal(MatchSnapshot frame, CommentaryCue cue, double now) =>
-        frame.Mode == MatchMode.Idle && cue != null && goalAcrossBoundary is { } confirmed &&
-        ReferenceEquals(cue, confirmed.Cue) &&
+        frame.Mode == MatchMode.Idle && cue != null &&
         WithinWindow(frame.Clock, cue.Clock, 96) && !HasExpired(cue, now) &&
-        (frame.HomeGoals, frame.AwayGoals) == (confirmed.Home, confirmed.Away) &&
-        (!IsScoredGoal(cue.Scene) || !goalUnderReview && !WasRejectedAtBoundary(cue.Clock));
+        (IsReviewVerdict(MatchSignal.ReviewEvent(cue.Source)) ||
+            goalAcrossBoundary is { } confirmed && ReferenceEquals(cue, confirmed.Cue) &&
+            (frame.HomeGoals, frame.AwayGoals) == (confirmed.Home, confirmed.Away) &&
+            (!IsScoredGoal(cue.Scene) || !goalUnderReview && !WasRejectedAtBoundary(cue.Clock)));
 
     internal bool WaitingForGoalDetails(double now) =>
         unmatchedScoreClock is int scoreClock && unmatchedGoal is { } goal &&
@@ -1739,6 +1781,7 @@ internal sealed class MatchCommentary
         recentGoalWoodwork = null;
         recentGoalReviewAt = null;
         goalUnderReview = false;
+        goalConsultation = null;
         videoConfirmedGoal = null;
         DiscardPending(item => IsScoredGoal(item.Scene) || item.Scene == CommentaryScene.GoalCelebration ||
             item.Source == GoalScoreContext.Source, "比分撤回或进球取消");
@@ -1746,11 +1789,10 @@ internal sealed class MatchCommentary
 
     private bool HandleGoalVerdict(MatchSignal signal, MatchSnapshot frame, double now, Func<CommentaryCue, bool> hasRecording)
     {
-        if (signal.Code is "EventGoalDisallowed" or "EventIllegalGoalScored" or
-            "EventScoredIllegalPenalty" or "EventVarResultRefIsNotGoalOffside")
-            rejectedGoalClock = signal.Clock;
         if (HandleVideoReview(signal, frame, now, hasRecording))
             return true;
+        if (signal.Code is "EventGoalDisallowed" or "EventIllegalGoalScored" or "EventScoredIllegalPenalty")
+            rejectedGoalClock = signal.Clock;
         if (signal.Code == "EventGoalDisallowed")
         {
             if (HasVarOffsideVerdict(signal.Clock, now))
@@ -1780,94 +1822,146 @@ internal sealed class MatchCommentary
         WithinWindow(rejectedGoalClock ?? -1, goalClock, 96) ||
         WithinWindow(lastGoalLineSequenceClock ?? -1, goalClock, 96);
 
+    private static bool IsPenaltyReview(VideoReviewEvent review) =>
+        review is VideoReviewEvent.PenaltyQuestion or VideoReviewEvent.PenaltyAwarded or VideoReviewEvent.NoPenalty;
+
+    private static bool IsReviewReason(VideoReviewEvent review) =>
+        review is VideoReviewEvent.GoalQuestion or VideoReviewEvent.OffsideQuestion or VideoReviewEvent.PenaltyQuestion;
+
+    private static bool IsReviewVerdict(VideoReviewEvent review) =>
+        review is VideoReviewEvent.GoalAllowed or VideoReviewEvent.OffsideConfirmed or VideoReviewEvent.PenaltyAwarded or VideoReviewEvent.NoPenalty;
+
+    private bool ClosesOutstandingReview(VideoReviewEvent review) =>
+        IsReviewVerdict(review) && (IsPenaltyReview(review) ? penaltyUnderReview : goalUnderReview);
+
+    private static bool InSameReview(int clock, int? earlier) =>
+        earlier.HasValue && Math.Abs((long)clock - earlier.Value) <= ReviewWindow;
+
+    private static bool BelongsToReview(int clock, (int Clock, int? ReasonClock, bool Resolved) incident, int? separator) =>
+        !(separator is int latestPlay && latestPlay > incident.Clock && latestPlay <= clock) &&
+        (!incident.Resolved || InSameReview(clock, incident.Clock));
+
+    private bool HasPenaltyConsultation(MatchSnapshot frame, int clock) =>
+        penaltyUnderReview || frame.Signals.Any(item => item.Clock >= clock && item.Clock <= frame.Clock &&
+            InSameReview(item.Clock, clock) && IsPenaltyReview(MatchSignal.ReviewEvent(item.Code)));
+
+    private void HoldGoalForReview()
+    {
+        goalUnderReview = true;
+        DiscardPending(item => IsScoredGoal(item.Scene), "进球等待视频复核");
+    }
+
+    private void ClearGoalConsultation()
+    {
+        if (goalConsultation.HasValue && goalReview is not { Resolved: false })
+            goalUnderReview = false;
+        goalConsultation = null;
+    }
+
+    private static bool ReplacesReview(CommentaryCue verdict, CommentaryCue reason)
+    {
+        var resultEvent = MatchSignal.ReviewEvent(verdict.Source);
+        var reasonEvent = MatchSignal.ReviewEvent(reason.Source);
+        return IsReviewVerdict(resultEvent) &&
+            IsReviewReason(reasonEvent) && IsPenaltyReview(resultEvent) == IsPenaltyReview(reasonEvent) &&
+            verdict.ReviewReasonClock == reason.Clock;
+    }
+
     private bool HandleVideoReview(MatchSignal signal, MatchSnapshot frame, double now, Func<CommentaryCue, bool> hasRecording)
     {
+        var review = MatchSignal.ReviewEvent(signal.Code);
+        if (review == VideoReviewEvent.None)
+            return false;
+        if (!WithinWindow(frame.Clock, signal.Clock, ReviewWindow) || finalWhistleClaimed)
+            return true;
+
+        if (review == VideoReviewEvent.Consultation)
+        {
+            if (goalReview is { Resolved: true } resolved && BelongsToReview(signal.Clock, resolved, lastShotClock) ||
+                HasPenaltyConsultation(frame, signal.Clock))
+                return true;
+            var linkedGoal = InSameReview(signal.Clock, unmatchedGoal?.Clock) || InSameReview(signal.Clock, unmatchedScoreClock) ||
+                 frame.Signals.Any(item => item.Clock <= frame.Clock && InSameReview(item.Clock, signal.Clock) &&
+                    IsBoundaryGoalSignal(item.Code, item.NativeAnyGoal) &&
+                    (!GoalMilestone(item.Code).HasValue || WithinWindow(item.Clock, lastShotClock, 8))) ||
+                 goalAcrossBoundary is { } confirmed && IsScoredGoal(confirmed.Cue.Scene) &&
+                 InSameReview(signal.Clock, confirmed.Cue.Clock) && pending.Contains(confirmed.Cue);
+            if (linkedGoal || WithinWindow(signal.Clock, lastShotClock, ReviewWindow))
+                goalConsultation = (signal.Clock, signal.Index);
+            if (linkedGoal)
+                HoldGoalForReview();
+            return true;
+        }
+
+        var question = IsReviewReason(review);
+        var penalty = IsPenaltyReview(review);
+        ref var incident = ref (penalty ? ref penaltyReview : ref goalReview);
+        var separator = penalty ? lastPenaltyIncidentBreak : lastShotClock;
+        var sameIncident = incident is { } previous && BelongsToReview(signal.Clock, previous, separator);
+        if (sameIncident && (question || incident.Value.Resolved))
+            return true;
+        var reviewClock = sameIncident ? incident.Value.ReasonClock : null;
+        if (InSameReview(signal.Clock, goalConsultation?.Clock))
+            ClearGoalConsultation();
+        incident = (signal.Clock, question ? signal.Clock : reviewClock, !question);
+
         CommentaryScene scene;
         string position = null;
-        switch (signal.Code)
+        deferredGoalVerdict = null;
+        switch (review)
         {
-            case "EventVarDecisionRefIsConsultingWithTheVar":
-                deferredGoalVerdict = null;
-                if (!penaltyUnderReview &&
-                    (unmatchedGoal is { } pendingGoal && Math.Abs((long)signal.Clock - pendingGoal.Clock) <= 96 ||
-                     unmatchedScoreClock is int scoreClock && Math.Abs((long)signal.Clock - scoreClock) <= 96 ||
-                     goalAcrossBoundary is { } confirmed && IsScoredGoal(confirmed.Cue.Scene) &&
-                     WithinWindow(signal.Clock, confirmed.Cue.Clock, 96) && pending.Contains(confirmed.Cue)))
-                {
-                    goalUnderReview = true;
-                    DiscardPending(item => IsScoredGoal(item.Scene), "进球等待视频复核");
-                }
-                if (WithinWindow(signal.Clock, lastReviewQuestionClock, 1))
-                    return true;
-                scene = CommentaryScene.VarReview;
-                position = "varreview/consulting";
-                break;
-            case "EventVarPreDecisionWasFoulInTheBox":
+            case VideoReviewEvent.PenaltyQuestion:
                 penaltyUnderReview = true;
-                deferredGoalVerdict = null;
-                lastReviewQuestionClock = signal.Clock;
                 scene = CommentaryScene.VarPenaltyReview;
                 position = signal.Clock >= 21250 ? "varreview/penalty-doubt/late" : "varreview/penalty-doubt";
                 break;
-            case "EventVarResultFoulNotInTheBox":
+            case VideoReviewEvent.NoPenalty:
                 penaltyUnderReview = false;
-                DiscardPending(item => item.Scene == CommentaryScene.VarPenaltyReview, "已收到点球复核结论");
                 scene = CommentaryScene.VarReview;
                 position = "varreview/penalty-not-awarded";
                 break;
-            case "EventVarResultRefIsPenalty":
+            case VideoReviewEvent.PenaltyAwarded:
                 penaltyUnderReview = false;
-                DiscardPending(item => item.Scene == CommentaryScene.VarPenaltyReview, "已收到点球复核结论");
                 scene = CommentaryScene.VarPenaltyConfirmed;
                 position = signal.Clock >= 20000 && Math.Abs(frame.HomeGoals - frame.AwayGoals) <= 1
                     ? "varpenaltyconfirmed/late-immediate" : "varpenaltyconfirmed/immediate";
                 break;
-            case "EventVarPreDecisionWasItAGoal":
-            case "EventVarPreDecisionWasItOffside":
-                deferredGoalVerdict = null;
-                lastReviewQuestionClock = signal.Clock;
-                goalUnderReview = true;
-                        DiscardPending(item => IsScoredGoal(item.Scene), "进球等待视频复核");
-                scene = recentGoal != null && now - recentGoal.QueuedAt < 10
+            case VideoReviewEvent.GoalQuestion:
+            case VideoReviewEvent.OffsideQuestion:
+                HoldGoalForReview();
+                scene = recentGoal != null && InSameReview(signal.Clock, recentGoal.Clock) && now - recentGoal.QueuedAt < 10
                     ? CommentaryScene.PostGoalVarReview : CommentaryScene.VarPreReview;
-                if (signal.Code == "EventVarPreDecisionWasItOffside")
+                if (review == VideoReviewEvent.OffsideQuestion)
                     position = "varreview/offside-doubt";
                 break;
-            case "EventVarResultRefIsGoal":
-                if (!goalUnderReview && WithinWindow(signal.Clock, lastConfirmedVerdictClock, 8))
-                    return true;
-                lastConfirmedVerdictClock = signal.Clock;
-                var reviewClock = unmatchedGoal?.Clock ??
-                    (WithinWindow(signal.Clock, lastReviewQuestionClock, 96) ? lastReviewQuestionClock.Value : signal.Clock);
-                deferredGoalVerdict = null;
+            case VideoReviewEvent.GoalAllowed:
+                var goalClock = unmatchedGoal?.Clock ?? reviewClock ?? signal.Clock;
                 goalUnderReview = false;
-                if (recentGoal != null && Math.Abs((long)signal.Clock - recentGoal.Clock) <= 96)
+                if (recentGoal != null && InSameReview(goalClock, recentGoal.Clock))
                     recentGoalReviewAt = now;
                 var scoreAlreadyUpdated = unmatchedScoreClock.HasValue &&
-                    Math.Abs((long)unmatchedScoreClock.Value - reviewClock) <= (frame.Mode == MatchMode.Idle ? 96 : 60) ||
-                    recentGoal != null && Math.Abs((long)recentGoal.Clock - reviewClock) <= 96;
-                videoConfirmedGoal = (reviewClock, frame.HomeGoals + frame.AwayGoals + (scoreAlreadyUpdated ? 0 : 1), now);
-                DiscardPending(item => IsGoalReview(item.Scene) || IsScoredGoal(item.Scene), "已收到视频复核结论");
+                    Math.Abs((long)unmatchedScoreClock.Value - goalClock) <= (frame.Mode == MatchMode.Idle ? ReviewWindow : 60) ||
+                    InSameReview(goalClock, recentGoal?.Clock);
+                videoConfirmedGoal = (goalClock, frame.HomeGoals + frame.AwayGoals + (scoreAlreadyUpdated ? 0 : 1), now);
+                DiscardPending(item => IsScoredGoal(item.Scene) && InSameReview(signal.Clock, item.Clock), "已收到视频复核结论");
                 scene = CommentaryScene.VarGoalConfirmed;
                 break;
-            case "EventVarResultRefIsNotGoalOffside":
+            default:
                 if (HasVarOffsideVerdict(signal.Clock, now))
                     return true;
-                deferredGoalVerdict = null;
+                rejectedGoalClock = signal.Clock;
                 DiscardUnconfirmedGoal();
-                DiscardPending(item => IsGoalReview(item.Scene), "已收到视频复核结论");
                 recentOffside = (signal.Clock, now);
                 if (lastDisallowedPlayback is { } disallowed && now - disallowed.At < 5 &&
                     WithinWindow(signal.Clock, disallowed.Clock, 8))
                     return true;
                 scene = CommentaryScene.VarGoalOverturnedOffside;
                 break;
-            default:
-                return false;
         }
-        var cue = position == "varreview/penalty-not-awarded"
-            ? ExactPositionCue(scene, signal.Code, signal.Clock, now, position)
-            : new CommentaryCue(scene, signal.Code, signal.Clock, now, position);
+        var cue = new CommentaryCue(scene, signal.Code, signal.Clock, now, position,
+            exactPositionOnly: review == VideoReviewEvent.NoPenalty) { ReviewReasonClock = reviewClock };
+        if (!question)
+            DiscardPending(item => ReplacesReview(cue, item), "已收到本次视频复核结论");
         Queue(cue, hasRecording);
         if (scene == CommentaryScene.VarGoalOverturnedOffside && pending.Contains(cue))
         {
@@ -2152,10 +2246,14 @@ internal sealed class MatchCommentary
     private static bool IsInterceptionCommentary(CommentaryScene scene) =>
         scene is CommentaryScene.Interception or CommentaryScene.PassInterceptedSequence or CommentaryScene.ClearanceAfterInterception;
 
-    private bool CanInterrupt(CommentaryScene incoming)
+    private bool CanInterrupt(CommentaryCue cue)
     {
         if (!current.HasValue)
             return false;
+        var incoming = cue.Scene;
+        if ((IsGoalReview(current) || current == CommentaryScene.VarPenaltyReview) &&
+            IsReviewVerdict(MatchSignal.ReviewEvent(cue.Source)))
+            return lastStartedCue is { } reason && reason.Scene == current && ReplacesReview(cue, reason);
         if (BroadcastTier(incoming) < BroadcastTier(current.Value))
             return false;
         if (BroadcastTier(incoming) == 2 && BroadcastTier(current.Value) < 2)
@@ -2182,8 +2280,7 @@ internal sealed class MatchCommentary
         return (IsShotOutcome(current) && IsShotOutcome(incoming)) ||
             incoming is CommentaryScene.Woodwork or CommentaryScene.PenaltyMissWoodwork ||
             incoming is CommentaryScene.VarGoalConfirmed or CommentaryScene.VarGoalOverturnedOffside &&
-                (IsGoalReview(current) || IsScoredGoal(current) || currentFromGoalReplay) ||
-            incoming == CommentaryScene.VarPenaltyConfirmed && current == CommentaryScene.VarPenaltyReview ||
+                (IsScoredGoal(current) || currentFromGoalReplay) ||
             (Priority(incoming) >= 60 && Priority(incoming) - Priority(current.Value) >= 20);
     }
 

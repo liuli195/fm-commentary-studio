@@ -311,7 +311,6 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
         LoadPosition(CommentaryScene.BigMiss, audioRoot, "bigmiss/reaction");
         LoadPosition(CommentaryScene.LateBigMiss, audioRoot, "latebigmiss/reaction");
         LoadPosition(CommentaryScene.VarReview, audioRoot, "varreview/offside-doubt");
-        LoadPosition(CommentaryScene.VarReview, audioRoot, "varreview/consulting");
         LoadPosition(CommentaryScene.VarReview, audioRoot, "varreview/penalty-not-awarded");
         LoadPosition(CommentaryScene.VarReview, audioRoot, "goallinetechnology/not-goal");
         LoadPosition(CommentaryScene.VarReview, audioRoot, "goallinetechnology/sequence/wait");

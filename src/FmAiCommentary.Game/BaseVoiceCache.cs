@@ -28,7 +28,8 @@ internal readonly record struct BaseVoiceLine(CommentaryScene Scene, string Text
     internal const string CommentaryBackground = "你是足球解说员，请保持激情和快速的解说风格。";
     internal static bool IsLegacyPosition(string position) => position != null &&
         (position.StartsWith("names/", StringComparison.OrdinalIgnoreCase) ||
-         position.StartsWith("named-fragments/", StringComparison.OrdinalIgnoreCase));
+         position.StartsWith("named-fragments/", StringComparison.OrdinalIgnoreCase) ||
+         position.Equals("varreview/consulting", StringComparison.OrdinalIgnoreCase));
 }
 
 internal enum VoiceServiceFailure { TryAgain, InvalidCredentials, NoBalance, InvalidRequest, InvalidAudio, Storage, Capacity, TranscriptUnavailable }

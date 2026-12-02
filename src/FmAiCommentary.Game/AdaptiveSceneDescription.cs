@@ -126,7 +126,6 @@ internal static class AdaptiveSceneDescription
         "goallinetechnology/not-goal" => "射门后的画面切到门线，球是否整体越过球门线还没有确认，裁判开始门线复核。",
         "goallinetechnology/sequence/wait" => "裁判正在等门线复核的信号，画面已经显示球与门线的位置，但还没有给出结果。",
         "goallinetechnology/sequence/no-goal" => "门线复核已经完成，球没有整体越过球门线，进球无效。",
-        "varreview/consulting" => "裁判来到场边观看回放，正在复核刚才的动作，最终判罚还没有给出。",
         "varreview/offside-doubt" => "进球相关的跑位可能越位，视频裁判在核对传球时刻和防线位置，结果还没有给出。",
         "varreview/penalty-not-awarded" => "此前场上出现了点球争议，复核结束后裁判决定不给点球。",
         "varreview/penalty-doubt" => "禁区内的动作可能构成点球，裁判正在等待视频复核，还没有判罚。",
