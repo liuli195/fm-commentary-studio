@@ -9,7 +9,6 @@
   "crossMatchWindow": 6,
   "crossMatchRepeatRatio": 1.0,
   "crossMatchRotationGap": 1,
-  "voiceTranscriptEndpoint": "",
   "activeTextModel": "",
   "activeVoiceProfile": "",
   "textModels": [
