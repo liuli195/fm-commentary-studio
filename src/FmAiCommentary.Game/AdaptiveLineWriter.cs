@@ -9,18 +9,13 @@ using System.Threading.Tasks;
 namespace FmAiCommentary;
 
 internal sealed record AdaptiveWritingTask(CommentaryScene Scene, string Position, int Count, IReadOnlyList<string> Existing,
-    LiveScene? Live = null, bool Initial = false)
-{
-    internal static AdaptiveWritingTask ForLive(LiveScene scene, int count, LiveLineTemplate[] existing) =>
-        new(default, LiveLineLibrary.Position(scene), count, existing.Select(line => line.Text).ToArray(), scene);
-}
+    bool Initial = false);
 
 internal static class AdaptiveLineWriter
 {
     internal const int BackgroundLinesPerRequest = 8;
     internal const int TextLimit = 90;
     internal const int InitialOrdinaryTextLimit = 22;
-    internal const int HighlightTextLimit = 45;
     internal const int DirectionLimit = 160;
 
     private const string Style =
@@ -57,7 +52,7 @@ internal static class AdaptiveLineWriter
             index.ToString("D2", System.Globalization.CultureInfo.InvariantCulture)).ToArray();
         var scenes = tasks.Select((task, index) =>
             (immediate ? "" : $"【任务 {taskIds[index]}｜需要 {task.Count} 条】\n") +
-            $"【场景描述】\n\n{Describe(task)}{ExistingSection(task.Existing)}");
+            $"【场景描述】\n\n{AdaptiveSceneDescription.Describe(task.Scene, task.Position)}{ExistingSection(task.Existing)}");
         var rules = tasks.Select((task, index) => (immediate ? "" : $"任务 {taskIds[index]}：") + WritingRules(task));
         var prompt = FormatPrompt(style, string.Join("\n\n", scenes),
             Output + "\n\n" + string.Join("\n", rules), immediate);
@@ -71,7 +66,7 @@ internal static class AdaptiveLineWriter
                 throw InvalidResult();
             var lines = tasks.Select(_ => new List<BaseVoiceLine>()).ToArray();
             var seen = tasks.Select(task => (task.Existing ?? Array.Empty<string>())
-                .Select(text => Normalize(task, text)).ToHashSet(StringComparer.Ordinal)).ToArray();
+                .Select(AdaptiveRecordingRun.Normalize).ToHashSet(StringComparer.Ordinal)).ToArray();
             foreach (var item in document.RootElement.EnumerateArray())
             {
                 if (item.ValueKind != JsonValueKind.Object || !item.TryGetProperty("taskId", out var identifier) ||
@@ -84,7 +79,7 @@ internal static class AdaptiveLineWriter
                 try
                 {
                     var line = ReadDraft(task, item, 4);
-                    if (seen[index].Add(Normalize(task, line.Text)))
+                    if (seen[index].Add(AdaptiveRecordingRun.Normalize(line.Text)))
                         lines[index].Add(line);
                 }
                 catch (InvalidDataException) { }
@@ -109,58 +104,29 @@ internal static class AdaptiveLineWriter
 
     private static BaseVoiceLine ReadDraft(AdaptiveWritingTask task, JsonElement item, int fieldCount)
     {
-        var line = ParseLine(task.Scene, task.Position, item, fieldCount, keepSlots: task.Live.HasValue);
-        if (task.Initial && !task.Live.HasValue && line.Text.Length > InitialOrdinaryTextLimit)
-            throw InvalidResult();
-        if (task.Live is { } scene && !LiveLineLibrary.CanUse(scene, new LiveLineTemplate("draft", line.Text, line.Direction, line.Delivery)))
+        var line = ParseLine(task.Scene, task.Position, item, fieldCount);
+        if (task.Initial && line.Text.Length > InitialOrdinaryTextLimit)
             throw InvalidResult();
         return line;
     }
-
-    private static string Normalize(AdaptiveWritingTask task, string text) =>
-        task.Live.HasValue ? LiveLineLibrary.Normalize(text) : AdaptiveRecordingRun.Normalize(text);
 
     private static string ExistingSection(IReadOnlyList<string> statements) => statements == null || statements.Count == 0
         ? "" : $"\n\n【已有台词】\n\n- {string.Join("\n- ", statements)}";
 
     private static string WritingRules(AdaptiveWritingTask task)
     {
-        var highlight = task.Live is { } live
-            ? live is LiveScene.Goal or LiveScene.Save or LiveScene.TippedSave or LiveScene.Woodwork
-            : MatchCommentary.IsShotAction(task.Scene) || MatchCommentary.IsShotOutcome(task.Scene) ||
-                task.Scene is CommentaryScene.PenaltyTaken or CommentaryScene.ShootoutScored or CommentaryScene.ShootoutMissed;
+        var highlight = MatchCommentary.IsShotOutcome(task.Scene) ||
+                task.Scene is CommentaryScene.Penalty or CommentaryScene.PenaltyTaken or CommentaryScene.ShootoutScored or
+                    CommentaryScene.ShootoutMissed or CommentaryScene.ShootoutFirstMiss;
         var focus = highlight
             ? "精彩镜头：让观众第一时间听清关键动作或已经确认的结果，把现场反应落在这一刻；结果未知就停在已看到的动作。具体措辞和语气由你决定。"
             : "普通镜头：自然地跟着画面，把发生的事讲清楚。";
-        var length = task.Live is { } scene && LiveCommentaryLines.IsHighlight(scene)
-            ? $"每条写一两句，含占位符最多 {HighlightTextLimit} 个字符。必须保留一个 {LiveCommentaryLines.PlayerSlot}，只出现一次。按正常口语安排位置。插件只填入执行该动作的球员；身份未知时直接去掉占位，整句仍须通顺。不要自行编造或写入任何具体球员姓名。"
-            : task.Initial && !task.Live.HasValue
-                ? $"首次打底，预先整句录制。正文最多 {InitialOrdinaryTextLimit} 个字符，不留通配符。"
-                : $"正文最多 {TextLimit} 个字符，长度跟着镜头走，可以包含几个连贯的短句。";
-        return focus + length + (task.Live switch
-        {
-            LiveScene.Woodwork => "用 {细节} 填入横梁或立柱。",
-            LiveScene.Goal => "没有 {细节} 可填。",
-            LiveScene.Introduction => "必须使用 {主队} 和 {客队}，句首可用 {赛事}，不点球员。",
-            LiveScene.AddedTime => "用「至少」和「{细节}分钟」交代最低时长，不点球员。",
-            _ => "",
-        });
+        var length = task.Initial
+            ? $"首次打底，预先整句录制。正文最多 {InitialOrdinaryTextLimit} 个字符，不留通配符。"
+            : $"正文最多 {TextLimit} 个字符，长度跟着镜头走，可以包含几个连贯的短句。";
+        return focus + length;
     }
 
-    private static string Describe(AdaptiveWritingTask task) => task.Live switch
-    {
-        LiveScene.Save => "门将做出精彩扑救。只确认把球挡住或扑出，触球部位、去向和是否抱稳均未知。",
-        LiveScene.TippedSave => "门将伸手把来球托出去，险情随这一托化解。具体方向和结果未知。",
-        LiveScene.Woodwork => "射门击中球门框，最终结果未知。",
-        LiveScene.Pace => "带球球员突然加速，甩开身边一名防守球员。后续动作未知。",
-        LiveScene.Skill => "带球球员用脚下技术晃出一个可以处理球的空当。只确认晃出空当，尚未确认过人。",
-        LiveScene.Interception => "对方传球在途中被截下，球还没到接应队员脚下，球权已经易手。位置和后续动作未知。",
-        LiveScene.Tackle => "防守球员滑铲，准确碰到并铲走对方脚下的球。只确认这一动作。",
-        LiveScene.Goal => "进球已确认，只听到球进了这一项结果。此前经过、射门方式和比分均未提供。",
-        LiveScene.Introduction => "开赛前介绍两队。比分、比赛时段和两队既往交锋未知。",
-        LiveScene.AddedTime => "裁判组公布该阶段的最低补时时长。",
-        _ => AdaptiveSceneDescription.Describe(task.Scene, task.Position),
-    };
     internal static BaseVoiceLine Parse(CommentaryScene scene, string position, string output)
     {
         try
@@ -174,7 +140,7 @@ internal static class AdaptiveLineWriter
         }
     }
 
-    private static BaseVoiceLine ParseLine(CommentaryScene scene, string position, JsonElement root, int fieldCount, bool keepSlots = false)
+    private static BaseVoiceLine ParseLine(CommentaryScene scene, string position, JsonElement root, int fieldCount)
     {
         if (root.ValueKind != JsonValueKind.Object || !UniqueFields(root, fieldCount) ||
             !root.TryGetProperty("text", out var statement) || statement.ValueKind != JsonValueKind.String ||
@@ -183,10 +149,10 @@ internal static class AdaptiveLineWriter
             !UniqueFields(parameters, 3))
             throw InvalidResult();
         var text = statement.GetString().Trim();
-        if (!keepSlots && text.StartsWith("{球员}", StringComparison.Ordinal))
+        if (text.StartsWith("{球员}", StringComparison.Ordinal))
             text = text["{球员}".Length..].TrimStart();
         var direction = cue.GetString().Trim();
-        if ((!keepSlots && !SingleLine(text, TextLimit)) || !SingleLine(direction, DirectionLimit))
+        if (!SingleLine(text, TextLimit) || !SingleLine(direction, DirectionLimit))
             throw InvalidResult();
         var delivery = new VoiceDelivery();
         foreach (var field in parameters.EnumerateObject())

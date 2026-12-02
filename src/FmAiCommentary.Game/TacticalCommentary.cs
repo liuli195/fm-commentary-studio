@@ -155,6 +155,6 @@ internal sealed class TacticalCommentary
             text.Contains("Event", StringComparison.Ordinal) || previousComments.Contains(text))
             return null;
         return new LiveLine("tactics/" + BaseVoiceCache.VoiceKey(text), text, draft.Direction, draft.Delivery,
-            false, new SpokenLine(text));
+            new SpokenLine(text));
     }
 }

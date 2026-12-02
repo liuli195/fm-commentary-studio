@@ -26,7 +26,9 @@ internal readonly record struct BaseVoiceLine(CommentaryScene Scene, string Text
     VoiceDelivery Delivery = default)
 {
     internal const string CommentaryBackground = "你是足球解说员，请保持激情和快速的解说风格。";
-    internal bool IsFixedFragment => Position?.StartsWith("named-fragments/", StringComparison.Ordinal) == true;
+    internal static bool IsLegacyPosition(string position) => position != null &&
+        (position.StartsWith("names/", StringComparison.OrdinalIgnoreCase) ||
+         position.StartsWith("named-fragments/", StringComparison.OrdinalIgnoreCase));
 }
 
 internal enum VoiceServiceFailure { TryAgain, InvalidCredentials, NoBalance, InvalidRequest, InvalidAudio, Storage, Capacity, TranscriptUnavailable }
@@ -46,16 +48,21 @@ internal sealed class BaseVoiceRun : IDisposable
     internal Task Completion { get; }
 
     internal BaseVoiceRun(BaseVoiceCache cache, string voiceSignature, IReadOnlyList<BaseVoiceLine> lines,
-        Func<BaseVoiceLine, CancellationToken, Task<byte[]>> synthesize = null, bool includeAdaptive = false)
+        Func<BaseVoiceLine, CancellationToken, Task<byte[]>> synthesize = null, bool includeAdaptive = false,
+        string legacyVoiceKey = null)
     {
         Completion = Task.Run(async () =>
         {
             var token = stop.Token;
             try
             {
+                var found = new HashSet<string>(StringComparer.Ordinal);
                 if (includeAdaptive)
                     foreach (var item in cache.ReadAdaptive(voiceSignature, token))
+                    {
+                        found.Add(item.Line.Position);
                         recordings.Enqueue(item);
+                    }
                 if (synthesize != null)
                 {
                     await cache.PrepareAsync(voiceSignature, lines, synthesize, reports.Enqueue, token,
@@ -66,8 +73,16 @@ internal sealed class BaseVoiceRun : IDisposable
                 cache.ReadAvailable(voiceSignature, lines, (scene, recording) =>
                 {
                     recordings.Enqueue((scene, recording));
+                    found.Add(scene.Position);
                     ready++;
                 }, token);
+                if (includeAdaptive)
+                    cache.ReadLegacyStarters(BaseVoiceCache.VoiceKey(voiceSignature), legacyVoiceKey, found.Contains,
+                        (line, recording) =>
+                        {
+                            recordings.Enqueue((line, recording));
+                            found.Add(line.Position);
+                        }, token);
                 reports.Enqueue(new BaseVoiceProgress(ready, lines.Count));
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested)
@@ -117,42 +132,15 @@ internal sealed class BaseVoiceCache
     private readonly string root;
     private readonly TimeSpan retryDelay;
     private readonly SemaphoreSlim prepareGate = new(1);
-    private readonly bool boundedNames;
     private readonly Func<byte[], BaseVoiceLine, CancellationToken, Task> verifyTranscript;
-    private readonly HashSet<string> protectedNames = new(StringComparer.OrdinalIgnoreCase);
-    private long nameCapacity = 64_000_000;
     private long generalCapacity = PluginConfiguration.DefaultVoiceLibraryCapacityMb * 1_000_000L;
 
-    internal BaseVoiceCache(string root, TimeSpan? retryDelay = null, bool boundedNames = false,
+    internal BaseVoiceCache(string root, TimeSpan? retryDelay = null,
         Func<byte[], BaseVoiceLine, CancellationToken, Task> verifyTranscript = null)
     {
         this.root = root;
         this.retryDelay = retryDelay ?? TimeSpan.FromSeconds(1);
-        this.boundedNames = boundedNames;
         this.verifyTranscript = verifyTranscript;
-    }
-
-    internal void ProtectName(string signature, BaseVoiceLine line)
-    {
-        ProtectNamePath(LinePath(VoiceDirectory(signature), line));
-    }
-
-    internal void ProtectNamePath(string path)
-    {
-        lock (protectedNames)
-            protectedNames.Add(path);
-    }
-
-    internal void ReleaseNames()
-    {
-        lock (protectedNames)
-            protectedNames.Clear();
-    }
-
-    internal void SetNameCapacity(long bytes)
-    {
-        lock (protectedNames)
-            nameCapacity = bytes;
     }
 
     internal void SetGeneralCapacity(long bytes) => Interlocked.Exchange(ref generalCapacity, bytes);
@@ -177,51 +165,6 @@ internal sealed class BaseVoiceCache
             throw new VoiceServiceException(VoiceServiceFailure.Capacity);
     }
 
-    internal static void MarkNamePlayed(string path)
-    {
-        if (path == null)
-            return;
-        try
-        {
-            File.SetLastWriteTimeUtc(path, DateTime.UtcNow);
-        }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
-        {
-            // Playback already succeeded. A missing timestamp must not interrupt it.
-        }
-    }
-
-    internal static IReadOnlyList<BaseVoiceLine> LoadPackagedLines()
-    {
-        using var resource = typeof(BaseVoiceCache).Assembly.GetManifestResourceStream("FmAiCommentary.BaseLines.zh-CN")
-            ?? throw new InvalidDataException("安装包缺少打底台词。");
-        using var reader = new StreamReader(resource, Encoding.UTF8);
-        var lines = new List<BaseVoiceLine>();
-        var positions = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        while (reader.ReadLine() is { } row)
-        {
-            var columns = row.Split('\t', StringSplitOptions.TrimEntries);
-            if (columns.Length != 5 || !Enum.TryParse<CommentaryScene>(columns[0], out var scene) ||
-                columns[0] != scene.ToString() || columns[1].Length == 0 || columns[3].Length == 0)
-                throw new InvalidDataException($"第 {lines.Count + 1} 行打底台词格式无效。");
-            var position = columns[2].Length == 0 ? null : columns[2];
-            if (!positions.Add(position ?? RecordingCatalog.DefaultPosition(scene)))
-                throw new InvalidDataException($"第 {lines.Count + 1} 行打底台词的位置为空或重复。");
-            var delivery = JsonSerializer.Deserialize<VoiceDelivery>(columns[4], DeliveryFormat);
-            if (!delivery.IsValid)
-                throw new InvalidDataException($"第 {lines.Count + 1} 行打底台词的配音参数超出范围。");
-            lines.Add(new BaseVoiceLine(scene, columns[1], position, columns[3], delivery));
-        }
-        return lines;
-    }
-
-    internal RecordingCatalog ReadAvailable(string voiceSignature, IReadOnlyList<BaseVoiceLine> lines)
-    {
-        var recordings = new RecordingCatalog(Random.Shared, shareStarterRecordings: true);
-        ReadAvailable(voiceSignature, lines, (line, recording) => recordings.Add(line.Scene, recording, line.Position));
-        return recordings;
-    }
-
     internal void RememberLastVoice(string signature)
     {
         var path = Path.Combine(root, "last-voice.txt");
@@ -243,7 +186,7 @@ internal sealed class BaseVoiceCache
     }
 
     internal (string Key, RecordingCatalog Catalog, bool StarterComplete)? ReadLastVoice(IReadOnlyList<BaseVoiceLine> lines,
-        bool includeLegacy = false, string readyVoiceKey = null)
+        bool includeLegacy = false, string readyVoiceKey = null, string legacyVoiceKey = null)
     {
         try
         {
@@ -254,10 +197,13 @@ internal sealed class BaseVoiceCache
             ReadDirectory(Path.Combine(root, key), lines,
                 (line, recording) => catalog.Add(line.Scene, recording, line.Position), CancellationToken.None);
             if (includeLegacy)
-                ReadLegacyStarters(key, catalog);
-            var starterComplete = catalog.Count == (includeLegacy ? StarterDrafts.OrdinaryCount : lines.Count);
+                ReadLegacyStarters(key, legacyVoiceKey, catalog.HasRecordingAt,
+                    (line, recording) => catalog.Add(line.Scene, recording, line.Position), default);
+            var starterComplete = catalog.Count == lines.Count;
             foreach (var (line, recording) in ReadAdaptiveByKey(key, default))
                 catalog.Add(line.Scene, recording, line.Position);
+            if (includeLegacy)
+                starterComplete = StarterDrafts.Positions.All(slot => catalog.HasRecordingAt(slot.Position));
             return (key, catalog, starterComplete);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
@@ -266,17 +212,29 @@ internal sealed class BaseVoiceCache
         }
     }
 
-    private void ReadLegacyStarters(string key, RecordingCatalog catalog)
+    internal void ReadLegacyStarters(string key, string legacyVoiceKey, Func<string, bool> available,
+        Action<BaseVoiceLine, Recording> add, CancellationToken token)
+    {
+        ReadLegacyStarterDirectory(key, available, add, token);
+        if (legacyVoiceKey != null && legacyVoiceKey != key && Regex.IsMatch(legacyVoiceKey, "\\A[0-9a-f]{64}\\z"))
+            ReadLegacyStarterDirectory(legacyVoiceKey, available, add, token);
+    }
+
+    private void ReadLegacyStarterDirectory(string key, Func<string, bool> available,
+        Action<BaseVoiceLine, Recording> add, CancellationToken token)
     {
         var directory = Path.Combine(root, key);
+        if (!Directory.Exists(directory))
+            return;
         foreach (var slot in StarterDrafts.Positions)
         {
-            if (catalog.HasRecordingAt(slot.Position))
+            token.ThrowIfCancellationRequested();
+            if (slot.LegacyFile == null || available(slot.Position))
                 continue;
             var line = new BaseVoiceLine(slot.Scene, "", slot.Position);
             var path = Path.Combine(directory, slot.LegacyFile);
-            if (Read(path, line) is { } audio)
-                catalog.Add(slot.Scene, FromFile(path, audio, ""), slot.Position);
+            if (Read(path) is { } audio)
+                add(line, FromFile(path, audio, ""));
         }
     }
 
@@ -396,7 +354,7 @@ internal sealed class BaseVoiceCache
         {
             CleanAdaptiveTemporaryFiles(key, cancellation);
             var index = ReadAdaptiveIndex(key, cancellation);
-            var decoded = index.Select(item => (Index: item, Audio: Read(item.Path, item.Line))).ToArray();
+            var decoded = index.Select(item => (Index: item, Audio: Read(item.Path))).ToArray();
             var removed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var (replacement, audio) in decoded)
             {
@@ -495,7 +453,7 @@ internal sealed class BaseVoiceCache
                 using var metadata = JsonDocument.Parse(input);
                 var line = metadata.RootElement.Deserialize<BaseVoiceLine>();
                 if (string.IsNullOrWhiteSpace(line.Text) || string.IsNullOrWhiteSpace(line.Direction) ||
-                    string.IsNullOrWhiteSpace(line.Position) || !line.Delivery.IsValid ||
+                    string.IsNullOrWhiteSpace(line.Position) || BaseVoiceLine.IsLegacyPosition(line.Position) || !line.Delivery.IsValid ||
                     !Enum.IsDefined(typeof(CommentaryScene), line.Scene))
                     continue;
                 var path = LinePath(directory, line);
@@ -528,13 +486,7 @@ internal sealed class BaseVoiceCache
     private Recording ReadExisting(string directory, BaseVoiceLine line)
     {
         var path = LinePath(directory, line);
-        if (Read(path, line) is { } audio)
-            return FromFile(path, audio, line.Text);
-        if (!boundedNames || line.Delivery != NameVoiceLibrary.PlayerDelivery ||
-            line.Position?.StartsWith("names/player/", StringComparison.Ordinal) != true)
-            return null;
-        var legacy = LinePath(directory, line with { Delivery = default });
-        return Read(legacy, line) is { } previous ? FromFile(legacy, previous, line.Text) : null;
+        return Read(path) is { } audio ? FromFile(path, audio, line.Text) : null;
     }
 
     internal async Task<BaseVoiceProgress> PrepareAsync(string voiceSignature, IReadOnlyList<BaseVoiceLine> lines,
@@ -579,12 +531,10 @@ internal sealed class BaseVoiceCache
             cancellation.ThrowIfCancellationRequested();
             try
             {
-                if (!boundedNames)
-                    EnsureGeneralCapacity(Path.GetFullPath(item.Path), 46);
+                EnsureGeneralCapacity(Path.GetFullPath(item.Path), 46);
                 var bytes = await SynthesizeWithRetry(item.Line, synthesize, cancellation).ConfigureAwait(false);
                 var audio = await CheckGenerated(bytes, item.Line, cancellation).ConfigureAwait(false);
-                if (!boundedNames)
-                    EnsureGeneralCapacity(Path.GetFullPath(item.Path), bytes.LongLength);
+                EnsureGeneralCapacity(Path.GetFullPath(item.Path), bytes.LongLength);
                 Directory.CreateDirectory(directory);
                 await Store(item.Path, bytes, cancellation).ConfigureAwait(false);
                 publish?.Invoke(item.Line, FromFile(item.Path, audio, item.Line.Text));
@@ -634,7 +584,7 @@ internal sealed class BaseVoiceCache
     }
 
     private Recording FromFile(string path, WavePcm audio, string text) =>
-        new(Path.GetFileName(path), audio, boundedNames ? path : null, text: text);
+        new(Path.GetFileName(path), audio, text: text);
 
     private async Task Store(string path, byte[] bytes, CancellationToken cancellation)
     {
@@ -643,62 +593,11 @@ internal sealed class BaseVoiceCache
         {
             await File.WriteAllBytesAsync(temporary, bytes, cancellation).ConfigureAwait(false);
             cancellation.ThrowIfCancellationRequested();
-            if (boundedNames)
-                StoreName(temporary, path, bytes.LongLength);
-            else
-                File.Move(temporary, path, overwrite: true);
+            File.Move(temporary, path, overwrite: true);
         }
         finally
         {
             TryDelete(temporary);
-        }
-    }
-
-    private void StoreName(string temporary, string path, long bytes)
-    {
-        lock (protectedNames)
-        {
-            var stored = new DirectoryInfo(root).EnumerateDirectories()
-                .Where(folder => (folder.Attributes & FileAttributes.ReparsePoint) == 0)
-                .SelectMany(folder => folder.EnumerateFiles())
-                .Where(file => (file.Attributes & FileAttributes.ReparsePoint) == 0 &&
-                    file.Extension is ".wav" or ".evicted" &&
-                    !string.Equals(file.FullName, path, StringComparison.OrdinalIgnoreCase))
-                .ToArray();
-            var excess = stored.Sum(file => file.Length) + bytes - nameCapacity;
-            var evict = new List<FileInfo>();
-            foreach (var file in stored.Where(file => file.Extension == ".wav" &&
-                         (file.Attributes & FileAttributes.ReadOnly) == 0 && !protectedNames.Contains(file.FullName))
-                .OrderBy(file => file.LastWriteTimeUtc).ThenBy(file => file.FullName, StringComparer.Ordinal))
-            {
-                if (excess <= 0)
-                    break;
-                evict.Add(file);
-                excess -= file.Length;
-            }
-            if (excess > 0)
-                throw new IOException("名称库没有足够的可清理空间。");
-
-            var staged = new List<(string Original, string Backup)>();
-            try
-            {
-                foreach (var file in evict)
-                {
-                    var original = file.FullName;
-                    var backup = original + "." + Guid.NewGuid().ToString("N") + ".evicted";
-                    File.Move(original, backup);
-                    staged.Add((original, backup));
-                }
-                File.Move(temporary, path, overwrite: true);
-            }
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
-            {
-                foreach (var (original, backup) in staged)
-                    File.Move(backup, original);
-                throw;
-            }
-            foreach (var (_, backup) in staged)
-                TryDelete(backup);
         }
     }
 
@@ -726,20 +625,20 @@ internal sealed class BaseVoiceCache
         {
             throw new VoiceServiceException(VoiceServiceFailure.InvalidAudio, error.Message);
         }
-        if (VoiceAudioQuality.Rejection(audio, line) is { } reason)
+        if (VoiceAudioQuality.Rejection(audio) is { } reason)
             throw new VoiceServiceException(VoiceServiceFailure.InvalidAudio, reason);
         if (verifyTranscript != null)
             await verifyTranscript(bytes, line, cancellation).ConfigureAwait(false);
         return audio;
     }
 
-    private static WavePcm Read(string path, BaseVoiceLine line)
+    private static WavePcm Read(string path)
     {
         try
         {
             using var stream = File.OpenRead(path);
             var audio = WavePcm.Read(stream);
-            return VoiceAudioQuality.Rejection(audio, line) == null ? audio : null;
+            return VoiceAudioQuality.Rejection(audio) == null ? audio : null;
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException)
         {
@@ -755,11 +654,8 @@ internal sealed class BaseVoiceCache
     {
         var input = line.Position == null ? line.Text : line.Position + "\n" + line.Text;
         if (!string.IsNullOrEmpty(line.Direction) || line.Delivery != default)
-        {
-            if (!line.IsFixedFragment)
-                input += "\n" + BaseVoiceLine.CommentaryBackground;
-            input += "\n" + line.Direction + "\n" + JsonSerializer.Serialize(line.Delivery, DeliveryFormat);
-        }
+            input += "\n" + BaseVoiceLine.CommentaryBackground + "\n" + line.Direction + "\n" +
+                JsonSerializer.Serialize(line.Delivery, DeliveryFormat);
         return Path.Combine(directory, RecordingCatalog.DefaultPosition(line.Scene) + "-" + Hash(input) + ".wav");
     }
 

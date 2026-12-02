@@ -24,20 +24,21 @@ internal sealed class MissingAudio
 
     internal bool Complete(string voiceKey, string position) => entries.Remove((voiceKey, position));
 
+    internal static bool UsesExistingRecordingOnly(string position) =>
+        position.StartsWith("addedtime/minutes", StringComparison.OrdinalIgnoreCase);
+
     internal static string Position(CommentaryCue cue)
     {
         var position = cue.AudioPosition ?? RecordingCatalog.DefaultPosition(cue.Scene);
-        return position.StartsWith("addedtime/minutes", StringComparison.Ordinal)
-            ? RecordingCatalog.DefaultPosition(cue.Scene) : position;
+        return UsesExistingRecordingOnly(position) ? RecordingCatalog.DefaultPosition(cue.Scene) : position;
     }
 
     internal bool Record(string voiceKey, CommentaryCue cue, bool hasFallback = false)
     {
-        if (string.IsNullOrEmpty(voiceKey) || (cue.RequiresParts && cue.AudioParts?.Count > 1))
+        if (string.IsNullOrEmpty(voiceKey))
             return false;
         var position = Position(cue);
-        if (position.StartsWith("names/", StringComparison.Ordinal) ||
-            position.StartsWith("named-fragments/", StringComparison.Ordinal))
+        if (BaseVoiceLine.IsLegacyPosition(position))
             return false;
         var key = (voiceKey, position);
         if (entries.TryGetValue(key, out var existing))

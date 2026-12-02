@@ -17,8 +17,8 @@ if (args.Length == 2 && args[0] == "--check-game-settings")
 {
     using var assembly = new PEReader(File.OpenRead(args[1]));
     var metadata = assembly.GetMetadataReader();
-    if (metadata.ManifestResources.Any(resource => metadata.GetString(metadata.GetManifestResource(resource).Name) ==
-            "FmAiCommentary.BaseLines.zh-CN"))
+    if (metadata.ManifestResources.Any(resource => metadata.GetString(metadata.GetManifestResource(resource).Name) is
+            "FmAiCommentary.BaseLines.zh-CN" or "FmAiCommentary.Tests.LegacyBaseLines"))
         throw new InvalidDataException("The distributed plugin must not embed playable starter text.");
     foreach (var handle in metadata.MemberReferences)
     {
@@ -421,17 +421,17 @@ foreach (var (competition, previousGoals, expected) in new[]
         throw new InvalidDataException("A first-half two-goal margin used the wrong competition context.");
 }
 
-foreach (var (code, gap, shotScene, goalScene) in new[]
+foreach (var (code, gap, goalScene) in new[]
 {
-    ("EventShotVolleyRightFoot", 12, CommentaryScene.VolleyShot, CommentaryScene.VolleyGoal),
-    ("EventShotHalfVolley", 13, CommentaryScene.HalfVolleyShot, CommentaryScene.Goal),
+    ("EventShotVolleyRightFoot", 12, CommentaryScene.VolleyGoal),
+    ("EventShotHalfVolley", 13, CommentaryScene.Goal),
 })
 {
     match.Reset();
     var originalShot = new MatchSnapshot(700, 0, 0, MatchMode.Highlights, new[] { new MatchSignal(1, 700, code) });
     var result = new MatchSnapshot(700 + gap, 1, 0, MatchMode.Highlights,
         new[] { new MatchSignal(2, 700 + gap, "EventGoalScored") });
-    if (match.Observe(originalShot, 0, false, _ => true).Next?.Scene != shotScene ||
+    if (match.Observe(originalShot, 0, false, _ => true).Next != null ||
         match.ObserveAfterGoalDetails(result, 1, false, _ => true).Next?.Scene != goalScene)
         throw new InvalidDataException("The volley and its confirmation were not mapped with the reference window.");
     var replayFrame = new MatchSnapshot(result.Clock, 1, 0, MatchMode.Replay, result.Signals);
@@ -444,7 +444,7 @@ var missedShots = new[]
 {
     ("EventShotJustOver", 8, CommentaryScene.ShotMissSequence, "shotmisssequence/close"),
     ("EventShotWellWide", 8, CommentaryScene.ShotMissSequence, "shotmisssequence/normal"),
-    ("EventIntoSideNetting", 8, CommentaryScene.ShotMissSequence, "shotmisssequence/close"),
+    ("EventIntoSideNetting", 8, CommentaryScene.ShotMissSequence, "shotmisssequence/side-netting"),
     ("EventShotJustOver", 9, CommentaryScene.ShotJustOver, (string)null),
     ("EventShotJustWide", 9, CommentaryScene.ShotJustWide, (string)null),
     ("EventShotWellWide", 9, CommentaryScene.WaywardShot, (string)null),
@@ -477,7 +477,7 @@ var curlingShotOver = match.Observe(new MatchSnapshot(6527, 0, 0, MatchMode.High
     new[] { new MatchSignal(2, 6527, "EventShotOver") }), 0.5, false,
     cue => cue.Scene == CommentaryScene.ShotMissSequence).Next;
 if (curlingShotOver?.Scene != CommentaryScene.ShotMissSequence ||
-    curlingShotOver.AudioPosition != "shotmisssequence/normal")
+    curlingShotOver.AudioPosition != "shotmisssequence/high")
     throw new InvalidDataException("A curling shot over the bar did not use the available miss recording.");
 
 foreach (var resultFirst in new[] { false, true })
@@ -1135,8 +1135,6 @@ var actionCases = new[]
     ("EventCrossHighFromRight", CommentaryScene.HighCrossRight),
     ("EventCrossLowFromRight", CommentaryScene.LowCrossRight),
     ("EventCrossLowFarPostFromRightFirstTime", CommentaryScene.FirstTimeCross),
-    ("EventShotFromAngleHeader", CommentaryScene.HeaderShot),
-    ("EventShotFromDistanceBanana", CommentaryScene.LongRangeShot),
     ("EventRefereePlaysAdvantage", CommentaryScene.Advantage),
     ("EventRefereePlayedAdvantageButBroughtBack", CommentaryScene.AdvantageBroughtBack),
     ("EventHeaderPass", CommentaryScene.HeaderPass),
@@ -1206,8 +1204,8 @@ var previousMiss = new MatchSnapshot(14000, 0, 0, MatchMode.Highlights,
 var nextAttempt = new MatchSnapshot(14020, 0, 0, MatchMode.Highlights,
     new[] { new MatchSignal(2, 14020, "EventDefaultShot") });
 if (match.Observe(previousMiss, 0, false, _ => true).Next?.Scene != CommentaryScene.BigMiss ||
-    match.Observe(nextAttempt, 1, true, _ => true).Next?.Scene != CommentaryScene.Shot)
-    throw new InvalidDataException("The new shot did not replace a still-playing miss from the preceding attempt.");
+    match.Observe(nextAttempt, 1, true, _ => true).Next != null)
+    throw new InvalidDataException("The new shot must not start an opening line over the preceding result.");
 foreach (var (leadIn, restart, gap, expected) in new[]
 {
     ("EventPassShortForward", "EventRestartThrowIn", 10, CommentaryScene.PassRunsOutForThrowIn),
@@ -1297,7 +1295,7 @@ var looseBeforeShot = new MatchSnapshot(1000, 0, 0, MatchMode.Highlights, new[]
     new MatchSignal(1, 1000, "EventLooseBallInArea"),
     new MatchSignal(2, 1000, "EventDefaultShot"),
 });
-if (match.Observe(looseBeforeShot, 0, false, _ => true).Next?.Scene != CommentaryScene.Shot ||
+if (match.Observe(looseBeforeShot, 0, false, _ => true).Next != null ||
     match.Observe(looseBeforeShot, 0.5, false, _ => true).Next != null)
     throw new InvalidDataException("A loose-ball call duplicated a shot in the same instant.");
 match.Reset();
@@ -1445,10 +1443,10 @@ var quietCue = new MatchSnapshot(6600, 0, 0, MatchMode.Highlights, Array.Empty<M
 var quietAttack = new MatchSnapshot(6601, 0, 0, MatchMode.Highlights,
     new[] { new MatchSignal(1, 6601, "EventInCentralAttack") });
 var quietShot = new MatchSnapshot(6602, 0, 0, MatchMode.Highlights,
-    new[] { new MatchSignal(2, 6602, "EventDefaultShot") });
+    new[] { new MatchSignal(2, 6602, "EventShotHitsPost") });
 if (match.Observe(quietCue, 1, false, _ => true).Next?.Scene != CommentaryScene.QuietSpell ||
     match.Observe(quietAttack, 1.25, true, _ => true).Next != null ||
-    match.Observe(quietShot, 1.5, true, _ => true).Next?.Scene != CommentaryScene.Shot)
+    match.Observe(quietShot, 1.5, true, _ => true).Next?.Scene != CommentaryScene.Woodwork)
     throw new InvalidDataException("Quiet commentary must yield to a shot, while ordinary build-up cannot interrupt it.");
 match.Reset();
 for (var i = 0; i < 8; i++)
@@ -1734,7 +1732,7 @@ var distinctScenes = new[]
     ("EventTakeGoalKick", 0, 0, CommentaryScene.GoalKickTaken),
     ("EventRestartIndirectFreekick", 0, 0, CommentaryScene.FreeKickAwarded),
     ("EventShortFreeKick", 0, 0, CommentaryScene.FreeKickTaken),
-    ("EventShotFromDistanceFreeKick", 0, 0, CommentaryScene.FreeKickTaken),
+    ("EventShotFromDistanceFreeKick", 0, 0, (CommentaryScene?)null),
     ("EventHalfTimeWhistle", 0, 0, CommentaryScene.HalfTimeScoreless),
     ("EventHalfTimeWhistle", 1, 1, CommentaryScene.HalfTimeLevel),
     ("EventHalfTimeWhistle", 1, 0, CommentaryScene.HalfTimeOneGoalLead),
@@ -2133,29 +2131,52 @@ foreach (var (home, away, text, scene, position) in addedTimeCases)
         throw new InvalidDataException("The actual score or stated minutes did not select the correct stoppage-time line.");
 }
 Console.WriteLine("Stoppage time: verified score groups and the explicit minute positions.");
-match.Reset();
-var longAddedTime = new MatchSnapshot(22600, 0, 0, MatchMode.Highlights,
-    new[] { new MatchSignal(1, 22600, "EventTimeAddedOn", "至少补时十三分钟") });
-var dynamicAddedTime = match.Observe(longAddedTime, 0, false, _ => true).Next;
-if (dynamicAddedTime?.AudioParts == null || !dynamicAddedTime.AudioParts.SequenceEqual(new[]
-    { "named-fragments/added-time", "named-fragments/number/10", "named-fragments/number/3", "named-fragments/minutes" }))
-    throw new InvalidDataException("Stoppage time did not assemble the stated minutes from shared clips.");
 var stoppageRecordings = new RecordingCatalog(new Random(0), shareStarterRecordings: true);
 var stoppageAudio = WavePcm.Read(new MemoryStream(WavePcm.WrapMono16(new MemoryStream(new byte[] { 1, 0 }), 24000)));
+foreach (var position in new[]
+{
+    "named-fragments/added-time", "named-fragments/number/2", "named-fragments/number/10",
+    "named-fragments/number/3", "named-fragments/minutes",
+})
+    stoppageRecordings.Add(CommentaryScene.AddedTimeLevel, position.Replace('/', '-') + ".wav", stoppageAudio, position);
+stoppageRecordings.Add(CommentaryScene.AddedTimeLevel, "only-three-minutes.wav", stoppageAudio, "addedtime/minutes3");
+foreach (var (minutes, text) in new[] { (2, "至少补时两分钟"), (13, "至少补时十三分钟") })
+{
+    var clock = 22600;
+    var announcement = new MatchSnapshot(clock, 0, 0, MatchMode.Highlights,
+        new[] { new MatchSignal(1, clock, "EventTimeAddedOn", text) });
+    var missing = new List<CommentaryCue>();
+    var checking = new MatchCommentary(reportMissing: missing.Add);
+    if (checking.Observe(announcement, 0, false, stoppageRecordings.HasRecording).Next != null ||
+        missing.Count != 1 || missing[0].Scene != CommentaryScene.AddedTimeLevel)
+        throw new InvalidDataException($"Only fragments and a three-minute recording cannot serve {minutes} minutes.");
+}
 stoppageRecordings.Add(CommentaryScene.AddedTimeLevel, "generic-added-time.wav", stoppageAudio);
-match.Reset();
-var genericAddedTime = match.Observe(longAddedTime, 0, false, stoppageRecordings.HasRecording).Next;
-if (genericAddedTime == null || stoppageRecordings.Select(genericAddedTime)?.Name != "generic-added-time.wav")
-    throw new InvalidDataException("Missing number recordings should keep the generic stoppage call available.");
+foreach (var text in new[] { "至少补时两分钟", "至少补时十三分钟", "" })
+{
+    var announcement = new MatchSnapshot(22600, 0, 0, MatchMode.Highlights,
+        new[] { new MatchSignal(1, 22600, "EventTimeAddedOn", text) });
+    var cue = new MatchCommentary().Observe(announcement, 0, false, stoppageRecordings.HasRecording).Next;
+    if (cue == null || stoppageRecordings.Reserve(cue)?.Clip.Name != "generic-added-time.wav")
+        throw new InvalidDataException("Only a complete generic stoppage recording may replace a missing exact line.");
+}
+stoppageRecordings.Add(CommentaryScene.AddedTimeLevel, "exact-two-minutes.wav", stoppageAudio, "addedtime/minutes2");
 var shortAddedTime = new MatchSnapshot(22600, 0, 0, MatchMode.Highlights,
     new[] { new MatchSignal(1, 22600, "EventTimeAddedOn", "至少补时两分钟") });
-foreach (var position in new[] { "named-fragments/added-time", "named-fragments/number/2", "named-fragments/minutes" })
-    stoppageRecordings.Add(CommentaryScene.AddedTimeLevel, "part.wav", stoppageAudio, position);
-stoppageRecordings.Add(CommentaryScene.AddedTimeLevel, "exact-two-minutes.wav", stoppageAudio, "addedtime/minutes2");
-match.Reset();
-var exactAddedTime = match.Observe(shortAddedTime, 0, false, stoppageRecordings.HasRecording).Next;
-if (exactAddedTime == null || stoppageRecordings.Select(exactAddedTime)?.Name != "exact-two-minutes.wav")
-    throw new InvalidDataException("Ready exact stoppage recordings should keep their reference priority over assembled clips.");
+var localMinutes = new RecordingCatalog(new Random(0));
+localMinutes.RegisterPosition("addedtime/minutes2");
+localMinutes.Add(CommentaryScene.AddedTimeLevel, "whole-added-time.wav", stoppageAudio);
+var emptyMinuteFolder = new MatchCommentary().Observe(shortAddedTime, 0, false, localMinutes.HasRecording).Next;
+if (emptyMinuteFolder == null || localMinutes.Reserve(emptyMinuteFolder)?.Clip.Name != "whole-added-time.wav")
+    throw new InvalidDataException("An empty minute folder must still allow the generic whole recording.");
+var exactStoppage = new MatchCommentary().Observe(shortAddedTime, 0, false, stoppageRecordings.HasRecording).Next;
+if (exactStoppage == null || stoppageRecordings.Reserve(exactStoppage)?.Clip.Name != "exact-two-minutes.wav")
+    throw new InvalidDataException("The matching complete two-minute recording must be preferred.");
+var exactUnavailable = new CommentaryCue(CommentaryScene.AddedTimeLevel, "test", 0, 0,
+    "addedtime/minutes4", exactPositionOnly: true);
+if (stoppageRecordings.HasRecording(exactUnavailable) || stoppageRecordings.Reserve(exactUnavailable) != null)
+    throw new InvalidDataException("An exact-position query must not accept a generic recording.");
+Console.WriteLine("Stoppage time: fragments do not play, complete matching recordings take priority, and missing data uses a whole generic line.");
 
 var restartCases = new[]
 {
@@ -2316,68 +2337,8 @@ if (match.Observe(noHalftimeRecording, 0, false, cue => cue.Scene == CommentaryS
     throw new InvalidDataException("A halftime line for a different score context was selected.");
 Console.WriteLine("Reference routing: verified distinct passing and halftime scenes and rejected mismatched audio.");
 
-var repeatHistory = new PlaybackRepetition();
-repeatHistory.Played(new RecordingSelection(null, new[] { ("names/player/a", "name-a", ""), ("shot", "line-a", "") }));
-repeatHistory.Played(new RecordingSelection(null, new[] { ("names/player/b", "name-b", ""), ("shot", "line-a", "") }));
-repeatHistory.Played("shot", "line-b");
-repeatHistory.FinishMatch();
-repeatHistory.FinishMatch();
-repeatHistory.BeginMatch();
-repeatHistory.Played("pass", "other");
-repeatHistory.FinishMatch();
-if (repeatHistory.Measure("shot") is not { Matches: 2, Appeared: 1, MaxPlays: 3, AverageRepeats: 0.5 })
-    throw new InvalidDataException("The same match must finish once and a match without shots must count as zero.");
-repeatHistory.BeginMatch();
-repeatHistory.Played("shot", "line-a");
-repeatHistory.Played("shot", "line-a");
-repeatHistory.BeginMatch();
-if (repeatHistory.Measure("shot").Matches != 2)
-    throw new InvalidDataException("Leaving an unfinished match must not add it to completed repeat statistics.");
-for (var index = 0; index < 4; index++)
-{
-    repeatHistory.FinishMatch();
-    repeatHistory.BeginMatch();
-}
-if (repeatHistory.Measure("shot") is not { Matches: 5, Appeared: 0, AverageRepeats: 0 })
-    throw new InvalidDataException("The oldest match must leave the rolling five-match window.");
-repeatHistory.Window = 2;
-if (repeatHistory.Measure("shot").Matches != 2)
-    throw new InvalidDataException("A shorter configured window must immediately change the measured sample size.");
-var repetitionCatalog = new RecordingCatalog(new Random(0));
-repetitionCatalog.Add(CommentaryScene.Shot, "only-shot.wav", stoppageAudio);
-var planningHistory = new PlaybackRepetition();
-for (var game = 0; game < 2; game++)
-{
-    for (var eventIndex = 0; eventIndex < 3; eventIndex++)
-        planningHistory.Played("shot", "only-shot.wav");
-    planningHistory.FinishMatch();
-    planningHistory.BeginMatch();
-}
-if (planningHistory.AdditionsNeeded("shot", repetitionCatalog, target: 1.2) != 1 ||
-    planningHistory.AdditionsNeeded("shot", repetitionCatalog, target: 1.2, alreadyPreparing: 1) != 0 ||
-    planningHistory.AdditionsNeeded("unobserved", repetitionCatalog, target: 1.2) != 0)
-    throw new InvalidDataException("Prediction must plan the minimum needed using the same selector and count pending clips.");
-var frequentShotHistory = new PlaybackRepetition();
-for (var eventIndex = 0; eventIndex < 25; eventIndex++)
-    frequentShotHistory.Played("shot", "only-shot.wav");
-frequentShotHistory.FinishMatch();
-if (frequentShotHistory.Plan(repetitionCatalog, 1.2) is not
-    [{ Position: "shot", AverageRepeats: 24, Remaining: 27 }] ||
-    frequentShotHistory.AdditionsNeeded("shot", repetitionCatalog, target: 1.2, alreadyPreparing: 26) != 1)
-    throw new InvalidDataException("A high-repeat scene must stay in the plan when reaching the target needs more variants than single-match plays.");
-try
-{
-    frequentShotHistory.Plan(repetitionCatalog, 1.2, new System.Threading.CancellationToken(canceled: true));
-    throw new InvalidDataException("An obsolete repeat plan must stop before producing a result.");
-}
-catch (OperationCanceledException) { }
-var planningAfterNewAudio = repetitionCatalog.Snapshot();
-planningAfterNewAudio.Add(CommentaryScene.Shot, "new-shot.wav", stoppageAudio);
-if (planningHistory.Plan(planningAfterNewAudio, 1.2).Length != 0 ||
-    planningHistory.Plan(repetitionCatalog, 1.2).Length != 1)
-    throw new InvalidDataException("New audio can make a repeat plan unnecessary even before another match finishes.");
 var repeatBacklog = new RepeatBacklog();
-repeatBacklog.Replace("voice-a", planningHistory.Plan(repetitionCatalog, 1.2));
+repeatBacklog.Replace("voice-a", new[] { new RepetitionPlanItem(CommentaryScene.Shot, "shot", 1, 1) });
 var nextRepeat = repeatBacklog.Next("voice-a");
 if (nextRepeat is not { Scene: CommentaryScene.Shot, Position: "shot", Remaining: 1 } ||
     repeatBacklog.Next("voice-b") != null)
@@ -2396,54 +2357,7 @@ if (!repeatBacklog.RotatePositions("voice-a").SetEquals(new[] { "foul" }) ||
     repeatBacklog.RotatePositions("voice-b").Count != 0)
     throw new InvalidDataException("Inventory replanning can continue only uncompleted rotations of the current batch and voice.");
 
-var rotationHistory = new PlaybackRepetition();
-for (var game = 0; game <= 10; game++)
-{
-    if (game % 2 == 0)
-        rotationHistory.Played("shot", "same-line.wav");
-    rotationHistory.Played("pass", "same-pass.wav");
-    rotationHistory.Played("pass", "same-pass.wav");
-    rotationHistory.FinishMatch();
-    rotationHistory.BeginMatch();
-    if (game < 10 && rotationHistory.RotationCandidates(1.2, 1).Length != 0)
-        throw new InvalidDataException("Rotation needs the configured number of actual appearances.");
-}
-if (rotationHistory.Snapshot().RotationCandidates(1.2, 1) is not
-    [{ Position: "shot", RepeatedStatement: "same-line.wav", Share: 1 }])
-    throw new InvalidDataException("A low-frequency line can qualify across gaps. A frequent line must not qualify.");
-var rotationCatalog = new RecordingCatalog(new Random(0));
-rotationCatalog.Add(CommentaryScene.Shot, new Recording("same-line.wav", stoppageAudio, adaptive: true));
-if (rotationHistory.PlanRotations(rotationCatalog, 1.2, 1).ToArray() is not [{ Rotation: true, Retired: null }])
-    throw new InvalidDataException("The sole existing line must be kept when low-frequency coverage grows to two lines.");
-rotationCatalog.Add(CommentaryScene.Shot, "other-line.wav", stoppageAudio);
-if (rotationHistory.PlanRotations(rotationCatalog, 1.2, 1).ToArray() is not [{ Rotation: true, Retired: "same-line.wav" }])
-    throw new InvalidDataException("A frequently repeated adaptive line should be replaced when an alternative exists.");
-var baselineRotation = new RecordingCatalog(new Random(0));
-var alternateFormat = WavePcm.Read(new MemoryStream(WavePcm.WrapMono16(new MemoryStream(new byte[] { 1, 0 }), 48000)));
-baselineRotation.Add(CommentaryScene.Shot, "same-line.wav", stoppageAudio);
-baselineRotation.Add(CommentaryScene.Shot, "other-line.wav", alternateFormat);
-if (rotationHistory.PlanRotations(baselineRotation, 1.2, 1).ToArray() is not
-    [{ Rotation: true, Retired: null, SupersededStarter: "same-line.wav" }])
-    throw new InvalidDataException("A recurring starter must be moved to standby instead of being deleted.");
-baselineRotation.Add(CommentaryScene.Shot,
-    new Recording("new-line.wav", alternateFormat, adaptive: true, supersededStarter: "same-line.wav"));
-if (baselineRotation.RecordingCount("shot") != 2 || rotationHistory.PlanRotations(baselineRotation, 1.2, 1).Any() ||
-    Enumerable.Range(0, 12).Any(_ => baselineRotation.Select(CommentaryScene.Shot)?.Name == "same-line.wav"))
-    throw new InvalidDataException("A standby starter should be skipped by ordinary selection and subsequent rotation.");
-baselineRotation.Add(CommentaryScene.Shot, "player.wav", stoppageAudio, "names/player/demo");
-var onlyStarterFits = new CommentaryCue(CommentaryScene.Shot, "demo", 0, 0, requiresParts: true,
-    sharedBodyNamePosition: "names/player/demo");
-if (baselineRotation.Select(onlyStarterFits)?.Name != "player.wav + same-line.wav")
-    throw new InvalidDataException("A standby starter should still be selectable if it is the only compatible recording.");
-rotationHistory.Played("shot", "new-line.wav");
-rotationHistory.FinishMatch();
-if (rotationHistory.RotationCandidates(1.2, 1).Length != 0 ||
-    rotationHistory.RotationCandidates(1.2, 0.8) is not [{ Position: "shot" }])
-    throw new InvalidDataException("A changed line must break a unanimous sample. A lower configured threshold may still qualify.");
-rotationHistory.Clear();
-if (rotationHistory.RotationCandidates(1.2, 0.8).Length != 0)
-    throw new InvalidDataException("Leaving a save must clear that save's in-memory rotation history.");
-
+LegacyRecordingSamples.CheckRetiredPositions();
 var historyDirectory = Directory.CreateTempSubdirectory("fm-repetition-");
 try
 {
@@ -2451,12 +2365,11 @@ try
     var history = new PlaybackRepetition();
     for (var completed = 0; completed < 6; completed++)
     {
-        history.Played(new RecordingSelection(null, new[]
-            { ("names/player/private-sample", "private-name.wav", ""), ("shot", "same-shot.wav", "") }), CommentaryScene.Shot);
+        history.Played(new RecordingSelection(new Recording("same-shot.wav", null), "shot"), CommentaryScene.Shot);
         if (!history.FinishMatch() || history.FinishMatch())
             throw new InvalidDataException("Each completed run counts once, even when the terminal event repeats.");
         var beforeSignoff = history.Revision;
-        if (!history.Played(new RecordingSelection(null, new[] { ("fulltimesignoff", "goodnight.wav", "") }),
+        if (!history.Played(new RecordingSelection(new Recording("goodnight.wav", null), "fulltimesignoff"),
                 CommentaryScene.FullTimeSignoff) || history.Revision == beforeSignoff)
             throw new InvalidDataException("A closing line played after the terminal signal must update the completed match.");
         history.BeginMatch();
@@ -2466,6 +2379,11 @@ try
     store.Write("test/save-a", history.Export());
     var legacyPath = Path.Combine(historyDirectory.FullName, BaseVoiceCache.VoiceKey("test/save-a") + ".json");
     var legacyState = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(legacyPath)).AsObject();
+    var originalHistory = (legacyState["SentenceMatches"] ?? legacyState["Matches"]).AsArray();
+    var legacyShortWindow = new JsonArray(originalHistory.TakeLast(5).Select(match => match.DeepClone()).ToArray());
+    legacyShortWindow[0].AsArray().Single(play => play["Position"].GetValue<string>() == "shot")["Statement"] = "old-projection.wav";
+    legacyState["SentenceMatches"] = originalHistory.DeepClone();
+    legacyState["Matches"] = legacyShortWindow;
     legacyState["RecentMatchIds"] = new System.Text.Json.Nodes.JsonArray(System.Text.Json.Nodes.JsonValue.Create(105));
     File.WriteAllText(legacyPath, legacyState.ToJsonString());
     var otherCareer = new PlaybackRepetition();
@@ -2475,21 +2393,44 @@ try
     var reopened = new RepetitionStore(historyDirectory.FullName);
     var reconstructed = new PlaybackRepetition();
     reconstructed.Restore(reopened.Read("test/save-a"));
-    if (reconstructed.Measure("shot") is not { Matches: 5, Appeared: 5, AverageRepeats: 0 } ||
-        !reconstructed.RotationCandidates(1.2, 1).Select(item => item.RepeatedStatement).ToHashSet()
+    if (reconstructed.CompletedMatches != 6 ||
+        !reconstructed.SentenceRotations(1).Select(item => item.RepeatedStatement).ToHashSet()
             .SetEquals(new[] { "same-shot.wav", "goodnight.wav" }) ||
         reconstructed.CanRotate("voice-a", 1) || !reconstructed.CanRotate("voice-b", 1))
         throw new InvalidDataException("Completed matches, cross-match observations and the last rotation must survive restart.");
     reconstructed.Played("shot", "same-shot.wav");
     reconstructed.Played("shot", "same-shot.wav");
     if (!reconstructed.FinishMatch() || reconstructed.FinishMatch() || reconstructed.FinishedTotal != 7 ||
-        reconstructed.Measure("shot") is not { Matches: 5, Appeared: 5, AverageRepeats: 0.2 })
-        throw new InvalidDataException("A new playthrough counts against the five-run window after reloading old history.");
+        reconstructed.CompletedMatches != 6)
+        throw new InvalidDataException("A new playthrough counts against the six-match window after reloading old history.");
+    store.Write("test/save-a", reconstructed.Export());
+    var rewrittenHistory = JsonNode.Parse(File.ReadAllText(legacyPath)).AsObject();
+    if (rewrittenHistory.ContainsKey("SentenceMatches") || rewrittenHistory["Matches"].AsArray().Count != 6)
+        throw new InvalidDataException("History must be saved as one six-match window.");
     if (!reconstructed.CanRotate("voice-a", 1))
         throw new InvalidDataException("One completed match after restart must release the default rotation gap.");
+    var olderMatch = originalHistory[0].DeepClone().AsArray();
+    var olderShot = olderMatch.Single(play => play["Position"].GetValue<string>() == "shot");
+    olderShot["Statement"] = "earlier-match.wav";
+    olderShot["Sentence"] = "file:earlier-match.wav";
+    var widerLegacyProjection = new JsonArray(new[] { olderMatch.DeepClone(), olderMatch.DeepClone() }
+        .Concat(originalHistory.Select(match => match.DeepClone())).ToArray());
+    legacyState["FinishedTotal"] = 8;
+    legacyState["Matches"] = widerLegacyProjection;
+    File.WriteAllText(legacyPath, legacyState.ToJsonString());
+    var wider = new PlaybackRepetition { CrossMatchWindow = 8 };
+    wider.Restore(reopened.Read("test/save-a"));
+    if (wider.CompletedMatches != 8 || wider.SentenceRotations(0.25)
+        .Single(candidate => candidate.RepeatedStatement == "earlier-match.wav").Share != 0.25)
+        throw new InvalidDataException("If the old Matches window is wider, preserve its earlier matches before the authoritative sentence observations.");
+    wider.CrossMatchWindow = 6;
+    if (wider.CompletedMatches != 6 || wider.SentenceRotations(0.25)
+        .Any(candidate => candidate.RepeatedStatement == "earlier-match.wav"))
+        throw new InvalidDataException("A smaller configured window immediately narrows playback history.");
+    store.Write("test/save-a", reconstructed.Export());
     var beforeSwitch = reconstructed.Revision;
     reconstructed.Restore(reopened.Read("test/save-b"));
-    if (reconstructed.CompletedMatches != 1 || reconstructed.RotationCandidates(1.2, 1).Length != 0 ||
+    if (reconstructed.CompletedMatches != 1 || reconstructed.SentenceRotations(1).Length != 0 ||
         reconstructed.Revision == beforeSwitch || !reconstructed.CanRotate("voice-a", 1) || reopened.Read(null) != null)
         throw new InvalidDataException("Switching saves must not reuse another save's evidence, rotation gap or in-flight plan.");
     var files = historyDirectory.GetFiles();
@@ -2504,14 +2445,19 @@ try
 
     var shared = new PlaybackRepetition();
     shared.Played("shot", "shared-voice.wav");
-    if (!shared.FinishMatch(BaseVoiceCache.VoiceKey("old-scope") + "-17.json"))
+    if (!shared.FinishMatch())
         throw new InvalidDataException("The first completed fixture must be recorded.");
     store.Write("library-a", shared.Export());
+    var sharedPath = Path.Combine(historyDirectory.FullName, BaseVoiceCache.VoiceKey("library-a") + ".json");
+    var oldSharedState = JsonNode.Parse(File.ReadAllText(sharedPath)).AsObject();
+    oldSharedState["CompletedFixtures"] = new JsonArray(JsonValue.Create("17.json"));
+    File.WriteAllText(sharedPath, oldSharedState.ToJsonString());
     var anotherSave = new PlaybackRepetition();
     anotherSave.Restore(store.Read("library-a"));
-    if (anotherSave.FinishMatch("17.json") || anotherSave.FinishedTotal != 1 ||
-        anotherSave.Measure("shot").Appeared != 1 || store.Read("library-b") != null)
-        throw new InvalidDataException("The same voice keeps history across loads without double counting a fixture.");
+    anotherSave.Played("shot", "shared-voice.wav");
+    if (!anotherSave.FinishMatch() || anotherSave.FinishMatch() || anotherSave.FinishedTotal != 2 ||
+        anotherSave.CompletedMatches != 2 || store.Read("library-b") != null)
+        throw new InvalidDataException("A fully replayed fixture must count, while repeated signals in one visit must not.");
 }
 finally
 {
@@ -2540,10 +2486,9 @@ detectedAbsence.Observe(new MatchSnapshot(1000, 0, 0, MatchMode.Highlights,
 if (missingAudio.Entries.Single() is not { VoiceKey: "test-voice", Scene: CommentaryScene.ImportantChallenge,
         Position: "importantchallenge", Encounters: 2 })
     throw new InvalidDataException("The same eligible missing scene must be counted twice as one voice-specific entry.");
-var missingParts = new CommentaryCue(CommentaryScene.NamedScoreline, "test", 600, 0,
-    audioParts: new[] { "names/team/test", "named-fragments/number/2" }, requiresParts: true);
-if (missingAudio.Record("test-voice", missingParts))
-    throw new InvalidDataException("Several missing audio pieces must not become a single generic recording request.");
+foreach (var legacyPosition in new[] { "names/team/test", "named-fragments/number/2" })
+    if (missingAudio.Record("test-voice", new CommentaryCue(CommentaryScene.AddedTimeLevel, "test", 600, 0, legacyPosition)))
+        throw new InvalidDataException("Legacy fragments must never become new recording requests.");
 var firstMissing = missingAudio.Next("test-voice");
 if (firstMissing is not { Encounters: 2 } || missingAudio.Next("other-voice") != null)
     throw new InvalidDataException("Only the matching voice may pick up a recorded absence.");
@@ -2559,7 +2504,7 @@ try
     {
         try
         {
-            await AdaptiveRecordingRun.DraftAsync(adaptiveCache, "test-voice", firstMissing.Value,
+            await AdaptiveRecordingCheck.DraftAsync(adaptiveCache, "test-voice", firstMissing.Value,
                 (request, _, _) =>
                 {
                     canceledAfterWriting.Cancel();
@@ -2575,7 +2520,7 @@ try
     }
     try
     {
-        await AdaptiveRecordingRun.PrepareAsync(adaptiveCache, "test-voice", firstMissing.Value,
+        await AdaptiveRecordingCheck.PrepareAsync(adaptiveCache, "test-voice", firstMissing.Value,
             (request, _, _) => Task.FromResult(AdaptiveLineWriter.Parse(request.Scene, request.Position, "{}")),
             (_, _) =>
             {
@@ -2587,7 +2532,7 @@ try
     catch (InvalidDataException) { }
     try
     {
-        await AdaptiveRecordingRun.PrepareAsync(adaptiveCache, "test-voice", firstMissing.Value,
+        await AdaptiveRecordingCheck.PrepareAsync(adaptiveCache, "test-voice", firstMissing.Value,
             (request, _, _) => Task.FromResult(new BaseVoiceLine(request.Scene, " 已有台词。 ", request.Position, "自然地报出。")),
             (_, _) =>
             {
@@ -2597,7 +2542,7 @@ try
         throw new InvalidOperationException("Duplicate writing unexpectedly succeeded.");
     }
     catch (InvalidDataException) { }
-    var prepared = await AdaptiveRecordingRun.PrepareAsync(adaptiveCache, "test-voice", firstMissing.Value,
+    var prepared = await AdaptiveRecordingCheck.PrepareAsync(adaptiveCache, "test-voice", firstMissing.Value,
         (missing, _, _) => Task.FromResult(new BaseVoiceLine(missing.Scene, "这一脚把球断了下来！", missing.Position,
             "球权突然易手，利落而有精神。")),
         (_, _) =>
@@ -2649,7 +2594,7 @@ try
     var draftsWhenFull = 0;
     try
     {
-        await AdaptiveRecordingRun.PrepareAsync(adaptiveCache, "test-voice", firstMissing.Value,
+        await AdaptiveRecordingCheck.PrepareAsync(adaptiveCache, "test-voice", firstMissing.Value,
             (_, _, _) =>
             {
                 draftsWhenFull++;
@@ -2669,7 +2614,7 @@ try
     capacity.Reset("test-voice", "writer-endpoint", "writer-model");
     var capacityWrites = 0;
     var capacitySpeech = 0;
-    var overflow = await AdaptiveRecordingRun.DraftAsync(adaptiveCache, "test-voice", firstMissing.Value,
+    var overflow = await AdaptiveRecordingCheck.DraftAsync(adaptiveCache, "test-voice", firstMissing.Value,
         (request, _, _) =>
         {
             capacityWrites++;
@@ -2696,7 +2641,7 @@ try
         capacity.Allows("another-missing-position", null) ||
         !capacity.Allows(overflow.Line.Position, prepared.Recording.Name))
         throw new InvalidDataException("Exceeding the limit after synthesis must leave the existing audio intact.");
-    var secondAdaptive = await AdaptiveRecordingRun.PrepareAsync(adaptiveCache, "test-voice", firstMissing.Value,
+    var secondAdaptive = await AdaptiveRecordingCheck.PrepareAsync(adaptiveCache, "test-voice", firstMissing.Value,
         (request, _, _) => Task.FromResult(new BaseVoiceLine(request.Scene, "又一次把球断下来了。", request.Position, "自然。")),
         (_, _) => Task.FromResult(waveBytes), default);
     if (secondAdaptive.Recording == null || Directory.GetFiles(indexFolder, "*.wav").Length != 2)
@@ -2706,14 +2651,14 @@ try
         Task.FromResult(new BaseVoiceLine(request.Scene, "看准这一下，球权换人了！", request.Position, "自然。"));
     try
     {
-        await AdaptiveRecordingRun.PrepareAsync(adaptiveCache, "test-voice", firstMissing.Value, WriteReplacement,
+        await AdaptiveRecordingCheck.PrepareAsync(adaptiveCache, "test-voice", firstMissing.Value, WriteReplacement,
             (_, _) => Task.FromResult(new byte[12]), default, retired: prepared.Recording.Name);
         throw new InvalidOperationException("Invalid replacement audio was accepted.");
     }
     catch (VoiceServiceException error) when (error.Failure == VoiceServiceFailure.InvalidAudio) { }
     try
     {
-        await AdaptiveRecordingRun.PrepareAsync(adaptiveCache, "test-voice", firstMissing.Value, WriteReplacement,
+        await AdaptiveRecordingCheck.PrepareAsync(adaptiveCache, "test-voice", firstMissing.Value, WriteReplacement,
             (_, _) => Task.FromResult(WavePcm.WrapMono16(new MemoryStream(new byte[] { 1, 0, 2, 0 }), 24000)),
             default, retired: prepared.Recording.Name);
         throw new InvalidOperationException("A replacement larger than its available space was accepted.");
@@ -2723,14 +2668,14 @@ try
         throw new InvalidDataException("A failed replacement must keep the old file and its index readable.");
     try
     {
-        await AdaptiveRecordingRun.PrepareAsync(adaptiveCache, "test-voice", firstMissing.Value, WriteReplacement,
+        await AdaptiveRecordingCheck.PrepareAsync(adaptiveCache, "test-voice", firstMissing.Value, WriteReplacement,
             (_, _) => throw new InvalidOperationException("A clip without an adaptive index must never be replaced."),
             default, retired: "starter.wav");
         throw new InvalidOperationException("A starter or unknown clip was accepted for replacement.");
     }
     catch (VoiceServiceException error) when (error.Failure == VoiceServiceFailure.Capacity) { }
     var oldIndex = File.ReadAllBytes(wavePath + ".adaptive.json");
-    var replaced = await AdaptiveRecordingRun.PrepareAsync(adaptiveCache, "test-voice", firstMissing.Value, WriteReplacement,
+    var replaced = await AdaptiveRecordingCheck.PrepareAsync(adaptiveCache, "test-voice", firstMissing.Value, WriteReplacement,
         (_, _) => Task.FromResult(waveBytes), default, retired: prepared.Recording.Name);
     var resultingClips = new BaseVoiceCache(adaptiveFolder.FullName).ReadAdaptive("test-voice");
     if (File.Exists(wavePath) || File.Exists(wavePath + ".adaptive.json") ||
@@ -2827,126 +2772,6 @@ finally
     adaptiveFolder.Delete(recursive: true);
 }
 
-var comparisonFolder = Directory.CreateTempSubdirectory("fm-adaptive-comparison-");
-try
-{
-    const string voice = "comparison-voice";
-    var passPosition = RecordingCatalog.DefaultPosition(CommentaryScene.ForwardPass);
-    var challengePosition = RecordingCatalog.DefaultPosition(CommentaryScene.ImportantChallenge);
-    var seedCache = new BaseVoiceCache(comparisonFolder.FullName);
-    var challenge = new MissingRecording(BaseVoiceCache.VoiceKey(voice), CommentaryScene.ImportantChallenge, challengePosition, 1);
-    var pass = new MissingRecording(challenge.VoiceKey, CommentaryScene.ForwardPass, passPosition, 0);
-    var writes = 0;
-    var clips = 0;
-    var chars = 0;
-    const int comparisonMatches = 6;
-    Task<byte[]> MockSpeech(BaseVoiceLine line, CancellationToken _)
-    {
-        clips++;
-        chars += line.Text.Length;
-        return Task.FromResult(WavePcm.WrapMono16(new MemoryStream(new byte[] { (byte)clips, 0 }), 24000));
-    }
-    Task<BaseVoiceLine> MockWriter(MissingRecording request, IReadOnlyList<string> known, CancellationToken _)
-    {
-        writes++;
-        var statement = request.Position == passPosition
-            ? new[] { "这一下传得挺有想法。", "一脚送向前场，看看能不能接上！", "球交了出去，进攻接着往前走。" }
-                .First(text => !known.Contains(text))
-            : new[] { "卡得真准！一下就把球权抢过来了。", "硬是抢下来了！这一下真漂亮。" }
-                .First(text => !known.Contains(text));
-        return Task.FromResult(new BaseVoiceLine(request.Scene, statement, request.Position, "现场解说，利落自然。"));
-    }
-    RecordingCatalog ReadComparisonCatalog(BaseVoiceCache cache, bool includeAdaptive)
-    {
-        var catalog = new RecordingCatalog(new Random(0));
-        catalog.Add(CommentaryScene.ForwardPass, "starter-pass.wav", stoppageAudio, passPosition);
-        if (includeAdaptive)
-            foreach (var (line, recording) in cache.ReadAdaptive(voice))
-                catalog.Add(line.Scene, recording, line.Position);
-        return catalog;
-    }
-    (PlaybackRepetition Repetition, int Played, int Missing) ReplayComparison(RecordingCatalog catalog)
-    {
-        var history = new PlaybackRepetition();
-        var missing = 0;
-        var played = 0;
-        for (var game = 0; game < comparisonMatches; game++)
-        {
-            var playback = new MatchCommentary(reportMissing: cue =>
-            {
-                if (cue.Scene == CommentaryScene.ImportantChallenge)
-                    missing++;
-            });
-            for (var phase = 0; phase < 5; phase++)
-            {
-                var clock = 200 + phase * 500;
-                var signal = new MatchSignal(phase + 1, clock, phase == 4 ? "EventKeyChallenge" : "EventPassShortForward");
-                var frame = new MatchSnapshot(clock, 0, 0, MatchMode.Highlights, new[] { signal });
-                var cue = playback.Observe(frame, phase * 20, false, catalog.HasRecording).Next;
-                if (cue != null && catalog.Reserve(cue) is { } choice)
-                {
-                    played++;
-                    catalog.MarkPlayed(choice);
-                    history.Played(choice, cue.Scene);
-                }
-            }
-            history.FinishMatch();
-            history.BeginMatch();
-        }
-        return (history, played, missing);
-    }
-
-    await AdaptiveRecordingRun.PrepareAsync(seedCache, voice, pass, MockWriter, MockSpeech, default);
-    await AdaptiveRecordingRun.PrepareAsync(seedCache, voice, challenge, MockWriter, MockSpeech, default);
-    var baselineCatalog = ReadComparisonCatalog(seedCache, includeAdaptive: false);
-    var baselineOnly = ReplayComparison(baselineCatalog);
-    var reopenComparison = new BaseVoiceCache(comparisonFolder.FullName);
-    var reusedCatalog = ReadComparisonCatalog(reopenComparison, includeAdaptive: true);
-    var beforeReplay = (writes, clips, chars);
-    var reused = ReplayComparison(reusedCatalog);
-    var baselinePlan = baselineOnly.Repetition.AdditionsNeeded(passPosition, baselineCatalog, 1.2);
-    var reusePlan = reused.Repetition.AdditionsNeeded(passPosition, reusedCatalog, 1.2);
-    if ((writes, clips, chars) != beforeReplay || baselinePlan != 3 || reusePlan != 2)
-        throw new InvalidDataException($"Replay must reuse stored audio and predict smaller batches. " +
-            $"Plans {baselinePlan}/{reusePlan}, played {baselineOnly.Played}/{reused.Played}, " +
-            $"observed {baselineOnly.Repetition.Measure(passPosition)}/{reused.Repetition.Measure(passPosition)}.");
-    for (var added = 0; added < reusePlan; added++)
-        await AdaptiveRecordingRun.PrepareAsync(reopenComparison, voice, pass, MockWriter, MockSpeech, default);
-    var rotations = reused.Repetition.PlanRotations(reusedCatalog, 1.2, 1).ToArray();
-    if (baselineOnly.Repetition.RotationCandidates(1.2, 0).Length != 0 ||
-        reused.Repetition.RotationCandidates(1.2, 1) is not [{ Share: 1 }] ||
-        rotations is not [{ Scene: CommentaryScene.ImportantChallenge, Remaining: 1, Rotation: true,
-            Retired: null, SupersededStarter: null }] || rotations[0].Position != challengePosition)
-        throw new InvalidDataException("Six appearances of the same low-frequency recording must add a second option.");
-    var rotation = rotations[0];
-    var rotationRequest = new MissingRecording(challenge.VoiceKey, rotation.Scene, rotation.Position, 0);
-    await AdaptiveRecordingRun.PrepareAsync(reopenComparison, voice, rotationRequest, MockWriter, MockSpeech, default);
-    var extended = ReplayComparison(ReadComparisonCatalog(reopenComparison, includeAdaptive: true));
-    var basisRepeats = baselineOnly.Repetition.Measure(passPosition).AverageRepeats;
-    var reuseRepeats = reused.Repetition.Measure(passPosition).AverageRepeats;
-    var extraRepeats = extended.Repetition.Measure(passPosition).AverageRepeats;
-    var crossMatch = extended.Repetition.RotationCandidates(1.2, 0);
-    if ((baselineOnly.Played, baselineOnly.Missing, basisRepeats) != (24, 6, 3.0) ||
-        (reused.Played, reused.Missing, reuseRepeats) != (30, 0, 2.0) ||
-        (extended.Played, extended.Missing, extraRepeats) != (30, 0, 1.0))
-        throw new InvalidDataException($"The same game events must show less repetition and fewer missing calls. " +
-            $"Played {baselineOnly.Played}/{reused.Played}/{extended.Played}, " +
-            $"missing {baselineOnly.Missing}/{reused.Missing}/{extended.Missing}, " +
-            $"repeats {basisRepeats}/{reuseRepeats}/{extraRepeats}.");
-    if (crossMatch is not [{ Share: 0.5 }] || crossMatch[0].Position != challengePosition)
-        throw new InvalidDataException("The two challenge recordings must play in three matches each.");
-    var addedUsage = (Writes: writes - beforeReplay.writes, Clips: clips - beforeReplay.clips, Characters: chars - beforeReplay.chars);
-    if (addedUsage != (reusePlan + 1, reusePlan + 1, 43))
-        throw new InvalidDataException($"Unexpected added draft requests, speech requests or characters: {addedUsage}.");
-    Console.WriteLine($"Adaptive replay: 30 events per run, missing {baselineOnly.Missing}/{reused.Missing}/{extended.Missing}, " +
-        $"average pass repeats {basisRepeats}/{reuseRepeats}/{extraRepeats}, dominant challenge share 100%/{crossMatch[0].Share:P0}. " +
-        $"Added {addedUsage.Characters} mock speech characters.");
-}
-finally
-{
-    comparisonFolder.Delete(recursive: true);
-}
-
 var skipped = new System.Collections.Generic.List<(CommentaryScene Scene, string Reason)>();
 var traceableMatch = new MatchCommentary((cue, reason) => skipped.Add((cue.Scene, reason)));
 if (traceableMatch.Observe(firstPass, 0, false, _ => false).Next != null ||
@@ -3003,7 +2828,7 @@ if (match.Observe(new MatchSnapshot(1001, 0, 0, MatchMode.Highlights,
     throw new InvalidDataException("Match-flow commentary did not observe the twenty-five-second interval.");
 match.Reset();
 var initialShot = new MatchSnapshot(1000, 0, 0, MatchMode.Highlights,
-    new[] { new MatchSignal(1, 1000, "EventDefaultShot") });
+    new[] { new MatchSignal(1, 1000, "EventShotHitsPost") });
 match.MarkPlaybackStarted(match.Observe(initialShot, 0, false, _ => true).Next, 0);
 var shortGapActions = new MatchSnapshot(1010, 0, 0, MatchMode.Highlights,
     new[] { new MatchSignal(2, 1009, "EventCrossIt"), new MatchSignal(3, 1010, "EventFoulPush") });
@@ -3059,11 +2884,12 @@ try
           ],
           "activeTextModel": "a",
           "activeVoiceProfile": "voice",
+          "nameLibraryCapacityMb": 0,
           "untouched": {"limit": 256}
         }
         """);
     var loaded = PluginConfiguration.Load(configPath);
-    if (!loaded.Enabled || loaded.NameLibraryCapacityMb != 64 || loaded.ActiveTextModel != "a" || loaded.TextModels.Count != 2 ||
+    if (!loaded.Enabled || loaded.ActiveTextModel != "a" || loaded.TextModels.Count != 2 ||
         loaded.ActiveVoiceProfile != "voice" || loaded.VoiceProfiles.Count != 2 ||
         loaded.SelectedTextModel is not { Model: "test-a", Endpoint: "https://example.invalid/v1/chat/completions", ApiKey: "sample-only" } ||
         loaded.SelectedVoice is not { Provider: "sample-provider", Voice: "sample" } ||
@@ -3136,13 +2962,15 @@ try
     }
     expectedConfig["nameLibraryCapacityMb"] = 96;
     expectedConfig["crossMatchWindow"] = 8;
+    expectedConfig["repeatWindowMatches"] = "ignored legacy setting";
     expectedConfig["crossMatchRepeatRatio"] = 0.875;
     expectedConfig["crossMatchRotationGap"] = 2;
     File.WriteAllText(configPath, expectedConfig.ToJsonString());
     PluginConfiguration.Select(configPath, ModelChoices.Text, "a");
     if (PluginConfiguration.Load(configPath) is not
-        { NameLibraryCapacityMb: 96, CrossMatchWindow: 8, CrossMatchRepeatRatio: 0.875, CrossMatchRotationGap: 2 })
-        throw new InvalidDataException("Capacity and rotation settings must survive model changes.");
+        { CrossMatchWindow: 8, CrossMatchRepeatRatio: 0.875, CrossMatchRotationGap: 2 } ||
+        JsonNode.Parse(File.ReadAllText(configPath))["nameLibraryCapacityMb"].GetValue<int>() != 96)
+        throw new InvalidDataException("Rotation settings and old configuration fields must survive model changes.");
     Console.WriteLine("Configuration: verified loading, saving a single choice and preserving the rest.");
 }
 finally
@@ -3209,7 +3037,7 @@ if (!ChooseShootoutRecordings("EventTakePenalty", 30007, "Home").SequenceEqual(n
     !ChooseShootoutRecordings("EventShootoutScored", 30010, "Away").SequenceEqual(new[] { "ShootoutMatchPoint.wav" }))
     throw new InvalidDataException("The deciding kick, reprieve and match point did not reach their own recordings.");
 
-var packagedLines = BaseVoiceCache.LoadPackagedLines();
+var packagedLines = LegacyRecordingSamples.ReadLegacyLines();
 var qualityRoot = Directory.CreateTempSubdirectory("fm-voice-quality-");
 try
 {
@@ -3225,17 +3053,13 @@ try
 
     var qualityVoice = new BaseVoiceCache(qualityRoot.FullName, TimeSpan.Zero);
     var quiet = QualityWave((4800, 0));
-    var good = QualityWave((9600, 6000));
+    var good = QualityWave((48000, 6000));
     var clipped = QualityWave((4800, short.MaxValue));
-    var digit = CommentaryNumbers.Fragments[4];
-    var name = new NameVoiceLibrary(qualityRoot.FullName).Player(new MatchPlayer(1, "Home", "示例名"));
-    var longDigit = QualityWave((48000, 6000));
-    var duplicatedName = QualityWave((9600, 6000), (9600, 0), (9600, 6000), (9600, 0));
     var starter = packagedLines[0];
-    var linesToCheck = new[] { starter, digit, name, packagedLines[2], packagedLines[1] };
+    var linesToCheck = new[] { starter, packagedLines[2], packagedLines[1] };
     var inputs = new Dictionary<BaseVoiceLine, byte[]>
     {
-        [starter] = quiet, [digit] = longDigit, [name] = duplicatedName, [packagedLines[2]] = clipped, [packagedLines[1]] = good,
+        [starter] = quiet, [packagedLines[2]] = clipped, [packagedLines[1]] = good,
     };
     var result = await qualityVoice.PrepareAsync("baseline", linesToCheck, (line, _) => Task.FromResult(inputs[line]));
     if (result.Failure != VoiceServiceFailure.InvalidAudio || result.Generated != 1 ||
@@ -3281,27 +3105,13 @@ try
         throw new InvalidDataException("Recorded audio must be sent only to the local verifier.");
     Task Verify(byte[] audio, BaseVoiceLine line, CancellationToken token) => checker.VerifyAsync(endpoint, audio, line, token);
     var general = new BaseVoiceCache(transcriptRoot.FullName, verifyTranscript: Verify);
-    var names = new NameVoiceLibrary(transcriptRoot.FullName, Verify);
-    var pedri = names.Player(new MatchPlayer(1, "Home", "佩德里"));
-    foreach (var wrong in new[] { "佩德罗", "佩德里，佩德里", "佩德里，进球了", "" })
-    {
-        transcript = wrong;
-        var rejected = await names.Cache.PrepareAsync("voice", new[] { pedri }, (_, _) => Task.FromResult(wave));
-        if (rejected.Failure != VoiceServiceFailure.InvalidAudio || rejected.Ready != 0 ||
-            names.Cache.ReadAvailable("voice", new[] { pedri }).Count != 0)
-            throw new InvalidDataException("Wrong, repeated, extra or unconfirmed name speech must not be saved.");
-    }
-    transcript = "佩德里！";
-    var accepted = await names.Cache.PrepareAsync("voice", new[] { pedri }, (_, _) => Task.FromResult(wave));
-    if (accepted.Generated != 1)
-        throw new InvalidDataException("A matching name should be saved.");
-    var digit = CommentaryNumbers.Fragments[3];
-    transcript = "４";
-    var wrongDigit = await general.PrepareAsync("voice", new[] { digit }, (_, _) => Task.FromResult(wave));
-    transcript = "３。";
-    var rightDigit = await general.PrepareAsync("voice", new[] { digit }, (_, _) => Task.FromResult(wave));
-    if (wrongDigit.Failure != VoiceServiceFailure.InvalidAudio || rightDigit.Generated != 1)
-        throw new InvalidDataException("Digits must match the expected spoken value.");
+    var line = new BaseVoiceLine(CommentaryScene.AddedTimeLevel, "裁判示意至少补时三分钟。", "addedtime/minutes3");
+    transcript = "裁判示意至少补时４分钟。";
+    var wrongMinute = await general.PrepareAsync("voice", new[] { line }, (_, _) => Task.FromResult(wave));
+    transcript = "裁判示意至少补时３分钟。";
+    var rightMinute = await general.PrepareAsync("voice", new[] { line }, (_, _) => Task.FromResult(wave));
+    if (wrongMinute.Failure != VoiceServiceFailure.InvalidAudio || rightMinute.Generated != 1)
+        throw new InvalidDataException("The full stoppage-time call must report the correct number of minutes.");
     offline = true;
     try
     {
@@ -3309,7 +3119,7 @@ try
         throw new InvalidDataException("A missing transcript service must not publish a new clip.");
     }
     catch (VoiceServiceException error) when (error.Failure == VoiceServiceFailure.TranscriptUnavailable) { }
-    if (requests != 8)
+    if (requests != 3)
         throw new InvalidDataException("All pre-write content checks must be observed.");
     Console.WriteLine("Speech content: rejected wrong, repeated and extra words, checked digits, and blocked publication without the verifier.");
 }
@@ -3572,7 +3382,7 @@ try
     if (pending is not { Encounters: 2 } || chainMissing.Entries.Count != 1)
         throw new InvalidDataException("The second missing event must update the same entry without scheduling a second draft.");
     var liveCache = new BaseVoiceCache(modelChainFolder.FullName);
-    var newAudio = await AdaptiveRecordingRun.DraftAsync(liveCache, selectedSignature, pending.Value,
+    var newAudio = await AdaptiveRecordingCheck.DraftAsync(liveCache, selectedSignature, pending.Value,
         (item, known, token) => AdaptiveLineWriter.WriteAsync(writer, draftProfile, item.Scene, item.Position, token, known),
         (line, token) => voiceClient.SynthesizeAsync(doubaoProfile, line.Text, token, line.Direction, line.Delivery), default);
     var committed = liveCache.TryCommitAdaptive(selectedSignature, newAudio, null, default);
@@ -3601,27 +3411,6 @@ finally
 var sampleDelivery = packagedLines.Single(line => line.Scene == CommentaryScene.Goal);
 var sampleDirection = sampleDelivery.Direction;
 var expectedInstruction = "你是足球解说员，请保持激情和快速的解说风格。 " + sampleDirection;
-var fragments = NameVoiceLibrary.FixedFragments.ToArray();
-var nextFragment = 0;
-using (var fragmentHttp = new HttpClient(new TestHttpHandler(async request =>
-{
-    using var payload = JsonDocument.Parse(await request.Content.ReadAsStringAsync());
-    var body = payload.RootElement;
-    var settings = body.GetProperty("voice_settings");
-    var instruction = nextFragment < 11 ? null : nextFragment < 20 ? "只念正文一次，语气自然清楚。" :
-        "只念正文一次，语气专注，稍带紧张。";
-    var sent = settings.GetProperty("instructions");
-    if (body.GetProperty("text").GetString() != fragments[nextFragment++].Text ||
-        (instruction == null ? sent.GetArrayLength() != 0 : sent.GetArrayLength() != 1 || sent[0].GetString() != instruction) ||
-        settings.TryGetProperty("speed", out _))
-        throw new InvalidDataException("A fixed fragment must send its own text and instruction without the shared background.");
-    return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(completedResponse) };
-})))
-{
-    var fragmentSpeech = new DoubaoSpeechClient(fragmentHttp);
-    foreach (var fragment in fragments)
-        await fragmentSpeech.SynthesizeAsync(doubaoProfile, fragment, default);
-}
 var speechStatus = System.Net.HttpStatusCode.OK;
 var speechResponse = completedResponse;
 int? expectedPitch = null;
@@ -3752,283 +3541,21 @@ using (var speechClient = new System.Net.Http.HttpClient(new TestHttpHandler(asy
         throw new InvalidDataException("Usage must track one cancelled stream and exclude requests cancelled before dispatch.");
     Console.WriteLine("Doubao speech: verified request, decoding, permission, quota, interruption and per-request usage with a simulated service.");
 }
-var publicNames = new NameVoiceLibrary(".");
 await LiveSpeechTransitionCheck.Run();
 EventRepeatCheck.Run();
+
 PlaybackPolicyCheck.Run();
 await TacticalCommentaryCheck.Run(doubaoProfile, completedResponse);
 SentenceRepetitionCheck.Run();
 
-var streamingMatch = new MatchCommentary();
-if (LiveCommentaryLines.StarterCount != 30)
-    throw new InvalidDataException("The first installation must have 27 live text starters and three verified slide-tackle lines.");
-var liveSave = streamingMatch.Observe(new MatchSnapshot(110, 0, 0, MatchMode.Highlights,
-    new[] { new MatchSignal(1, 110, "EventGreatSave") }, liveEnabled: true), 1, false, _ => true).Next;
-if (liveSave?.LiveLine is not { Scene: LiveScene.Save } saveFacts ||
-    !LiveCommentaryLines.Choose(saveFacts, null).Text.StartsWith("扑出来了！", StringComparison.Ordinal))
-    throw new InvalidDataException("A confirmed great save must offer a live line without a player name.");
-var ordinaryDuringLive = streamingMatch.Observe(new MatchSnapshot(111, 0, 0, MatchMode.Highlights,
-    new[] { new MatchSignal(2, 111, "EventPassShortForward") }, liveEnabled: true), 1.25, true, _ => true, liveSave);
-if (ordinaryDuringLive.Next != null)
-    throw new InvalidDataException("An ordinary pass must not interrupt a pending or playing live sentence.");
-var latestHighlight = new MatchCommentary();
-var originalHighlight = latestHighlight.Observe(new MatchSnapshot(100, 0, 0, MatchMode.Highlights,
-    new[] { new MatchSignal(1, 100, "EventGreatSave") }, liveEnabled: true), 1, false, _ => true).Next;
-var followupHighlights = new MatchSnapshot(110, 0, 0, MatchMode.Highlights, new[]
-{
-    new MatchSignal(2, 104, "EventRunPastOpponentWithPace"),
-    new MatchSignal(3, 109, "EventCreateSpaceWithSkillMove"),
-}, liveEnabled: true);
-if (latestHighlight.Observe(followupHighlights, 1.2, true, _ => true, originalHighlight).Next != null)
-    throw new InvalidDataException("A still-pending highlight must not be cut by another equal-tier event.");
-latestHighlight.MarkPlaybackStarted(originalHighlight, 1.3);
-var latestHighlightCue = latestHighlight.Observe(followupHighlights, 1.4, true, _ => true, originalHighlight).Next;
-if (latestHighlightCue?.LiveLine?.Scene != LiveScene.Skill || latestHighlightCue.Clock != 109 ||
-    MatchCommentary.IsHighlightTakeover(latestHighlightCue, originalHighlight))
-    throw new InvalidDataException("A started highlight must yield to the newest valid equal-tier event, never to an older event.");
-if (latestHighlight.Observe(followupHighlights, 1.6, false, _ => true).Next?.LiveLine?.Scene == LiveScene.Pace)
-    throw new InvalidDataException("Earlier queued highlights must not come back after the newer scene took over.");
-var equalClockHighlights = new MatchCommentary();
-var equalClockStart = equalClockHighlights.Observe(new MatchSnapshot(100, 0, 0, MatchMode.Highlights,
-    new[] { new MatchSignal(2, 100, "EventGreatSave") }, liveEnabled: true), 1, false, _ => true).Next;
-equalClockHighlights.MarkPlaybackStarted(equalClockStart, 1);
-var newerAtSameClock = equalClockHighlights.Observe(new MatchSnapshot(100, 0, 0, MatchMode.Highlights, new[]
-{
-    new MatchSignal(1, 100, "EventRunPastOpponentWithPace"),
-    new MatchSignal(3, 100, "EventRunPastOpponentWithPace"),
-    new MatchSignal(4, 100, "EventCreateSpaceWithSkillMove"),
-}, liveEnabled: true), 1.3, true, _ => true, equalClockStart).Next;
-if (newerAtSameClock?.LiveLine?.Scene != LiveScene.Skill || newerAtSameClock.SignalIndex != 4 ||
-    MatchCommentary.IsHighlightTakeover(newerAtSameClock, equalClockStart))
-    throw new InvalidDataException("Highlights at the same clock must follow the game's event order.");
-var matchingHighlight = new MatchCommentary();
-var activeHighlight = matchingHighlight.Observe(new MatchSnapshot(100, 0, 0, MatchMode.Highlights,
-    new[] { new MatchSignal(1, 100, "EventGreatSave") }, liveEnabled: true), 1, false, _ => true).Next;
-matchingHighlight.MarkPlaybackStarted(activeHighlight, 1);
-var onlyLine = new LiveLineTemplate("matched", "漂亮！这一球处理得太好了。", "比赛解说。", default);
-var repeatGuard = new RecentCommentary();
-repeatGuard.MarkStarted(LiveCommentaryLines.Choose(activeHighlight.LiveLine, null, new[] { onlyLine }).Speech);
-var blockedTakeover = matchingHighlight.Observe(followupHighlights, 1.3, true, _ => true, activeHighlight, cue =>
-    LiveCommentaryLines.Choose(cue.LiveLine, null, new[] { onlyLine },
-        option => !repeatGuard.WouldRepeat(option.Speech, 1.3)) != null);
-if (blockedTakeover.Next != null || blockedTakeover.StopCurrent || blockedTakeover.FadeCurrent)
-    throw new InvalidDataException("Matching text without another variant must leave the started highlight alone.");
-var anonymousShortGoal = LiveCommentaryLines.Choose(new LiveLineFacts(LiveScene.Goal), null);
-if (anonymousShortGoal.Named || !anonymousShortGoal.Text.StartsWith("球进了！", StringComparison.Ordinal) ||
-    LiveLineLibrary.CanUse(LiveScene.Goal,
-        new LiveLineTemplate("Goal/long", new string('啊', AdaptiveLineWriter.HighlightTextLimit + 1), "很兴奋。", default)))
-    throw new InvalidDataException("A short goal must read naturally without a name and reject long replacements.");
-var goalDuringLive = streamingMatch.ObserveAfterGoalDetails(new MatchSnapshot(120, 1, 0, MatchMode.Highlights,
-    new[] { new MatchSignal(3, 120, "EventGoalScored", team: "Home", nativeAnyGoal: true) },
-    liveEnabled: true), 2, true, _ => true, liveSave);
-if (goalDuringLive.Next?.Source != "EventGoalScored" ||
-    goalDuringLive.Next.LiveLine is not { Scene: LiveScene.Goal, Detail: "" } liveGoalFacts ||
-    LiveCommentaryLines.Choose(liveGoalFacts, null).Text.Contains("比分", StringComparison.Ordinal))
-    throw new InvalidDataException("A confirmed goal must replace the current line with one live goal reaction that does not read the score.");
-streamingMatch.MarkPlaybackStarted(goalDuringLive.Next, 2);
-var noSecondGoal = streamingMatch.Observe(new MatchSnapshot(121, 1, 0, MatchMode.Highlights,
-    new[] { new MatchSignal(4, 121, "EventGoalOneHappy", team: "Home") }, liveEnabled: true), 9, false, _ => true).Next;
-if (noSecondGoal?.Scene == CommentaryScene.GoalCelebration || noSecondGoal?.LiveLine?.Scene == LiveScene.Goal)
-    throw new InvalidDataException("A single live goal-and-score sentence must not add a separate celebration or score reading.");
-var lateLiveReview = new MatchCommentary();
-var provisionalLiveGoal = lateLiveReview.ObserveAfterGoalDetails(new MatchSnapshot(21000, 2, 0, MatchMode.Highlights,
-    new[] { new MatchSignal(1, 21000, "EventGoalScored", team: "Home") }, liveEnabled: true), 1, false, _ => true).Next;
-if (provisionalLiveGoal?.LiveLine?.Scene != LiveScene.Goal)
-    throw new InvalidDataException("The late review must start with a pending goal-and-score stream.");
-var questionLiveGoal = lateLiveReview.Observe(new MatchSnapshot(21001, 2, 0, MatchMode.Highlights,
-    new[] { new MatchSignal(2, 21001, "EventVarPreDecisionWasItOffside") }, liveEnabled: true),
-    1.3, true, _ => true, provisionalLiveGoal);
-if (!questionLiveGoal.StopCurrent || questionLiveGoal.Next?.LiveLine?.Scene == LiveScene.Goal)
-    throw new InvalidDataException("A late review must take over an unspoken goal-and-score stream.");
-var rejectLiveGoal = lateLiveReview.Observe(new MatchSnapshot(21002, 1, 0, MatchMode.Highlights,
-    new[] { new MatchSignal(3, 21002, "EventVarResultRefIsNotGoalOffside") }, liveEnabled: true), 2, false, _ => true);
-if (rejectLiveGoal.Next?.Scene != CommentaryScene.VarGoalOverturnedOffside)
-    throw new InvalidDataException("The late overturned goal must only announce the ruling.");
-foreach (var (writtenMinutes, number) in new[] { ("两", "2"), ("十三", "13") })
-{
-    var stoppageLiveMatch = new MatchCommentary();
-    var validStoppage = stoppageLiveMatch.Observe(new MatchSnapshot(22600, 1, 0, MatchMode.Highlights,
-        new[] { new MatchSignal(1, 22600, "EventTimeAddedOn", $"至少补时{writtenMinutes}分钟") },
-        liveEnabled: true), 1, false, _ => true).Next;
-    if (validStoppage?.LiveLine is not { Scene: LiveScene.AddedTime } stoppageFacts ||
-        !LiveCommentaryLines.Choose(stoppageFacts, null).Text.Contains($"至少还有{number}分钟", StringComparison.Ordinal))
-        throw new InvalidDataException("Live stoppage time must keep the number in the game event.");
-}
-var reviewMatch = new MatchCommentary();
-var liveRun = reviewMatch.Observe(new MatchSnapshot(150, 0, 0, MatchMode.Highlights,
-    new[] { new MatchSignal(1, 150, "EventRunPastOpponentWithPace", playerText: "甲球员") },
-    liveEnabled: true), 3, false, _ => true).Next;
-if (liveRun?.LiveLine is not { Scene: LiveScene.Pace } || MatchCommentary.HasExpired(liveRun, 4) ||
-    !MatchCommentary.HasExpired(liveRun, 4.01))
-    throw new InvalidDataException("A live dribble must retain its one-second start window.");
-var oldQueueInterception = new CommentaryCue(CommentaryScene.Interception, "test", 150, 3);
-var liveQueueInterception = new CommentaryCue(CommentaryScene.Interception, "test", 150, 3)
-    { LiveLine = new LiveLineFacts(LiveScene.Interception) };
-if (MatchCommentary.HasExpired(oldQueueInterception, 6.8) || MatchCommentary.HasExpired(liveQueueInterception, 6.8) ||
-    !MatchCommentary.HasExpired(oldQueueInterception, 7.01) || !MatchCommentary.HasExpired(liveQueueInterception, 7.01))
-    throw new InvalidDataException("Local and live interceptions must share the old queue expiration.");
-var penaltyReviewDuringLive = reviewMatch.Observe(new MatchSnapshot(151, 0, 0, MatchMode.Highlights,
-    new[] { new MatchSignal(2, 151, "EventVarPreDecisionWasFoulInTheBox") }, liveEnabled: true),
-    3.25, true, _ => true, liveRun);
-if (penaltyReviewDuringLive.Next?.Scene != CommentaryScene.VarPenaltyReview)
-    throw new InvalidDataException("A penalty review must interrupt a live dribble without waiting for the audio.");
 
-var woodworkMatch = new MatchCommentary();
-var earlyWoodwork = woodworkMatch.Observe(new MatchSnapshot(160, 0, 0, MatchMode.Highlights,
-    new[] { new MatchSignal(1, 160, "EventShotHitsBar", team: "Home") }, liveEnabled: true),
-    5, false, _ => true).Next;
-if (earlyWoodwork?.LiveLine is not { Scene: LiveScene.Woodwork, Detail: "横梁" })
-    throw new InvalidDataException("Woodwork can start directly in live mode without requiring a local shot announcement.");
-var localShot = woodworkMatch.Observe(new MatchSnapshot(180, 0, 0, MatchMode.Highlights,
-    new[] { new MatchSignal(2, 180, "EventDefaultShot", team: "Home", playerText: "甲球员") },
-    liveEnabled: true), 6, false, _ => true).Next;
-if (localShot != null)
-    throw new InvalidDataException("The local shot should wait briefly to see whether a live result will supersede it.");
-var matchingWoodwork = woodworkMatch.Observe(new MatchSnapshot(184, 0, 0, MatchMode.Highlights,
-    new[] { new MatchSignal(3, 184, "EventShotHitsBar", team: "Home") }, liveEnabled: true),
-    6.25, false, _ => true).Next;
-if (matchingWoodwork?.LiveLine is not { Scene: LiveScene.Woodwork, Player: "甲球员", Detail: "横梁" })
-    throw new InvalidDataException("The only statement must use the previous shooter and the exact woodwork.");
-var loneShotMatch = new MatchCommentary();
-var loneShotFrame = new MatchSnapshot(180, 0, 0, MatchMode.Highlights,
-    new[] { new MatchSignal(1, 180, "EventDefaultShot", team: "Home") }, liveEnabled: true);
-var heldShot = loneShotMatch.Observe(loneShotFrame, 1, false, _ => true).Next;
-var soleLocalShot = loneShotMatch.Observe(loneShotFrame, 1.5, false, _ => true).Next;
-if (heldShot != null || soleLocalShot is not { Scene: CommentaryScene.Shot, LiveLine: null })
-    throw new InvalidDataException("A shot with no confirmed live result must still play its one local reaction.");
-loneShotMatch.MarkPlaybackStarted(soleLocalShot, 1.5);
-var lateResult = loneShotMatch.Observe(new MatchSnapshot(184, 0, 0, MatchMode.Highlights,
-    new[] { new MatchSignal(2, 184, "EventShotHitsBar", team: "Home") }, liveEnabled: true), 1.55, true, _ => true).Next;
-if (lateResult is not { Scene: CommentaryScene.Woodwork, LiveLine: null, ShotResultOnly: true })
-    throw new InvalidDataException("A later woodwork event may use a result-only recording but cannot request another full shot line.");
-var liveTackle = new MatchCommentary().Observe(new MatchSnapshot(160, 0, 0, MatchMode.Highlights,
-    new[] { new MatchSignal(1, 160, "EventPerfectSlideTackle") }, liveEnabled: true), 1, false, _ => true).Next;
-if (liveTackle?.LiveLine?.Scene != LiveScene.Tackle)
-    throw new InvalidDataException("A confirmed clean slide tackle must be eligible for live commentary.");
-Console.WriteLine("Live commentary: verified text starters, optional name, queue reservation, confirmed goal, penalty review, dribble deadline, woodwork and slide tackle.");
+var tacticalCue = new CommentaryCue(CommentaryScene.TacticalAnalysis, "tactics", 110, 1);
+var streamedLine = new LiveLine("sample", "这段比赛节奏开始加快。", "跟随比赛节奏。", default,
+    new SpokenLine("这段比赛节奏开始加快。"));
 if (!MatchCommentary.CanStillBeAtLineup(0, MatchMode.Idle) ||
-    MatchCommentary.CanStillBeAtLineup(0, MatchMode.Highlights) ||
-    MatchCommentary.ShouldStopLiveForMotion(MatchMode.Highlights, jumped: false, spedUp: true,
-        protectedIntroduction: true, introductionEnteredPlay: false) ||
-    MatchCommentary.ShouldStopLiveForMotion(MatchMode.Idle, jumped: false, spedUp: true,
-        protectedIntroduction: true, introductionEnteredPlay: true) ||
-    !MatchCommentary.ShouldStopLiveForMotion(MatchMode.Highlights, jumped: false, spedUp: true,
-        protectedIntroduction: true, introductionEnteredPlay: true) ||
-    !MatchCommentary.ShouldStopLiveForMotion(MatchMode.Idle, jumped: true, spedUp: false,
-        protectedIntroduction: true, introductionEnteredPlay: false) ||
-    !MatchCommentary.ShouldStopLiveForMotion(MatchMode.Idle, jumped: false, spedUp: true,
-        protectedIntroduction: false, introductionEnteredPlay: false))
-    throw new InvalidDataException("The first highlight at clock zero and automatic between-highlight speed changes must not cut a spoken introduction.");
+    MatchCommentary.CanStillBeAtLineup(0, MatchMode.Highlights))
+    throw new InvalidDataException("Once the first highlight begins, the lineup is over.");
 
-foreach (var streaming in new[] { false, true })
-{
-    var interceptionSkips = new List<string>();
-    var interceptionMatch = new MatchCommentary((_, reason) => interceptionSkips.Add(reason));
-    MatchSnapshot Interception(int id, int clock) => new(clock, 0, 0, MatchMode.Highlights,
-        new[] { new MatchSignal(id, clock, "EventGoodIntercept") }, liveEnabled: streaming);
-    var openingInterception = interceptionMatch.Observe(Interception(1, 150), 1, false, _ => true).Next;
-    if (openingInterception == null)
-        throw new InvalidDataException("A first interception must be able to play.");
-    interceptionMatch.MarkPlaybackStarted(openingInterception, 1);
-    if (interceptionMatch.Observe(Interception(2, 152), 5.99, false, _ => true).Next != null ||
-        (streaming && !interceptionSkips.Contains("拦截组播报间隔不足 5 秒")) ||
-        interceptionMatch.Observe(Interception(3, 156), streaming ? 6 : 20, false, _ => true).Next?.Scene != CommentaryScene.Interception)
-        throw new InvalidDataException("The reference five-second interception rule must apply equally to local and live events.");
-}
-var sameSpeech = new RecentCommentary();
-var skillFacts = new LiveLineFacts(LiveScene.Skill, "甲球员");
-var firstSkill = LiveCommentaryLines.Choose(skillFacts, null);
-var namelessSkill = LiveCommentaryLines.Choose(skillFacts with { Player = "" }, null);
-sameSpeech.MarkStarted(namelessSkill.Speech);
-sameSpeech.MarkEnded(2);
-var permittedSkill = LiveCommentaryLines.Choose(skillFacts, null, LiveCommentaryLines.Starters(LiveScene.Skill),
-    candidate => !sameSpeech.WouldRepeat(candidate.Speech, 3));
-if (!sameSpeech.WouldRepeat(firstSkill.Speech, 3) || sameSpeech.WouldRepeat(firstSkill.Speech, 3.01) ||
-    permittedSkill?.Id != LiveCommentaryLines.Starters(LiveScene.Skill)[1].Id)
-    throw new InvalidDataException("A live sentence must avoid the same body as the preceding nameless line for one second.");
-sameSpeech.MarkStarted(firstSkill.Speech);
-if (!sameSpeech.WouldRepeat(namelessSkill.Speech, 9) ||
-    sameSpeech.WouldRepeat(LiveCommentaryLines.Choose(skillFacts with { Player = "乙球员" }, null).Speech, 9))
-    throw new InvalidDataException("A live named line must block a matching generic line, while allowing distinct named players.");
-Console.WriteLine("Shared playback rules: verified interception cooldown, both directions of named-to-generic repetition and live alternatives.");
-var liveStats = new PlaybackRepetition();
-var livePosition = LiveLineLibrary.Position(LiveScene.Interception);
-for (var i = 0; i < 6; i++)
-    liveStats.Played(livePosition, LiveCommentaryLines.Choose(new LiveLineFacts(LiveScene.Interception, "球员" + i), null).Id);
-liveStats.FinishMatch();
-if (liveStats.Measure(livePosition).AverageRepeats != 5 || liveStats.LiveAdditionsNeeded(livePosition, 3, 1.2) != 2)
-    throw new InvalidDataException("Different filled names must count as one line, then calculate enough alternatives in one batch.");
-var liveRotation = new PlaybackRepetition();
-for (var round = 1; round <= 6; round++)
-{
-    liveRotation.Played(livePosition, "Interception/0");
-    liveRotation.FinishMatch();
-    if (round < 6)
-        liveRotation.BeginMatch();
-}
-if (liveRotation.RotationCandidates(1.2, 1).SingleOrDefault().RepeatedStatement != "Interception/0")
-    throw new InvalidDataException("The same low-frequency live line must become eligible for rotation after six appearances.");
-var liveDraftPath = Directory.CreateTempSubdirectory("fm-live-draft-");
-try
-{
-    foreach (var scene in Enum.GetValues<LiveScene>().Where(scene => scene != LiveScene.Tactics))
-        if (LiveCommentaryLines.Starters(scene).Any(line => !LiveLineLibrary.CanUse(scene, line)))
-            throw new InvalidDataException($"Every packaged live template must survive persistence validation: {scene}.");
-    if (LiveLineLibrary.CanUse(LiveScene.AddedTime, new LiveLineTemplate("bad-time",
-            "补时只有{细节}分钟，马上结束。", "照现场说。", default)) ||
-        LiveLineLibrary.CanUse(LiveScene.Goal, new LiveLineTemplate("bad-score", "反超了！现在{细节}。", "很兴奋。", default)))
-        throw new InvalidDataException("Generated text must not invent that a confirmed score is a lead or that added time is exact.");
-    using var liveWriterHttp = new System.Net.Http.HttpClient(new TestHttpHandler(_ =>
-    {
-        const string content = """[{"taskId":"01","text":"{球员}漂亮！这一断把球权拿回来了！","direction":"像现场看到球权易手，醒目利落。","parameters":{"speed":1.1}}]""";
-        var reply = System.Text.Json.JsonSerializer.Serialize(new { choices = new[] { new { message = new { content } } } });
-        return System.Threading.Tasks.Task.FromResult(new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK)
-            { Content = new System.Net.Http.StringContent(reply) });
-    }));
-    var liveWriterProfile = new ModelChoice("draft", "测试写词", JsonNode.Parse("""
-        {"endpoint":"https://example.invalid/v1/chat/completions","model":"test"}
-        """).AsObject());
-    var file = Path.Combine(liveDraftPath.FullName, "live-lines.json");
-    var keptGoal = new LiveLineTemplate("Goal/previous-new", "{球员}哎哟，球进了！这一声我憋了好一会儿！", "看到进网时激动起来。", default);
-    File.WriteAllText(file, System.Text.Json.JsonSerializer.Serialize(new Dictionary<LiveScene, LiveLineTemplate[]>
-    {
-        [LiveScene.Goal] = new[]
-        {
-            new LiveLineTemplate("Goal/0", "{球员}现在的比分是{细节}。", "报出比分。", default),
-            new LiveLineTemplate("Goal/previous-score", "球进了！比分来到{细节}。", "报出比分。", default),
-            new LiveLineTemplate("Goal/previous-unbound", "球进啦！连我都站起来了。", "自然地喊出来。", default),
-            keptGoal,
-        },
-    }));
-    var library = new LiveLineLibrary(file);
-    if (!library.Lines(LiveScene.Goal).SequenceEqual(new[] { LiveCommentaryLines.Starters(LiveScene.Goal)[0], keptGoal }))
-        throw new InvalidDataException("Upgrade must refresh active starters, keep usable drafts, and avoid reviving retired starters.");
-    var tasks = new[] { AdaptiveWritingTask.ForLive(LiveScene.Interception, 1, library.Lines(LiveScene.Interception)) };
-    var drafts = await AdaptiveLineWriter.WriteAsync(new TextModelClient(liveWriterHttp), liveWriterProfile, tasks, default);
-    var retiredInterception = LiveCommentaryLines.Starters(LiveScene.Interception)[0].Id;
-    if (library.Apply(LiveScene.Interception, drafts[0].Select(line => LiveLineLibrary.Draft(LiveScene.Interception, line)), retiredInterception) != 1)
-        throw new InvalidDataException("A valid live draft should replace one old line without requesting sound.");
-    var reopened = new LiveLineLibrary(file).Lines(LiveScene.Interception);
-    if (reopened.Length != 3 || reopened.Any(line => line.Id == retiredInterception) ||
-        reopened.All(line => !line.Text.Contains("把球权拿回来了")))
-        throw new InvalidDataException("The replaced live line must survive restart.");
-    var introduction = new LiveLineTemplate("Introduction/new",
-        "{赛事}请看这场对决，{主队}碰上{客队}！", "热情地把队名说清楚。", default);
-    var woodwork = new LiveLineTemplate("Woodwork/new",
-        "{球员}撞上{细节}了！哎呀，叫人心里一紧！", "有惊呼，也有惋惜。", default);
-    if (library.Apply(LiveScene.Introduction, new[] { introduction }) != 1 ||
-        library.Apply(LiveScene.Woodwork, new[] { woodwork }) != 1)
-        throw new InvalidDataException("The introduction and woodwork should accept the extra text.");
-    var reopenedLibrary = new LiveLineLibrary(file);
-    if (reopenedLibrary.Lines(LiveScene.Introduction).Length != 4 ||
-        reopenedLibrary.Lines(LiveScene.Woodwork).Length != 4)
-        throw new InvalidDataException("Optional slots followed by required slots must not invalidate a group on restart.");
-}
-finally
-{
-    liveDraftPath.Delete(recursive: true);
-}
-Console.WriteLine("Live writing: verified name-independent repeat counts, batch size, rotation, text-only update and reload.");
 using (var response = new HeldSpeechResponse())
 using (var streamingHttp = new System.Net.Http.HttpClient(new TestHttpHandler(_ => System.Threading.Tasks.Task.FromResult(
     new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = new System.Net.Http.StreamContent(response) }))))
@@ -4049,8 +3576,8 @@ var partialOpeningPcm = Enumerable.Repeat((byte)8, 2 * partialOpeningSamples).To
 using (var response = new HeldSpeechResponse(partialOpeningPcm, new byte[] { 0, 16 }))
 using (var streamingHttp = new System.Net.Http.HttpClient(new TestHttpHandler(_ => System.Threading.Tasks.Task.FromResult(
     new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = new System.Net.Http.StreamContent(response) }))))
-using (var liveAudio = new LiveSpeechAudio(new DoubaoSpeechClient(streamingHttp), doubaoProfile, liveSave,
-    LiveCommentaryLines.Choose(saveFacts, null)))
+using (var liveAudio = new LiveSpeechAudio(new DoubaoSpeechClient(streamingHttp), doubaoProfile, tacticalCue,
+    streamedLine))
 {
     await response.FirstRead.Task.WaitAsync(TimeSpan.FromSeconds(3));
     for (var step = 0; step < 300 && liveAudio.PlaybackCounts(0).ReceivedSamples < partialOpeningSamples; step++)
@@ -4078,8 +3605,8 @@ for (var i = 4 * DoubaoSpeechClient.SampleRate; i < leadingPcm.Length; i += 2)
 using (var response = new HeldSpeechResponse(leadingPcm, new byte[] { 0, 16 }))
 using (var streamingHttp = new System.Net.Http.HttpClient(new TestHttpHandler(_ => System.Threading.Tasks.Task.FromResult(
     new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = new System.Net.Http.StreamContent(response) }))))
-using (var liveAudio = new LiveSpeechAudio(new DoubaoSpeechClient(streamingHttp), doubaoProfile, liveSave,
-    LiveCommentaryLines.Choose(saveFacts, null), capture: true))
+using (var liveAudio = new LiveSpeechAudio(new DoubaoSpeechClient(streamingHttp), doubaoProfile, tacticalCue,
+    streamedLine, capture: true))
 {
     await response.FirstRead.Task.WaitAsync(TimeSpan.FromSeconds(3));
     for (var step = 0; step < 300 && !liveAudio.Ready; step++)
@@ -4122,8 +3649,8 @@ using (var response = new HeldSpeechResponse())
         return System.Threading.Tasks.Task.FromResult(new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK)
             { Content = new System.Net.Http.StreamContent(response) });
     }));
-    var abandoned = new LiveSpeechAudio(new DoubaoSpeechClient(http), doubaoProfile, liveRun,
-        LiveCommentaryLines.Choose(liveRun.LiveLine, null));
+    var abandoned = new LiveSpeechAudio(new DoubaoSpeechClient(http), doubaoProfile, tacticalCue,
+        streamedLine);
     try
     {
         await response.FirstRead.Task.WaitAsync(TimeSpan.FromSeconds(3));
@@ -4147,13 +3674,7 @@ using (var response = new HeldSpeechResponse())
         throw new InvalidDataException("Late data must not revive or retry the canceled live sentence.");
 }
 Console.WriteLine("Live audio cancellation: verified cancellation before playable sound and no retry.");
-var portableLines = new[]
-{
-    sampleDelivery,
-    publicNames.Player(new MatchPlayer(123, "Home", "示例球员")),
-    publicNames.Team("示例球队"),
-    publicNames.Competition("示例联赛"),
-};
+var portableLines = new[] { sampleDelivery, modelDecision };
 var userOneRequests = new List<JsonNode>();
 var userTwoRequests = new List<JsonNode>();
 var alternateProfile = new ModelChoice("sample-2", "另一名用户的配音", new JsonObject
@@ -4195,7 +3716,7 @@ if (userOneRequests.Count != portableLines.Length || userTwoRequests.Count != po
     userTwoRequests.Where((_, index) => index > 0).Any(request =>
         request["voice_settings"]["instructions"].ToJsonString().Contains("示例", StringComparison.Ordinal)))
     throw new InvalidDataException("Changing user or voice must not change the delivery instructions or copy names into them.");
-Console.WriteLine("Voice portability: two isolated sample accounts used identical instructions for a scene, player, team and competition.");
+Console.WriteLine("Voice portability: two isolated sample accounts used identical instructions for two fixed scenes.");
 
 var cacheDirectory = Directory.CreateTempSubdirectory("fm-ai-voice-check-");
 try
@@ -4253,7 +3774,7 @@ try
         foreach (var line in packagedLines)
         {
             var position = line.Position ?? RecordingCatalog.DefaultPosition(line.Scene);
-            var exactCue = new CommentaryCue(line.Scene, "full-library", 0, 0, audioParts: new[] { position }, requiresParts: true);
+            var exactCue = new CommentaryCue(line.Scene, "full-library", 0, 0, position, exactPositionOnly: true);
             if (resumedLibrary.Reserve(exactCue) == null)
                 throw new InvalidDataException($"Full initialization left the position {position} unavailable.");
         }
@@ -4281,18 +3802,16 @@ try
     if (deniedGoalCue?.Scene != CommentaryScene.DisallowedGoal ||
         starterCatalog.Reserve(deniedGoalCue)?.Clip.Name != starterCatalog.Select(CommentaryScene.DisallowedGoal)?.Name)
         throw new InvalidDataException("The game event for disallowing a goal did not play an appropriate starter recording.");
-    if (!starterCatalog.HasRecording(new CommentaryCue(CommentaryScene.HeaderShot, "test", 0, 0)) ||
-        starterCatalog.Select(CommentaryScene.HeaderShot)?.Name != starterCatalog.Select(CommentaryScene.Shot)?.Name ||
-        starterCatalog.Select(CommentaryScene.LongRangeGoalReplay)?.Name != starterCatalog.Select(CommentaryScene.GoalReplay)?.Name ||
+    if (starterCatalog.Select(CommentaryScene.LongRangeGoalReplay)?.Name != starterCatalog.Select(CommentaryScene.GoalReplay)?.Name ||
         starterCatalog.Select(CommentaryScene.VarGoalOverturnedOffside)?.Name == starterCatalog.Select(CommentaryScene.VarGoalConfirmed)?.Name ||
         starterCatalog.Select(CommentaryScene.DisallowedGoal)?.Name == starterCatalog.Select(CommentaryScene.Goal)?.Name ||
         starterCatalog.Reserve(new CommentaryCue(CommentaryScene.VarReview, "test", 0, 0,
-            "varreview/penalty-not-awarded", audioParts: new[] { "varreview/penalty-not-awarded" }, requiresParts: true)) == null ||
+            "varreview/penalty-not-awarded", exactPositionOnly: true)) == null ||
         starterCatalog.Select(CommentaryScene.ShootoutAdvances)?.Name != starterCatalog.Select(CommentaryScene.ShootoutWon)?.Name ||
         starterCatalog.Select(CommentaryScene.ShootoutTournamentWon)?.Name != starterCatalog.Select(CommentaryScene.ShootoutWon)?.Name ||
         starterCatalog.Select(CommentaryScene.ShootoutLost)?.Name == starterCatalog.Select(CommentaryScene.ShootoutWon)?.Name ||
         starterCatalog.Reserve(new CommentaryCue(CommentaryScene.TrophyLift, "test", 0, 0,
-            "trophycelebration/beat-0", audioParts: new[] { "trophycelebration/beat-0" }, requiresParts: true)) == null ||
+            "trophycelebration/beat-0", exactPositionOnly: true)) == null ||
         starterCatalog.HasRecording(new CommentaryCue(CommentaryScene.WeatherWindy, "test", 0, 0)))
         throw new InvalidDataException("The starter pool must share compatible speech without mixing outcomes or inventing weather.");
     Console.WriteLine($"Full baseline: preserved {interruptionPoint} recordings after interruption and resumed the remaining {resumedRequests}.");
@@ -4486,7 +4005,7 @@ try
     match.Reset();
     var rain = match.Observe(rainyLineup, 0, false, weatherCatalog.HasRecording).Next;
     if (rain?.AudioPosition != "team-intros/weather/compact/core/light-rain" ||
-        weatherCatalog.Reserve(rain)?.History.Single().Position != rain.AudioPosition)
+        weatherCatalog.Reserve(rain)?.Position != rain.AudioPosition)
         throw new InvalidDataException("The prepared rain recording did not play in the Premier League introduction position.");
 
     await cache.PrepareAsync("verdict-voice", genericVerdicts, VerdictAudio);
@@ -4506,10 +4025,10 @@ try
     {
         var verdict = match.Observe(goalLineReview, at, false, verdictCatalog.HasRecording).Next;
         if (verdict?.AudioPosition != position || verdictCatalog.Reserve(verdict) is not { } selected ||
-            selected.History.Single().Position != position)
+            selected.Position != position)
             throw new InvalidDataException($"A generated verdict did not select its own recording position: {position}.");
     }
-    Console.WriteLine("Baseline recordings: verified packaged lines, partial initialization, failures, retries and match locking.");
+Console.WriteLine("Baseline recordings: verified legacy samples, partial initialization, failures, retries and match locking.");
 }
 finally
 {
@@ -4600,70 +4119,40 @@ var recentSpeech = new RecentCommentary();
 var running = new CommentaryCue(CommentaryScene.Run, "EventRunPastOpponent", 4763, 0);
 quickCatalog.Add(CommentaryScene.Run, new Recording("run-a.wav", audio, text: "前面有空档！"));
 quickCatalog.Add(CommentaryScene.Dribble, new Recording("other-position.wav", audio, text: "前面有空档。"));
-var initialRunLine = recentSpeech.Reserve(quickCatalog, running, true, 0, out var initialDuplicate);
+var initialRunLine = recentSpeech.Reserve(quickCatalog, running, 0, out var initialDuplicate);
 if (initialRunLine?.Clip.Name != "run-a.wav" || initialDuplicate != null)
     throw new InvalidDataException("The first line should be eligible.");
 recentSpeech.MarkStarted(initialRunLine);
 var secondRun = new CommentaryCue(CommentaryScene.Run, "EventRunPastOpponent", 4772, 2.25);
-if (recentSpeech.Reserve(quickCatalog, secondRun, true, 2.25, out var repeatedRun) != null || repeatedRun?.Name != "run-a.wav")
+if (recentSpeech.Reserve(quickCatalog, secondRun, 2.25, out var repeatedRun) != null || repeatedRun?.Clip.Name != "run-a.wav")
     throw new InvalidDataException("A line still playing must not interrupt itself.");
 recentSpeech.MarkEnded(2.5);
 recentSpeech.MarkEnded(3);
 var dribbleCue = new CommentaryCue(CommentaryScene.Dribble, "EventCreateSpaceWithSkillMove", 4776, 3);
-if (recentSpeech.Reserve(quickCatalog, dribbleCue, true, 3, out var repeatedElsewhere) != null ||
-    repeatedElsewhere?.Name != "other-position.wav")
+if (recentSpeech.Reserve(quickCatalog, dribbleCue, 3, out var repeatedElsewhere) != null ||
+    repeatedElsewhere?.Clip.Name != "other-position.wav")
     throw new InvalidDataException("A copy of the same spoken words in another position cannot evade the guard.");
 quickCatalog.Add(CommentaryScene.Dribble, "new-line.wav", audio);
-var different = recentSpeech.Reserve(quickCatalog, dribbleCue, true, 3, out var replacedLine);
-if (different?.Clip.Name != "new-line.wav" || replacedLine?.Name != "other-position.wav")
+var different = recentSpeech.Reserve(quickCatalog, dribbleCue, 3, out var replacedLine);
+if (different?.Clip.Name != "new-line.wav" || replacedLine?.Clip.Name != "other-position.wav")
     throw new InvalidDataException("A different line should still be available.");
-if (recentSpeech.Reserve(quickCatalog, secondRun, true, 3.5, out _) != null ||
-    recentSpeech.Reserve(quickCatalog, secondRun, true, 3.501, out _)?.Clip.Name != "run-a.wav")
+if (recentSpeech.Reserve(quickCatalog, secondRun, 3.5, out _) != null ||
+    recentSpeech.Reserve(quickCatalog, secondRun, 3.501, out _)?.Clip.Name != "run-a.wav")
     throw new InvalidDataException("The one-second window must start at actual playback end and not extend after skips.");
 recentSpeech.MarkStarted(different);
-if (recentSpeech.Reserve(quickCatalog, secondRun, true, 3.4, out _)?.Clip.Name != "run-a.wav")
+if (recentSpeech.Reserve(quickCatalog, secondRun, 3.4, out _)?.Clip.Name != "run-a.wav")
     throw new InvalidDataException("An intervening line must release the older line.");
 recentSpeech.MarkStarted(initialRunLine);
 recentSpeech.Clear();
-if (recentSpeech.Reserve(quickCatalog, secondRun, true, 2.25, out _)?.Clip.Name != "run-a.wav")
+if (recentSpeech.Reserve(quickCatalog, secondRun, 2.25, out _)?.Clip.Name != "run-a.wav")
     throw new InvalidDataException("The new match should not inherit the previous match's short-term guard.");
 
-quickCatalog.Add(CommentaryScene.Run, new Recording("player-a.wav", audio, text: "佩德里！"), "names/player/a");
-quickCatalog.Add(CommentaryScene.Run, "player-b.wav", audio, "names/player/b");
-var namedA = new CommentaryCue(CommentaryScene.Run, "run", 1, 0, sharedBodyNamePosition: "names/player/a");
-var namedB = new CommentaryCue(CommentaryScene.Run, "run", 2, 0, sharedBodyNamePosition: "names/player/b");
-var firstNamed = recentSpeech.Reserve(quickCatalog, namedA, true, 4, out _);
-recentSpeech.MarkStarted(firstNamed);
-if (firstNamed.History.Length != 2 ||
-    recentSpeech.Reserve(quickCatalog, namedA, true, 4, out _) != null ||
-    recentSpeech.Reserve(quickCatalog, namedB, true, 4, out _)?.History[0].Name != "player-b.wav" ||
-    recentSpeech.Reserve(quickCatalog, namedA, false, 4, out var unnamedRepeat) != null || unnamedRepeat?.Name != "run-a.wav")
-    throw new InvalidDataException("An adjacent unnamed copy of the same body must be blocked without suppressing a different player.");
-recentSpeech.MarkEnded(5);
-if (recentSpeech.Reserve(quickCatalog, secondRun, true, 6, out _) != null ||
-    recentSpeech.Reserve(quickCatalog, secondRun, true, 6.01, out _)?.Clip.Name != "run-a.wav")
-    throw new InvalidDataException("Mixed naming must use the same one-second boundary.");
-recentSpeech.MarkStarted(initialRunLine);
-if (recentSpeech.Reserve(quickCatalog, namedA, true, 7, out var namedRepeat) != null ||
-    namedRepeat?.Name != "player-a.wav + run-a.wav")
-    throw new InvalidDataException("The named recording must also be blocked after the same unnamed body.");
-recentSpeech.MarkStarted(firstNamed);
-quickCatalog.Add(CommentaryScene.RightPass, new Recording("whole-line.wav", audio, text: "佩德里，前面有空档！"));
-var wholeLine = new CommentaryCue(CommentaryScene.RightPass, "different-event", 4, 0);
-if (recentSpeech.Reserve(quickCatalog, wholeLine, true, 4, out var rejectedWhole)?.Clip != null ||
-    rejectedWhole?.Name != "whole-line.wav")
-    throw new InvalidDataException("Matching spoken words must be recognized regardless of how the sentence was recorded.");
-var namedParts = new CommentaryCue(CommentaryScene.Run, "run", 3, 0,
-    audioParts: new[] { "names/player/a", "run" }, requiresParts: true);
 quickCatalog.Add(CommentaryScene.Run, new Recording("run-alt.wav", audio, text: "带球冲起来了！"));
-var alternateUnnamed = recentSpeech.Reserve(quickCatalog, secondRun, true, 4.1, out var rejectedUnnamed);
-if (alternateUnnamed?.Clip.Name != "run-alt.wav" || rejectedUnnamed?.Name != "run-a.wav")
-    throw new InvalidDataException("A blocked unnamed body should select a genuinely different line.");
 recentSpeech.MarkStarted(initialRunLine);
-var alternateNamed = recentSpeech.Reserve(quickCatalog, namedParts, true, 4.1, out var rejectedNamed);
-if (alternateNamed?.Clip.Name != "player-a.wav + run-alt.wav" || rejectedNamed?.Name != "player-a.wav + run-a.wav")
-    throw new InvalidDataException("A multipart line should keep the player and use an eligible different body.");
-Console.WriteLine("Short playback repetition: verified timing, alternatives, interruption, match reset and name playback.");
+var alternateUnnamed = recentSpeech.Reserve(quickCatalog, secondRun, 4.1, out var rejectedUnnamed);
+if (alternateUnnamed?.Clip.Name != "run-alt.wav" || rejectedUnnamed?.Clip.Name != "run-a.wav")
+    throw new InvalidDataException("A blocked unnamed body should select a genuinely different line.");
+Console.WriteLine("Short playback repetition: verified timing, alternatives, interruption and match reset.");
 var reservations = new RecordingCatalog(new FirstChoiceRandom());
 reservations.Add(CommentaryScene.LeftPass, "first.wav", audio);
 reservations.Add(CommentaryScene.LeftPass, "second.wav", audio);
@@ -4696,104 +4185,6 @@ if (catalog.Select(attack.Scene, attack.AudioPosition)?.Name != "alert.wav")
 Console.WriteLine("Selection positions: verified the dangerous-attack alert and its category fallback.");
 
 var referenceRecordings = new RecordingCatalog(new Random(11));
-WavePcm PaddedPhrase(short amplitude, int lead = 3600, int duration = 2600, int tail = 21600)
-{
-    using var raw = new MemoryStream();
-    using var writer = new BinaryWriter(raw);
-    for (var frame = 0; frame < lead + duration + tail; frame++)
-        writer.Write(frame >= lead && frame < lead + duration ? amplitude : (short)0);
-    return WavePcm.Read(new MemoryStream(WavePcm.WrapMono16(raw, 24000)));
-}
-var nameVoice = PaddedPhrase(8000);
-var actionVoice = PaddedPhrase(-8000);
-var rawJoin = WavePcm.Join(new[] { nameVoice, actionVoice });
-var originalNameCatalog = new RecordingCatalog(new Random(0));
-const string originalNamePosition = "names/player/Attack/raw-fixture";
-originalNameCatalog.Add(CommentaryScene.Shot, "original-name.wav", nameVoice, originalNamePosition, "original-name.wav");
-originalNameCatalog.Add(CommentaryScene.Shot, "original-body.wav", actionVoice);
-originalNameCatalog.Add(CommentaryScene.PenaltyTaken, "penalty-body.wav", actionVoice, NameVoiceLibrary.PenaltyFragment.Position);
-var rawNameShot = new CommentaryCue(CommentaryScene.Shot, "fixture", 0, 0, sharedBodyNamePosition: originalNamePosition);
-var rawNamePenalty = new CommentaryCue(CommentaryScene.PenaltyTaken, "fixture", 0, 0,
-    audioParts: NameVoiceLibrary.BindPenalty(originalNamePosition), requiresParts: true);
-var originalSeam = WavePcm.JoinSpeech(new[] { nameVoice, actionVoice });
-foreach (var namedRoute in new[] { rawNameShot, rawNamePenalty })
-{
-    if (originalNameCatalog.Reserve(namedRoute)?.Clip.Audio.Samples.SequenceEqual(originalSeam.Samples) != true)
-        throw new InvalidDataException("Named playback must preserve original pitch, speed and samples outside the seam.");
-}
-if (!ReferenceEquals(originalNameCatalog.Reserve(rawNameShot, allowSharedBodyName: false)?.Clip.Audio, actionVoice))
-    throw new InvalidDataException("Unvoiced names must leave the original statement unchanged.");
-
-var smoothJoin = WavePcm.JoinSpeech(new[] { nameVoice, actionVoice });
-var firstWordEnd = Array.FindLastIndex(smoothJoin.Samples, sample => sample > 0.2f);
-var nextWordStart = Array.FindIndex(smoothJoin.Samples, sample => sample < -0.2f);
-if (smoothJoin.Samples.Length >= rawJoin.Samples.Length ||
-    smoothJoin.Samples.Count(sample => sample > 0.2f) != 2600 ||
-    smoothJoin.Samples.Count(sample => sample < -0.2f) != 2600 ||
-    nextWordStart - firstWordEnd > 480)
-    throw new InvalidDataException("A name seam must shorten the audible gap without trimming either spoken segment.");
-
-foreach (var nameLength in new[] { 480, 2500, 29000 })
-foreach (var paddingLength in new[] { 0, 240, 3600, 23000 })
-{
-    var actor = PaddedPhrase(8000, paddingLength, nameLength, paddingLength);
-    var actionClip = PaddedPhrase(-8000, paddingLength, 6100, paddingLength);
-    var speechPair = WavePcm.JoinSpeech(new[] { actor, actionClip });
-    var softBoundaryFrames = speechPair.Samples.Count(sample => sample is > -0.2f and < 0.2f);
-    if (speechPair.Samples.Any(sample => !float.IsFinite(sample)) || softBoundaryFrames > 1200 ||
-        speechPair.Samples.Count(sample => sample >= 0.2f) < nameLength - 192 ||
-        speechPair.Samples.Count(sample => sample <= -0.2f) < 6100 - 192)
-        throw new InvalidDataException("The joined name and action must remain intact across short and long boundary cases.");
-}
-
-var sharedBody = new RecordingCatalog(new Random(0));
-sharedBody.Add(CommentaryScene.Shot, "raw-name.wav", nameVoice, "names/player/test");
-sharedBody.Add(CommentaryScene.Shot, "regular-shot.wav", DistinctAudio(22050, 4096));
-var preferredTemplate = new CommentaryCue(CommentaryScene.Shot, "test", 0, 0,
-    "shot/special", sharedBodyNamePosition: "names/player/test");
-if (sharedBody.Select(preferredTemplate)?.Name != "regular-shot.wav")
-    throw new InvalidDataException("An incompatible name must fall back to the regular body.");
-sharedBody.Add(CommentaryScene.Shot, "special-shot.wav", actionVoice, "shot/special");
-if (!ReferenceEquals(sharedBody.Select(CommentaryScene.Shot, "shot/special")?.Audio, actionVoice) ||
-    sharedBody.Select(preferredTemplate)?.Audio.Samples.SequenceEqual(smoothJoin.Samples) != true)
-    throw new InvalidDataException("The selector must use the same scene-specific audio with and without a name.");
-
-var sustainedAction = PaddedPhrase(-8000, duration: 12000);
-var neutralSpeech = WavePcm.JoinSpeech(new[] { nameVoice, sustainedAction });
-foreach (var scene in new[] { CommentaryScene.Run, CommentaryScene.Shot, CommentaryScene.Goal, CommentaryScene.PenaltyTaken })
-{
-    const string namePosition = "names/player/voice-test";
-    var sharesBody = scene != CommentaryScene.PenaltyTaken;
-    var positions = sharesBody ? null : NameVoiceLibrary.BindPenalty(namePosition);
-    var speechCatalog = new RecordingCatalog(new Random(0));
-    speechCatalog.Add(scene, "spoken-name.wav", nameVoice, namePosition);
-    speechCatalog.Add(scene, "spoken-action.wav", sustainedAction, sharesBody ? null : positions[1]);
-    var played = speechCatalog.Reserve(new CommentaryCue(scene, "test", 0, 0,
-        audioParts: positions, sharedBodyNamePosition: sharesBody ? namePosition : null),
-        allowSharedBodyName: sharesBody).Clip.Audio;
-    if (!played.Samples.SequenceEqual(neutralSpeech.Samples))
-        throw new InvalidDataException("Named action deliveries must keep their original sound.");
-}
-
-var assembled = new CommentaryCue(CommentaryScene.MatchIntroduction, "fixture-names", 0, 0,
-    audioParts: new[] { "fixture/home", "fixture/connector", "fixture/away" });
-referenceRecordings.Add(assembled.Scene, "team-home.wav", audio, "fixture/home");
-referenceRecordings.Add(assembled.Scene, "plain-intro.wav", audio);
-var connectorAudio = DistinctAudio(22050, 4096);
-var awayAudio = DistinctAudio(22050, 8192);
-referenceRecordings.Add(assembled.Scene, "joiner.wav", connectorAudio, "fixture/connector");
-if (!referenceRecordings.HasRecording(assembled) || referenceRecordings.Select(assembled)?.Name != "plain-intro.wav")
-    throw new InvalidDataException("A partially available named introduction did not fall back to the complete generic line.");
-referenceRecordings.Add(assembled.Scene, "wrong-format-team-away.wav", DistinctAudio(24000, 8192), "fixture/away");
-if (referenceRecordings.Select(assembled)?.Name != "plain-intro.wav")
-    throw new InvalidDataException("A recording with a different sample rate was included in the assembled line.");
-referenceRecordings.Add(assembled.Scene, "team-away.wav", awayAudio, "fixture/away");
-var joined = referenceRecordings.Select(assembled);
-if (!referenceRecordings.HasRecording(assembled) || joined?.Name != "team-home.wav + joiner.wav + team-away.wav" ||
-    !joined.Audio.Samples.SequenceEqual(audio.Samples.Concat(connectorAudio.Samples).Concat(awayAudio.Samples)))
-    throw new InvalidDataException("The fixture name lead-in, connector and tail did not form a single complete clip.");
-
-FixtureDisplayNames? boundFixture = null;
 var partialFixture = new FixtureDisplayNames("主队", "客队", null);
 var completeFixture = partialFixture with { Competition = "杯赛" };
 if (FixtureDisplayNames.ReadName("<link=\"0\"><style=\"Norml\">瓦伦西亚</style></link>") != "瓦伦西亚" ||
@@ -4801,6 +4192,7 @@ if (FixtureDisplayNames.ReadName("<link=\"0\"><style=\"Norml\">瓦伦西亚</sty
     FixtureDisplayNames.ReadName("<b> </b>") != null ||
     FixtureDisplayNames.ReadName(" FC <X> ") != "FC <X>")
     throw new InvalidDataException("Fixture names must strip UI markup before lookup and synthesis.");
+FixtureDisplayNames? boundFixture = null;
 if (!FixtureDisplayNames.TryMerge(ref boundFixture, partialFixture) ||
     !FixtureDisplayNames.TryMerge(ref boundFixture, completeFixture) ||
     !FixtureDisplayNames.TryMerge(ref boundFixture, partialFixture) || boundFixture != completeFixture ||
@@ -4809,71 +4201,23 @@ if (!FixtureDisplayNames.TryMerge(ref boundFixture, partialFixture) ||
     boundFixture != completeFixture)
     throw new InvalidDataException("A late competition name may complete the same teams only, and conflicting panels must be rejected.");
 
-var fixtureNames = new FixtureNameAudio("fixture/home", "fixture/away", "fixture/connector");
-match.Reset();
-var namedLineup = new MatchSnapshot(0, 0, 0, MatchMode.Idle, Array.Empty<MatchSignal>(), "PremierLeague",
-    lineupVisible: true, names: fixtureNames);
-if (match.Observe(namedLineup, 0, false, referenceRecordings.HasRecording).Next is not { Scene: CommentaryScene.NamedFixtureIntroduction } fixtureCue ||
-    referenceRecordings.Select(fixtureCue)?.Name != joined.Name)
-    throw new InvalidDataException("The lineup did not send its named introduction to the assembled recording.");
-
-var lateLineupCatalog = new RecordingCatalog(new Random(0));
-var cachedFixture = new FixtureNameAudio("names/team/home", "names/team/away", fixtureNames.Connector);
-var lateNamedLineup = new MatchSnapshot(0, 0, 0, MatchMode.Idle, Array.Empty<MatchSignal>(), "PremierLeague",
-    lineupVisible: true, names: cachedFixture);
-lateLineupCatalog.Add(CommentaryScene.MatchIntroduction, "plain-intro.wav", audio);
-lateLineupCatalog.Add(CommentaryScene.NamedFixtureIntroduction, "intro-home.wav", audio, cachedFixture.Home);
-lateLineupCatalog.Add(CommentaryScene.NamedFixtureIntroduction, "intro-connector.wav", audio, cachedFixture.Connector);
-var lineupVoice = new MatchVoiceLock(new RecordingCatalog(new Random(0)));
-lineupVoice.Offer("lineup-voice", lateLineupCatalog, complete: true);
-bool HasLineupAudio(CommentaryCue cue) => lineupVoice.ForCue(cue, "lineup-voice").HasRecording(cue);
-var lateLineup = new MatchCommentary();
-if (lateLineup.Observe(lateNamedLineup, 0, false, HasLineupAudio).Next?.Scene != CommentaryScene.MatchIntroduction ||
-    lateLineup.Observe(lateNamedLineup, 1, false, HasLineupAudio).Next != null)
-    throw new InvalidDataException("The plain introduction must play before both team names are available.");
-var awayLine = new BaseVoiceLine(CommentaryScene.NamedFixtureIntroduction, "客队", cachedFixture.Away);
-lineupVoice.PublishRecording("other-voice", awayLine, new Recording("wrong-voice-away.wav", audio));
-if (lateLineup.Observe(lateNamedLineup, 2, false, HasLineupAudio).Next != null)
-    throw new InvalidDataException("A team name from a different voice must not enter the lineup.");
-var waitingLineup = new MatchCommentary();
-if (waitingLineup.Observe(lateNamedLineup, 2, true, HasLineupAudio).Next != null)
-    throw new InvalidDataException("The generic introduction must wait while a recording is already playing.");
-lineupVoice.PublishRecording("lineup-voice", awayLine, new Recording("intro-away.wav", audio));
-if (waitingLineup.Observe(lateNamedLineup, 3, false, HasLineupAudio).Next?.Scene != CommentaryScene.NamedFixtureIntroduction ||
-    waitingLineup.Observe(lateNamedLineup, 4, false, HasLineupAudio).Next != null)
-    throw new InvalidDataException("A late named introduction must replace the waiting generic introduction.");
-var lateIntroduction = lateLineup.Observe(lateNamedLineup, 3, false, HasLineupAudio).Next;
-if (lateIntroduction?.Scene != CommentaryScene.NamedFixtureIntroduction ||
-    lineupVoice.ForCue(lateIntroduction, "lineup-voice").Select(lateIntroduction)?.Name != "intro-home.wav + intro-connector.wav + intro-away.wav" ||
-    lateLineup.Observe(lateNamedLineup, 4, false, HasLineupAudio).Next != null)
-    throw new InvalidDataException("Both team names must play once if their clips become available while the lineup is visible.");
-var closedLineup = new MatchCommentary();
-closedLineup.Observe(lateNamedLineup, 0, false, cue => cue.Scene != CommentaryScene.NamedFixtureIntroduction &&
-    HasLineupAudio(cue));
-var afterLineup = new MatchSnapshot(1, 0, 0, MatchMode.Highlights, Array.Empty<MatchSignal>(), names: cachedFixture);
-if (closedLineup.Observe(afterLineup, 3, false, HasLineupAudio).Next?.Scene ==
-    CommentaryScene.NamedFixtureIntroduction)
-    throw new InvalidDataException("A missing introduction must not play after leaving the lineup.");
-
-foreach (var streaming in new[] { false, true })
 {
     var protectedOpening = new MatchCommentary();
     var lineups = new MatchSnapshot(0, 0, 0, MatchMode.Idle, Array.Empty<MatchSignal>(),
-        lineupVisible: true, fixtureText: new FixtureDisplayNames("主队", "客队", "联赛"), liveEnabled: streaming);
+        lineupVisible: true);
     var introduction = protectedOpening.Observe(lineups, 0, false, _ => true).Next;
-    if (introduction?.Scene != CommentaryScene.MatchIntroduction || (introduction.LiveLine != null) != streaming)
-        throw new InvalidDataException("The opening regression must exercise both local and live introductions.");
+    if (introduction?.Scene != CommentaryScene.MatchIntroduction)
+        throw new InvalidDataException("The opening regression must exercise the fixed introduction.");
     protectedOpening.MarkPlaybackStarted(introduction, 0);
-    var reservation = streaming ? introduction : null;
     var kickoff = new MatchSnapshot(2, 0, 0, MatchMode.Highlights,
-        new[] { new MatchSignal(1, 2, "EventKickOff") }, liveEnabled: streaming);
-    var skippedLineup = protectedOpening.Observe(kickoff, 0.45, true, _ => true, reservation);
-    var betweenOpeningHighlights = new MatchSnapshot(3, 0, 0, MatchMode.Idle, Array.Empty<MatchSignal>(), liveEnabled: streaming);
-    var idleDecision = protectedOpening.Observe(betweenOpeningHighlights, 0.7, true, _ => true, reservation);
+        new[] { new MatchSignal(1, 2, "EventKickOff") });
+    var skippedLineup = protectedOpening.Observe(kickoff, 0.45, true, _ => true);
+    var betweenOpeningHighlights = new MatchSnapshot(3, 0, 0, MatchMode.Idle, Array.Empty<MatchSignal>());
+    var idleDecision = protectedOpening.Observe(betweenOpeningHighlights, 0.7, true, _ => true);
     if (skippedLineup.Next != null || skippedLineup.StopCurrent || skippedLineup.FadeCurrent ||
         idleDecision.Next != null || idleDecision.StopCurrent || idleDecision.FadeCurrent)
         throw new InvalidDataException("Skipping the lineup and starting play must let the spoken introduction finish.");
-    if (protectedOpening.Observe(betweenOpeningHighlights, 16, true, _ => true, reservation).Next != null ||
+    if (protectedOpening.Observe(betweenOpeningHighlights, 16, true, _ => true).Next != null ||
         protectedOpening.Observe(betweenOpeningHighlights, 17, false, _ => true).Next?.Scene != CommentaryScene.Kickoff ||
         protectedOpening.Observe(kickoff, 18, false, _ => true).Next?.Scene == CommentaryScene.Kickoff)
         throw new InvalidDataException("Kickoff must play once after the opening introduction.");
@@ -4881,10 +4225,10 @@ foreach (var streaming in new[] { false, true })
     protectedOpening.Reset();
     introduction = protectedOpening.Observe(lineups, 0, false, _ => true).Next;
     protectedOpening.MarkPlaybackStarted(introduction, 0);
-    protectedOpening.Observe(kickoff, 0.45, true, _ => true, streaming ? introduction : null);
+    protectedOpening.Observe(kickoff, 0.45, true, _ => true);
     var earlyGoal = new MatchSnapshot(15, 1, 0, MatchMode.Highlights,
-        new[] { new MatchSignal(2, 15, "EventGoalScored", team: "Home") }, liveEnabled: streaming);
-    if (protectedOpening.ObserveAfterGoalDetails(earlyGoal, 0.8, true, _ => true, streaming ? introduction : null).Next?.Scene != CommentaryScene.Goal)
+        new[] { new MatchSignal(2, 15, "EventGoalScored", team: "Home") });
+    if (protectedOpening.ObserveAfterGoalDetails(earlyGoal, 0.8, true, _ => true).Next?.Scene != CommentaryScene.Goal)
         throw new InvalidDataException("A confirmed goal must still take over a spoken introduction.");
     if (protectedOpening.Observe(betweenOpeningHighlights, 3, false, _ => true).Next?.Scene == CommentaryScene.Kickoff)
         throw new InvalidDataException("A goal taking over must not be followed by the stale opening kickoff.");
@@ -4892,86 +4236,13 @@ foreach (var streaming in new[] { false, true })
     protectedOpening.Reset();
     introduction = protectedOpening.Observe(lineups, 0, false, _ => true).Next;
     protectedOpening.MarkPlaybackStarted(introduction, 0);
-    protectedOpening.Observe(kickoff, 0.45, true, _ => true, streaming ? introduction : null);
-    var openingReplay = new MatchSnapshot(2, 0, 0, MatchMode.Replay, Array.Empty<MatchSignal>(), liveEnabled: streaming);
-    if (!protectedOpening.Observe(openingReplay, 0.8, true, _ => true, streaming ? introduction : null).FadeCurrent ||
+    protectedOpening.Observe(kickoff, 0.45, true, _ => true);
+    var openingReplay = new MatchSnapshot(2, 0, 0, MatchMode.Replay, Array.Empty<MatchSignal>());
+    if (!protectedOpening.Observe(openingReplay, 0.8, true, _ => true).FadeCurrent ||
         protectedOpening.Observe(betweenOpeningHighlights, 3, false, _ => true).Next?.Scene == CommentaryScene.Kickoff)
         throw new InvalidDataException("A replay may stop an opening introduction and discard the queued kickoff.");
-}
 
-lineupVoice.ObserveMatch(14, startsAgain: false);
-lineupVoice.ObserveMatch(0, startsAgain: true);
-lineupVoice.ReleaseNames();
-lineupVoice.ObserveMatch(14, startsAgain: false);
-var otherFixture = cachedFixture with { Away = "names/team/other-away" };
-var otherLineup = new MatchSnapshot(0, 0, 0, MatchMode.Idle, Array.Empty<MatchSignal>(), "PremierLeague",
-    lineupVisible: true, names: otherFixture);
-lateLineup.Reset();
-if (lateLineup.Observe(otherLineup, 0, false, HasLineupAudio).Next?.Scene != CommentaryScene.MatchIntroduction ||
-    lateLineup.Observe(otherLineup, 1, false, HasLineupAudio).Next != null ||
-    lineupVoice.ForMatch("lineup-voice").HasRecordingAt(cachedFixture.Away))
-    throw new InvalidDataException("Reusing a match ID after the main menu must not reuse the old opposing team.");
-lineupVoice.PublishRecording("lineup-voice", awayLine with { Text = "主队", Position = otherFixture.Home },
-    new Recording("intro-home.wav", audio));
-lineupVoice.PublishRecording("lineup-voice", awayLine with { Position = otherFixture.Away },
-    new Recording("other-away.wav", audio));
-var otherIntroduction = lateLineup.Observe(otherLineup, 2, false, HasLineupAudio).Next;
-if (otherIntroduction?.Scene != CommentaryScene.NamedFixtureIntroduction ||
-    lineupVoice.ForCue(otherIntroduction, "lineup-voice").Select(otherIntroduction)?.Name !=
-        "intro-home.wav + intro-connector.wav + other-away.wav")
-    throw new InvalidDataException("A later fixture may reuse its home team, but must introduce its own opponent.");
-
-foreach (var side in new[] { "Home", "Away" })
-{
-    var scoredBy = new MatchSignal(29, 110, "EventGoalScored", team: side,
-        nameAudio: new PlayerNameAudio(null, null, "names/player/scorer"));
-    var confirmed = new MatchSnapshot(111, 1, 0, MatchMode.Highlights, new[] { scoredBy });
-    var cue = new MatchCommentary().ObserveAfterGoalDetails(confirmed, 0, false, _ => true).Next;
-    if (cue?.Scene != CommentaryScene.Goal || (cue.SharedBodyNamePosition != null) != (side == "Home"))
-        throw new InvalidDataException("Only the player on the side confirmed by the score may be named as scorer.");
-
-    var eventFirst = new MatchSnapshot(110, 0, 0, MatchMode.Highlights, new[] { scoredBy });
-    var scoreAfter = new MatchSnapshot(111, 0, 1, MatchMode.Highlights, Array.Empty<MatchSignal>());
-    var delayed = new MatchCommentary();
-    if (delayed.Observe(eventFirst, 0, false, _ => true).Next != null)
-        throw new InvalidDataException("Naming the scorer must wait for a confirmed score.");
-    var delayedCue = delayed.Observe(scoreAfter, 0.25, false, _ => true).Next;
-    if (delayedCue?.Scene != CommentaryScene.Goal || (delayedCue.SharedBodyNamePosition != null) != (side == "Away"))
-        throw new InvalidDataException("A delayed away goal may only name a player on the side confirmed by the score.");
 }
-
-var scoringIdentity = new MatchSignal(1, 120, "EventGoalScored", team: "Home",
-    nameAudio: new PlayerNameAudio(null, null, "names/player/scorer"));
-var attackingGoal = new MatchSignal(2, 120, "EventCounterAttackGoal", team: "Home");
-foreach (var events in new[] { new[] { scoringIdentity, attackingGoal }, new[] { attackingGoal, scoringIdentity } })
-{
-    var frame = new MatchSnapshot(121, 1, 0, MatchMode.Highlights, events);
-    var cue = new MatchCommentary().ObserveAfterGoalDetails(frame, 0, false, _ => true).Next;
-    if (cue?.Scene != CommentaryScene.CounterAttackGoal || cue.SharedBodyNamePosition != "names/player/scorer")
-        throw new InvalidDataException("The explicit goal scene must retain the confirmed name from the same scoring event.");
-}
-var ambiguousAttack = new MatchSignal(2, 120, "EventCounterAttackGoal", team: "Home",
-    nameAudio: new PlayerNameAudio(null, null, "names/player/another"));
-foreach (var conflicting in new[] { ambiguousAttack, new MatchSignal(2, 120, "EventOwnGoal", team: "Home"),
-    new MatchSignal(2, 120, "EventCounterAttackGoal", team: "Away") })
-{
-    var frame = new MatchSnapshot(121, 1, 0, MatchMode.Highlights, new[] { scoringIdentity, conflicting });
-    var cue = new MatchCommentary().ObserveAfterGoalDetails(frame, 0, false, _ => true).Next;
-    if (cue == null || cue.SharedBodyNamePosition != null)
-        throw new InvalidDataException("Conflicting scorer identities or an own goal must use the generic goal recording.");
-}
-var conflictingGoalKinds = new MatchSnapshot(121, 1, 0, MatchMode.Highlights, new[]
-{
-    scoringIdentity, new MatchSignal(3, 120, "EventOwnGoal", team: "Home"), attackingGoal,
-});
-if (new MatchCommentary().ObserveAfterGoalDetails(conflictingGoalKinds, 0, false, _ => true).Next?.SharedBodyNamePosition != null)
-    throw new InvalidDataException("A later explicit description must not restore naming where an own goal was signalled.");
-var wrongTeamThenCorrect = new MatchSnapshot(121, 1, 0, MatchMode.Highlights, new[]
-{
-    scoringIdentity, new MatchSignal(3, 120, "EventCounterAttackGoal", team: "Away"), attackingGoal,
-});
-if (new MatchCommentary().ObserveAfterGoalDetails(wrongTeamThenCorrect, 0, false, _ => true).Next?.SharedBodyNamePosition != null)
-    throw new InvalidDataException("A later matching team must not restore naming after conflicting goal teams.");
 
 var sameNamedPlayers = new[] { new MatchPlayer(11, "Home", "小林"), new MatchPlayer(22, "Away", "小林"),
     new MatchPlayer(33, "Home", "小林") };
@@ -5005,571 +4276,8 @@ if (MatchPlayer.ConfirmScorer("Home", new[] { 11, 33 }, sameNamedPlayers, identi
     throw new InvalidDataException("A two-player goal may name the shooter only when the recent shot also identifies the primary player.");
 foreach (var conflict in new[] { "EventShotFromAngleHeader", "EventHeaderDeflectedWide", "EventGoalieSpillsBall",
     "EventGoalieDropsBall", "EventKeeperDropsBallToPreventHandlingOutOfArea", "EventBlockShot" })
-    if (!NameVoiceLibrary.CanBreakScoringAttribution(conflict))
+    if (!MatchPlayer.CanBreakScoringAttribution(conflict))
         throw new InvalidDataException($"The earlier shot cannot identify the scorer after {conflict}.");
-var penaltyUse = NameVoiceLibrary.PlayerUseForEvent("EventTakePenalty", goal: false);
-var kickName = penaltyUse switch
-{
-    PlayerNameUse.Penalty => new PlayerNameAudio("names/player/penalty", null, null),
-    PlayerNameUse.Attack => new PlayerNameAudio(null, "names/player/attack", null),
-    _ => default,
-};
-var namedPenaltyFrame = new MatchSnapshot(16000, 0, 0, MatchMode.Highlights,
-    new[] { new MatchSignal(1, 16000, "EventTakePenalty", team: "Home", nameAudio: kickName) });
-var penaltyCatalog = new RecordingCatalog(new Random(0), shareStarterRecordings: true);
-penaltyCatalog.Add(CommentaryScene.PenaltyTaken, "penalty-statement.wav", audio, NameVoiceLibrary.PenaltyFragment.Position);
-var penaltyWithoutName = new MatchCommentary().Observe(namedPenaltyFrame, 0, false, penaltyCatalog.HasRecording).Next;
-penaltyCatalog.Add(CommentaryScene.PenaltyTaken, "penalty-player.wav", audio, "names/player/penalty");
-var penaltyWithName = new MatchCommentary().Observe(namedPenaltyFrame, 0, false, penaltyCatalog.HasRecording).Next;
-if (penaltyWithName?.Scene != CommentaryScene.PenaltyTaken ||
-    penaltyWithName.AudioParts == null ||
-    !penaltyWithName.AudioParts.SequenceEqual(new[] { "names/player/penalty", "named-fragments/player-penalty" }) ||
-    penaltyWithoutName?.Scene != CommentaryScene.PenaltyTaken || penaltyWithoutName.AudioParts != null ||
-    penaltyCatalog.Select(penaltyWithoutName)?.Name != "penalty-statement.wav" ||
-    penaltyCatalog.Select(penaltyWithName)?.Name != "penalty-player.wav + penalty-statement.wav")
-    throw new InvalidDataException("A regular penalty may name its known taker and must fall back when that name is unavailable.");
-penaltyCatalog.Add(CommentaryScene.PenaltyTaken, "late-penalty.wav", audio, "penaltytaken/late");
-var lateNamedPenalty = new MatchSnapshot(20001, 0, 0, MatchMode.Highlights,
-    new[] { new MatchSignal(1, 20001, "EventTakePenalty", team: "Home", nameAudio: kickName) });
-var preferredPenalty = new MatchCommentary().Observe(lateNamedPenalty, 0, false, penaltyCatalog.HasRecording).Next;
-if (preferredPenalty == null || penaltyCatalog.Select(preferredPenalty)?.Name != "late-penalty.wav")
-    throw new InvalidDataException("The shared penalty wording must not replace an available late-penalty recording.");
-
-var savedNameRoot = Directory.CreateTempSubdirectory("fm-ai-name-check-");
-try
-{
-    var localNames = new NameVoiceLibrary(savedNameRoot.FullName);
-    var otherSave = new NameVoiceLibrary(savedNameRoot.FullName);
-    var sharedVoice = new BaseVoiceCache(savedNameRoot.FullName, TimeSpan.Zero);
-    var firstPlayer = localNames.Player(identified.Value);
-    var sameName = localNames.Player(sameNamedPlayers[2]);
-    var otherSavePlayer = otherSave.Player(identified.Value with { Id = 1001 });
-    var notYetRecorded = localNames.Player(identified.Value with { Name = "另一球员" });
-    if (firstPlayer != sameName || firstPlayer != otherSavePlayer)
-        throw new InvalidDataException("Identical names must share audio across saves.");
-    if (firstPlayer.Text != "小林" ||
-        firstPlayer.Delivery != new VoiceDelivery(Speed: 1.10) ||
-        !firstPlayer.Direction.StartsWith("只读一次球员姓名。", StringComparison.Ordinal) ||
-        NameVoiceLibrary.PenaltyFragment.Scene != CommentaryScene.PenaltyTaken)
-        throw new InvalidDataException("Player templates must reuse a separate name and the appropriate action fragment.");
-    if (localNames.Team("同名") == localNames.Competition("同名"))
-        throw new InvalidDataException("A team's delivery must be separate from a competition's delivery.");
-
-    var matchRoster = new[] { "Home", "Away" }.SelectMany((side, team) =>
-        Enumerable.Range(1, 23).Select(number => new MatchPlayer(100 * (team + 1) + number, side, $"示例-{side}-{number}")))
-        .ToArray();
-    var lineupBatch = localNames.PrepareRoster(matchRoster);
-    var rosterNames = lineupBatch.Where(line => line.Position.StartsWith("names/player/", StringComparison.Ordinal)).ToArray();
-    var allNamesReady = await localNames.Cache.PrepareAsync("roster-sample", rosterNames, (_, _) =>
-        Task.FromResult(WavePcm.WrapMono16(new MemoryStream(new byte[] { 1, 0 }), 24000)));
-    if (lineupBatch.Length != 46 || allNamesReady.Generated != 46 ||
-        matchRoster.Any(player => rosterNames.Count(line => line.Text == player.Name) != 1) ||
-        localNames.Cache.ReadAvailable("roster-sample", rosterNames).Count != 46)
-        throw new InvalidDataException("Both full roster lists must prepare one recording per name, including players after the first eleven.");
-    var fixedLines = BaseVoiceCache.LoadPackagedLines().Concat(NameVoiceLibrary.FixedFragments).ToArray();
-    if (fixedLines.Length != 110 || NameVoiceLibrary.FixedFragments.Distinct().Count() != 21)
-        throw new InvalidDataException("Startup must prepare 89 complete lines and 21 fixed speech fragments.");
-
-    var calls = 0;
-    var nameReady = await localNames.Cache.PrepareAsync("voice-one", new[] { firstPlayer }, (_, _) =>
-    {
-        calls++;
-        return System.Threading.Tasks.Task.FromResult(WavePcm.WrapMono16(new MemoryStream(new byte[] { 1, 0 }), 24000));
-    });
-    var reopened = new NameVoiceLibrary(savedNameRoot.FullName);
-    var nextRun = reopened.Cache.ReadAvailable("voice-one", new[] { firstPlayer });
-    var afterSaveSwitch = await otherSave.Cache.PrepareAsync("voice-one", new[] { otherSavePlayer }, (_, _) =>
-        throw new InvalidDataException("The same spoken name and use in another save must not generate another recording."));
-    if (calls != 1 || nameReady.Ready != 1 || nextRun.Count != 1 ||
-        afterSaveSwitch.Ready != 1 || afterSaveSwitch.Generated != 0 ||
-        reopened.Cache.ReadAvailable("voice-two", new[] { firstPlayer }).Count != 0 ||
-        reopened.Cache.ReadAvailable("voice-one", new[] { notYetRecorded }).Count != 0 ||
-        reopened.Cache.ReadAvailable("voice-one", new[] { firstPlayer with { Text = "改读法" } }).Count != 0 ||
-        otherSave.Cache.ReadAvailable("voice-one", new[] { otherSavePlayer }).Count != 1)
-        throw new InvalidDataException("Name recordings must reopen across saves only for the matching voice and pronunciation.");
-
-    var olderLine = firstPlayer with { Text = "旧缓存", Delivery = default };
-    var currentLine = olderLine with { Delivery = NameVoiceLibrary.PlayerDelivery };
-    await localNames.Cache.PrepareAsync("voice-one", new[] { olderLine }, (_, _) =>
-        Task.FromResult(WavePcm.WrapMono16(new MemoryStream(new byte[] { 2, 0 }), 24000)));
-    var reusedName = await reopened.Cache.PrepareAsync("voice-one", new[] { currentLine }, (_, _) =>
-        throw new InvalidDataException("An existing default-speed recording must not trigger a new paid request."));
-    if (reusedName.Ready != 1 || reusedName.Generated != 0 ||
-        reopened.Cache.ReadAvailable("voice-one", new[] { currentLine }).Count != 1 ||
-        reopened.Cache.ReadAvailable("voice-two", new[] { currentLine }).Count != 0)
-        throw new InvalidDataException("Only the corresponding cached player name may be reused after the speed change.");
-
-    var fragment = NameVoiceLibrary.FixtureFragments[0];
-    var fragmentCache = localNames.CacheFor(fragment, sharedVoice);
-    var number = CommentaryNumbers.Fragments.First();
-    var team = localNames.Team("球队");
-    var competition = localNames.Competition("赛事");
-    var pendingNameLines = new List<BaseVoiceLine> { number, firstPlayer, fragment, team, competition };
-    var introductionFragments = localNames.TakePreparationBatch(pendingNameLines, sharedVoice);
-    var introductionNames = localNames.TakePreparationBatch(pendingNameLines, sharedVoice);
-    var playerBatch = localNames.TakePreparationBatch(pendingNameLines, sharedVoice);
-    var remainingFragments = localNames.TakePreparationBatch(pendingNameLines, sharedVoice);
-    if (introductionFragments.Cache != sharedVoice || !introductionFragments.Lines.SequenceEqual(new[] { fragment }) ||
-        introductionNames.Cache != localNames.Cache || !introductionNames.Lines.SequenceEqual(new[] { team, competition }) ||
-        playerBatch.Cache != localNames.Cache || !playerBatch.Lines.SequenceEqual(new[] { firstPlayer }) ||
-        remainingFragments.Cache != sharedVoice || !remainingFragments.Lines.SequenceEqual(new[] { number }) || pendingNameLines.Count != 0)
-        throw new InvalidDataException("On cold start, introduction fragments and names must be ready before player and number batches.");
-    var fragmentReady = await fragmentCache.PrepareAsync("voice-one", new[] { fragment }, (_, _) =>
-        System.Threading.Tasks.Task.FromResult(WavePcm.WrapMono16(new MemoryStream(new byte[] { 1, 0 }), 24000)));
-    if (fragmentReady.Ready != 1 || otherSave.CacheFor(fragment, sharedVoice).ReadAvailable("voice-one", new[] { fragment }).Count != 1 ||
-        otherSave.CacheFor(otherSavePlayer, sharedVoice).ReadAvailable("voice-one", new[] { otherSavePlayer }).Count != 1 ||
-        otherSave.CacheFor(fragment, sharedVoice).ReadAvailable("voice-two", new[] { fragment }).Count != 0)
-        throw new InvalidDataException("Name phrase fragments must be shared across saves only for the same voice.");
-
-    var currentVoice = new RecordingCatalog(new Random(0));
-    currentVoice.Add(CommentaryScene.Shot, "generic-shot.wav", DistinctAudio(24000, 4096));
-    var nameLock = new MatchVoiceLock(new RecordingCatalog(new Random(0)));
-    nameLock.Offer("voice-one", currentVoice, complete: true);
-    var liveMatch = new MatchCommentary();
-    bool HasLiveRecording(CommentaryCue cue) => nameLock.ForCue(cue, "voice-one").HasRecording(cue);
-    var shotWithName = new MatchSnapshot(3000, 0, 0, MatchMode.Highlights, new[]
-    {
-        new MatchSignal(1, 3000, "EventDefaultShot", team: "Home",
-            nameAudio: new PlayerNameAudio(null, firstPlayer.Position, null)),
-    });
-    var oldCue = liveMatch.Observe(shotWithName, 0, false, HasLiveRecording).Next;
-    using var nameRun = new BaseVoiceRun(reopened.Cache, "voice-one", new[] { firstPlayer });
-    await nameRun.Completion;
-    if (nameRun.DrainInto(currentVoice, (line, clip) => nameLock.PublishRecording("voice-one", line, clip))?.Ready != 1)
-        throw new InvalidDataException("A stored name was not added to the available voice.");
-    var anotherShot = new MatchSnapshot(3400, 0, 0, MatchMode.Highlights, new[]
-    {
-        new MatchSignal(2, 3400, "EventDefaultShot", team: "Home",
-            nameAudio: new PlayerNameAudio(null, firstPlayer.Position, null)),
-    });
-    var namedCue = liveMatch.Observe(anotherShot, 8, false, HasLiveRecording).Next;
-    var namedSelection = namedCue == null ? null : nameLock.ForCue(namedCue, "voice-one").Reserve(namedCue);
-    if (oldCue == null || nameLock.ForCue(oldCue, "voice-one").Select(oldCue)?.Name != "generic-shot.wav" ||
-        namedCue?.SharedBodyNamePosition != firstPlayer.Position || namedSelection?.History.Length != 2 ||
-        namedSelection.History[0].Position != firstPlayer.Position || namedSelection.History[1].Name != "generic-shot.wav")
-        throw new InvalidDataException("The next shot in the same match must use the new name without changing the old cue.");
-
-    nameLock.ForCue(namedCue, "voice-one").MarkPlayed(namedSelection);
-    nameLock.PublishRecording("voice-one", new BaseVoiceLine(CommentaryScene.Shot, "直接起脚！"),
-        new Recording("fresh-shot.wav", DistinctAudio(24000, 4096)));
-    var laterShot = new MatchSnapshot(3800, 0, 0, MatchMode.Highlights, new[]
-    {
-        new MatchSignal(3, 3800, "EventDefaultShot", team: "Home",
-            nameAudio: new PlayerNameAudio(null, firstPlayer.Position, null)),
-    });
-    var laterCue = liveMatch.Observe(laterShot, 16, false, HasLiveRecording).Next;
-    var laterSelection = laterCue == null ? null : nameLock.ForCue(laterCue, "voice-one").Reserve(laterCue);
-    if (laterSelection?.History.Length != 2 || laterSelection.History[1].Name != "fresh-shot.wav" ||
-        nameLock.ForCue(namedCue, "voice-one").Reserve(namedCue)?.History.Last().Name != "generic-shot.wav")
-        throw new InvalidDataException("A new shot body must enter the choice pool without changing an older named cue.");
-
-    var optionalName = new CommentaryCue(CommentaryScene.Shot, "", 0, 0, sharedBodyNamePosition: firstPlayer.Position);
-    var mismatchedRate = new RecordingCatalog(new Random(0));
-    mismatchedRate.Add(CommentaryScene.Shot, "generic-shot.wav", DistinctAudio(24000, 4096));
-    mismatchedRate.Add(CommentaryScene.Shot, "name-low-rate.wav", DistinctAudio(22050, 4096), firstPlayer.Position);
-    var plainSelection = mismatchedRate.Reserve(optionalName);
-    if (plainSelection?.History.Length != 1 || plainSelection.Clip.Name != "generic-shot.wav")
-        throw new InvalidDataException("An incompatible name must leave the ordinary body playable.");
-    var plainPlayback = new MatchCommentary();
-    plainPlayback.MarkPlaybackStarted(optionalName, 1, plainSelection.History.Any(part =>
-        part.Position.StartsWith("names/player/", StringComparison.Ordinal)));
-    if (!plainPlayback.CanPlaySharedBodyName(optionalName, 2))
-        throw new InvalidDataException("Plain playback after a format mismatch must not start the naming interval.");
-    var nameOnly = new RecordingCatalog(new Random(0));
-    nameOnly.Add(CommentaryScene.Shot, "name-only.wav", DistinctAudio(24000, 4096), firstPlayer.Position);
-    if (nameOnly.HasRecording(optionalName) || nameOnly.Reserve(optionalName) != null)
-        throw new InvalidDataException("A name must never play without a body.");
-
-    var standardLine = new BaseVoiceLine(CommentaryScene.CornerAwarded, "角球！");
-    var originalCatalog = nameLock.ForMatch("voice-one");
-    nameLock.PublishRecording("voice-two", standardLine, new Recording("wrong-voice.wav", audio));
-    if (nameLock.ForMatch("voice-two") != originalCatalog ||
-        originalCatalog.Select(standardLine.Scene) != null)
-        throw new InvalidDataException("Changing voice settings during a match must not mix recordings from two voices.");
-    using var standardRun = new BaseVoiceRun(sharedVoice, "voice-one", new[] { standardLine },
-        (_, _) => Task.FromResult(WavePcm.WrapMono16(new MemoryStream(new byte[] { 1, 0 }), 24000)));
-    await standardRun.Completion;
-    standardRun.DrainInto(currentVoice, (line, clip) => nameLock.PublishRecording("voice-one", line, clip));
-    var cornerFrame = new MatchSnapshot(3600, 0, 0, MatchMode.Highlights,
-        new[] { new MatchSignal(3, 3600, "EventRestartCorner", team: "Home") });
-    var cornerCue = liveMatch.Observe(cornerFrame, 15, false, HasLiveRecording).Next;
-    if (originalCatalog.Select(standardLine.Scene) != null || cornerCue?.Scene != CommentaryScene.CornerAwarded ||
-        nameLock.ForCue(cornerCue, "voice-one").Select(cornerCue) == null)
-        throw new InvalidDataException("A confirmed standard recording must play on the next matching event in the same match.");
-
-    var silentOpening = new MatchVoiceLock(new RecordingCatalog(new Random(0)));
-    var emptyAtOpening = silentOpening.ForMatch("voice-one");
-    silentOpening.PublishRecording("voice-one", standardLine, new Recording("first-ready.wav", audio));
-    if (emptyAtOpening.Count != 0 ||
-        silentOpening.ForMatch("voice-one").Select(standardLine.Scene)?.Name != "first-ready.wav")
-        throw new InvalidDataException("An empty opening must accept the selected voice's first available recording in the same match.");
-
-    var restoredVoice = new MatchVoiceLock(new RecordingCatalog(new Random(0)));
-    var restoredBaseline = new RecordingCatalog(new Random(0));
-    restoredBaseline.Add(CommentaryScene.Shot, "restored-shot.wav", audio);
-    restoredVoice.RestoreFallback(BaseVoiceCache.VoiceKey("voice-one"), restoredBaseline, complete: true);
-    var queuedFallback = restoredVoice.ForMatch("voice-two");
-    restoredVoice.ReadFallbackParts("voice-two", reopened.Cache, new[] { firstPlayer, notYetRecorded });
-    var liveFallback = restoredVoice.ForMatch("voice-two");
-    if (queuedFallback.HasRecordingAt(firstPlayer.Position) ||
-        !liveFallback.HasRecordingAt(firstPlayer.Position) ||
-        liveFallback.HasRecordingAt(notYetRecorded.Position) ||
-        !restoredBaseline.HasRecordingAt(firstPlayer.Position))
-        throw new InvalidDataException("Cached fallback names must be offered only to future cues of their own voice and name.");
-    restoredVoice.ReadFallbackParts("voice-two", fragmentCache, new[] { fragment });
-    if (!restoredVoice.ForMatch("voice-two").HasRecordingAt(fragment.Position))
-        throw new InvalidDataException("A restored voice must also load its fixed phrase fragments.");
-    restoredVoice.PublishRecording("voice-two", standardLine, new Recording("other-voice.wav", audio));
-    if (restoredVoice.ForMatch("voice-two").Select(standardLine.Scene) != null)
-        throw new InvalidDataException("A recording of a different voice must not leak into a restored voice.");
-    restoredVoice.PublishRecording("voice-one", standardLine, new Recording("restored-matching.wav", audio));
-    if (restoredVoice.ForMatch("voice-two").Select(standardLine.Scene)?.Name != "restored-matching.wav")
-        throw new InvalidDataException("A matching recording must be accepted by the restored voice used for the match.");
-    var replacement = new RecordingCatalog(new Random(0));
-    replacement.Add(CommentaryScene.Shot, "replacement-shot.wav", audio);
-    restoredVoice.Offer("voice-two", replacement, complete: true);
-    restoredVoice.ResetMatch();
-    restoredVoice.ReadFallbackParts("voice-two", reopened.Cache, new[] { firstPlayer });
-    if (restoredVoice.ForMatch("voice-two").HasRecordingAt(firstPlayer.Position))
-        throw new InvalidDataException("A ready replacement voice must not inherit names from its predecessor.");
-
-}
-
-finally
-{
-    savedNameRoot.Delete(recursive: true);
-}
-
-var limitedNameRoot = Directory.CreateTempSubdirectory("fm-ai-name-limit-");
-try
-{
-    var names = new NameVoiceLibrary(limitedNameRoot.FullName);
-    var first = names.Team("刚播过");
-    var obsolete = names.Competition("很久没用");
-    var protectedLine = names.Team("本场球队");
-    var nextLine = names.Team("下一场球队");
-    var bytes = WavePcm.WrapMono16(new MemoryStream(new byte[] { 1, 0 }), 24000);
-    Task<byte[]> SynthesizeName(BaseVoiceLine _, CancellationToken __) => Task.FromResult(bytes);
-    names.Cache.SetNameCapacity(bytes.LongLength);
-    await names.Cache.PrepareAsync("voice-old", new[] { first }, SynthesizeName);
-    var voiceAtCapacity = new MatchVoiceLock(new RecordingCatalog(new Random(0)));
-    var former = new RecordingCatalog(new Random(0));
-    var selected = new RecordingCatalog(new Random(0));
-    former.Add(CommentaryScene.Shot, "old.wav", audio);
-    selected.Add(CommentaryScene.Shot, "selected.wav", audio);
-    voiceAtCapacity.RestoreFallback(BaseVoiceCache.VoiceKey("voice-old"), former, complete: true);
-    voiceAtCapacity.Offer("voice-selected", selected, complete: true);
-    voiceAtCapacity.ReadFallbackParts("voice-selected", names.Cache, new[] { first });
-    var currentName = await names.Cache.PrepareAsync("voice-selected", new[] { first }, SynthesizeName);
-    if (currentName.Ready != 1 || names.Cache.ReadAvailable("voice-old", new[] { first }).Count != 0)
-        throw new InvalidDataException("An unused fallback name must remain evictable when the selected voice is ready.");
-    names.Cache.SetNameCapacity(bytes.LongLength * 3);
-    await names.Cache.PrepareAsync("voice-a", new[] { first, protectedLine }, SynthesizeName);
-    await names.Cache.PrepareAsync("voice-b", new[] { obsolete }, SynthesizeName);
-    string NameFile(BaseVoiceLine line, string voice)
-    {
-        string result = null;
-        names.Cache.ReadAvailable(voice, new[] { line }, (_, recording) => result = recording.NamePath);
-        return result;
-    }
-    File.SetLastWriteTimeUtc(NameFile(first, "voice-a"), DateTime.UtcNow.AddDays(-3));
-    File.SetLastWriteTimeUtc(NameFile(protectedLine, "voice-a"), DateTime.UtcNow.AddDays(-2));
-    File.SetLastWriteTimeUtc(NameFile(obsolete, "voice-b"), DateTime.UtcNow.AddDays(-1));
-    var played = names.Cache.ReadAvailable("voice-a", new[] { first })
-        .Reserve(new CommentaryCue(first.Scene, "", 0, 0, first.Position));
-    BaseVoiceCache.MarkNamePlayed(played.History.Single().NamePath);
-    names.Cache.ProtectName("voice-a", protectedLine);
-    var invalid = await names.Cache.PrepareAsync("voice-a", new[] { nextLine }, (_, _) => Task.FromResult(Array.Empty<byte>()));
-    if (invalid.Failure != VoiceServiceFailure.InvalidAudio || NameFile(obsolete, "voice-b") == null)
-        throw new InvalidDataException("Failed synthesis must keep existing name recordings.");
-    var replaced = await names.Cache.PrepareAsync("voice-a", new[] { nextLine }, SynthesizeName);
-    if (replaced.Ready != 1 || NameFile(obsolete, "voice-b") != null || NameFile(first, "voice-a") == null ||
-        NameFile(protectedLine, "voice-a") == null || NameFile(nextLine, "voice-a") == null)
-        throw new InvalidDataException("At capacity the oldest unused clip should leave before played or protected clips.");
-    names.Cache.ProtectName("voice-a", first);
-    names.Cache.ProtectName("voice-a", nextLine);
-    var over = await names.Cache.PrepareAsync("voice-b", new[] { obsolete }, SynthesizeName);
-    if (over.Failure != VoiceServiceFailure.Storage || NameFile(obsolete, "voice-b") != null ||
-        limitedNameRoot.EnumerateFiles("*.wav", SearchOption.AllDirectories).Sum(file => file.Length) != bytes.LongLength * 3)
-        throw new InvalidDataException("At capacity with three protected files the cache must decline to grow.");
-    names.Cache.ReleaseNames();
-    if (OperatingSystem.IsWindows())
-    {
-        var oldestPath = NameFile(protectedLine, "voice-a");
-        var secondOldestPath = NameFile(first, "voice-a");
-        File.SetLastWriteTimeUtc(secondOldestPath, DateTime.UtcNow.AddDays(-1));
-        names.Cache.SetNameCapacity(bytes.LongLength * 2);
-        using var busy = new FileStream(secondOldestPath, FileMode.Open, FileAccess.Read, FileShare.Read);
-        var failedEviction = await names.Cache.PrepareAsync("voice-b", new[] { obsolete }, SynthesizeName);
-        if (failedEviction.Failure != VoiceServiceFailure.Storage || !File.Exists(oldestPath) ||
-            !File.Exists(secondOldestPath) || NameFile(obsolete, "voice-b") != null)
-            throw new InvalidDataException("An occupied file must roll back earlier changes when a multi-file eviction fails.");
-        names.Cache.SetNameCapacity(bytes.LongLength * 3);
-    }
-    var recovered = await names.Cache.PrepareAsync("voice-b", new[] { obsolete }, SynthesizeName);
-    if (recovered.Ready != 1 || NameFile(protectedLine, "voice-a") != null)
-        throw new InvalidDataException("The previous match's files should be eligible for removal after release.");
-    var kept = NameFile(first, "voice-a");
-    var staged = kept + ".recovery.evicted";
-    File.WriteAllBytes(staged, bytes);
-    File.SetAttributes(kept, File.GetAttributes(kept) | FileAttributes.ReadOnly);
-    names.Cache.ProtectName("voice-a", nextLine);
-    names.Cache.ProtectName("voice-b", obsolete);
-    var leftover = await names.Cache.PrepareAsync("voice-a", new[] { protectedLine }, SynthesizeName);
-    File.SetAttributes(kept, File.GetAttributes(kept) & ~FileAttributes.ReadOnly);
-    if (leftover.Failure != VoiceServiceFailure.Storage || !File.Exists(staged) || NameFile(protectedLine, "voice-a") != null)
-        throw new InvalidDataException("Leftover staged files must count against the limit, and read-only audio must be left in place.");
-}
-finally
-{
-    limitedNameRoot.Delete(recursive: true);
-}
-
-referenceRecordings.Add(CommentaryScene.NamedFixtureIntroduction, "welcome.wav", audio, "named-fragments/intro-welcome");
-referenceRecordings.Add(CommentaryScene.NamedFixtureIntroduction, "competition.wav", audio, "fixture/competition");
-referenceRecordings.Add(CommentaryScene.NamedFixtureIntroduction, "fixture-prefix.wav", audio, "named-fragments/intro-fixture");
-var competitionNames = fixtureNames with { Competition = "fixture/competition" };
-foreach (var (fixture, expected) in new[]
-{
-    (competitionNames, "welcome.wav + competition.wav + fixture-prefix.wav + team-home.wav + joiner.wav + team-away.wav"),
-    (competitionNames with { Home = "fixture/away", Away = "fixture/home" },
-        "welcome.wav + competition.wav + fixture-prefix.wav + team-away.wav + joiner.wav + team-home.wav"),
-    (competitionNames with { Competition = "fixture/missing-competition" }, joined.Name),
-})
-{
-    match.Reset();
-    var lineup = new MatchSnapshot(0, 0, 0, MatchMode.Idle, Array.Empty<MatchSignal>(), "PremierLeague", lineupVisible: true, names: fixture);
-    var introduction = match.Observe(lineup, 0, false, referenceRecordings.HasRecording).Next;
-    if (introduction?.Scene != CommentaryScene.NamedFixtureIntroduction || referenceRecordings.Select(introduction)?.Name != expected)
-        throw new InvalidDataException($"The ready named lineup must play first. Expected {expected}.");
-    if (match.Observe(lineup, 1, false, referenceRecordings.HasRecording).Next?.Scene is
-        CommentaryScene.MatchIntroduction or CommentaryScene.NamedFixtureIntroduction)
-        throw new InvalidDataException("A ready named introduction must replace the generic welcome and must not play twice.");
-}
-
-referenceRecordings.Add(CommentaryScene.Run, "carrier.wav", audio, "players/carrier");
-referenceRecordings.Add(CommentaryScene.Shot, "shooter.wav", audio, "players/shooter");
-referenceRecordings.Add(CommentaryScene.Run, "run-body.wav", audio);
-referenceRecordings.Add(CommentaryScene.WaitOnBall, "wait-body.wav", audio);
-referenceRecordings.Add(CommentaryScene.Shot, "shot-body.wav", audio);
-match.Reset();
-var waiting = new MatchSnapshot(1000, 0, 0, MatchMode.Highlights,
-    new[] { new MatchSignal(1, 1000, "EventWait", nameAudio: new PlayerNameAudio("players/carrier", null, null)) });
-var waitingCue = match.Observe(waiting, 0, false, referenceRecordings.HasRecording).Next;
-if (NameVoiceLibrary.PlayerUseForEvent("EventWait", goal: false) != null ||
-    waitingCue?.Scene != CommentaryScene.WaitOnBall || referenceRecordings.Select(waitingCue)?.Name != "wait-body.wav")
-    throw new InvalidDataException("Waiting on the ball should use plain commentary even if a name is known.");
-referenceRecordings.Add(CommentaryScene.ForwardPass, "pass-body.wav", audio);
-var plainPass = new MatchSnapshot(1000, 0, 0, MatchMode.Highlights, new[]
-{
-    new MatchSignal(1, 1000, "EventPassShortForward", team: "Home",
-        nameAudio: new PlayerNameAudio("players/carrier", null, null)),
-});
-var plainPassMatch = new MatchCommentary();
-var plainPassCue = plainPassMatch.Observe(plainPass, 0, false, referenceRecordings.HasRecording).Next ??
-    plainPassMatch.Observe(plainPass, 0.5, false, referenceRecordings.HasRecording).Next;
-if (NameVoiceLibrary.PlayerUseForEvent("EventPassShortForward", goal: false) != null ||
-    plainPassCue?.Scene != CommentaryScene.ForwardPass || referenceRecordings.Select(plainPassCue)?.Name != "pass-body.wav")
-    throw new InvalidDataException("Routine passing must remain plain commentary even if a name is known.");
-
-var interceptEvent = NameVoiceLibrary.InterceptionEvent;
-if (NameVoiceLibrary.PlayerUseForEvent(interceptEvent, goal: false) != PlayerNameUse.Possession ||
-    MatchPlayer.Resolve("Home", new[] { 11 }, sameNamedPlayers, requireSingleParticipant: true)?.Id != 11 ||
-    MatchPlayer.Resolve("Home", new[] { 22 }, sameNamedPlayers, requireSingleParticipant: true) != null ||
-    MatchPlayer.Resolve("Home", new[] { 11, 22 }, sameNamedPlayers, requireSingleParticipant: true) != null)
-    throw new InvalidDataException("An interception must name a single identified participant on the event side.");
-var interceptCatalog = new RecordingCatalog(new Random(0), shareStarterRecordings: true);
-interceptCatalog.Add(CommentaryScene.Run, "interceptor.wav", audio, "players/interceptor");
-interceptCatalog.Add(CommentaryScene.PassInterceptedSequence, "passive-interception.wav", audio);
-interceptCatalog.Add(CommentaryScene.ForwardPass, "pass-body.wav", audio);
-Recording ReadInterception(int clock, string name)
-{
-    var play = new MatchCommentary();
-    play.Observe(plainPass, 0, false, interceptCatalog.HasRecording);
-    var frame = new MatchSnapshot(clock, 0, 0, MatchMode.Highlights, new[]
-    {
-        new MatchSignal(2, clock, interceptEvent, team: "Home", nameAudio: new PlayerNameAudio(name, null, null)),
-    });
-    var cue = play.Observe(frame, 1, false, interceptCatalog.HasRecording).Next;
-    return cue == null ? null : interceptCatalog.Select(cue);
-}
-if (ReadInterception(1010, "players/interceptor")?.Name != "passive-interception.wav")
-    throw new InvalidDataException("A passive interception line must not be used to name the interceptor.");
-interceptCatalog.Add(CommentaryScene.Interception, "active-interception.wav", audio);
-if (ReadInterception(1010, "players/interceptor")?.Name != "interceptor.wav + active-interception.wav" ||
-    ReadInterception(1010, null)?.Name != "active-interception.wav" ||
-    ReadInterception(1011, "players/interceptor")?.Name != "interceptor.wav + active-interception.wav")
-    throw new InvalidDataException("Named and anonymous interceptions must be able to reuse the same active wording.");
-
-match.Reset();
-var carrier = new MatchSnapshot(1000, 0, 0, MatchMode.Highlights,
-    new[] { new MatchSignal(1, 1000, "EventRunPastOpponent", nameAudio: new PlayerNameAudio("players/carrier", null, null)) });
-var shooting = new MatchSnapshot(1001, 0, 0, MatchMode.Highlights,
-    new[] { new MatchSignal(2, 1001, "EventDefaultShot", nameAudio: new PlayerNameAudio(null, "players/shooter", null)) });
-var carrierCue = match.Observe(carrier, 0, false, referenceRecordings.HasRecording).Next;
-if (carrierCue == null || referenceRecordings.Select(carrierCue)?.Name != "carrier.wav + run-body.wav")
-    throw new InvalidDataException("A running name must use the actual action.");
-match.MarkPlaybackStarted(carrierCue, 0, namedPlayer: true);
-var immediateGoal = new CommentaryCue(CommentaryScene.Goal, "test", 1, 1, sharedBodyNamePosition: "players/scorer");
-if (!match.CanPlaySharedBodyName(immediateGoal, 1))
-    throw new InvalidDataException("A confirmed goal can name its scorer during the normal interval.");
-var quickShot = match.Observe(shooting, 4.99, false, referenceRecordings.HasRecording).Next;
-if (quickShot == null || referenceRecordings.Reserve(quickShot, match.CanPlaySharedBodyName(quickShot, 4.99))?.Clip.Name != "shot-body.wav")
-    throw new InvalidDataException("A name actually heard on the field starts the five-second interval.");
-var nextShot = new MatchSnapshot(1200, 0, 0, MatchMode.Highlights, new[]
-{
-    new MatchSignal(3, 1200, "EventDefaultShot", nameAudio: new PlayerNameAudio(null, "players/shooter", null)),
-});
-var nextShotCue = match.Observe(nextShot, 5, false, referenceRecordings.HasRecording).Next;
-if (nextShotCue == null || referenceRecordings.Reserve(nextShotCue, match.CanPlaySharedBodyName(nextShotCue, 5))?.Clip.Name !=
-    "shooter.wav + shot-body.wav")
-    throw new InvalidDataException("The next shot in the same match should allow a name at the five-second boundary.");
-match.Reset();
-match.Observe(carrier, 0, false, referenceRecordings.HasRecording);
-match.MarkPlaybackFailed(stillPlaying: false);
-var shotAfterSkippedName = match.Observe(shooting, 1, false, referenceRecordings.HasRecording).Next;
-if (shotAfterSkippedName == null ||
-    referenceRecordings.Reserve(shotAfterSkippedName, match.CanPlaySharedBodyName(shotAfterSkippedName, 1))?.Clip.Name !=
-        "shooter.wav + shot-body.wav")
-    throw new InvalidDataException("An aborted named cue must not consume the next player's naming interval.");
-referenceRecordings.Add(CommentaryScene.RunAtPace, "pace-body.wav", audio);
-referenceRecordings.Add(CommentaryScene.Dribble, "dribble-body.wav", audio);
-foreach (var (code, scene, body) in new[]
-{
-    ("EventRunPastOpponentWithPace", CommentaryScene.RunAtPace, "pace-body.wav"),
-    ("EventCreateSpaceWithSkillMove", CommentaryScene.Dribble, "dribble-body.wav"),
-    ("EventPlayBallAheadAndRunOntoWithSkillMoveBasic", CommentaryScene.Dribble, "dribble-body.wav"),
-})
-{
-    var use = NameVoiceLibrary.PlayerUseForEvent(code, goal: false);
-    var move = new MatchSnapshot(1000, 0, 0, MatchMode.Highlights, new[]
-    {
-        new MatchSignal(1, 1000, code, nameAudio: new PlayerNameAudio("players/carrier", null, null)),
-    });
-    var moveCue = new MatchCommentary().Observe(move, 0, false, referenceRecordings.HasRecording).Next;
-    if (use != PlayerNameUse.Possession || moveCue?.Scene != scene ||
-        referenceRecordings.Select(moveCue)?.Name != "carrier.wav + " + body)
-        throw new InvalidDataException($"The named action {code} must play its own body.");
-}
-match.Reset();
-var shootingCue = match.Observe(shooting, 5, false, referenceRecordings.HasRecording).Next;
-if (shootingCue == null || referenceRecordings.Select(shootingCue)?.Name != "shooter.wav + shot-body.wav")
-    throw new InvalidDataException("A named shot did not choose the attack name recording.");
-referenceRecordings.Add(CommentaryScene.VolleyShot, "volley-body.wav", audio);
-referenceRecordings.Add(CommentaryScene.LongRangeShot, "long-shot-body.wav", audio);
-foreach (var (code, scene, body) in new[]
-{
-    ("EventShotLowDrive", CommentaryScene.Shot, "shot-body.wav"),
-    ("EventShotBanana", CommentaryScene.Shot, "shot-body.wav"),
-    ("EventShotVolley", CommentaryScene.VolleyShot, "volley-body.wav"),
-    ("EventShotFromDistanceBanana", CommentaryScene.LongRangeShot, "long-shot-body.wav"),
-    ("EventShotFromDistanceHope", CommentaryScene.LongRangeShot, "long-shot-body.wav"),
-})
-{
-    var frame = new MatchSnapshot(14000, 0, 0, MatchMode.Highlights, new[]
-    {
-        new MatchSignal(1, 14000, code, team: "Home", nameAudio: new PlayerNameAudio(null, "players/shooter", null)),
-    });
-    var namedShot = new MatchCommentary().Observe(frame, 0, false, referenceRecordings.HasRecording).Next;
-    if (NameVoiceLibrary.PlayerUseForEvent(code, goal: false) != PlayerNameUse.Attack ||
-        namedShot?.Scene != scene || referenceRecordings.Select(namedShot)?.Name != "shooter.wav + " + body)
-        throw new InvalidDataException($"The shot action {code} must have its own named playback route.");
-}
-match.Reset();
-var missingCarrier = new MatchSnapshot(1000, 0, 0, MatchMode.Highlights,
-    new[] { new MatchSignal(1, 1000, "EventRunPastOpponent", nameAudio: new PlayerNameAudio("players/missing", null, null)) });
-var fallbackCarrierCue = match.Observe(missingCarrier, 0, false, referenceRecordings.HasRecording).Next;
-var recoveryShootingCue = match.Observe(shooting, 1, false, referenceRecordings.HasRecording).Next;
-if (fallbackCarrierCue == null || referenceRecordings.Select(fallbackCarrierCue)?.Name != "run-body.wav" ||
-    recoveryShootingCue == null || referenceRecordings.Select(recoveryShootingCue)?.Name != "shooter.wav + shot-body.wav")
-    throw new InvalidDataException("A missing name suppressed a later available name instead of playing the generic fallback.");
-
-referenceRecordings.Add(CommentaryScene.Goal, "scorer.wav", audio, "players/scorer");
-referenceRecordings.Add(CommentaryScene.Goal, "goal-body.wav", audio);
-referenceRecordings.Add(CommentaryScene.ShotGoalSequence, "shot-goal-body.wav", audio);
-referenceRecordings.Add(CommentaryScene.NamedScoreline, "takes-the-lead.wav", audio, "scorelines/lead/score_1_0");
-match.Reset();
-var namedGoal = new MatchSnapshot(9000, 1, 0, MatchMode.Highlights,
-    new[] { new MatchSignal(1, 9000, "EventGoalScored", team: "Home", nameAudio: new PlayerNameAudio(null, null, "players/scorer")) },
-    "PremierLeague", names: fixtureNames);
-var scorerCue = match.ObserveAfterGoalDetails(namedGoal, 0, false, referenceRecordings.HasRecording).Next;
-if (scorerCue == null || referenceRecordings.Select(scorerCue)?.Name != "scorer.wav + goal-body.wav")
-    throw new InvalidDataException("A confirmed goal did not play its complete named reaction.");
-var headedGoal = new MatchSnapshot(9202, 1, 0, MatchMode.Highlights, new[]
-{
-    new MatchSignal(1, 9200, "EventShotFromAngleHeader", team: "Home"),
-    new MatchSignal(2, 9202, "EventGoalScored", team: "Home", nameAudio: new PlayerNameAudio(null, null, "players/scorer")),
-});
-var headedGoalCue = new MatchCommentary().ObserveAfterGoalDetails(headedGoal, 0, false, referenceRecordings.HasRecording).Next;
-if (headedGoalCue?.Scene != CommentaryScene.ShotGoalSequence ||
-    referenceRecordings.Select(headedGoalCue)?.Name != "scorer.wav + shot-goal-body.wav")
-    throw new InvalidDataException("A headed goal must retain its normal scene-specific body after adding the scorer.");
-var scorelineCue = match.Observe(namedGoal, 6, false, referenceRecordings.HasRecording).Next;
-if (scorelineCue?.Scene != CommentaryScene.NamedScoreline ||
-    referenceRecordings.Select(scorelineCue)?.Name != "team-home.wav + takes-the-lead.wav")
-    throw new InvalidDataException("The confirmed Premier League goal did not resolve the scoring team and scoreline tail.");
-
-referenceRecordings.Add(CommentaryScene.NamedScoreline, "leads-with.wav", audio, "named-fragments/score-lead-prefix");
-referenceRecordings.Add(CommentaryScene.NamedScoreline, "versus.wav", audio, "named-fragments/score-connector");
-referenceRecordings.Add(CommentaryScene.NamedScoreline, "ahead.wav", audio, "named-fragments/score-lead-end");
-referenceRecordings.Add(CommentaryScene.NamedScoreline, "zero.wav", audio, "named-fragments/number/0");
-referenceRecordings.Add(CommentaryScene.NamedScoreline, "two.wav", audio, "named-fragments/number/2");
-match.Reset();
-match.Observe(new MatchSnapshot(8950, 1, 0, MatchMode.Highlights, Array.Empty<MatchSignal>()), 0, false, referenceRecordings.HasRecording);
-var secondGoal = new MatchSnapshot(9000, 2, 0, MatchMode.Highlights,
-    new[] { new MatchSignal(1, 9000, "EventGoalScored", team: "Home", nameAudio: new PlayerNameAudio(null, null, "players/scorer")) },
-    "PremierLeague", names: fixtureNames);
-match.ObserveAfterGoalDetails(secondGoal, 1, false, referenceRecordings.HasRecording);
-var composedScore = match.Observe(secondGoal, 7, false, referenceRecordings.HasRecording).Next;
-if (composedScore?.Scene != CommentaryScene.NamedScoreline ||
-    referenceRecordings.Select(composedScore)?.Name != "team-home.wav + leads-with.wav + two.wav + versus.wav + zero.wav + ahead.wav")
-    throw new InvalidDataException("The goal score did not use independent number fragments when the exact line was absent.");
-
-var partialScoreRecordings = new RecordingCatalog(new Random(0));
-partialScoreRecordings.Add(CommentaryScene.NamedScoreline, "team-home.wav", audio, fixtureNames.Home);
-partialScoreRecordings.Add(CommentaryScene.NamedScoreline, "two.wav", audio, "named-fragments/number/2");
-partialScoreRecordings.Add(CommentaryScene.FirstHalfTwoGoalLead, "generic-lead.wav", audio);
-match.Reset();
-match.Observe(new MatchSnapshot(8950, 1, 0, MatchMode.Highlights, Array.Empty<MatchSignal>()), 0, false,
-    partialScoreRecordings.HasRecording);
-match.ObserveAfterGoalDetails(secondGoal, 1, false, partialScoreRecordings.HasRecording);
-var unnumberedScore = match.Observe(secondGoal, 7, false, partialScoreRecordings.HasRecording).Next;
-if (unnumberedScore?.Scene != CommentaryScene.FirstHalfTwoGoalLead ||
-    partialScoreRecordings.Select(unnumberedScore)?.Name != "generic-lead.wav" ||
-    match.Observe(secondGoal, 8, false, partialScoreRecordings.HasRecording).Next != null)
-    throw new InvalidDataException("A missing score fragment must leave the normal score reaction available without playing a partial score.");
-
-referenceRecordings.Add(CommentaryScene.CornerAwarded, "corner-tail.wav", audio, "gameplay-team-tails/corner");
-var namedCorner = new MatchCommentary(nameRandom: new Random(0));
-var namedCorners = 0;
-for (var attempt = 0; attempt < 30; attempt++)
-{
-    namedCorner.Reset();
-    var corner = new MatchSnapshot(5000, 0, 0, MatchMode.Highlights,
-        new[] { new MatchSignal(1, 5000, "EventRestartCorner", team: "Away") }, "PremierLeague", names: fixtureNames);
-    var cornerCue = namedCorner.Observe(corner, attempt, false, referenceRecordings.HasRecording).Next;
-    if (cornerCue == null)
-        continue;
-    if (referenceRecordings.Select(cornerCue)?.Name != "team-away.wav + corner-tail.wav")
-        throw new InvalidDataException("A named corner selected the wrong team or tail.");
-    namedCorners++;
-}
-if (namedCorners == 0 || namedCorners == 30)
-    throw new InvalidDataException("Named corners were never offered or bypassed their sampling rule.");
-
-WavePcm DistinctAudio(int rate, short firstSample)
-{
-    using var stream = new MemoryStream(wav.ToArray());
-    using var writer = new BinaryWriter(stream);
-    stream.Position = 34;
-    writer.Write(rate);
-    writer.Write(rate * sizeof(short));
-    stream.Position = stream.Length - 2 * sizeof(short);
-    writer.Write(firstSample);
-    stream.Position = 0;
-    return WavePcm.Read(stream);
-}
-
 referenceRecordings.Add(CommentaryScene.LowCrossLeft, "left-cross.wav", audio);
 referenceRecordings.Add(CommentaryScene.FirstTimeCross, "first-time-cross.wav", audio);
 referenceRecordings.Add(CommentaryScene.GoAheadGoal, "take-lead-late.wav", audio, "goaheadgoal/late");
@@ -5756,11 +4464,11 @@ static class GoalDetailTest
 {
     internal static CommentaryDecision ObserveAfterGoalDetails(this MatchCommentary match, MatchSnapshot frame,
         double now, bool playing, Func<CommentaryCue, bool> hasRecording,
-        CommentaryCue liveReservation = null, Predicate<CommentaryCue> canReplaceHighlight = null)
+        CommentaryCue liveReservation = null)
     {
-        var decision = match.Observe(frame, now, playing, hasRecording, liveReservation, canReplaceHighlight);
+        var decision = match.Observe(frame, now, playing, hasRecording, liveReservation);
         return decision.Next == null && match.WaitingForGoalDetails(now)
-            ? match.Observe(frame, now + 0.05, playing, hasRecording, liveReservation, canReplaceHighlight)
+            ? match.Observe(frame, now + 0.05, playing, hasRecording, liveReservation)
             : decision;
     }
 }

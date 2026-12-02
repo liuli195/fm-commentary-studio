@@ -7,7 +7,170 @@ internal static class PlaybackPolicyCheck
 {
     internal static void Run()
     {
+        foreach (var directKick in new[] { "EventShotFreeKick", "EventShotFromDistanceFreeKick", "EventShotFromAngleFreeKick" })
+        {
+            var shots = new MatchCommentary();
+            Step(shots, 1, 410, 1, "EventDefaultShot");
+            var firstSave = Step(shots, 1.5, 412, 2, "EventGoalkeeperHeld").Next;
+            Check(firstSave?.ShotAttempt == (1, 410), "The save must belong to the first shot.");
+            shots.MarkPlaybackStarted(firstSave, 1.5);
+            Check(Step(shots, 2, 414, 3, directKick).Next == null, "The direct free kick must be silent.");
+            var secondSave = Step(shots, 2.5, 416, 4, "EventGoalkeeperHeld").Next;
+            Check(secondSave?.ShotAttempt == (3, 414), "A direct free kick must have its own shot result.");
+        }
+        foreach (var (shotClock, goalClock) in new[] { (431, 434), (3097, 3100) })
+        {
+            var sequence = new MatchCommentary();
+            var kick = sequence.Observe(new MatchSnapshot(shotClock, 0, 0, MatchMode.Highlights,
+                new[] { new MatchSignal(1, shotClock, "EventDefaultShot") }), 1, false, _ => true);
+            Check(kick.Next == null, "Replay: the kick must not speak before the result.");
+            var goal = sequence.ObserveAfterGoalDetails(new MatchSnapshot(goalClock, 1, 0, MatchMode.Highlights,
+                new[] { new MatchSignal(2, goalClock, "EventGoalScored") }), 1.55, false, _ => true);
+            Check(goal.Next?.Scene is CommentaryScene.Goal or CommentaryScene.ShotGoalSequence,
+                "Replay: the confirmed goal must speak as the first line.");
+        }
+
+        foreach (var marker in new[] { "EventGoalScored", "EventFirstEverGoalForClub" })
+        foreach (var (mode, score, signalClock, verdict, shouldSpeak) in new[]
+        {
+            (MatchMode.Idle, 1, 3143, "", true),
+            (MatchMode.Idle, 1, 3143, "EventVarPreDecisionWasItAGoal", false),
+            (MatchMode.Idle, 1, 3143, "EventGoalDisallowed", false),
+            (MatchMode.Idle, 0, 3143, "", false),
+            (MatchMode.Idle, 2, 3143, "", false),
+            (MatchMode.Idle, 1, 3100, "", false),
+            (MatchMode.Idle, 1, 3160, "", false),
+            (MatchMode.Replay, 1, 3143, "", false),
+        })
+        {
+            var sequence = new MatchCommentary();
+            Step(sequence, 1, 3140, 1, "EventDefaultShot");
+            var signals = new List<MatchSignal> { new(2, signalClock, marker) };
+            if (verdict.Length > 0)
+                signals.Add(new MatchSignal(3, 3143, verdict));
+            var boundary = new MatchSnapshot(3160, score, 0, mode, signals.ToArray());
+            var result = sequence.Observe(boundary, 1.5, false, _ => true).Next;
+            Check((result?.Scene is CommentaryScene.Goal or CommentaryScene.ShotGoalSequence) == shouldSpeak,
+                $"First result at boundary: {mode} {score} {signalClock} {marker} {verdict}");
+            if (shouldSpeak)
+                Check(sequence.Observe(boundary, 2, false, _ => true).Next == null, "The boundary result plays only once.");
+        }
+
+        foreach (var (firstCode, marker, waitOnePoll, team, expected) in new[]
+        {
+            ("EventTakePenalty", "EventGoalScored", false, "Home", true),
+            ("EventDefaultShot", "EventGoalScored", true, "Home", true),
+            ("EventDefaultShot", "EventFirstEverGoalForClub", true, "Home", true),
+            ("EventTakePenalty", "EventFirstEverGoalForClub", true, "Home", false),
+            ("EventDefaultShot", "EventGoalScored", true, "Away", false),
+        })
+        {
+            var sequence = new MatchCommentary();
+            Step(sequence, 1, 3140, 1, firstCode);
+            if (waitOnePoll)
+                sequence.Observe(new MatchSnapshot(3150, 0, 0, MatchMode.Idle, Array.Empty<MatchSignal>()),
+                    1.5, false, _ => true);
+            var resultFrame = new MatchSnapshot(3160, 1, 0, MatchMode.Idle,
+                new[] { new MatchSignal(2, 3143, marker, team: team) });
+            var result = sequence.Observe(resultFrame, 1.7, false, _ => true).Next;
+            Check((result?.Scene is CommentaryScene.Goal or CommentaryScene.ShotGoalSequence or CommentaryScene.PenaltyGoal) == expected,
+                $"Delayed boundary result: {firstCode} {marker} {waitOnePoll} {team}");
+        }
+
+        foreach (var (firstIdle, secondIdleClock, time, expected) in new[]
+        {
+            ("", 3160, 1.7, true),
+            ("EventGoalDisallowed", 3160, 1.7, false),
+            ("EventVarResultRefIsNotGoalOffside", 3160, 1.7, false),
+            ("EventVarPreDecisionWasItAGoal", 3160, 1.7, false),
+            ("", 3400, 1.7, false),
+            ("", 3160, 20d, false),
+        })
+        {
+            var sequence = new MatchCommentary();
+            Step(sequence, 1, 3140, 1, "EventDefaultShot");
+            var intervening = firstIdle.Length == 0 ? Array.Empty<MatchSignal>() :
+                new[] { new MatchSignal(2, 3144, firstIdle) };
+            sequence.Observe(new MatchSnapshot(3150, 1, 0, MatchMode.Idle, intervening), 1.5, false, _ => true);
+            var resultFrame = new MatchSnapshot(secondIdleClock, 1, 0, MatchMode.Idle,
+                new[] { new MatchSignal(3, 3143, "EventGoalScored", team: "Home") });
+            var result = sequence.Observe(resultFrame, time, false, _ => true).Next;
+            Check((result?.Scene is CommentaryScene.Goal or CommentaryScene.ShotGoalSequence) == expected,
+                $"A delayed event only belongs to the just-ended, valid highlight: {firstIdle} {secondIdleClock} {time}");
+        }
+
+        var wrongSide = new MatchCommentary();
+        Step(wrongSide, 1, 3140, 1, "EventDefaultShot");
+        var wrongScore = new MatchSnapshot(3143, 0, 1, MatchMode.Highlights,
+            new[] { new MatchSignal(2, 3143, "EventGoalScored", team: "Home") });
+        var beforeCut = wrongSide.Observe(wrongScore, 1.5, false, _ => true).Next;
+        var afterCut = wrongSide.Observe(new MatchSnapshot(3145, 0, 1, MatchMode.Idle,
+            Array.Empty<MatchSignal>()), 1.52, false, _ => true).Next;
+        Check(beforeCut == null && afterCut == null,
+            "A rapid cut must not publish a held goal on the opposite team's score change.");
+
+        var correctedScore = new MatchCommentary();
+        Step(correctedScore, 1, 3140, 1, "EventDefaultShot");
+        var provisional = new MatchSnapshot(3143, 1, 0, MatchMode.Highlights,
+            new[] { new MatchSignal(2, 3143, "EventGoalScored", team: "Home") });
+        Check(correctedScore.Observe(provisional, 1.5, false, _ => true).Next == null &&
+            correctedScore.WaitingForGoalDetails(1.5), "The correctly attributed goal must enter the details wait.");
+        var corrected = new MatchSnapshot(3145, 0, 1, MatchMode.Idle, Array.Empty<MatchSignal>());
+        Check(correctedScore.Observe(corrected, 1.52, false, _ => true).Next == null,
+            "A revised scoreboard must invalidate an already held goal even when the total is unchanged.");
+
+        foreach (var mode in new[] { MatchMode.Highlights, MatchMode.Idle })
+        foreach (var verdict in new[] { "EventVarResultRefIsGoal", "EventVarResultRefIsNotGoalOffside" })
+        {
+            var sequence = new MatchCommentary();
+            Step(sequence, 1, 3140, 1, "EventDefaultShot");
+            var reviewed = new MatchSnapshot(3143, 1, 0, mode, new[]
+            {
+                new MatchSignal(2, 3143, "EventVarDecisionRefIsConsultingWithTheVar"),
+                new MatchSignal(3, 3143, "EventGoalScored", team: "Home"),
+            });
+            var atReview = sequence.ObserveAfterGoalDetails(reviewed, 1.5, false, _ => true).Next;
+            Check(atReview?.Scene == CommentaryScene.VarReview &&
+                sequence.Observe(reviewed, 2, false, _ => true).Next == null,
+                "A generic consultation at the goal waits for a verdict even if the score changed.");
+            var isGoal = verdict == "EventVarResultRefIsGoal";
+            var result = new MatchSnapshot(3170, isGoal ? 1 : 0, 0, MatchMode.Idle,
+                new[] { new MatchSignal(4, 3160, verdict) });
+            Check(sequence.Observe(result, 2.3, false, _ => true).Next?.Scene ==
+                (isGoal ? CommentaryScene.VarGoalConfirmed : CommentaryScene.VarGoalOverturnedOffside),
+                "Only the confirmed video verdict should follow a generic consultation.");
+        }
+
         var fixedMatch = new MatchCommentary();
+        var reentry = new MatchCommentary();
+        var activeRepetition = new PlaybackRepetition();
+        var oldSpeech = new SpokenLine(SpokenLine.TextKey("这球被挡住了。"));
+        activeRepetition.Played("blockedshot", "blocked.wav", oldSpeech);
+        activeRepetition.FinishMatch();
+        activeRepetition.BeginMatch();
+        activeRepetition.Played("blockedshot", "blocked.wav", oldSpeech);
+        var sessionBudget = new MatchStreamingBudget(0.15m);
+        Check(sessionBudget.TryReserve(50), "The first match entry must spend part of its budget.");
+        var beforeReentry = new MatchSnapshot(220, 0, 0, MatchMode.Highlights,
+            new[] { new MatchSignal(1, 220, "EventGoalkeeperHeld") });
+        Check(reentry.Observe(beforeReentry, 1, false, _ => true).Next?.Scene == CommentaryScene.HeldSave,
+            "The first entry must consume the event before minute one.");
+        void ResetPresentation()
+        {
+            activeRepetition.BeginMatch();
+            sessionBudget = new MatchStreamingBudget(0.15m);
+        }
+        reentry.ResetAfterExit(true, ResetPresentation);
+        reentry.ResetAfterExit(null, ResetPresentation);
+        Check(sessionBudget.Used == 50 && activeRepetition.SentenceCount(oldSpeech) == 1 &&
+            reentry.Observe(beforeReentry, 1.5, false, _ => true).Next == null,
+            "A missing view during a match or an unknown game state must not reset the entry.");
+        reentry.ResetAfterExit(false, ResetPresentation);
+        Check(sessionBudget.Used == 0 && activeRepetition.SentenceCount(oldSpeech) == 0 &&
+            activeRepetition.CompletedMatches == 1 &&
+            reentry.Observe(beforeReentry, 2, false, _ => true).Next?.Scene == CommentaryScene.HeldSave,
+            "A confirmed exit before minute one must reset budget, speech counts and event history together.");
+
         var signoff = CommentaryScene.FullTimeSignoff;
         Check(MatchCommentary.KeepClosing(signoff, true, 41, 0) &&
             MatchCommentary.KeepClosing(CommentaryScene.FullTimeAwayOneGoalWin, true, 41, 41) &&
@@ -25,9 +188,9 @@ internal static class PlaybackPolicyCheck
         Check(passOnAir?.Scene == CommentaryScene.LeftPass, "Expected a fixed ordinary pass.");
         fixedMatch.MarkPlaybackStarted(passOnAir, 1);
         var shotOverPass = fixedMatch.Observe(new MatchSnapshot(460, 0, 0, MatchMode.Highlights,
-            new[] { new MatchSignal(2, 460, "EventDefaultShot") }), 2, true, _ => true).Next;
-        Check(shotOverPass?.Scene == CommentaryScene.Shot && shotOverPass.LiveLine == null,
-            "A fixed shot must be able to take over an ordinary pass.");
+            new[] { new MatchSignal(2, 460, "EventShotHitsPost") }), 2, true, _ => true).Next;
+        Check(shotOverPass?.Scene == CommentaryScene.Woodwork && shotOverPass.LiveLine == null,
+            "A fixed shot result must be able to take over an ordinary pass.");
         var ordinaryIntercept = Step(fixedMatch, 3, 500, 3, "EventGoodIntercept").Next;
         Check(ordinaryIntercept == null, "A downgraded interception must respect the existing ordinary gap.");
 
@@ -208,25 +371,6 @@ internal static class PlaybackPolicyCheck
                 outcome == null && follow?.Scene == CommentaryScene.OneTwoPass,
                 "A confirmed interception of the same pass should replace it only if it can speak.");
         }
-        foreach (var starts in new[] { false, true })
-        {
-            var move = new MatchCommentary();
-            move.Observe(new MatchSnapshot(19341, 0, 0, MatchMode.Highlights,
-                new[] { new MatchSignal(1, 19341, "EventOneTwoPass", team: "Home") }, liveEnabled: true),
-                1, false, _ => true);
-            var interceptFrame = new MatchSnapshot(19342, 0, 0, MatchMode.Highlights,
-                new[] { new MatchSignal(2, 19342, "EventGoodIntercept", team: "Away") }, liveEnabled: true);
-            var request = move.Observe(interceptFrame, 1.25, false, _ => false).Next;
-            Check(request?.LiveLine?.Scene == LiveScene.Interception, "The interception can request live audio.");
-            Check(move.Observe(interceptFrame, 1.5, true, _ => false, request).Next == null,
-                "The original pass must wait while its interception prepares audio.");
-            if (starts)
-                move.MarkPlaybackStarted(request, 1.55);
-            else
-                move.MarkPlaybackFailed(false);
-            Check((Step(move, 1.8, 19342).Next?.Scene == CommentaryScene.OneTwoPass) == !starts,
-                "Only the actual opening can consume the pass replaced by a live interception.");
-        }
         var separateInterception = new MatchCommentary();
         separateInterception.Observe(new MatchSnapshot(19341, 0, 0, MatchMode.Highlights,
             new[] { new MatchSignal(1, 19341, "EventOneTwoPass", team: "Home") }), 1, false, _ => true);
@@ -239,138 +383,122 @@ internal static class PlaybackPolicyCheck
         Check(Step(separateInterception, 1.5, 19343).Next?.Scene == CommentaryScene.OneTwoPass,
             "An independent dribble between the pass and interception must break the link.");
 
-        var unavailableResult = new MatchCommentary();
-        Step(unavailableResult, 1, 8300, 1, "EventDefaultShot", busy);
-        var stillPlayable = unavailableResult.Observe(new MatchSnapshot(8301, 0, 0, MatchMode.Highlights,
-            new[] { new MatchSignal(2, 8301, "EventShotHitsPost") }),
-            1.08, true, cue => cue.Scene == CommentaryScene.Shot, busy).Next ??
-            Step(unavailableResult, 1.5, 8301).Next;
-        Check(stillPlayable?.Scene == CommentaryScene.Shot,
-            "An unavailable replacement must not discard a still-current shot.");
+        // The match log records a shot at 3140, a goal milestone at 3143, then a cut.
+        // It did not record the scoreboard. Exercise both a confirmed and an unchanged score.
+        foreach (var confirmed in new[] { true, false })
+        {
+            var sequence = new MatchCommentary();
+            Step(sequence, 1, 3134);
+            var kick = Step(sequence, 2, 3140, 1, "EventDefaultShot").Next;
+            if (kick != null) sequence.MarkPlaybackStarted(kick, 2);
+            var marker = new MatchSnapshot(3143, confirmed ? 1 : 0, 0, MatchMode.Highlights,
+                new[] { new MatchSignal(2, 3143, "EventFirstEverGoalForClub") });
+            var heard = sequence.Observe(marker, 2.2, false, _ => true).Next ??
+                sequence.Observe(marker, 2.8, false, _ => true).Next;
+            Check((heard?.Scene is CommentaryScene.Goal or CommentaryScene.ShotGoalSequence) == confirmed,
+                "A live goal milestone after a shot needs a scoreboard change to announce the result.");
+        }
 
-        foreach (var live in new[] { false, true })
+        foreach (var verdict in new[] { "", "EventVarResultRefIsGoal", "EventVarResultRefIsNotGoalOffside" })
+        {
+            var sequence = new MatchCommentary();
+            Step(sequence, 1, 3134);
+            Step(sequence, 2, 3140, 1, "EventDefaultShot");
+            Step(sequence, 2.2, 3143, 2, "EventFirstEverGoalForClub");
+            MatchSnapshot Cut(int score, params MatchSignal[] signals) =>
+                new(3223, score, 0, MatchMode.Idle, signals);
+            var checking = verdict.Length == 0 ? Array.Empty<MatchSignal>() :
+                new[] { new MatchSignal(3, 3150, "EventVarPreDecisionWasItAGoal") };
+            var beforeVerdict = sequence.Observe(Cut(0, checking), 2.4, false, _ => true).Next;
+            Check(beforeVerdict == null || beforeVerdict.Scene == CommentaryScene.VarPreReview, "Do not anticipate the result.");
+            var decision = verdict.Length == 0 ? Array.Empty<MatchSignal>() : new[] { new MatchSignal(4, 3200, verdict) };
+            var result = sequence.Observe(Cut(verdict.EndsWith("Offside") ? 0 : 1, decision), 2.8, false, _ => true).Next;
+            Check(verdict switch
+            {
+                "" => result?.Scene is CommentaryScene.Goal or CommentaryScene.ShotGoalSequence,
+                "EventVarResultRefIsGoal" => result?.Scene == CommentaryScene.VarGoalConfirmed,
+                _ => result?.Scene == CommentaryScene.VarGoalOverturnedOffside
+            }, "A delayed scoreboard and review verdict must survive the cut: " + verdict);
+        }
+
+        var header = new MatchCommentary();
+        Check(Step(header, 1, 1500, 1, "EventShotHeader").Next == null, "The header must wait for its result.");
+        var headerResult = header.Observe(new MatchSnapshot(1504, 0, 0, MatchMode.Highlights,
+            new[] { new MatchSignal(2, 1504, "EventHeaderOver"), new MatchSignal(3, 1504, "EventRestartGoalKick") }),
+            1.5, false, _ => true).Next;
+        Check(headerResult?.Scene == CommentaryScene.ShotMissSequence && headerResult.Source == "EventHeaderOver" &&
+            headerResult.AudioPosition == "shotmisssequence/high" &&
+            AdaptiveSceneDescription.Describe(headerResult.Scene, headerResult.AudioPosition).Contains("高出横梁"),
+            "Replay: the header over must speak before the goal kick.");
+        Check(Step(new MatchCommentary(), 1, 400, 1, "EventShotMadeSure").Next == null,
+            "An unknown shot event must not guess the result.");
+
+        var missingResults = new List<CommentaryCue>();
+        var withoutClips = new MatchCommentary(reportMissing: missingResults.Add);
+        Check(Step(withoutClips, 1, 3140, 1, "EventDefaultShot").Next == null,
+            "Silence before the outcome needs no kick recording.");
+        withoutClips.Observe(new MatchSnapshot(3143, 0, 0, MatchMode.Highlights,
+            new[] { new MatchSignal(2, 3143, "EventShotHitsPost") }), 2, false, _ => false);
+        Check(missingResults.Exists(cue => cue.Scene == CommentaryScene.Woodwork), "Missing results use ordinary replenishment.");
+
         {
             match = new MatchCommentary();
-            var shot = Step(match, 1, 8310, 1, "EventDefaultShot", live: live).Next ??
-                Step(match, 1.5, 8310, live: live).Next;
-            Check(shot?.Scene == CommentaryScene.Shot, "Expected a shot to start.");
-            match.MarkPlaybackStarted(shot, 1.5);
-            var result = Step(match, 2, 8315, 2, "EventShotHitsPost", live: live).Next;
-            Check(result?.Scene == CommentaryScene.Woodwork && result.LiveLine == null,
-                "After a kick, a genuinely new consequence can still play as a result-only recording.");
-            var catalog = new RecordingCatalog(new Random(1));
-            using var samples = new MemoryStream(new byte[16]);
-            using var wav = new MemoryStream(WavePcm.WrapMono16(samples, 24000));
-            var audio = WavePcm.Read(wav);
-            catalog.Add(CommentaryScene.Woodwork, new Recording("retelling.wav", audio,
-                text: "起脚打门，球撞上了立柱！"));
-            catalog.Add(CommentaryScene.Woodwork, new Recording("wrong-crossbar.wav", audio,
-                text: "横梁！这一下真可惜啊！"));
-            Check(!catalog.HasRecording(result), "Retelling the kick or calling the wrong woodwork cannot stand in for the result.");
-            catalog.Add(CommentaryScene.Woodwork, new Recording("result.wav", audio,
-                text: "立柱！差一点啊！"));
-            Check(catalog.Reserve(result)?.Clip.Name == "result.wav", "The player uses the existing verified fact-only clip.");
-            var highShot = new MatchCommentary();
-            var highAction = Step(highShot, 1, 8310, 1, "EventDefaultShot", live: live).Next ??
-                Step(highShot, 1.5, 8310, live: live).Next;
-            highShot.MarkPlaybackStarted(highAction, 1.5);
-            var highResult = Step(highShot, 2, 8315, 2, "EventShotJustOver", live: live).Next;
-            catalog.Add(CommentaryScene.ShotMissSequence, new Recording("full-shot.wav", audio,
-                text: "起脚打门，球稍稍高出！"), "shotmisssequence/close");
-            catalog.Add(CommentaryScene.ShotJustOver, new Recording("only-over.wav", audio,
-                text: "哎呀，稍稍高出横梁！"));
-            Check(highResult?.Scene == CommentaryScene.ShotJustOver &&
-                catalog.Reserve(highResult)?.Clip.Name == "only-over.wav",
-                "A dedicated result line must outrank the original compound position.");
+            Check(Step(match, 1, 8310, 1, "EventDefaultShot").Next == null &&
+                Step(match, 1.5, 8310).Next == null, "The kick alone must stay silent.");
+            var result = Step(match, 2, 8315, 2, "EventShotHitsPost").Next;
+            Check(result?.Scene == CommentaryScene.Woodwork, "The post is the first spoken result.");
+            match.MarkPlaybackStarted(result, 2);
+
             var rebound = match.Observe(new MatchSnapshot(8317, 0, 0, MatchMode.Highlights,
-                new[] { new MatchSignal(3, 8316, "EventDefaultShot"), new MatchSignal(4, 8317, "EventShotHitsPost") },
-                liveEnabled: live), 3, false, _ => true).Next;
+                new[] { new MatchSignal(3, 8316, "EventDefaultShot"), new MatchSignal(4, 8317, "EventShotHitsPost") }), 3, false, _ => true).Next;
             Check(rebound?.Scene == CommentaryScene.Woodwork, "A separate rebound may still be called.");
 
             match = new MatchCommentary();
-            Step(match, 1, 19799, 1, "EventGoalScored", live: live, away: 1);
-            Step(match, 1.05, 19799, live: live, away: 1);
-            Step(match, 1.2, 19803, 2, "EventVarPreDecisionWasItAGoal", live: live, away: 1);
-            var verdict = Step(match, 2, 19825, 3, "EventVarResultRefIsGoal", live: live, away: 1).Next;
+            Step(match, 1, 19799, 1, "EventGoalScored", away: 1);
+            Step(match, 1.05, 19799, away: 1);
+            Step(match, 1.2, 19803, 2, "EventVarPreDecisionWasItAGoal", away: 1);
+            var verdict = Step(match, 2, 19825, 3, "EventVarResultRefIsGoal", away: 1).Next;
             Check(verdict?.Scene == CommentaryScene.VarGoalConfirmed && verdict.LiveLine == null,
                 "The video verdict must play its own line without pretending there was a second kick.");
+
         }
 
         foreach (var confirmed in new[] { false, true })
         foreach (var alreadySpoken in new[] { false, true })
         {
             match = new MatchCommentary();
-            Step(match, 1, 400, 1, "EventGoalScored", live: true, away: 1);
+            Step(match, 1, 400, 1, "EventGoalScored", away: 1);
             if (alreadySpoken)
             {
-                var goal = Step(match, 1.06, 400, live: true, away: 1).Next;
-                Check(goal?.LiveLine?.Scene == LiveScene.Goal, "The goal must have started in this test.");
+                var goal = Step(match, 1.06, 400, away: 1).Next;
+                Check(goal?.Scene == CommentaryScene.Goal, "The goal must have started in this test.");
                 match.MarkPlaybackStarted(goal, 1.06);
             }
-            Step(match, 1.2, 404, 2, "EventVarPreDecisionWasItOffside", live: true, away: 1);
+            Step(match, 1.2, 404, 2, "EventVarPreDecisionWasItOffside", away: 1);
             var code = confirmed ? "EventVarResultRefIsGoal" : "EventVarResultRefIsNotGoalOffside";
             var expected = confirmed ? CommentaryScene.VarGoalConfirmed : CommentaryScene.VarGoalOverturnedOffside;
             var score = confirmed ? 1 : 0;
-            var verdict = Step(match, 2, 425, 3, code, live: true, away: score).Next;
+            var verdict = Step(match, 2, 425, 3, code, away: score).Next;
             Check(verdict?.Scene == expected && verdict.LiveLine == null, "Only the referee verdict belongs to this moment.");
             match.MarkPlaybackStarted(verdict, 2);
-            var duplicate = Step(match, 2.4, 425, 4, code, live: true, away: score).Next;
-            var extra = Step(match, 3, 430, live: true, away: score).Next;
+            var duplicate = Step(match, 2.4, 425, 4, code, away: score).Next;
+            var extra = Step(match, 3, 430, away: score).Next;
             Check(duplicate == null && extra == null,
                 $"Repeated referee signals may not reopen the verdict or goal ({confirmed}/{alreadySpoken}: {duplicate?.Scene}/{extra?.Scene}).");
-            var restart = Step(match, 6, 480, 5, "EventKickOff", live: true, away: score).Next;
+            var restart = Step(match, 6, 480, 5, "EventKickOff", away: score).Next;
             Check(restart?.Scene == (confirmed ? CommentaryScene.RestartOneNil : (CommentaryScene?)null),
                 "The subsequent restart must use the finalized score.");
         }
 
         match = new MatchCommentary();
-        var first = Step(match, 1, 400, 1, "EventRunPastOpponentWithPace", live: true).Next;
-        Check(first?.LiveLine?.Scene == LiveScene.Pace, "Expected the first highlight.");
-        match.MarkPlaybackStarted(first, 1.2);
-        var waiting = Step(match, 1.5, 425, 2, "EventGoodIntercept", first, live: true).Next;
-        Check(waiting?.LiveLine?.Scene == LiveScene.Interception, "Expected an independent waiting highlight.");
-        var laterSkill = new MatchSnapshot(460, 0, 0, MatchMode.Highlights,
-            new[] { new MatchSignal(3, 460, "EventCreateSpaceWithSkillMove") }, liveEnabled: true);
-        var updated = match.Observe(laterSkill, 1.6, true, _ => true, waiting, _ => true).Next;
-        Check(updated == null, "Previous sound may be audible, but a still-valid waiting request must not be cancelled.");
-        match.MarkPlaybackStarted(waiting, 1.7);
-        updated = match.Observe(laterSkill, 1.8, true, _ => true, waiting, _ => true).Next;
-        Check(updated?.LiveLine?.Scene == LiveScene.Skill, "The later highlight can prepare once the waiting request has started.");
-        Check(MatchCommentary.ShouldStopLiveForMotion(MatchMode.Highlights, true, false, false, false),
-            "A waiting highlight cannot carry over a game-clock jump.");
-
-        var facts = new LiveLineFacts(LiveScene.Tackle, "马林");
-        LiveLine Pick(string text) => LiveCommentaryLines.Choose(facts, null,
-            new[] { new LiveLineTemplate("test", text, "", new VoiceDelivery(0, 0)) });
-        Check(Pick("{球员}球居然被对手断走了！").Text == "球居然被对手断走了！" &&
-            Pick("{球员}看准时机，把球断下来了！").Text == "马林看准时机，把球断下来了！",
-            "A conflicting introduction falls back to the natural existing sentence.");
-        var middle = new LiveLineTemplate("interception-middle", "球居然被{球员}断走了！", "惊讶。", default);
-        var named = LiveCommentaryLines.Choose(new LiveLineFacts(LiveScene.Interception, "马林"), null, new[] { middle });
-        var unnamed = LiveCommentaryLines.Choose(new LiveLineFacts(LiveScene.Interception), null, new[] { middle });
-        Check(LiveLineLibrary.CanUse(LiveScene.Interception, middle) &&
-            named?.Text == "球居然被马林断走了！" && unnamed?.Text == "球居然被断走了！" &&
-            named.Id == unnamed.Id && PlaybackRepetition.SentenceKey(named.Speech) ==
-                PlaybackRepetition.SentenceKey(unnamed.Speech),
-            "A middle slot must work with and without a known player and count as one sentence.");
-        foreach (var old in new[] { "{球员}球还在传递途中，突然被对手截住！接应队员白等了！",
-            "{球员}传球走到半途就被拦下！接应队员还没拿到球，球权已经易主！",
-            "{球员}这次传球没能找到接应队员，半路被截！球权就这样交出去了！" })
-        {
-            var line = new LiveLineTemplate("older-interception", old, "惊讶。", default);
-            var safe = LiveCommentaryLines.Choose(new LiveLineFacts(LiveScene.Interception, "马林"), null, new[] { line });
-            Check(LiveLineLibrary.CanUse(LiveScene.Interception, line) && safe?.Named == false &&
-                safe.Text == old["{球员}".Length..], "An existing pass-side call must not name the player who intercepted.");
-        }
-        Console.WriteLine("Playback policy: checked the latest corner, repeated shot and video-review patterns, naming, and both real-time frequency gates.");
+        Console.WriteLine("Playback policy: checked the latest corner, repeated shot and video-review patterns and both real-time frequency gates.");
     }
 
     private static CommentaryDecision Step(MatchCommentary match, double time, int clock, int index = 0,
-        string code = null, CommentaryCue busy = null, bool live = false, int away = 0) =>
+        string code = null, CommentaryCue busy = null, int away = 0) =>
         match.Observe(new MatchSnapshot(clock, 0, away, MatchMode.Highlights, code == null
             ? Array.Empty<MatchSignal>()
-            : new[] { new MatchSignal(index, clock, code, team: code == "EventGoalScored" ? "Away" : null) },
-            liveEnabled: live), time, busy != null, _ => true, busy);
+            : new[] { new MatchSignal(index, clock, code, team: code == "EventGoalScored" ? "Away" : null) }), time, busy != null, _ => true, busy);
 
     private static void Check(bool condition, string message)
     {

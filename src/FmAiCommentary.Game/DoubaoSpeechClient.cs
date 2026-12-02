@@ -35,11 +35,10 @@ internal sealed class DoubaoSpeechClient
 
     internal Task<byte[]> SynthesizeAsync(ModelChoice profile, BaseVoiceLine line, CancellationToken cancellation,
         SpeechPurpose purpose = SpeechPurpose.Recording) =>
-        SynthesizeAsync(profile, line.Text, cancellation, line.Direction, line.Delivery,
-            includeBackground: !line.IsFixedFragment, purpose: purpose);
+        SynthesizeAsync(profile, line.Text, cancellation, line.Direction, line.Delivery, purpose: purpose);
 
     internal async Task<byte[]> SynthesizeAsync(ModelChoice profile, string text, CancellationToken cancellation,
-        string direction = "", VoiceDelivery delivery = default, bool includeBackground = true,
+        string direction = "", VoiceDelivery delivery = default,
         Action<byte[]> audioChunk = null, SpeechPurpose purpose = SpeechPurpose.Recording, Func<int, bool> allowDispatch = null)
     {
         if (profile.Provider != Provider || profile.Model != Model || !delivery.IsValid ||
@@ -72,7 +71,7 @@ internal sealed class DoubaoSpeechClient
                 pitch = delivery.Pitch,
                 instructions = string.IsNullOrWhiteSpace(direction)
                     ? Array.Empty<string>()
-                    : new[] { includeBackground ? BaseVoiceLine.CommentaryBackground + " " + direction : direction },
+                    : new[] { BaseVoiceLine.CommentaryBackground + " " + direction },
             },
             enable_subtitle = false,
         }, RequestFormat), Encoding.UTF8, "application/json");

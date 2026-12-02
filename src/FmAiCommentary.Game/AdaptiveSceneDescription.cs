@@ -122,6 +122,7 @@ internal static class AdaptiveSceneDescription
 
     private static string DescribePosition(string position) => position switch
     {
+        RecordingCatalog.GeneralSavePosition => "门将完成了扑救。只确认扑到了来球，是否抱稳、是否出界和后续落点均未知。",
         "goallinetechnology/not-goal" => "射门后的画面切到门线，球是否整体越过球门线还没有确认，裁判开始门线复核。",
         "goallinetechnology/sequence/wait" => "裁判正在等门线复核的信号，画面已经显示球与门线的位置，但还没有给出结果。",
         "goallinetechnology/sequence/no-goal" => "门线复核已经完成，球没有整体越过球门线，进球无效。",
@@ -136,6 +137,9 @@ internal static class AdaptiveSceneDescription
         "woodwork/post" => "球奔向球门一侧，击中了门柱。镜头只交代击中门柱这一刻，接下来球去了哪里还没有给出。",
         "shotmisssequence/close" => "进攻球员起脚，球离球门很近却没有进去，这次射门已经落空。",
         "shotmisssequence/normal" => "进攻球员完成射门，球没有进入球门，这次机会结束了。",
+        "shotmisssequence/high" => "射门高出横梁，球没有进门。只知道球打高了，不能判断高了多少。",
+        "shotmisssequence/wide" => "射门从球门一侧偏出，球没有进门。只知道球打偏了，不能判断偏了多少。",
+        "shotmisssequence/side-netting" => "射门击中球门外侧的边网，球没有进门。",
         "dangerousattack/alert" => "球被推到危险地带，防线正在收紧，有进攻队员可以接应；射门和结果都还没有出现。",
         "pressure/against" => "一方正承受对手持续进攻，防守球员在本方危险地带反复应对来球。",
         "yellowcard/early" => "比赛才开始不久，裁判已经掏出黄牌警告一名球员。",

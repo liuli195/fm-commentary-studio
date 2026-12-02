@@ -158,14 +158,31 @@ internal static class TacticalCommentaryCheck
         var match = new MatchCommentary();
         if (match.CanQueueTactical(24.99, lastAnalysisRequest: 0) || !match.CanQueueTactical(25, lastAnalysisRequest: 0))
             throw new InvalidDataException("An unanswered model request must reuse the existing tactical interval.");
+        var slowWriter = new MatchCommentary();
+        slowWriter.QueueTactical(line, frame, "上半场", queuedAt: 6);
+        if (slowWriter.Observe(frame, 6.1, false, _ => false).Next?.Scene != CommentaryScene.TacticalAnalysis)
+            throw new InvalidDataException("A fresh reply can enter the queue after six seconds of model writing.");
         match.QueueTactical(line, frame, "上半场", 1);
-        var cue = match.Observe(frame, 1, false, _ => true).Next;
-        if (cue?.Scene != CommentaryScene.Shot)
+        var resultFrame = new MatchSnapshot(frame.Clock, 0, 1, MatchMode.Highlights,
+            new[] { new MatchSignal(1, frame.Clock, "EventShotHitsPost") });
+        var cue = match.Observe(resultFrame, 1, false, _ => true).Next;
+        if (cue?.Scene != CommentaryScene.Woodwork)
             throw new InvalidDataException("The live shot must come before a tactical response.");
         var quiet = new MatchSnapshot(1901, 0, 1, MatchMode.Highlights, Array.Empty<MatchSignal>());
         var tacticalCue = match.Observe(quiet, 2, false, _ => true).Next;
-        if (tacticalCue?.LiveLine?.PreparedLine != line)
+        if (tacticalCue?.LiveLine != line)
             throw new InvalidDataException("The shared queue must offer the tactical response in the next gap.");
+        match.MarkPlaybackStarted(tacticalCue, 2);
+        var missingHighlight = new MatchSnapshot(1910, 0, 1, MatchMode.Highlights,
+            new[] { new MatchSignal(2, 1910, "EventShotHitsBar") });
+        var keepSpeech = match.Observe(missingHighlight, 2.1, true, _ => false, tacticalCue);
+        if (keepSpeech.Next != null || keepSpeech.StopCurrent || keepSpeech.FadeCurrent)
+            throw new InvalidDataException("A highlight without a fixed recording must leave the current tactical line playing.");
+        var recordedHighlight = new MatchSnapshot(1950, 0, 1, MatchMode.Highlights,
+            new[] { new MatchSignal(3, 1950, "EventShotHitsPost") });
+        var replaceSpeech = match.Observe(recordedHighlight, 2.2, true, _ => true, tacticalCue);
+        if (replaceSpeech.Next?.Scene != CommentaryScene.Woodwork)
+            throw new InvalidDataException("A playable highlight can replace the current tactical line.");
         using var speechHttp = new HttpClient(new TestHttpHandler(async request =>
         {
             using var body = System.Text.Json.JsonDocument.Parse(await request.Content.ReadAsStringAsync());
@@ -177,7 +194,7 @@ internal static class TacticalCommentaryCheck
                 throw new InvalidDataException("Tactical names and expression must reach the streaming voice request intact.");
             return new HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = new StringContent(speechResponse) };
         }));
-        using (var audio = new LiveSpeechAudio(new DoubaoSpeechClient(speechHttp), testVoice, tacticalCue, tacticalCue.LiveLine.PreparedLine))
+        using (var audio = new LiveSpeechAudio(new DoubaoSpeechClient(speechHttp), testVoice, tacticalCue, tacticalCue.LiveLine))
             await audio.Response;
         var review = new MatchCommentary();
         review.QueueTactical(line, frame, "上半场", 1);
@@ -239,6 +256,10 @@ internal static class TacticalCommentaryCheck
             suppressed.QueueTactical(line, frame, "上半场", 1);
             if (suppressed.Observe(quiet, 2, false, _ => true, allowTactics: false).Next != null)
                 throw new InvalidDataException("An exhausted budget must remove an unplayed tactical cue.");
+            var fixedTrend = new MatchSnapshot(1920, 0, 1, MatchMode.Highlights,
+                new[] { new MatchSignal(4, 1920, "EventSittingBack") });
+            if (suppressed.Observe(fixedTrend, 30, false, _ => true, allowTactics: false).Next?.Scene != CommentaryScene.SittingBack)
+                throw new InvalidDataException("Exhausting streaming credit must still allow a fixed trend recording.");
         }
         finally
         {

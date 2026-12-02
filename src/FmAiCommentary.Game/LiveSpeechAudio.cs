@@ -69,12 +69,6 @@ internal sealed class LiveSpeechAudio : IDisposable
     internal string EndReason(int playerPosition, string reason) =>
         HasPlayedAll(playerPosition) ? "播完" : reason;
 
-    internal double RemainingAudioSeconds(int playerPosition)
-    {
-        lock (sync)
-            return (Math.Max(0, lastDataEnd - playerPosition) + written - read) /
-                (double)DoubaoSpeechClient.SampleRate;
-    }
     internal bool Ready
     {
         get
@@ -196,7 +190,6 @@ internal sealed record LiveSpeechTrace(float[] Received, float[] Played, int Lea
         {
             CapturedUtc = DateTimeOffset.UtcNow,
             line.Id,
-            line.Named,
             RequestedText = line.Text,
             Clock = clock,
             Reason = reason,

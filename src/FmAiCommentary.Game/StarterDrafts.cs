@@ -9,7 +9,7 @@ using System.Threading.Tasks;
 namespace FmAiCommentary;
 
 internal sealed record StarterPosition(CommentaryScene Scene, string Position, string LegacyFile);
-internal sealed record ReadyStarterProfile(string DraftKey, string VoiceKey, string Style = null);
+internal sealed record ReadyStarterProfile(string DraftKey, string VoiceKey, string Style = null, string LegacyVoiceKey = null);
 
 internal sealed class StarterDrafts
 {
@@ -53,6 +53,9 @@ internal sealed class StarterDrafts
     internal static string VoiceSignature(string voice, string starterKey) =>
         starterKey == null ? voice : voice + "\nstarter:" + starterKey;
 
+    internal static string LegacyVoiceKey(string voice, string style) =>
+        voice != null && string.IsNullOrEmpty(style) ? BaseVoiceCache.VoiceKey(voice) : null;
+
     internal StarterDrafts(string root, string key)
     {
         Key = key;
@@ -61,10 +64,10 @@ internal sealed class StarterDrafts
         ordinary = ReadOrdinary();
     }
 
-    internal AdaptiveWritingTask[] Next(string urgentPosition = null)
+    internal AdaptiveWritingTask[] Next(string urgentPosition = null, ISet<string> recorded = null)
     {
-        var firstPositions = new[] { "kickoff", "goal", "halftimelevel", "fulltimelevel", "shortpass", "shot" };
-        var missing = Positions.Where(slot => !ordinary.ContainsKey(slot.Position))
+        var firstPositions = new[] { "kickoff", "goal", "halftimelevel", "fulltimelevel", "shortpass" };
+        var missing = Positions.Where(slot => !ordinary.ContainsKey(slot.Position) && recorded?.Contains(slot.Position) != true)
             .OrderByDescending(slot => firstPositions.Contains(slot.Position, StringComparer.Ordinal)).ToArray();
         if (urgentPosition != null && missing.FirstOrDefault(slot => slot.Position == urgentPosition) is { } urgent)
             return new[] { new AdaptiveWritingTask(urgent.Scene, urgent.Position, 1, null, Initial: true) };
@@ -94,6 +97,19 @@ internal sealed class StarterDrafts
             ordinary = next;
         }
         return added;
+    }
+
+    internal static bool TryRememberReady(string directory, ReadyStarterProfile ready)
+    {
+        try
+        {
+            Write(Path.Combine(directory, "last-ready.json"), ready);
+            return true;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
     }
 
     internal static void Write<T>(string path, T value)
@@ -145,8 +161,8 @@ internal sealed class StarterDrafts
         while (reader.ReadLine() is { } row)
         {
             var fields = row.Split('\t');
-            if (fields.Length == 3 && Enum.TryParse<CommentaryScene>(fields[0], out var scene))
-                result.Add(new StarterPosition(scene, fields[1], fields[2]));
+            if (fields.Length is 2 or 3 && Enum.TryParse<CommentaryScene>(fields[0], out var scene))
+                result.Add(new StarterPosition(scene, fields[1], fields.Length == 3 ? fields[2] : null));
         }
         if (result.Count != OrdinaryCount || result.Select(item => item.Position).Distinct().Count() != result.Count)
             throw new InvalidDataException("首批打底位置清单有缺失或重复。");
