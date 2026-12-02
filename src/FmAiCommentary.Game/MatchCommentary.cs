@@ -255,6 +255,7 @@ internal sealed class CommentaryCue
     internal int? ReviewReasonClock { get; init; }
     internal (int Index, int Clock)? ShotAttempt { get; init; }
     internal bool SecondHalfRestart { get; init; }
+    internal int? ShootoutKick { get; init; }
     internal string Team { get; init; }
     internal string Player { get; init; }
     internal int PossessionPhase { get; init; }
@@ -366,8 +367,8 @@ internal sealed class MatchCommentary
     private bool goalUnderReview;
     private (CommentaryCue Cue, double DueAt)? deferredGoalVerdict;
     private (int Clock, int ScoreTotal, double ObservedAt)? videoConfirmedGoal;
-    private (int Clock, int? ReasonClock, bool Resolved)? goalReview;
-    private (int Clock, int? ReasonClock, bool Resolved)? penaltyReview;
+    private (int Clock, int? ReasonClock, bool Resolved, VideoReviewEvent Verdict)? goalReview;
+    private (int Clock, int? ReasonClock, bool Resolved, VideoReviewEvent Verdict)? penaltyReview;
     private int? lastPenaltyIncidentBreak;
     private (int Clock, int Index)? goalConsultation;
     private const int ReviewWindow = 96;
@@ -895,7 +896,7 @@ internal sealed class MatchCommentary
 
         matchFlow.StartFrame(frame.Clock);
 
-        var combinedFouls = FindCombinedFouls(frame.Signals);
+        var combinedFouls = FindCombinedFouls(frame.Signals, now, hasRecording);
         var penaltyAwards = frame.Signals.Where(signal => signal.Code == "EventRestartPenalty")
             .Select(signal => signal.Clock).ToHashSet();
         var keyChallenges = frame.Signals.Where(signal => signal.Code == "EventKeyChallenge")
@@ -956,7 +957,7 @@ internal sealed class MatchCommentary
             if (signal.Code == "EventRestartPenalty" || IsFreeKickAward(signal.Code))
                 penaltyUnderReview = false;
             if (IsFreeKickAward(signal.Code) &&
-                (combinedFouls.Restarts.Contains(signal.Clock) || lastOffsideFlagClock == signal.Clock))
+                (combinedFouls.Restarts.Contains((signal.Index, signal.Clock)) || lastOffsideFlagClock == signal.Clock))
                 continue;
             var queuedFoul = IsFreeKickAward(signal.Code)
                 ? pending.Find(cue => cue.Clock == signal.Clock && IsFoulCall(cue) && !HasExpired(cue, now))
@@ -971,7 +972,7 @@ internal sealed class MatchCommentary
                 lastPassClock = signal.Clock;
                 lastPassSignalIndex = signal.Index;
             }
-            var scene = canCombineFoul || IsFoul(signal.Code) && combinedFouls.Fouls.Contains(signal.Clock)
+            var scene = canCombineFoul || IsFoul(signal.Code) && combinedFouls.Fouls.Contains((signal.Index, signal.Clock))
                 ? CommentaryScene.FoulFreeKickSequence
                 : ResolveCornerOutcome(signal) ?? WeatherScene(signal.Code, now) ?? Classify(signal, frame);
             TrackBuildUp(signal, scene);
@@ -1519,6 +1520,7 @@ internal sealed class MatchCommentary
     private bool HandleShootout(MatchSignal signal, MatchSnapshot frame, double now, Func<CommentaryCue, bool> hasRecording)
     {
         var inShootout = shootout.Started;
+        var kick = shootout.NextKick;
         if (!shootout.Observe(signal, frame, out var scene, out var followUp))
             return false;
         if (!inShootout && shootout.Started)
@@ -1529,13 +1531,14 @@ internal sealed class MatchCommentary
         if (IsShootoutConclusion(scene))
             DiscardPending(_ => true, "点球大战已分胜负");
         var publishAt = now;
-        if (scene is CommentaryScene.ShootoutScored or CommentaryScene.ShootoutMissed)
+        if (scene is CommentaryScene.ShootoutScored or CommentaryScene.ShootoutMissed or CommentaryScene.PenaltySave)
         {
-            stopCurrent |= IsShootoutSetup(current);
-            DiscardPending(cue => cue.Scene is CommentaryScene.ShootoutScored or CommentaryScene.ShootoutMissed,
-                "已有更新的点球结果");
+            stopCurrent |= IsShootoutSetup(current) && lastStartedCue?.ShootoutKick == kick;
+            DiscardPending(cue => IsShootoutSetup(cue.Scene) && cue.ShootoutKick == kick, "这一脚点球已有结果");
             publishAt += 0.2;
         }
+        else if (IsShootoutSetup(scene))
+            DiscardPending(cue => IsShootoutSetup(cue.Scene) && cue.ShootoutKick == kick, "这一脚点球已有更明确的准备播报");
         if (scene.HasValue)
         {
             var position = scene.Value switch
@@ -1549,6 +1552,7 @@ internal sealed class MatchCommentary
             var outcome = new CommentaryCue(scene.Value, signal.Code, signal.Clock, publishAt, position)
             {
                 SignalIndex = signal.Index,
+                ShootoutKick = kick,
             };
             var detail = followUp is { } detailScene ? ShootoutResultDetail(detailScene, outcome) : null;
             QueuePreferred(outcome, hasRecording, detail);
@@ -1624,11 +1628,10 @@ internal sealed class MatchCommentary
                 continue;
             lastGoalLineSequenceClock = signal.Clock;
             DiscardUnconfirmedGoal();
-            DiscardPending(_ => true, "开始门线复核");
             Queue(ExactPositionCue(CommentaryScene.DisallowedGoal, source, signal.Clock, now,
                 "goallinetechnology/sequence/no-goal"), hasRecording);
             decision = TakeNext(now, false, cue => cue.Source == source);
-            if (decision.Next == null && playing)
+            if (decision.Next == null && playing && IsScoredGoal(current))
                 decision = new CommentaryDecision(null, stopCurrent: true);
             return true;
         }
@@ -1936,7 +1939,7 @@ internal sealed class MatchCommentary
     private static bool InSameReview(int clock, int? earlier) =>
         earlier.HasValue && Math.Abs((long)clock - earlier.Value) <= ReviewWindow;
 
-    private static bool BelongsToReview(int clock, (int Clock, int? ReasonClock, bool Resolved) incident, int? separator) =>
+    private static bool BelongsToReview(int clock, (int Clock, int? ReasonClock, bool Resolved, VideoReviewEvent Verdict) incident, int? separator) =>
         !(separator is int latestPlay && latestPlay > incident.Clock && latestPlay <= clock) &&
         (!incident.Resolved || InSameReview(clock, incident.Clock));
 
@@ -1997,12 +2000,18 @@ internal sealed class MatchCommentary
         ref var incident = ref (penalty ? ref penaltyReview : ref goalReview);
         var separator = penalty ? lastPenaltyIncidentBreak : lastShotClock;
         var sameIncident = incident is { } previous && BelongsToReview(signal.Clock, previous, separator);
-        if (sameIncident && (question || incident.Value.Resolved))
+        if (sameIncident && (question || incident.Value.Verdict == review))
             return true;
         var reviewClock = sameIncident ? incident.Value.ReasonClock : null;
+        if (sameIncident && incident.Value.Resolved)
+        {
+            var oldVerdict = incident.Value;
+            DiscardPending(item => item.Clock == oldVerdict.Clock && MatchSignal.ReviewEvent(item.Source) == oldVerdict.Verdict,
+                "收到本次复核的新判决");
+        }
         if (InSameReview(signal.Clock, goalConsultation?.Clock))
             ClearGoalConsultation();
-        incident = (signal.Clock, question ? signal.Clock : reviewClock, !question);
+        incident = (signal.Clock, question ? signal.Clock : reviewClock, !question, question ? VideoReviewEvent.None : review);
 
         CommentaryScene scene;
         string position = null;
@@ -2107,6 +2116,7 @@ internal sealed class MatchCommentary
                 PlaybackFallback = hasRecording(outcome) ? outcome : null,
                 SignalIndex = outcome.SignalIndex,
                 ShotAttempt = outcome.ShotAttempt,
+                ShootoutKick = outcome.ShootoutKick,
             };
         }
         Queue(outcome, hasRecording);
@@ -2973,23 +2983,28 @@ internal sealed class MatchCommentary
 
     private static bool IsFreeKickAward(string code) => code is "EventRestartFreekick" or "EventRestartIndirectFreekick";
 
-    private static (HashSet<int> Fouls, HashSet<int> Restarts) FindCombinedFouls(IReadOnlyList<MatchSignal> signals)
+    private static (HashSet<(int, int)> Fouls, HashSet<(int, int)> Restarts) FindCombinedFouls(
+        IReadOnlyList<MatchSignal> signals, double now, Func<CommentaryCue, bool> hasRecording)
     {
-        var foulClocks = new HashSet<int>();
-        var restartClocks = new HashSet<int>();
-        foreach (var foul in signals.Where(signal => IsFoul(signal.Code)))
+        var fouls = signals.Where(signal => IsFoul(signal.Code)).ToArray();
+        var restarts = signals.Where(signal => IsFreeKickAward(signal.Code)).ToArray();
+        var combinedFouls = new HashSet<(int, int)>();
+        var combinedRestarts = new HashSet<(int, int)>();
+        foreach (var foul in fouls)
         {
-            foreach (var restart in signals.Where(signal => IsFreeKickAward(signal.Code)))
-            {
-                if (!WithinWindow(restart.Clock, foul.Clock, 12))
-                    continue;
-                foulClocks.Add(foul.Clock);
-                restartClocks.Add(restart.Clock);
-                break;
-            }
+            var matches = restarts.Where(restart => LinksFoulAndRestart(foul, restart)).Take(2).ToArray();
+            if (matches.Length != 1 || fouls.Count(other => LinksFoulAndRestart(other, matches[0])) != 1 ||
+                !hasRecording(new CommentaryCue(CommentaryScene.FoulFreeKickSequence, foul.Code, foul.Clock, now)))
+                continue;
+            combinedFouls.Add((foul.Index, foul.Clock));
+            combinedRestarts.Add((matches[0].Index, matches[0].Clock));
         }
-        return (foulClocks, restartClocks);
+        return (combinedFouls, combinedRestarts);
     }
+
+    private static bool LinksFoulAndRestart(MatchSignal foul, MatchSignal restart) =>
+        WithinWindow(restart.Clock, foul.Clock, 12) &&
+        (foul.Team is not ("Home" or "Away") || foul.Team != restart.Team);
 
     private CommentaryScene ConfirmHalftimeSubstitution()
     {
