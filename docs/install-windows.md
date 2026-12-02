@@ -2,13 +2,13 @@
 
 本包用于 Windows 64 位版《足球经理 27》27.1.1 的整包验收。包里带有 BepInEx（游戏插件加载器）。玩家不需要安装 Python（编程运行环境）或编译工具。
 
-**验收状态** 本机安装、录音复用和离线检查已有验证记录。最终版的在线流式播放、跨场换新实播和真实服务下的空库首启尚未完成验收。本包仅用于本机测试。
+**验收状态** 本机已验证安装和录音复用。12 月 2 日的整场测试中，实时战术解说开口 10 次，9 次播完。已配好原声等待精彩过后再播、跨场换新和真实服务下空库首启仍待实机复核。本包仅用于本机测试。
 
 ## 安装和使用
 
 1. 退出游戏。在 Steam（游戏平台）的游戏属性里打开「浏览本地文件」，定位到含 `fm.exe`（游戏启动程序）的目录。
 2. 已装其他解说时，按旧插件说明停用，或把已确认的旧解说目录移到游戏目录外备份。只启用一个解说插件。
-3. 首次安装时将压缩包内容解压到游戏目录，确保 `BepInEx` 在 `fm.exe` 旁边。若已有本包所用的 791 版加载器，复制 `BepInEx/plugins/FM-AI-Commentary` 和 `BepInEx/unity-libs/6000.3.18.zip` 到对应位置。已有 `BepInEx/config/BepInEx.cfg` 时，只把其中的 `[Logging.Console]` 下的 `Enabled` 改为 `false`，把 `[Logging.Disk]` 下的 `Enabled` 改为 `true`。没有该配置时就复制包内配置。更新本插件时，保留已有的 `config.json` 和录音目录。
+3. 首次安装本插件时，将压缩包解压到游戏目录，让 `BepInEx` 位于 `fm.exe` 旁。已装同版加载器（791）但首次安装本解说时，只复制包内的解说插件目录和缺少的 `BepInEx/unity-libs/6000.3.18.zip`。已有本解说插件时，先备份旧插件文件，只替换 `FmAiCommentary.dll` 和有变化的 `FmAiCommentary.deps.json`。原有配置、录音和存档留在原处。
 4. 打开 `BepInEx/plugins/FM-AI-Commentary/config.json`（插件配置文件）。在 `voiceProfiles`（配音设置列表）中给豆包语音合成 3.0 填音色编号 `voice` 和密钥 `apiKey`。把 `activeVoiceProfile`（当前配音编号）设为样例的 `voice-primary`，或启动游戏后按 F8 选择该配音设置。
 5. 如果要启用自动写词和补录，在 `textModels`（写词设置列表）中填完整接口地址 `endpoint`、模型名 `model` 和密钥 `apiKey`。把 `activeTextModel`（当前写词编号）设为样例的 `text-primary`，或在游戏内按 F8 选择。
 6. 正常启动游戏。本机验收包已带对应版本的 Unity（游戏引擎）基础文件。首次启动会使用包内文件在本机生成游戏接口，可能比平时慢。命令行窗口默认关闭。若启动一直未完成，查看 `BepInEx/LogOutput.log`（加载器运行日志）。配置有效后，插件自动准备打底语音。之后进比赛即可自动播报。F8 可查看准备进度和当前设置。 [加载器首次启动说明](https://docs.bepinex.dev/master/articles/user_guide/installation/unity_il2cpp.html)
