@@ -4,60 +4,43 @@ namespace FmAiCommentary;
 
 internal sealed class GoalScoreContext
 {
-    private const double ConfirmationDelay = 6;
-    internal const double PlaybackWindow = 4;
     internal const string Source = "goal-context";
-    private CommentaryCue pending;
-    private int? lastContextClock;
-    private bool earlyContextPublished;
-    private string scoringTeam;
+    private int? lastGoalClock;
 
-    internal void Reset()
+    internal void Reset() => lastGoalClock = null;
+
+    internal CommentaryCue Describe(int clock, int beforeHome, int beforeAway, MatchSnapshot frame, double now)
     {
-        ClearPending();
-        lastContextClock = null;
-        earlyContextPublished = false;
-    }
-
-    internal void ClearPending() => pending = null;
-
-    internal void Confirm(int clock, int beforeHome, int beforeAway, MatchSnapshot frame, double now,
-        bool videoConfirmed)
-    {
-        pending = null;
         var home = frame.HomeGoals;
         var away = frame.AwayGoals;
         if ((long)home + away - beforeHome - beforeAway != 1 || home < beforeHome || away < beforeAway)
-            return;
+            return null;
         var minute = Math.Max(1, clock / 250 + 1);
         var scene = Select(clock, minute, beforeHome, beforeAway, home, away, frame.IsDomesticLeague);
-        if (!scene.HasValue && frame.Aggregate is { } aggregate && aggregate.Home == aggregate.Away)
-            scene = CommentaryScene.AggregateGoalContext;
-        if (!scene.HasValue || (scene == CommentaryScene.EarlyGoalContext && earlyContextPublished && !frame.Aggregate.HasValue))
-            return;
-        scoringTeam = home > beforeHome ? "Home" : "Away";
+        lastGoalClock = clock;
+        if (!scene.HasValue)
+            return null;
         var position = scene == CommentaryScene.GoAheadGoal && minute >= 75 ? "goaheadgoal/late" : null;
-        pending = new CommentaryCue(scene.Value, Source, clock, now + (videoConfirmed ? 0 : ConfirmationDelay), position);
+        return new CommentaryCue(scene.Value, Source, clock, now, position);
     }
 
-    internal CommentaryCue Take(double now, (int Home, int Away)? aggregate)
+    internal static CommentaryCue DescribeAggregate(CommentaryCue goal, MatchSnapshot frame,
+        (int Home, int Away)? previous, string scoringTeam)
     {
-        if (pending == null || pending.QueuedAt > now)
+        if (previous is not { } before || frame.Aggregate is not { } after)
             return null;
-        var cue = pending;
-        pending = null;
-        if (now - cue.QueuedAt > PlaybackWindow)
+        var home = scoringTeam == "Home";
+        var expected = (before.Home + (home ? 1 : 0), before.Away + (home ? 0 : 1));
+        if (after != expected || Math.Abs((long)after.Home - after.Away) > 1)
             return null;
-        lastContextClock = cue.Clock;
-        if (aggregate is { } score)
-            return new CommentaryCue(CommentaryScene.AggregateGoalContext, Source, cue.Clock, cue.QueuedAt,
-                AggregateCommentary.Position(CommentaryScene.AggregateGoalContext, score, scoringTeam));
-        if (cue.Scene == CommentaryScene.AggregateGoalContext)
-            return null;
-        if (cue.Scene == CommentaryScene.EarlyGoalContext)
-            earlyContextPublished = true;
-        return cue;
+        return new CommentaryCue(CommentaryScene.AggregateGoalContext, Source, goal.Clock, goal.QueuedAt,
+            AggregateCommentary.Position(CommentaryScene.AggregateGoalContext, after, scoringTeam));
     }
+
+    internal static bool IsImportant(CommentaryScene scene) => scene is CommentaryScene.AggregateGoalContext or
+        CommentaryScene.GoAheadGoal or CommentaryScene.QuickEqualiser or CommentaryScene.EarlyEqualiser or
+        CommentaryScene.MidFirstHalfEqualiser or CommentaryScene.FirstHalfEqualiser or
+        CommentaryScene.SecondHalfEqualiser or CommentaryScene.LateEqualiser;
 
     internal static bool IsFirstHalfOnly(CommentaryScene scene) => scene is CommentaryScene.MidFirstHalfEqualiser or
         CommentaryScene.FirstHalfEqualiser or CommentaryScene.FirstHalfGoalContext or CommentaryScene.FirstHalfCommandingLead or
@@ -69,7 +52,7 @@ internal sealed class GoalScoreContext
         var margin = Math.Abs(home - away);
         if (margin == 0 && beforeMargin > 0)
         {
-            if (lastContextClock.HasValue && (long)clock - lastContextClock.Value is > 0 and <= 1250)
+            if (lastGoalClock.HasValue && (long)clock - lastGoalClock.Value is > 0 and <= 1250)
                 return CommentaryScene.QuickEqualiser;
             if (minute <= 15)
                 return CommentaryScene.EarlyEqualiser;

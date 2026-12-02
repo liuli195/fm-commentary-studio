@@ -105,18 +105,29 @@ internal sealed class PlaybackRepetition
         {
             catalog.MatchSentenceLimit = int.MaxValue;
             selection = recent.Reserve(catalog, cue, now, out rejected);
+            if (selection == null && MatchCommentary.IsScoredGoal(cue.Scene))
+            {
+                for (var fallback = cue.PlaybackFallback; fallback != null && selection == null; fallback = fallback.PlaybackFallback)
+                {
+                    fallback.FailedRecordings = cue.FailedRecordings;
+                    selection = recent.Reserve(catalog, fallback, now, out _);
+                }
+                selection ??= rejected;
+                rejected = null;
+            }
         }
 
         var position = (selection ?? rejected)?.Position ?? catalog.PositionFor(cue);
         var sentences = catalog.SentenceKeys(position).ToArray();
         if ((rejected == null || MatchCommentary.IsShotOutcome(cue.Scene)) &&
             sentences.Length > 0 && sentences.All(sentence => SentenceCount(sentence) >= limit) &&
-            RegisterUnserved(cue, position, sentences))
+            RegisterUnserved(cue, position, sentences, selection?.Scene))
             shortagePosition = position;
         return selection;
     }
 
-    internal bool RegisterUnserved(CommentaryCue cue, string position, IEnumerable<string> existingSentences)
+    internal bool RegisterUnserved(CommentaryCue cue, string position, IEnumerable<string> existingSentences,
+        CommentaryScene? selectionScene = null)
     {
         if (MissingAudio.UsesExistingRecordingOnly(position) ||
             !unmetEvents.Add((position, cue.Source, cue.Clock, cue.SignalIndex)))
@@ -124,7 +135,7 @@ internal sealed class PlaybackRepetition
         if (!shortageInventory.ContainsKey(position))
             shortageInventory[position] = new HashSet<string>(existingSentences, StringComparer.Ordinal);
         var previous = unmet.GetValueOrDefault(position);
-        unmet[position] = (cue.Scene, previous.Count + 1);
+        unmet[position] = (selectionScene ?? cue.RecordingScene ?? cue.Scene, previous.Count + 1);
         Revision++;
         return true;
     }

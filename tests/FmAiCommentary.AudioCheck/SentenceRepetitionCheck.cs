@@ -150,6 +150,19 @@ internal static class SentenceRepetitionCheck
             throw new InvalidDataException("The repeated recording must wait for the existing gap and register only one shortage.");
         previousSpeech.Clear();
 
+        var goals = new RecordingCatalog(new Random(0));
+        var firstGoal = new CommentaryCue(CommentaryScene.Goal, "EventGoalScored", 400, 6);
+        var secondGoal = new CommentaryCue(CommentaryScene.Goal, "EventGoalScored", 500, 6.8);
+        goals.Add(CommentaryScene.Goal, new Recording("only-goal.wav", audio, text: "球进了！"));
+        var goalHistory = new PlaybackRepetition();
+        var onlyGoal = goals.Reserve(firstGoal);
+        goalHistory.Played(onlyGoal, firstGoal.Scene);
+        previousSpeech.MarkStarted(onlyGoal);
+        if (goalHistory.Reserve(previousSpeech, goals, secondGoal, 6.8, 1, out _, out _)?.Clip.Name != "only-goal.wav")
+            throw new InvalidDataException("A newly confirmed goal cannot be lost because the only suitable recording is already playing.");
+        previousSpeech.Clear();
+
+
         var blockFrame = new MatchSnapshot(400, 0, 0, MatchMode.Highlights,
             new[] { new MatchSignal(3, 400, "EventBlockShot") });
         foreach (var retryAt in new[] { 7.6, 10.01 })

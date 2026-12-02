@@ -34,6 +34,58 @@ internal static class EventRepeatCheck
             Array.Empty<MatchSignal>()), 1.02, false, _ => true).Next;
         if (replayCue?.Scene != CommentaryScene.EarlyGoalReplay)
             throw new InvalidDataException("Moving straight into replay must preserve the already confirmed goal.");
+        var repeatedReplay = new MatchCommentary();
+        Step(repeatedReplay, 1, false, null, 1, new MatchSignal(1, 400, "EventGoalScored", team: "Away"));
+        var firstReplayFrame = new MatchSnapshot(400, 0, 1, MatchMode.Replay, Array.Empty<MatchSignal>());
+        var firstReplay = repeatedReplay.Observe(firstReplayFrame, 1.02, false, _ => true).Next;
+        if (firstReplay == null)
+            throw new InvalidDataException("A replay can report a result not already heard live.");
+        repeatedReplay.MarkPlaybackStarted(firstReplay, 1.02);
+        Tick(repeatedReplay, 2, 404, away: 1);
+        var nextCamera = new MatchSnapshot(402, 0, 1, MatchMode.Replay, Array.Empty<MatchSignal>());
+        if (repeatedReplay.Observe(nextCamera, 3, false, _ => true).Next != null)
+            throw new InvalidDataException("Reopening the replay of the same goal must not replay the commentary.");
+
+        var repeatedOffside = new MatchCommentary();
+        Step(repeatedOffside, 1, false, null, 0, new MatchSignal(1, 1000, "EventAssistantRefRaisesFlagForOffside"));
+        var offsideReplay = new MatchSnapshot(1000, 0, 0, MatchMode.Replay, Array.Empty<MatchSignal>());
+        var firstOffsideReplay = repeatedOffside.Observe(offsideReplay, 2, false, _ => true).Next;
+        if (firstOffsideReplay?.Scene != CommentaryScene.OffsideReplay)
+            throw new InvalidDataException("An offside replay must still have a chance to play.");
+        repeatedOffside.MarkPlaybackStarted(firstOffsideReplay, 2);
+        Step(repeatedOffside, 3, false, null, 0, new MatchSignal(2, 1000, "EventCloseOffsideCall"));
+        if (repeatedOffside.Observe(offsideReplay, 4, false, _ => true).Next != null)
+            throw new InvalidDataException("An additional notice must not change the identity of the same offside replay.");
+        Step(repeatedOffside, 4.5, false, null, 0, new MatchSignal(3, 1003, "EventVarResultRefIsNotGoalOffside"));
+        if (repeatedOffside.Observe(offsideReplay, 5, false, _ => true).Next != null)
+            throw new InvalidDataException("A video verdict must not create another replay for the same offside.");
+
+        var delayedOffsideReview = new MatchCommentary();
+        Step(delayedOffsideReview, 1, false, null, 0, new MatchSignal(1, 1000, "EventAssistantRefRaisesFlagForOffside"));
+        Step(delayedOffsideReview, 25, false, null, 0, new MatchSignal(2, 1003, "EventVarResultRefIsNotGoalOffside"));
+        if (delayedOffsideReview.Observe(offsideReplay, 26, false, _ => true).Next?.Scene != CommentaryScene.OffsideReplay)
+            throw new InvalidDataException("A late decision must keep a first offside replay eligible.");
+
+        var independentOffsides = new MatchCommentary();
+        Step(independentOffsides, 1, false, null, 0,
+            new MatchSignal(1, 1000, "EventAssistantRefRaisesFlagForOffside", team: "Home"));
+        var homeOffsideReplay = independentOffsides.Observe(offsideReplay, 2, false, _ => true).Next;
+        independentOffsides.MarkPlaybackStarted(homeOffsideReplay, 2);
+        Step(independentOffsides, 3, false, null, 0,
+            new MatchSignal(2, 1000, "EventAssistantRefRaisesFlagForOffside", team: "Away"));
+        if (independentOffsides.Observe(offsideReplay, 4, false, _ => true).Next?.Scene != CommentaryScene.OffsideReplay)
+            throw new InvalidDataException("An independent offside at the same clock must keep its own replay.");
+
+        var separatedOffsides = new MatchCommentary();
+        Step(separatedOffsides, 1, false, null, 0, new MatchSignal(1, 1000, "EventAssistantRefRaisesFlagForOffside"));
+        var oldOffsideReplay = separatedOffsides.Observe(offsideReplay, 2, false, _ => true).Next;
+        separatedOffsides.MarkPlaybackStarted(oldOffsideReplay, 2);
+        Step(separatedOffsides, 3, false, null, 0, new MatchSignal(2, 1020, "EventDefaultShot"));
+        Step(separatedOffsides, 4, false, null, 0, new MatchSignal(3, 1030, "EventVarResultRefIsNotGoalOffside"));
+        var newOffsideView = new MatchSnapshot(1030, 0, 0, MatchMode.Replay, Array.Empty<MatchSignal>());
+        if (separatedOffsides.Observe(newOffsideView, 5, false, _ => true).Next?.Scene != CommentaryScene.OffsideReplay)
+            throw new InvalidDataException("A new shot between offside reports separates otherwise anonymous events.");
+
         var rapidIdle = new MatchCommentary();
         Step(rapidIdle, 1, false, null, 1, new MatchSignal(1, 400, "EventGoalScored", team: "Away"));
         var sameScoreIdle = new MatchSnapshot(401, 0, 1, MatchMode.Idle, Array.Empty<MatchSignal>());
@@ -72,7 +124,13 @@ internal static class EventRepeatCheck
                 throw new InvalidDataException($"A confirmed goal must only resume after a valid cut: {mode} {home}:{away} {elapsed} {review}");
         }
         CheckDecisionsAndDefence();
-        OneCall("EventGoalkeeperHeld", "EventSoloGoalMissed");
+        var unlinkedShot = new MatchCommentary();
+        var unlinkedSave = Step(unlinkedShot, 1, false, null, 0,
+            new MatchSignal(1, 400, "EventGoalkeeperHeld", team: "Home")).Next;
+        unlinkedShot.MarkPlaybackStarted(unlinkedSave, 1);
+        if (Step(unlinkedShot, 1.3, true, null, 0,
+                new MatchSignal(2, 400, "EventSoloGoalMissed", team: "Home")).Next?.Scene != CommentaryScene.BigMiss)
+            throw new InvalidDataException("An unfamiliar shot result was suppressed solely because its clock and team were close.");
         OneCall("EventRunPastOpponentWithPace", "EventCreateSpaceWithSkillMove");
         OneCall("EventPerfectSlideTackle", "EventGoodIntercept");
         OneCall("EventGoodIntercept", "EventGoodIntercept");
@@ -136,6 +194,31 @@ internal static class EventRepeatCheck
             Step(match, 2.4, false, null, 0, post).Next != null)
             throw new InvalidDataException("A duplicate shot result must not cut the keeper call or play later.");
 
+        var sameShotGoal = new MatchCommentary();
+        var goalAndPost = Step(sameShotGoal, 1, false, null, 1,
+            new MatchSignal(1, 400, "EventDefaultShot"),
+            new MatchSignal(2, 400, "EventShotHitsPost"),
+            new MatchSignal(3, 400, "EventGoalScored", team: "Away"));
+        var confirmedGoal = goalAndPost.Next ?? Tick(sameShotGoal, 1.05, 400, away: 1).Next;
+        if (confirmedGoal?.Scene != CommentaryScene.ShotGoalSequence)
+            throw new InvalidDataException("The confirmed goal must replace the same shot's woodwork report.");
+        sameShotGoal.MarkPlaybackStarted(confirmedGoal, 1.05);
+        if (Tick(sameShotGoal, 1.6, 400, away: 1).Next != null)
+            throw new InvalidDataException("A single confirmed goal must not be followed by the same shot's woodwork.");
+
+        var twoShots = new MatchCommentary();
+        var scored = Step(twoShots, 1, false, null, 1,
+            new MatchSignal(1, 400, "EventDefaultShot"),
+            new MatchSignal(2, 400, "EventGoalScored", team: "Away"),
+            new MatchSignal(3, 400, "EventDefaultShot"),
+            new MatchSignal(4, 400, "EventGoalkeeperHeld"));
+        var firstShotGoal = scored.Next ?? Tick(twoShots, 1.05, 400, away: 1).Next;
+        if (firstShotGoal?.Scene != CommentaryScene.ShotGoalSequence)
+            throw new InvalidDataException("The first shot must be announced as a goal.");
+        twoShots.MarkPlaybackStarted(firstShotGoal, 1.05);
+        if (Tick(twoShots, 1.6, 400, away: 1).Next?.Scene != CommentaryScene.HeldSave)
+            throw new InvalidDataException("Confirming the goal must not consume the next shot's result.");
+
         var rebound = Step(match, 2.5, false, null, 0,
             new(5, 405, "EventDefaultShot"), new(6, 406, "EventShotHitsPost")).Next;
         if (rebound?.Scene != CommentaryScene.Woodwork)
@@ -185,10 +268,46 @@ internal static class EventRepeatCheck
         var batchedFoul = new MatchCommentary();
         if (Step(batchedFoul, 1, false, null, 0,
                 new MatchSignal(1, 400, "EventRefereeCallsPlayerOver"),
-                new MatchSignal(2, 400, "EventFoulObstruct"),
-                new MatchSignal(3, 400, "EventRestartFreekick")).Next?.Scene != CommentaryScene.FoulFreeKickSequence ||
+                new MatchSignal(2, 400, "EventFoulObstruct", team: "Home"),
+                new MatchSignal(3, 400, "EventRestartFreekick", team: "Away")).Next?.Scene != CommentaryScene.FoulFreeKickSequence ||
             Tick(batchedFoul, 2.5, 400).Next != null)
             throw new InvalidDataException("The same batch should keep a single foul and free-kick call without the referee preamble.");
+
+        var throwIns = new MatchCommentary();
+        throwIns.SetPlaybackIntervals(0, 0, PluginConfiguration.DefaultTacticalAnalysisInterval);
+        var firstThrow = Step(throwIns, 1, false, null, 0,
+            new MatchSignal(1, 400, "EventClearForThrow", team: "Home")).Next;
+        if (firstThrow?.Scene != CommentaryScene.ThrowInAwarded ||
+            Step(throwIns, 1.5, false, null, 0, new MatchSignal(2, 401, "EventTakeThrowIn", team: "Away"))
+                .Next?.Scene != CommentaryScene.ThrowInTaken ||
+            Step(throwIns, 2, false, null, 0, new MatchSignal(3, 430, "EventRestartThrowIn", team: "Home"))
+                .Next?.Scene != CommentaryScene.ThrowInAwarded)
+            throw new InvalidDataException("An executed throw-in must not suppress the next independent award.");
+
+        var injuryChange = new MatchCommentary();
+        injuryChange.SetPlaybackIntervals(0, 0, PluginConfiguration.DefaultTacticalAnalysisInterval);
+        var replacement = Step(injuryChange, 1, false, null, 0, new MatchSignal(1, 14000,
+            "EventReplacingInjuredPlayer", team: "Home", playerText: "Player")).Next;
+        injuryChange.MarkPlaybackStarted(replacement, 1);
+        if (Step(injuryChange, 2, false, null, 0, new MatchSignal(2, 14000,
+                "EventSubstitution", team: "Home", playerText: "Player")).Next != null)
+            throw new InvalidDataException("A matching generic message cannot replay a known injury substitution.");
+        if (throwIns.Observe(new MatchSnapshot(430, 0, 0, MatchMode.Highlights,
+                new[] { new MatchSignal(4, 400, "EventRestartThrowIn", team: "Away") }),
+                2.5, false, _ => true).Next != null)
+            throw new InvalidDataException("A delayed award for the completed throw-in must not play again.");
+
+        var ambiguousAward = new MatchCommentary();
+        var waitingFoul = Step(ambiguousAward, 1, true, null, 0,
+            new MatchSignal(1, 400, "EventFoulObstruct", team: "Home")).Next;
+        if (waitingFoul != null)
+            throw new InvalidDataException("The initial foul must still be pending in this example.");
+        var unclearRestart = Step(ambiguousAward, 1.1, false, null, 0,
+            new MatchSignal(2, 400, "EventFoulTrip", team: "Home"),
+            new MatchSignal(3, 400, "EventRestartFreekick", team: "Away")).Next;
+        if (unclearRestart?.Scene == CommentaryScene.FoulFreeKickSequence ||
+            Tick(ambiguousAward, 2.0, 400).Next?.Scene == CommentaryScene.FoulFreeKickSequence)
+            throw new InvalidDataException("A restart must not be assigned to one of multiple plausible fouls.");
 
         var added = new MatchCommentary();
         Step(added, 4, false, null, 0, new MatchSignal(1, 22490, "EventVarPreDecisionWasItOffside"));

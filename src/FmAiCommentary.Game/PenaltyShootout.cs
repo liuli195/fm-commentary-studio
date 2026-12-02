@@ -16,6 +16,7 @@ internal sealed class PenaltyShootout
     private bool trophyAnnounced;
     internal bool Started { get; private set; }
     internal bool IsDecided => decided;
+    internal int NextKick => home.Kicks + away.Kicks + 1;
 
     internal void Reset()
     {

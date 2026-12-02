@@ -2031,12 +2031,14 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
         if (clip == null)
         {
             Record($"录音未能开播：{name}，无法创建录音");
+            commentary.RetryFailedRecording(cue, name, activeRecordings, now);
             return false;
         }
         if (!clip.SetData(decoded.Samples, 0))
         {
             Destroy(clip);
             Record($"录音未能开播：{name}，无法写入录音数据");
+            commentary.RetryFailedRecording(cue, name, activeRecordings, now);
             return false;
         }
 
@@ -2050,18 +2052,21 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
             if (recordRepetition && repetition.SentenceCount(selection.Speech) >= configuration.SentencePlaysPerMatch)
             {
                 var position = selection.Position;
-                if (repetition.RegisterUnserved(cue, position, activeRecordings.SentenceKeys(position)))
+                if (repetition.RegisterUnserved(cue, position, activeRecordings.SentenceKeys(position), selection.Scene))
                     SaveRepetition();
             }
             if (recordRepetition)
-                repetition.Played(selection, cue.Scene);
-            CommitStartedPlayback(cue, selection.Speech, now, recordRepetition);
+                repetition.Played(selection, selection.Scene ?? cue.Scene);
+            CommitStartedPlayback(cue, selection.Speech, now, recordRepetition, selection);
             tacticalPreparation.BeginOriginal(cue, recording.Text,
                 now + (double)decoded.Samples.Length / decoded.Channels / decoded.SampleRate);
             Record($"已开播：{name}，{cue.Scene}，{cue.Source}，{cue.Clock}");
+            if (selection.Scene is { } recordingScene && recordingScene != cue.Scene)
+                Record($"实播录音用途：{recordingScene}，{selection.Position}，{cue.Clock}");
             return true;
         }
         Record($"录音未能开播：{name}");
+        commentary.RetryFailedRecording(cue, name, activeRecordings, now);
         return false;
     }
 
@@ -2113,11 +2118,12 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
     }
 
     [HideFromIl2Cpp]
-    private void CommitStartedPlayback(CommentaryCue cue, SpokenLine speech, float now, bool statisticsChanged)
+    private void CommitStartedPlayback(CommentaryCue cue, SpokenLine speech, float now, bool statisticsChanged,
+        RecordingSelection recording = null)
     {
         Record(playbackTimeline.Begin(cue, now, DateTimeOffset.UtcNow, MatchCommentary.RoutinePlaybackGroup(cue)));
         recentCommentary.MarkStarted(speech);
-        commentary.MarkPlaybackStarted(cue, now);
+        commentary.MarkPlaybackStarted(cue, now, recording);
         if (statisticsChanged)
             SaveRepetition();
     }

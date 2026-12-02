@@ -330,8 +330,8 @@ if (confirmedAnnouncement?.Scene != CommentaryScene.Goal)
     throw new InvalidDataException("The scoring announcement did not start the goal sequence.");
 match.MarkPlaybackStarted(confirmedAnnouncement, 1);
 if (match.Observe(confirmedGoalAndCelebration, 2, true, _ => true).Next != null ||
-    match.Observe(confirmedGoalAndCelebration, 3, false, _ => true).Next?.Scene != CommentaryScene.GoalCelebration)
-    throw new InvalidDataException("The celebration must wait for a confirmed, completed scoring announcement.");
+    match.Observe(confirmedGoalAndCelebration, 3, false, _ => true).Next != null)
+    throw new InvalidDataException("A completed scoring announcement must not be followed by ordinary celebration.");
 match.Reset();
 match.Observe(awaitingGoal, 0, false, _ => true);
 match.ObserveAfterGoalDetails(confirmedGoalAndCelebration, 1, false, _ => true);
@@ -367,13 +367,15 @@ foreach (var (clock, oldHome, oldAway, home, away, expected, position) in goalCo
     var scored = new MatchSnapshot(clock, home, away, MatchMode.Highlights,
         new[] { new MatchSignal(1, clock, "EventGoalScored") });
     match.Observe(before, 0, false, _ => true);
-    if (match.ObserveAfterGoalDetails(scored, 0.5, false, _ => true).Next?.Scene != CommentaryScene.Goal ||
-        match.Observe(scored, 6.49, false, _ => true).Next != null)
-        throw new InvalidDataException("The initial goal was lost or the additional score context appeared too soon.");
-    var cue = match.Observe(scored, 6.5, false, _ => true).Next;
-    if (cue?.Scene != expected || cue.AudioPosition != position ||
-        match.Observe(scored, 7, false, _ => true).Next != null)
-        throw new InvalidDataException($"Expected the transition {oldHome}:{oldAway} to {home}:{away} to select {expected} once.");
+    var cue = match.ObserveAfterGoalDetails(scored, 0.5, false, _ => true).Next;
+    var expectedPosition = expected is CommentaryScene.EarlyEqualiser or CommentaryScene.MidFirstHalfEqualiser or
+        CommentaryScene.FirstHalfEqualiser or CommentaryScene.SecondHalfEqualiser or CommentaryScene.GoAheadGoal or
+        CommentaryScene.LateEqualiser ? position ?? RecordingCatalog.DefaultPosition(expected) : null;
+    if (cue?.Scene != CommentaryScene.Goal || cue.AudioPosition != expectedPosition)
+        throw new InvalidDataException($"Incorrect single announcement for {oldHome}:{oldAway} to {home}:{away}.");
+    match.MarkPlaybackStarted(cue, 0.5);
+    if (match.Observe(scored, 6.5, false, _ => true).Next != null)
+        throw new InvalidDataException("A confirmed goal was followed by a second announcement.");
 }
 match.Reset();
 var firstContextGoal = new MatchSnapshot(1000, 1, 0, MatchMode.Highlights,
@@ -381,9 +383,9 @@ var firstContextGoal = new MatchSnapshot(1000, 1, 0, MatchMode.Highlights,
 var quickEqualiserGoal = new MatchSnapshot(2250, 1, 1, MatchMode.Highlights,
     new[] { new MatchSignal(2, 2250, "EventGoalScored") });
 match.ObserveAfterGoalDetails(firstContextGoal, 0, false, _ => true);
-if (match.Observe(firstContextGoal, 6, false, _ => true).Next?.Scene != CommentaryScene.EarlyGoalContext ||
-    match.ObserveAfterGoalDetails(quickEqualiserGoal, 7, false, _ => true).Next?.Scene != CommentaryScene.Goal ||
-    match.Observe(quickEqualiserGoal, 13, false, _ => true).Next?.Scene != CommentaryScene.QuickEqualiser)
+if (match.Observe(firstContextGoal, 6, false, _ => true).Next != null ||
+    match.ObserveAfterGoalDetails(quickEqualiserGoal, 7, false, _ => true).Next?.AudioPosition != "quickequaliser" ||
+    match.Observe(quickEqualiserGoal, 13, false, _ => true).Next != null)
     throw new InvalidDataException("An equaliser within the reference interval was not recognised.");
 match.Reset();
 match.ObserveAfterGoalDetails(firstContextGoal, 0, false, _ => true);
@@ -419,24 +421,21 @@ match.Observe(saveAfterGoal, 6, true, _ => true);
 if (match.Observe(withdrawn, 6.5, false, _ => true).Next?.Scene != CommentaryScene.DisallowedGoal ||
     match.Observe(withdrawn, 7, false, _ => true).Next != null)
     throw new InvalidDataException("A cancelled goal left its already queued score description playable.");
-Console.WriteLine("Goal context: verified the previous score, timing and delayed follow-up.");
-foreach (var (competition, previousGoals, expected) in new[]
-{
-    ("PremierLeague", 1, (CommentaryScene?)CommentaryScene.FirstHalfTwoGoalLead),
-    ("PremierLeague", 2, (CommentaryScene?)CommentaryScene.FirstHalfCommandingLead),
-    ("DomesticCup", 1, null),
-    ("", 1, null),
-})
-{
-    match.Reset();
-    var leagueBuildUp = new MatchSnapshot(9999, previousGoals, 0, MatchMode.Highlights, Array.Empty<MatchSignal>(), competition);
-    var marginGoal = new MatchSnapshot(10000, previousGoals + 1, 0, MatchMode.Highlights,
-        new[] { new MatchSignal(1, 10000, "EventGoalScored") }, competition);
-    match.Observe(leagueBuildUp, 0, false, _ => true);
-    match.ObserveAfterGoalDetails(marginGoal, 1, false, _ => true);
-    if (match.Observe(marginGoal, 7, false, _ => true).Next?.Scene != expected)
-        throw new InvalidDataException("A first-half two-goal margin used the wrong competition context.");
-}
+Console.WriteLine("Goal context: verified a single confirmed announcement and no delayed follow-up.");
+match.Reset();
+match.Observe(new MatchSnapshot(3999, 1, 0, MatchMode.Highlights, Array.Empty<MatchSignal>()), 0, false, _ => true);
+var equalisingGoal = new MatchSnapshot(4000, 1, 1, MatchMode.Highlights,
+    new[] { new MatchSignal(1, 4000, "EventGoalScored") });
+var preferredGoal = match.ObserveAfterGoalDetails(equalisingGoal, 0.5, false, _ => true).Next;
+if (preferredGoal?.AudioPosition != "midfirsthalfequaliser")
+    throw new InvalidDataException("The available equaliser line did not replace a generic goal.");
+match.MarkPlaybackFailed(false);
+var fallbackGoal = match.Observe(equalisingGoal, 0.8, false, _ => true).Next;
+if (fallbackGoal?.Scene != CommentaryScene.Goal || fallbackGoal.AudioPosition != null)
+    throw new InvalidDataException("A failed equaliser recording prevented the generic goal.");
+match.MarkPlaybackStarted(fallbackGoal, 0.8);
+if (match.Observe(equalisingGoal, 6.5, false, _ => true).Next != null)
+    throw new InvalidDataException("The successful fallback was followed by a second line for the same goal.");
 
 foreach (var (code, gap, goalScene) in new[]
 {
@@ -538,13 +537,17 @@ foreach (var gap in new[] { 0, 1 })
     match.Reset();
     match.Observe(new MatchSnapshot(14000, 0, 0, MatchMode.Highlights,
         new[] { new MatchSignal(1, 14000, "EventPlayerInjuredForcedOff", team: "Home") }), 0, false, _ => true);
-    if (match.Observe(new MatchSnapshot(14010, 0, 0, MatchMode.Highlights,
-            new[] { new MatchSignal(2, 14010, "EventSubstitution", team: "Home") }), 1, false, _ => true)
-            .Next?.Scene != CommentaryScene.InjurySubstitution ||
-        match.Observe(new MatchSnapshot(14010 + gap, 0, 0, MatchMode.Highlights,
+    var injuryCue = match.Observe(new MatchSnapshot(14010, 0, 0, MatchMode.Highlights,
+        new[] { new MatchSignal(2, 14010, "EventSubstitution", team: "Home") }), 1, false, _ => true).Next;
+    if (injuryCue?.Scene != CommentaryScene.InjurySubstitution)
+        throw new InvalidDataException("The injury replacement must be reported.");
+    match.MarkPlaybackStarted(injuryCue, 1);
+    match.SetPlaybackIntervals(0, 0, PluginConfiguration.DefaultTacticalAnalysisInterval);
+    if (match.Observe(new MatchSnapshot(14010 + gap, 0, 0, MatchMode.Highlights,
             new[] { new MatchSignal(3, 14010 + gap, "EventReplacingInjuredPlayer", team: "Home") }), 2, false, _ => true)
             .Next != null)
-        throw new InvalidDataException("An explicit notice must not repeat a matching injury replacement already signaled.");
+        throw new InvalidDataException("An explicit notice must not repeat a matching injury replacement already played.");
+    match.SetPlaybackIntervals(18, 25, PluginConfiguration.DefaultTacticalAnalysisInterval);
 }
 
 foreach (var (clock, home, away, code, team, expectedPosition) in new[]
@@ -901,6 +904,15 @@ if (match.Observe(videoConfirmed, 1, true, _ => true).Next?.Scene != CommentaryS
     throw new InvalidDataException("Video confirmation did not replace its queued review or generated a duplicate goal.");
 if (match.Observe(replayFromGoal, 2, false, _ => true).Next?.Scene != CommentaryScene.VarGoalReplay)
     throw new InvalidDataException("The replay of a reviewed goal did not get the review-specific recording.");
+
+match.Reset();
+match.Observe(review, 0, false, _ => true);
+var heardReviewVerdict = match.Observe(videoConfirmed, 1, false, _ => true).Next;
+if (heardReviewVerdict?.Scene != CommentaryScene.VarGoalConfirmed)
+    throw new InvalidDataException("The reviewed goal must have an audible confirmation for this example.");
+match.MarkPlaybackStarted(heardReviewVerdict, 1);
+if (match.Observe(replayFromGoal, 2, false, _ => true).Next != null)
+    throw new InvalidDataException("The replay cannot repeat an already heard goal confirmation without a new fact.");
 match.Reset();
 var reviewBeforeAction = new MatchSnapshot(100, 1, 0, MatchMode.Highlights,
     new[] { new MatchSignal(40, 100, "EventVarPreDecisionWasItOffside") });
@@ -957,13 +969,33 @@ var goalLineReview = new MatchSnapshot(1100, 0, 0, MatchMode.Highlights,
     new[] { new MatchSignal(5, 1100, "EventHawkeyeProvesItDidNotCrossLine") });
 var beforeDecision = new MatchSnapshot(1101, 0, 0, MatchMode.Replay,
     new[] { new MatchSignal(6, 1101, "EventDefaultShot") });
-if (match.Observe(goalLineReview, 0, false, _ => true).Next?.AudioPosition != "goallinetechnology/not-goal" ||
-    match.Observe(beforeDecision, 2.7, false, _ => true).Next != null ||
-    match.Observe(beforeDecision, 2.75, false, _ => true).Next?.AudioPosition != "goallinetechnology/sequence/wait" ||
-    match.Observe(beforeDecision, 5.5, true, _ => true).Next != null ||
-    match.Observe(beforeDecision, 6, false, _ => true).Next?.AudioPosition != "goallinetechnology/sequence/no-goal" ||
+var lineVerdict = match.Observe(goalLineReview, 0, false, _ => true).Next;
+if (lineVerdict?.AudioPosition != "goallinetechnology/sequence/no-goal")
+    throw new InvalidDataException("The confirmed goal-line result must open with the verdict.");
+match.MarkPlaybackStarted(lineVerdict, 0);
+if (match.Observe(beforeDecision, 2.75, false, _ => true).Next != null ||
     match.Observe(goalLineReview, 7, false, _ => true).Next != null)
-    throw new InvalidDataException("Goal-line technology did not preserve the close call, check and verdict sequence across replay.");
+    throw new InvalidDataException("A confirmed goal-line result must not be followed by the same review.");
+
+
+match.Reset();
+var allowedOnReview = new MatchSnapshot(1100, 0, 0, MatchMode.Highlights,
+    new[] { new MatchSignal(1, 1100, "EventVarResultRefIsGoal") });
+var allowedCue = match.Observe(allowedOnReview, 0, false, _ => true).Next;
+if (allowedCue?.Scene != CommentaryScene.VarGoalConfirmed)
+    throw new InvalidDataException("The initial review must announce its confirmed result.");
+match.MarkPlaybackStarted(allowedCue, 0);
+var reversedOnReview = new MatchSnapshot(1101, 0, 0, MatchMode.Highlights,
+    new[] { new MatchSignal(2, 1101, "EventVarResultRefIsNotGoalOffside") });
+var reversedCue = match.Observe(reversedOnReview, 0.5, false, _ => true).Next;
+if (reversedCue?.Scene != CommentaryScene.VarGoalOverturnedOffside)
+    throw new InvalidDataException("A revised verdict is a new fact about the same incident.");
+match.MarkPlaybackStarted(reversedCue, 0.5);
+var delayedOldVerdict = new MatchSnapshot(1102, 0, 0, MatchMode.Highlights,
+    new[] { new MatchSignal(3, 1100, "EventVarResultRefIsGoal") });
+if (match.Observe(reversedOnReview, 1, false, _ => true).Next != null ||
+    match.Observe(delayedOldVerdict, 1.1, false, _ => true).Next != null)
+    throw new InvalidDataException("A duplicate verdict or an older message must not replay an obsolete result.");
 
 var refereeCases = new[]
 {
@@ -1707,11 +1739,19 @@ var aggregateGoal = new MatchSnapshot(1000, 1, 0, MatchMode.Highlights,
     new[] { new MatchSignal(1, 1000, "EventGoalScored") }, aggregate: (1, 3));
 var aggregateScoreUpdated = new MatchSnapshot(1000, 1, 0, MatchMode.Highlights, Array.Empty<MatchSignal>(), aggregate: (2, 3));
 match.Observe(aggregateBeforeGoal, 0, false, _ => true);
-match.ObserveAfterGoalDetails(aggregateGoal, 1, false, _ => true);
-var aggregateFollowUp = match.Observe(aggregateScoreUpdated, 7, false, _ => true).Next;
-if (aggregateFollowUp?.Scene != CommentaryScene.AggregateGoalContext ||
-    aggregateFollowUp.AudioPosition != "aggregategoalcontext/home-pulls-one-back")
-    throw new InvalidDataException("The delayed goal context overlooked the updated aggregate score.");
+var legGoal = match.ObserveAfterGoalDetails(aggregateGoal, 1, false, _ => true).Next;
+if (legGoal?.Scene != CommentaryScene.Goal || legGoal.AudioPosition != null)
+    throw new InvalidDataException("An unconfirmed aggregate update displaced the goal.");
+match.MarkPlaybackStarted(legGoal, 1);
+if (match.Observe(aggregateScoreUpdated, 7, false, _ => true).Next != null)
+    throw new InvalidDataException("A late aggregate update replayed the goal.");
+match.Reset();
+match.Observe(aggregateBeforeGoal, 0, false, _ => true);
+var confirmedAggregateGoal = new MatchSnapshot(1000, 1, 0, MatchMode.Highlights,
+    aggregateGoal.Signals, aggregate: (2, 3));
+if (match.ObserveAfterGoalDetails(confirmedAggregateGoal, 1, false, _ => true).Next?.AudioPosition !=
+    "aggregategoalcontext/home-pulls-one-back")
+    throw new InvalidDataException("A confirmed aggregate fact did not replace the generic goal.");
 
 var distinctScenes = new[]
 {
@@ -1916,8 +1956,8 @@ foreach (var (gap, combined) in new[] { (0, true), (12, true), (13, false) })
     var decisionClock = 14000 + gap;
     var actionBatch = new MatchSnapshot(decisionClock, 0, 0, MatchMode.Highlights, new[]
     {
-        new MatchSignal(1, decisionClock, "EventRestartFreekick"),
-        new MatchSignal(2, 14000, "EventFoulTrip"),
+        new MatchSignal(1, decisionClock, "EventRestartFreekick", team: "Away"),
+        new MatchSignal(2, 14000, "EventFoulTrip", team: "Home"),
     });
     var firstCall = match.Observe(actionBatch, 0, false, _ => true).Next?.Scene;
     var secondCall = match.Observe(actionBatch, 0.5, false, _ => true).Next?.Scene;
@@ -1934,32 +1974,63 @@ var penaltyDecision = new MatchSnapshot(14000, 0, 0, MatchMode.Highlights, new[]
 if (match.Observe(penaltyDecision, 0, false, _ => true).Next?.Scene != CommentaryScene.PenaltyAwarded ||
     match.Observe(penaltyDecision, 0.5, false, _ => true).Next != null)
     throw new InvalidDataException("A penalty award should suppress the separate foul at the same time.");
+match.Reset();
+var unavailableCombination = new MatchSnapshot(14000, 0, 0, MatchMode.Highlights, new[]
+{
+    new MatchSignal(1, 14000, "EventFoulTrip", team: "Home"),
+    new MatchSignal(2, 14000, "EventRestartFreekick", team: "Away"),
+});
+if (match.Observe(unavailableCombination, 0, false,
+        cue => cue.Scene == CommentaryScene.FreeKickAwarded).Next?.Scene != CommentaryScene.FreeKickAwarded)
+    throw new InvalidDataException("A missing combination must not swallow an available free-kick announcement.");
 Console.WriteLine("Foul decisions: verified combination, nonmatching free kicks and the penalty override.");
+
+match.Reset();
+var shootoutIntro = new MatchSnapshot(30000, 1, 1, MatchMode.Idle,
+    new[] { new MatchSignal(1, 30000, "EventAnnouncePenalties") });
+match.Observe(shootoutIntro, 0, false, _ => true);
+var batchedKicks = new MatchSnapshot(30003, 1, 1, MatchMode.Idle, new[]
+{
+    new MatchSignal(2, 30001, "EventTakePenalty", team: "Home"),
+    new MatchSignal(3, 30002, "EventShootoutScored", team: "Home"),
+    new MatchSignal(4, 30002, "EventTakePenalty", team: "Away"),
+    new MatchSignal(5, 30003, "EventMissedInShootout", team: "Away"),
+});
+if (match.Observe(batchedKicks, 1, false, _ => true).Next != null)
+    throw new InvalidDataException("Do not announce the preparation for a kick whose result is already known.");
+var firstBatchedKick = match.Observe(batchedKicks, 1.21, false, _ => true).Next;
+if (firstBatchedKick?.Scene != CommentaryScene.ShootoutScored)
+    throw new InvalidDataException("A separate later kick must not swallow the first confirmed result.");
+match.MarkPlaybackStarted(firstBatchedKick, 1.21);
+if (match.Observe(batchedKicks, 1.5, false, _ => true).Next?.Scene != CommentaryScene.ShootoutMissed)
+    throw new InvalidDataException("Two independently confirmed kicks must both have a chance to play.");
 
 match.Reset();
 CommentaryScene? ObserveKick(string code, int clock, string team = "", string competition = "", MatchMode mode = MatchMode.Idle)
 {
     var frame = new MatchSnapshot(clock, 1, 1, mode, new[] { new MatchSignal(clock, clock, code, team: team) }, competition);
     var decision = match.Observe(frame, clock, false, _ => true);
-    return (decision.Next ?? match.Observe(frame, clock + 0.2, false, _ => true).Next)?.Scene;
+    var cue = decision.Next ?? match.Observe(frame, clock + 0.2, false, _ => true).Next;
+    if (cue != null)
+        match.MarkPlaybackStarted(cue, clock);
+    return cue?.Scene;
 }
 if (ObserveKick("EventShootoutScored", 29990, "Home") != null ||
     ObserveKick("EventAnnouncePenalties", 30000) != CommentaryScene.ShootoutIntroduction ||
     ObserveKick("EventTakePenalty", 30001, "Home") != CommentaryScene.ShootoutFirstKick ||
     ObserveKick("EventShootoutScored", 30002, "Home") != CommentaryScene.ShootoutScored ||
-    ObserveKick("EventShootoutScoredComment", 30002, "Home") != CommentaryScene.ShootoutFirstAdvantage ||
+    ObserveKick("EventShootoutScoredComment", 30002, "Home") != null ||
     ObserveKick("EventTakePenalty", 30003, "Away") != CommentaryScene.ShootoutKick ||
     ObserveKick("EventSavesPenalty", 30004, "Home") != CommentaryScene.PenaltySave ||
-    ObserveKick("EventMissedInShootout", 30005, "Away") != CommentaryScene.ShootoutFirstMiss ||
+    ObserveKick("EventMissedInShootout", 30005, "Away") != null ||
     ObserveKick("EventTakePenalty", 30007, "Home") != CommentaryScene.ShootoutKick)
     throw new InvalidDataException("Shootout flow confused the first kick, a result, or the duplicate following a save.");
 
 match.Reset();
 ObserveKick("EventAnnouncePenalties", 30000);
 if (ObserveKick("EventMissedInShootout", 30002, "Home") != CommentaryScene.ShootoutMissed ||
-    ObserveKick("EventMissedInShootout", 30002, "Home") != CommentaryScene.ShootoutFirstMiss ||
     ObserveKick("EventMissedInShootout", 30002, "Home") != null)
-    throw new InvalidDataException("A missed kick did not play once before the first-miss follow-up.");
+    throw new InvalidDataException("A missed kick must be announced only once.");
 
 match.Reset();
 ObserveKick("EventAnnouncePenalties", 30000);
@@ -2019,7 +2090,7 @@ if (resultHold.Next != null || !resultHold.StopCurrent ||
     match.Observe(scoredWhilePreparing, 30002.2, false, _ => true).Next?.Scene != CommentaryScene.ShootoutScored ||
     match.Observe(new MatchSnapshot(30002, 1, 1, MatchMode.Idle,
             new[] { new MatchSignal(3, 30002, "EventShootoutScoredComment") }), 30002.21, false, _ => true)
-        .Next?.Scene != CommentaryScene.ShootoutFirstAdvantage ||
+        .Next != null ||
     match.Observe(scoredWhilePreparing, 30002.5, false, _ => true).Next != null)
     throw new InvalidDataException("A shootout result was blocked by preparation or counted again without team details.");
 match.Reset();
@@ -2277,6 +2348,99 @@ match.ObserveAfterGoalDetails(new MatchSnapshot(11825, 1, 0, MatchMode.Highlight
 if (match.Observe(new MatchSnapshot(11831, 1, 0, MatchMode.Highlights,
         new[] { new MatchSignal(3, 11831, kickoffCode) }), 2, false, _ => true).Next?.Scene != CommentaryScene.RestartOneNil)
     throw new InvalidDataException("A goal after the half summary must still use the ordinary restart.");
+var halfTimeSwap = new MatchSnapshot(11363, 0, 0, MatchMode.Highlights, new[]
+{
+    new MatchSignal(864, 11363, "EventTripleSubstitutionAtHalfTime", team: "Home"),
+});
+var secondHalfKickoff = new MatchSnapshot(11368, 0, 0, MatchMode.Highlights, new[]
+{
+    new MatchSignal(865, 11368, "EventKickOff"),
+});
+match.Reset();
+var swapCue = match.Observe(halfTimeSwap, 0, false, _ => true).Next;
+if (swapCue?.Scene != CommentaryScene.HalfTimeSubstitution)
+    throw new InvalidDataException("The independent halftime substitution must have a chance to start.");
+match.MarkPlaybackStarted(swapCue, 0);
+if (match.Observe(secondHalfKickoff, 0.763, true, _ => true).Next != null)
+    throw new InvalidDataException("The second-half kickoff cut off an audible halftime substitution.");
+if (match.Observe(secondHalfKickoff, 2.5, false, _ => true).Next?.Scene != CommentaryScene.SecondHalfRestartLevel)
+    throw new InvalidDataException("A still-current kickoff should play once after the substitution has ended.");
+var repeatedSecondHalfKickoff = new MatchSnapshot(11370, 0, 0, MatchMode.Highlights, new[]
+{
+    new MatchSignal(866, 11368, "EventKickOff"),
+});
+if (match.Observe(repeatedSecondHalfKickoff, 3, false, _ => true).Next != null)
+    throw new InvalidDataException("The same second-half kickoff was selected again.");
+
+match.Reset();
+var closeHalftimeEvents = new MatchSnapshot(11368, 0, 0, MatchMode.Highlights,
+    halfTimeSwap.Signals.Concat(secondHalfKickoff.Signals).ToArray());
+if (match.Observe(closeHalftimeEvents, 0, false, _ => true).Next?.Scene != CommentaryScene.SecondHalfRestartLevel)
+    throw new InvalidDataException("An available kickoff should lead when both independent announcements are waiting.");
+match.Reset();
+if (match.Observe(halfTimeSwap, 0, false, cue => cue.Scene != CommentaryScene.HalfTimeSubstitution).Next != null ||
+    match.Observe(secondHalfKickoff, 0.763, false, _ => true).Next?.Scene != CommentaryScene.SecondHalfRestartLevel)
+    throw new InvalidDataException("Missing substitution audio must not suppress the kickoff.");
+match.Reset();
+var longSwapCue = match.Observe(halfTimeSwap, 0, false, _ => true).Next;
+match.MarkPlaybackStarted(longSwapCue, 0);
+match.Observe(secondHalfKickoff, 0.763, true, _ => true);
+if (match.Observe(secondHalfKickoff, 5, false, _ => true).Next != null)
+    throw new InvalidDataException("A kickoff that became stale while waiting must not play.");
+match.Reset();
+var interruptedSwap = match.Observe(halfTimeSwap, 0, false, _ => true).Next;
+match.MarkPlaybackStarted(interruptedSwap, 0);
+match.Observe(secondHalfKickoff, 0.763, true, _ => true);
+var earlySecondHalfGoal = new MatchSnapshot(11400, 1, 0, MatchMode.Highlights,
+    new[] { new MatchSignal(867, 11400, "EventGoalScored") });
+if (match.ObserveAfterGoalDetails(earlySecondHalfGoal, 1, true, _ => true).Next?.Scene != CommentaryScene.Goal)
+    throw new InvalidDataException("A genuinely new goal must take over the halftime substitution.");
+var newRestart = new MatchSnapshot(11450, 1, 0, MatchMode.Highlights,
+    new[] { new MatchSignal(868, 11450, "EventKickOff") });
+if (match.Observe(newRestart, 20, false, _ => true).Next?.Scene != CommentaryScene.RestartOneNil)
+    throw new InvalidDataException("A restart following a goal must keep its own meaning near halftime.");
+match.Reset();
+match.Observe(halfTimeSwap, 0, false, _ => true);
+match.ObserveAfterGoalDetails(earlySecondHalfGoal, 1, false, _ => true);
+if (match.Observe(newRestart, 3, false, _ => true).Next?.Scene != CommentaryScene.RestartOneNil)
+    throw new InvalidDataException("Missing the actual second-half kickoff must not reclassify a later restart.");
+match.Reset();
+var leadingAtHalf = new MatchSnapshot(11363, 1, 0, MatchMode.Highlights, halfTimeSwap.Signals);
+match.Observe(leadingAtHalf, 0, false, _ => true);
+var leadingKickoff = new MatchSnapshot(11368, 1, 0, MatchMode.Highlights, secondHalfKickoff.Signals);
+var kickoffLine = match.Observe(leadingKickoff, 1, false, _ => true).Next;
+if (kickoffLine?.Scene != CommentaryScene.SecondHalfRestartOneGoal)
+    throw new InvalidDataException("An established halftime lead must select the corresponding kickoff.");
+match.MarkPlaybackStarted(kickoffLine, 1);
+var slightlyLaterKickoff = new MatchSnapshot(11369, 1, 0, MatchMode.Highlights,
+    new[] { new MatchSignal(866, 11369, "EventKickOff") });
+if (match.Observe(slightlyLaterKickoff, 3, false, _ => true).Next != null)
+    throw new InvalidDataException("An adjacent repeat must not announce the same kickoff as an ordinary restart.");
+match.Reset();
+var aggregateHalfKickoff = new MatchSnapshot(11368, 0, 0, MatchMode.Highlights,
+    closeHalftimeEvents.Signals, aggregate: (1, 2));
+if (match.Observe(aggregateHalfKickoff, 0, false, _ => true).Next?.Scene != CommentaryScene.AggregateRestart)
+    throw new InvalidDataException("Aggregate audio must keep the priority of the second-half kickoff.");
+match.Reset();
+var halfSummaryWithSwap = new MatchSnapshot(11364, 0, 0, MatchMode.Highlights,
+    halfTimeSwap.Signals.Append(new MatchSignal(869, 11364, "EventHalfTimeWhistle")).ToArray());
+if (match.Observe(halfSummaryWithSwap, 0, false, _ => true).Next?.Scene != CommentaryScene.HalfTimeScoreless ||
+    match.Observe(halfSummaryWithSwap, 1, false, _ => true).Next?.Scene != CommentaryScene.HalfTimeSubstitution)
+    throw new InvalidDataException("An independent substitution must remain eligible after a halftime summary.");
+match.Reset();
+var earlySummary = new MatchSnapshot(11800, 0, 0, MatchMode.Highlights,
+    new[] { new MatchSignal(1, 11800, "EventTeamHadBetterOfHalfWinning") });
+match.Observe(earlySummary, 0, false, _ => true);
+var firstHalfLateGoal = new MatchSnapshot(11825, 1, 0, MatchMode.Highlights,
+    new[] { new MatchSignal(2, 11825, "EventGoalScored") });
+match.ObserveAfterGoalDetails(firstHalfLateGoal, 1, false, _ => true);
+var actualHalfWhistle = new MatchSnapshot(11950, 1, 0, MatchMode.Highlights,
+    new[] { new MatchSignal(3, 11950, "EventHalfTimeWhistle") });
+match.Observe(actualHalfWhistle, 2, false, _ => true);
+var actualHalfKickoff = new MatchSnapshot(11951, 1, 0, MatchMode.Highlights,
+    new[] { new MatchSignal(4, 11951, "EventKickOff") });
+if (match.Observe(actualHalfKickoff, 3, false, _ => true).Next?.Scene != CommentaryScene.SecondHalfRestartOneGoal)
+    throw new InvalidDataException("The actual halftime whistle supersedes an earlier summary before a first-half goal.");
 Console.WriteLine("Restarts: verified six scorelines, three second-half groups and closely spaced halftime announcements.");
 
 foreach (var (competition, position) in new[]
@@ -3036,10 +3200,79 @@ if (audio.Channels != 1 || audio.SampleRate != 22050 ||
     audio.Samples.Length != 2 || audio.Samples[0] != -1f || audio.Samples[1] != 0.5f)
     throw new InvalidDataException("Decoded audio does not match the known samples.");
 
+foreach (var (scoreAudio, dedicatedAngle, shouldReplay) in new[]
+{
+    (true, true, true), (true, false, false), (false, true, false),
+})
+{
+    var replayMatch = new MatchCommentary();
+    var replayVoice = new RecordingCatalog(new Random(0), shareStarterRecordings: true);
+    replayVoice.Add(CommentaryScene.CounterAttackGoal, "counter-attack-live.wav", audio);
+    replayVoice.Add(CommentaryScene.GoalReplay, "generic-replay.wav", audio);
+    if (scoreAudio)
+        replayVoice.Add(CommentaryScene.MidFirstHalfEqualiser, "equaliser-live.wav", audio);
+    if (dedicatedAngle)
+        replayVoice.Add(CommentaryScene.CounterAttackGoalReplay, "counter-attack-replay.wav", audio);
+    var beforeEqualiser = new MatchSnapshot(5999, 1, 0, MatchMode.Highlights, Array.Empty<MatchSignal>());
+    var counterEqualiser = new MatchSnapshot(6000, 1, 1, MatchMode.Highlights, new[]
+    {
+        new MatchSignal(10, 6000, "EventGoalScored", team: "Away"),
+        new MatchSignal(11, 6000, "EventCounterAttackGoal", team: "Away"),
+    });
+    replayMatch.Observe(beforeEqualiser, 0, false, replayVoice.HasRecording);
+    var liveCue = replayMatch.ObserveAfterGoalDetails(counterEqualiser, 1, false, replayVoice.HasRecording).Next;
+    var liveClip = replayVoice.Reserve(liveCue);
+    if (liveClip?.Clip.Name != (scoreAudio ? "equaliser-live.wav" : "counter-attack-live.wav"))
+        throw new InvalidDataException("The match must distinguish what was actually announced in the live clip.");
+    replayMatch.MarkPlaybackStarted(liveCue, 1, liveClip);
+    var replayView = new MatchSnapshot(6000, 1, 1, MatchMode.Replay, Array.Empty<MatchSignal>());
+    var replayCue = replayMatch.Observe(replayView, 2, false, replayVoice.HasRecording).Next;
+    if (shouldReplay)
+    {
+        var selectedReplayRecording = replayCue == null ? null : replayVoice.Reserve(replayCue);
+        if (selectedReplayRecording?.Clip.Name != "counter-attack-replay.wav")
+            throw new InvalidDataException("A replay can add the action after an equaliser was announced.");
+        replayMatch.MarkPlaybackStarted(replayCue, 2, selectedReplayRecording);
+        replayMatch.Observe(counterEqualiser, 3, false, replayVoice.HasRecording);
+        if (replayMatch.Observe(replayView, 4, false, replayVoice.HasRecording).Next != null)
+            throw new InvalidDataException("Only one actual announcement is allowed across cameras.");
+    }
+    else if (replayCue != null)
+        throw new InvalidDataException("Replay must stay quiet without an available new angle.");
+}
+
+var alternativeReplay = new MatchCommentary();
+var alternativeReplayLibrary = new RecordingCatalog(new Random(0), shareStarterRecordings: true);
+alternativeReplayLibrary.Add(CommentaryScene.MidFirstHalfEqualiser, "equaliser.wav", audio);
+alternativeReplayLibrary.Add(CommentaryScene.HatTrickReplay, "milestone.wav", audio);
+alternativeReplayLibrary.Add(CommentaryScene.VolleyGoalReplay, "volley-replay.wav", audio);
+alternativeReplay.Observe(new MatchSnapshot(5999, 1, 0, MatchMode.Highlights, Array.Empty<MatchSignal>()),
+    0, false, alternativeReplayLibrary.HasRecording);
+var volleyHatTrickMatch = new MatchSnapshot(6000, 1, 1, MatchMode.Highlights, new[]
+{
+    new MatchSignal(10, 5999, "EventShotVolleyRightFoot", team: "Away"),
+    new MatchSignal(11, 6000, "EventGoalScored", team: "Away"),
+    new MatchSignal(12, 6000, "EventHatTrick", team: "Away"),
+});
+var liveHatTrick = alternativeReplay.ObserveAfterGoalDetails(volleyHatTrickMatch, 1, false, alternativeReplayLibrary.HasRecording).Next;
+alternativeReplay.MarkPlaybackStarted(liveHatTrick, 1, alternativeReplayLibrary.Reserve(liveHatTrick));
+var hatTrickReplayView = new MatchSnapshot(6000, 1, 1, MatchMode.Replay, Array.Empty<MatchSignal>());
+var milestoneReplayCue = alternativeReplay.Observe(hatTrickReplayView, 2, false, alternativeReplayLibrary.HasRecording).Next;
+var milestoneRecording = milestoneReplayCue == null ? null : alternativeReplayLibrary.Reserve(milestoneReplayCue);
+if (milestoneRecording?.Clip.Name != "milestone.wav")
+    throw new InvalidDataException("A verified standalone milestone should substitute for a missing combined replay recording.");
+alternativeReplay.RetryFailedRecording(milestoneReplayCue, milestoneRecording.Clip.Name, alternativeReplayLibrary, 2);
+alternativeReplay.MarkPlaybackFailed(false);
+var volleyReplayCue = alternativeReplay.Observe(hatTrickReplayView, 2.5, false, alternativeReplayLibrary.HasRecording).Next;
+if (volleyReplayCue == null || alternativeReplayLibrary.Reserve(volleyReplayCue)?.Clip.Name != "volley-replay.wav")
+    throw new InvalidDataException("A failed milestone recording must not block another available replay angle.");
+
 match.Reset();
 var shootoutRecordings = new RecordingCatalog(new Random(1));
-foreach (var scene in new[] { CommentaryScene.ShootoutDecidingKick, CommentaryScene.ShootoutReprieve, CommentaryScene.ShootoutMatchPoint })
+foreach (var scene in new[] { CommentaryScene.ShootoutDecidingKick, CommentaryScene.ShootoutScored, CommentaryScene.ShootoutMissed })
     shootoutRecordings.Add(scene, scene + ".wav", audio);
+shootoutRecordings.Add(CommentaryScene.ShootoutReprieve, "ShootoutReprieve.wav", audio, "shootoutreprieve/result-missed");
+shootoutRecordings.Add(CommentaryScene.ShootoutMatchPoint, "ShootoutMatchPoint.wav", audio, "shootoutmatchpoint/result-scored");
 List<string> ChooseShootoutRecordings(string code, int clock, string team = "")
 {
     var frame = new MatchSnapshot(clock, 1, 1, MatchMode.Idle, new[] { new MatchSignal(clock, clock, code, team: team) });
@@ -4050,23 +4283,23 @@ try
     await cache.PrepareAsync("verdict-voice", genericVerdicts, VerdictAudio);
     var verdictCatalog = cache.ReadAvailable("verdict-voice", verdictLines);
     match.Reset();
-    if (match.Observe(goalLineReview, 0, false, verdictCatalog.HasRecording).Next != null)
+    var independentGoal = new MatchSnapshot(800, 1, 0, MatchMode.Highlights,
+        new[] { new MatchSignal(2, 800, "EventGoalScored") });
+    var independentCue = match.ObserveAfterGoalDetails(independentGoal, 0, false, _ => true).Next;
+    match.MarkPlaybackStarted(independentCue, 0);
+    var missingVerdict = match.Observe(goalLineReview, 1, true, verdictCatalog.HasRecording);
+    if (missingVerdict.Next != null || missingVerdict.StopCurrent)
         throw new InvalidDataException("An incomplete goal-line sequence could play an offside or generic review verdict.");
     await cache.PrepareAsync("verdict-voice", verdictLines, VerdictAudio);
     verdictCatalog = cache.ReadAvailable("verdict-voice", verdictLines);
     match.Reset();
-    foreach (var (at, position) in new[]
-    {
-        (0.0, "goallinetechnology/not-goal"),
-        (2.75, "goallinetechnology/sequence/wait"),
-        (5.5, "goallinetechnology/sequence/no-goal"),
-    })
-    {
-        var verdict = match.Observe(goalLineReview, at, false, verdictCatalog.HasRecording).Next;
-        if (verdict?.AudioPosition != position || verdictCatalog.Reserve(verdict) is not { } selected ||
-            selected.Position != position)
-            throw new InvalidDataException($"A generated verdict did not select its own recording position: {position}.");
-    }
+    var verdict = match.Observe(goalLineReview, 0, false, verdictCatalog.HasRecording).Next;
+    if (verdict?.AudioPosition != "goallinetechnology/sequence/no-goal" ||
+        verdictCatalog.Reserve(verdict)?.Position != verdict.AudioPosition)
+        throw new InvalidDataException("A known goal-line verdict did not select its own recording position.");
+    match.MarkPlaybackStarted(verdict, 0);
+    if (match.Observe(goalLineReview, 5.5, false, verdictCatalog.HasRecording).Next != null)
+        throw new InvalidDataException("A known goal-line verdict was followed by an outdated review.");
 Console.WriteLine("Baseline recordings: verified legacy samples, partial initialization, failures, retries and match locking.");
 }
 finally
@@ -4337,10 +4570,9 @@ var tiedBeforeGoal = new MatchSnapshot(18999, 1, 1, MatchMode.Highlights, Array.
 var leadLate = new MatchSnapshot(19000, 1, 2, MatchMode.Highlights,
     new[] { new MatchSignal(1, 19000, "EventGoalScored") });
 match.Observe(tiedBeforeGoal, 0, false, referenceRecordings.HasRecording);
-match.ObserveAfterGoalDetails(leadLate, 1, false, referenceRecordings.HasRecording);
-var lateCommentary = match.Observe(leadLate, 7, false, referenceRecordings.HasRecording).Next;
-if (lateCommentary?.Scene != CommentaryScene.GoAheadGoal ||
-    referenceRecordings.Select(lateCommentary.Scene, lateCommentary.AudioPosition)?.Name != "take-lead-late.wav")
+var lateCommentary = match.ObserveAfterGoalDetails(leadLate, 1, false, referenceRecordings.HasRecording).Next;
+if (lateCommentary?.Scene != CommentaryScene.Goal ||
+    referenceRecordings.Select(lateCommentary)?.Name != "take-lead-late.wav")
     throw new InvalidDataException("The late score context did not find the specific decoded recording.");
 match.Reset();
 var signoffOnly = match.Observe(europeanClosing, 0, false, referenceRecordings.HasRecording).Next;

@@ -40,6 +40,7 @@ internal readonly record struct SpokenLine(string Full)
 internal sealed record RecordingSelection(Recording Clip, string Position)
 {
     internal SpokenLine Speech => new(Clip.SpeechKey);
+    internal CommentaryScene? Scene { get; init; }
 }
 
 internal sealed class RecentCommentary
@@ -136,6 +137,10 @@ internal sealed class RecordingCatalog
 
     internal bool HasRecording(CommentaryCue cue) => HasRecordingAt(PositionFor(cue));
 
+    internal bool HasRetryRecording(CommentaryCue cue) => CandidatePositions(cue)
+        .Any(position => byPosition.TryGetValue(position, out var clips) &&
+            clips.Exists(clip => cue.FailedRecordings?.Contains(clip.Name) != true));
+
     internal bool HasRecordingAt(string position) => byPosition.TryGetValue(position, out var recordings) && recordings.Count > 0;
 
     internal bool ContainsRecording(string position, string name) =>
@@ -144,7 +149,7 @@ internal sealed class RecordingCatalog
     internal int RecordingCount(string position) => byPosition.TryGetValue(position, out var clips)
         ? clips.Count(clip => !IsStandby(clips, clip)) : 0;
 
-    internal string PositionFor(CommentaryCue cue) => cue.ExactPositionOnly ? cue.AudioPosition : ResolvePosition(cue.Scene, cue.AudioPosition);
+    internal string PositionFor(CommentaryCue cue) => cue.ExactPositionOnly ? cue.AudioPosition ?? DefaultPosition(cue.Scene) : ResolvePosition(cue.Scene, cue.AudioPosition);
 
     internal IEnumerable<string> SentenceKeys(string position) => byPosition.TryGetValue(position, out var clips)
         ? clips.Where(clip => !IsStandby(clips, clip)).Select(clip => clip.SpeechKey).Distinct(StringComparer.Ordinal)
@@ -203,16 +208,38 @@ internal sealed class RecordingCatalog
 
     internal RecordingSelection Reserve(CommentaryCue cue, SpokenLine? excludedSpeech = null)
     {
-        var position = PositionFor(cue);
-        Predicate<Recording> allowed = excludedSpeech is { } previous ? candidate => candidate.SpeechKey != previous.Full : null;
-        var clip = Choose(position, allowed);
-        if (clip == null && !cue.ExactPositionOnly && shareStarterRecordings && position != GeneralSavePosition &&
-            SharedStarterScene(cue.Scene) == CommentaryScene.ShotSaved)
+        Predicate<Recording> allowed = excludedSpeech.HasValue || cue.FailedRecordings != null
+            ? candidate => candidate.SpeechKey != excludedSpeech?.Full && cue.FailedRecordings?.Contains(candidate.Name) != true
+            : null;
+        foreach (var position in CandidatePositions(cue))
         {
-            position = GeneralSavePosition;
-            clip = Choose(position, allowed);
+            if (Choose(position, allowed) is { } clip)
+                return new RecordingSelection(clip, position) { Scene = ActualRecordingScene(cue, position) };
         }
-        return clip == null ? null : new RecordingSelection(clip, position);
+        return null;
+    }
+
+    private static CommentaryScene ActualRecordingScene(CommentaryCue cue, string position)
+    {
+        if (cue.RecordingScene is { } preferred)
+            return preferred;
+        var shared = SharedStarterScene(cue.Scene);
+        if (position == DefaultPosition(shared) || position == GeneralSavePosition)
+            return shared;
+        return cue.Scene;
+    }
+
+    private IEnumerable<string> CandidatePositions(CommentaryCue cue)
+    {
+        var position = PositionFor(cue);
+        yield return position;
+        if (cue.ExactPositionOnly)
+            yield break;
+        var original = DefaultPosition(cue.Scene);
+        if (cue.FailedRecordings != null && position != original && HasClips(original))
+            yield return original;
+        if (shareStarterRecordings && position != GeneralSavePosition && SharedStarterScene(cue.Scene) == CommentaryScene.ShotSaved)
+            yield return GeneralSavePosition;
     }
 
     internal void MarkPlayed(RecordingSelection selection) => RememberPlayed(selection.Position, selection.Clip.Name);
