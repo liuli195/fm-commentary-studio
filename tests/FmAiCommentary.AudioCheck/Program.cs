@@ -3191,6 +3191,47 @@ if (audio.Channels != 1 || audio.SampleRate != 22050 ||
     audio.Samples.Length != 2 || audio.Samples[0] != -1f || audio.Samples[1] != 0.5f)
     throw new InvalidDataException("Decoded audio does not match the known samples.");
 
+foreach (var (scoreAudio, dedicatedAngle, shouldReplay) in new[]
+{
+    (true, true, true), (true, false, false), (false, true, false),
+})
+{
+    var replayMatch = new MatchCommentary();
+    var replayVoice = new RecordingCatalog(new Random(0), shareStarterRecordings: true);
+    replayVoice.Add(CommentaryScene.CounterAttackGoal, "counter-attack-live.wav", audio);
+    replayVoice.Add(CommentaryScene.GoalReplay, "generic-replay.wav", audio);
+    if (scoreAudio)
+        replayVoice.Add(CommentaryScene.MidFirstHalfEqualiser, "equaliser-live.wav", audio);
+    if (dedicatedAngle)
+        replayVoice.Add(CommentaryScene.CounterAttackGoalReplay, "counter-attack-replay.wav", audio);
+    var beforeEqualiser = new MatchSnapshot(5999, 1, 0, MatchMode.Highlights, Array.Empty<MatchSignal>());
+    var counterEqualiser = new MatchSnapshot(6000, 1, 1, MatchMode.Highlights, new[]
+    {
+        new MatchSignal(10, 6000, "EventGoalScored", team: "Away"),
+        new MatchSignal(11, 6000, "EventCounterAttackGoal", team: "Away"),
+    });
+    replayMatch.Observe(beforeEqualiser, 0, false, replayVoice.HasRecording);
+    var liveCue = replayMatch.ObserveAfterGoalDetails(counterEqualiser, 1, false, replayVoice.HasRecording).Next;
+    var liveClip = replayVoice.Reserve(liveCue);
+    if (liveClip?.Clip.Name != (scoreAudio ? "equaliser-live.wav" : "counter-attack-live.wav"))
+        throw new InvalidDataException("The match must distinguish what was actually announced in the live clip.");
+    replayMatch.MarkPlaybackStarted(liveCue, 1, liveClip);
+    var replayView = new MatchSnapshot(6000, 1, 1, MatchMode.Replay, Array.Empty<MatchSignal>());
+    var replayCue = replayMatch.Observe(replayView, 2, false, replayVoice.HasRecording).Next;
+    if (shouldReplay)
+    {
+        var selectedReplayRecording = replayCue == null ? null : replayVoice.Reserve(replayCue);
+        if (selectedReplayRecording?.Clip.Name != "counter-attack-replay.wav")
+            throw new InvalidDataException("A replay can add the action after an equaliser was announced.");
+        replayMatch.MarkPlaybackStarted(replayCue, 2, selectedReplayRecording);
+        replayMatch.Observe(counterEqualiser, 3, false, replayVoice.HasRecording);
+        if (replayMatch.Observe(replayView, 4, false, replayVoice.HasRecording).Next != null)
+            throw new InvalidDataException("Only one actual announcement is allowed across cameras.");
+    }
+    else if (replayCue != null)
+        throw new InvalidDataException("Replay must stay quiet without an available new angle.");
+}
+
 match.Reset();
 var shootoutRecordings = new RecordingCatalog(new Random(1));
 foreach (var scene in new[] { CommentaryScene.ShootoutDecidingKick, CommentaryScene.ShootoutScored, CommentaryScene.ShootoutMissed })

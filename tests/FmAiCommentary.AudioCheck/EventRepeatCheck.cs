@@ -34,6 +34,18 @@ internal static class EventRepeatCheck
             Array.Empty<MatchSignal>()), 1.02, false, _ => true).Next;
         if (replayCue?.Scene != CommentaryScene.EarlyGoalReplay)
             throw new InvalidDataException("Moving straight into replay must preserve the already confirmed goal.");
+        var repeatedReplay = new MatchCommentary();
+        Step(repeatedReplay, 1, false, null, 1, new MatchSignal(1, 400, "EventGoalScored", team: "Away"));
+        var firstReplayFrame = new MatchSnapshot(400, 0, 1, MatchMode.Replay, Array.Empty<MatchSignal>());
+        var firstReplay = repeatedReplay.Observe(firstReplayFrame, 1.02, false, _ => true).Next;
+        if (firstReplay == null)
+            throw new InvalidDataException("A replay can report a result not already heard live.");
+        repeatedReplay.MarkPlaybackStarted(firstReplay, 1.02);
+        Tick(repeatedReplay, 2, 404, away: 1);
+        var nextCamera = new MatchSnapshot(402, 0, 1, MatchMode.Replay, Array.Empty<MatchSignal>());
+        if (repeatedReplay.Observe(nextCamera, 3, false, _ => true).Next != null)
+            throw new InvalidDataException("Reopening the replay of the same goal must not replay the commentary.");
+
         var rapidIdle = new MatchCommentary();
         Step(rapidIdle, 1, false, null, 1, new MatchSignal(1, 400, "EventGoalScored", team: "Away"));
         var sameScoreIdle = new MatchSnapshot(401, 0, 1, MatchMode.Idle, Array.Empty<MatchSignal>());
