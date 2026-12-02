@@ -189,6 +189,37 @@ internal static class TacticalCommentaryCheck
         var keepSpeech = match.Observe(missingHighlight, 2.1, true, _ => false, tacticalCue);
         if (keepSpeech.Next != null || keepSpeech.StopCurrent || keepSpeech.FadeCurrent)
             throw new InvalidDataException("A highlight without a fixed recording must leave the current tactical line playing.");
+        var fastMatch = new MatchCommentary();
+        fastMatch.QueueTactical(line, quiet, "上半场", 1);
+        var startedCue = fastMatch.Observe(quiet, 2, false, _ => true).Next
+            ?? throw new InvalidDataException("The tactical line must start before fast forward.");
+        fastMatch.MarkPlaybackStarted(startedCue, 2);
+        var betweenHighlights = new MatchSnapshot(1919, 0, 1, MatchMode.Idle, Array.Empty<MatchSignal>())
+            { FastForwarding = true };
+        var replay = new MatchSnapshot(1919, 0, 1, MatchMode.Replay, Array.Empty<MatchSignal>());
+        if (!fastMatch.CanContinueTactical(startedCue, betweenHighlights, normalTacticalTiming: false) ||
+            fastMatch.CanContinueTactical(startedCue, replay, normalTacticalTiming: false))
+            throw new InvalidDataException("A started tactical line may finish in fast forward, but must stop for a replay.");
+        var fastHighlight = new MatchSnapshot(1920, 0, 1, MatchMode.Highlights,
+            new[] { new MatchSignal(3, 1920, "EventShotHitsPost") }) { FastForwarding = true };
+        var duringFastForward = fastMatch.Observe(fastHighlight, 2.2, true, _ => true);
+        if (duringFastForward.Next != null || duringFastForward.StopCurrent || duringFastForward.FadeCurrent)
+            throw new InvalidDataException("Fast forward must leave the started tactical line playing and must not start a highlight.");
+        var afterTacticalEnds = fastMatch.Observe(
+            new MatchSnapshot(1925, 0, 1, MatchMode.Highlights, Array.Empty<MatchSignal>()) { FastForwarding = true },
+            2.3, false, _ => true);
+        if (afterTacticalEnds.Next != null)
+            throw new InvalidDataException("Fast forward must stay quiet after the tactical line ends.");
+        var resumed = fastMatch.Observe(
+            new MatchSnapshot(1926, 0, 1, MatchMode.Highlights, Array.Empty<MatchSignal>()), 2.4, false, _ => true);
+        if (resumed.Next?.Scene != CommentaryScene.Woodwork)
+            throw new InvalidDataException("Normal playback must resume with an eligible highlight.");
+
+        var fastGoal = new MatchSnapshot(1930, 1, 1, MatchMode.Highlights,
+            new[] { new MatchSignal(1, 1930, "EventGoalScored", team: "Home", nativeAnyGoal: true) }) { FastForwarding = true };
+        if (new MatchCommentary().Observe(fastGoal, 3, false, _ => true).Next != null)
+            throw new InvalidDataException("Fast forward must not start a goal call.");
+
         var recordedHighlight = new MatchSnapshot(1950, 0, 1, MatchMode.Highlights,
             new[] { new MatchSignal(3, 1950, "EventShotHitsPost") });
         var replaceSpeech = match.Observe(recordedHighlight, 2.2, true, _ => true, tacticalCue);

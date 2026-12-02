@@ -198,6 +198,7 @@ internal sealed class MatchSnapshot
     internal MatchMode Mode { get; }
     internal IReadOnlyList<MatchSignal> Signals { get; }
     internal string Competition { get; }
+    internal bool FastForwarding { get; init; }
     internal bool LineupVisible { get; }
     internal bool TrophyShowing { get; }
     internal (int Home, int Away)? Aggregate { get; }
@@ -459,6 +460,9 @@ internal sealed class MatchCommentary
             context.Phase == TacticalContentPhase(frame) && WithinWindow(frame.Clock, context.Clock, TacticalTeamStatistics.MaximumAge) &&
             (cue.LiveLine is not { CanDeferAcrossHighlight: false } ||
                 !statisticsRevision.HasValue || !context.StatisticsRevision.HasValue || statisticsRevision == context.StatisticsRevision));
+
+    internal bool CanContinueTactical(CommentaryCue cue, MatchSnapshot frame, bool normalTacticalTiming) =>
+        frame.FastForwarding || normalTacticalTiming && TacticalPhase(frame) != null && TacticalContentApplies(cue, frame);
 
     private bool HasTacticalHighlight(double now) => goalUnderReview || penaltyUnderReview || WaitingForGoalDetails(now) ||
         pending.Any(other => BroadcastTier(other.Scene) == 2 && !HasExpired(other, now)) ||
@@ -1219,6 +1223,8 @@ internal sealed class MatchCommentary
             cue.Scene == CommentaryScene.QuietSpell && !matchFlow.CanOfferQuietInterval(cue.Clock), "走势所描述的局面已改变");
         DiscardPending(cue => PlaybackRepeatReason(cue, now) != null, "同类事件已有播报");
         DiscardPending(cue => RoutineIntervalReason(cue, now, "开播前"));
+        if (tacticalFrame is { FastForwarding: true })
+            return new CommentaryDecision(null, stopCurrent: stopCurrent);
         var kickoffAfterIntroduction = !playing && introductionPlayed &&
             pending.Any(cue => cue.Scene == CommentaryScene.Kickoff);
         var nextIndex = -1;
