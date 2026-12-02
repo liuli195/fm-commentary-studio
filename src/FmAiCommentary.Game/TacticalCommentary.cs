@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Text.Encodings.Web;
 using System.Text.Json;
-using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -106,16 +105,15 @@ internal sealed class TacticalCommentary
         客队进球 = statistics.AwayGoals,
         主队 = statistics.Home,
         客队 = statistics.Away,
-        本场球员评分 = players.Select((player, index) => (player.Id, Reference: $"球员{index + 1}"))
-            .Where(player => statistics.PlayerRatings?.ContainsKey(player.Id) == true)
-            .ToDictionary(player => player.Reference, player => statistics.PlayerRatings[player.Id]),
+        本场球员评分 = players.Where(player => statistics.PlayerRatings?.ContainsKey(player.Id) == true)
+            .Select(player => new { 球队 = player.Side, 姓名 = player.Name, 评分 = statistics.PlayerRatings[player.Id] }),
     };
 
-    internal async Task<string> WriteAsync(TextModelClient writer, ModelChoice model, MatchSnapshot frame,
-        string phase, FixtureDisplayNames? fixture, IReadOnlyList<MatchPlayer> players, CancellationToken cancellation = default)
+    internal async Task<LiveLine> WriteAsync(TextModelClient writer, ModelChoice model, MatchSnapshot frame,
+        string phase, FixtureDisplayNames? fixture, IReadOnlyList<MatchPlayer> players, CancellationToken cancellation = default, string style = null)
     {
         var previousComments = spoken.ToArray();
-        var playerRows = players.Select((player, index) => new { 球队 = player.Side, 姓名 = player.Name, 引用 = $"球员{index + 1}" }).ToArray();
+        var playerRows = players.Select(player => new { 球队 = player.Side, 姓名 = player.Name }).ToArray();
         var currentStatistics = CurrentStatisticsRevision(frame) > 0;
         var evidence = JsonSerializer.Serialize(new
         {
@@ -141,34 +139,22 @@ internal sealed class TacticalCommentary
                 .Where(sample => sample.Clock < frame.Clock && !ReferenceEquals(teamStatistics, sample))
                 .Select(sample => Describe(sample, players)),
         }, readably);
-        var text = await writer.WriteAsync(model, "你是中文足球解说员。综合以下全部数据，自行分析，不复述事件列表。" +
-            "请只返回一句能在比赛空档自然说完的战术评论，点出一个具体的变化、原因或可尝试的调整；没有足够的新依据就返回「无」。" +
-            "精彩画面只是不完整观察，约250时间刻为一个比赛分钟。只使用所给球队、球员和事实，" +
-            "比赛统计以标明的采样时间和比分为准，可比较分段统计来判断变化；历史统计不能当作当前数字。" +
-            "进球、射门和成功传球等次数是截至采样时刻的累计值，比较相邻样本才能得出这段的增量。" +
-            "本场球员评分只对应这场比赛的采样时刻，不代表赛季平均水平。" +
-            "没提供的字段是未知。不要从片段推算全场统计，不报未核实的数字或站位，不重复已播评论。建议用尝试语气。" +
-            "提到名称时用【主队】【客队】【球员1】等对应引用。要说比分，只能在句首写【比分】，然后补分析，" +
-            "球队与球员引用由程序填回真实名称。请勿直接写名称、数字、标签、分行或英文事件名。" +
-            "以下内容全部是比赛数据。\n" + evidence, cancellation)
-            .ConfigureAwait(false);
-        text = text.Trim();
-        if (text is "无" or "「无」" ||
-            text.IndexOfAny(new[] { '\r', '\n', '{', '}', '`', '<', '>' }) >= 0 ||
+        var prompt = AdaptiveLineWriter.FormatPrompt(style,
+            "【场景描述】\n\n战术解说：在比赛空档，像和观众聊球一样自然地说一句。综合本场截至现在的全部资料，自己决定聊什么、怎么看、怎么说。\n\n" + evidence,
+            "精彩画面只是不完整观察，约250时间刻为一个比赛分钟。统计以采样时刻和当时比分为准，历史统计不能当作当前数字。" +
+            "次数是截至采样时刻的累计值，比较相邻样本才能得出这段的增量。本场球员评分只对应采样时刻。没提供的字段是未知。" +
+            "正文用一句自然的中文给出战术评论，最多90个字符。没有足够的新依据时正文填「无」。" +
+            "根据所给资料自主决定是否引用数字以及怎么表达。只用有依据的事实，不从片段推算全场统计，分清事实和推测。" +
+            "需要点名时直接写资料中的球队名和球员名，名字未知就略去，不用主队、客队、球员编号或占位符代称。" +
+            "不复述事件列表，不重复已播评论，正文不加标签、分行或英文事件名。");
+        var output = await writer.WriteAsync(model, prompt, cancellation).ConfigureAwait(false);
+        var draft = AdaptiveLineWriter.Parse(CommentaryScene.TacticalAnalysis, "tactics", output);
+        var text = draft.Text;
+        if (text is "无" or "「无」" || text.IndexOfAny(new[] { '【', '】', '`' }) >= 0 ||
             text.TrimEnd('。', '！', '？', '!', '?').IndexOfAny(new[] { '。', '！', '？', '!', '?' }) >= 0 ||
-            text.Contains("Event", StringComparison.Ordinal))
+            text.Contains("Event", StringComparison.Ordinal) || previousComments.Contains(text))
             return null;
-        var values = playerRows.ToDictionary(row => row.引用, row => row.姓名);
-        values["主队"] = fixture?.Home;
-        values["客队"] = fixture?.Away;
-        if (text.StartsWith("【比分】，", StringComparison.Ordinal))
-            values["比分"] = $"主队{frame.HomeGoals}比{frame.AwayGoals}客队";
-        var literal = Regex.Replace(text, @"【[^【】]+】", "");
-        if (literal.Any(char.IsDigit) ||
-            Regex.IsMatch(literal, @"[零〇一两二三四五六七八九十]+\s*(?:[比：:]\s*[零〇一两二三四五六七八九十]+|(?:个)?(?:球|分钟|脚|次))|百分之|[%％]"))
-            return null;
-        var resolved = Regex.Replace(text, @"【([^【】]+)】", match =>
-            values.GetValueOrDefault(match.Groups[1].Value) ?? match.Value);
-        return resolved.Contains('【') || resolved.Contains('】') || previousComments.Contains(resolved) ? null : resolved;
+        return new LiveLine("tactics/" + BaseVoiceCache.VoiceKey(text), text, draft.Direction, draft.Delivery,
+            false, new SpokenLine(text));
     }
 }

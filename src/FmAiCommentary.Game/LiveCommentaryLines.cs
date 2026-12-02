@@ -7,7 +7,7 @@ namespace FmAiCommentary;
 internal enum LiveScene { Save, TippedSave, Woodwork, Pace, Skill, Interception, Tackle, Goal, Introduction, AddedTime, Tactics }
 
 internal sealed record LiveLineFacts(LiveScene Scene, string Player = "", string Detail = "",
-    string Home = "", string Away = "", string Competition = "");
+    string Home = "", string Away = "", string Competition = "", LiveLine PreparedLine = null);
 
 internal sealed record LiveLine(string Id, string Text, string Direction, VoiceDelivery Delivery, bool Named, SpokenLine Speech);
 internal sealed record LiveLineTemplate(string Id, string Text, string Direction, VoiceDelivery Delivery);

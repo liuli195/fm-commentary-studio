@@ -484,10 +484,10 @@ internal sealed class MatchCommentary
         mode == MatchMode.Idle && speed == 0 ||
         mode == MatchMode.Highlights && speed > 0 && speed <= normalHighlightSpeed;
 
-    internal void QueueTactical(string line, MatchSnapshot frame, string phase, double requestedAt) =>
+    internal void QueueTactical(LiveLine line, MatchSnapshot frame, string phase, double requestedAt) =>
         Queue(new CommentaryCue(CommentaryScene.TacticalAnalysis, "tactics", frame.Clock, requestedAt)
         {
-            LiveLine = new LiveLineFacts(LiveScene.Tactics, Detail: line),
+            LiveLine = new LiveLineFacts(LiveScene.Tactics, PreparedLine: line),
             TacticalContext = (phase, frame.HomeGoals, frame.AwayGoals),
         }, _ => true);
 
@@ -2368,7 +2368,7 @@ internal sealed class MatchCommentary
     private static bool IsAttackWarning(CommentaryScene scene) =>
         scene is CommentaryScene.DangerousAttack or CommentaryScene.FindsAGap;
 
-    private static bool IsShotOutcome(CommentaryScene? scene) => IsScoredGoal(scene) || IsMissResult(scene) || scene is
+    internal static bool IsShotOutcome(CommentaryScene? scene) => IsScoredGoal(scene) || IsMissResult(scene) || scene is
         CommentaryScene.IllegalGoal or CommentaryScene.DisallowedGoal or
         CommentaryScene.HeldSave or CommentaryScene.TippedSave or CommentaryScene.Woodwork or CommentaryScene.GoalLineClearance or
         CommentaryScene.PenaltySave or CommentaryScene.PenaltyMissWoodwork or

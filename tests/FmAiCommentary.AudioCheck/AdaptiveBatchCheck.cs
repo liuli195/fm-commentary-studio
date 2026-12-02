@@ -16,8 +16,6 @@ internal static class AdaptiveBatchCheck
         var ordinary = new AdaptiveWritingTask(CommentaryScene.OneTwoPass, "onetwopass", 1, Array.Empty<string>());
         var live = AdaptiveWritingTask.ForLive(LiveScene.Goal, 2, old);
         var interception = AdaptiveWritingTask.ForLive(LiveScene.Interception, 1, Array.Empty<LiveLineTemplate>());
-        string previousHighlightStyle = null;
-        string previousHighlightRules = null;
         var requests = 0;
         var backgroundEntered = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         var releaseBackground = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -26,42 +24,30 @@ internal static class AdaptiveBatchCheck
             var body = JsonNode.Parse(await request.Content.ReadAsStringAsync());
             var prompt = body["messages"][0]["content"].GetValue<string>();
             var number = System.Threading.Interlocked.Increment(ref requests);
-            if (prompt.Split("【解说风格】", StringSplitOptions.None).Length != 2 ||
+            if (!prompt.StartsWith("【解说风格】\n\n你是一名有鲜明个人风格的中文足球直播解说员。", StringComparison.Ordinal) || prompt.Contains("采用风格：") || prompt.Split("【解说风格】", StringSplitOptions.None).Length != 2 ||
                 prompt.Split("【输出规范】", StringSplitOptions.None).Length != 2 ||
-                !prompt.Contains("把兴奋推到最高", StringComparison.Ordinal))
+                !prompt[..prompt.IndexOf("【场景描述】", StringComparison.Ordinal)].Contains("起脚！进了！") || prompt.Contains("把惊讶、兴奋或惋惜"))
                 throw new InvalidDataException("Every kind of request must share one style and one output section.");
-            if (number is 1 or 3)
-            {
-                var paragraphs = prompt.Split("\n\n", StringSplitOptions.None);
-                var style = paragraphs.Single(paragraph => paragraph.StartsWith("精彩镜头：", StringComparison.Ordinal));
-                var rules = paragraphs.Single(paragraph => paragraph.StartsWith("采用「精彩镜头」的任务", StringComparison.Ordinal));
-                if (prompt.Contains("精彩镜头（任务", StringComparison.Ordinal) ||
-                    number == 3 && (style != previousHighlightStyle || rules != previousHighlightRules))
-                    throw new InvalidDataException("Changing task numbers must leave the shared highlight style and output rules identical.");
-                previousHighlightStyle = style;
-                previousHighlightRules = rules;
-            }
             if (number == 1)
             {
                 backgroundEntered.SetResult(true);
                 await releaseBackground.Task;
-                var tasksAt = prompt.IndexOf("【任务 01", StringComparison.Ordinal);
                 var outputAt = prompt.IndexOf("【输出规范】", StringComparison.Ordinal);
-                var styleAt = prompt.IndexOf("直接跟着一个已知动作讲", StringComparison.Ordinal);
                 var lengthAt = prompt.IndexOf("最多 45 个字符", StringComparison.Ordinal);
                 var namingAt = prompt.IndexOf("必须保留一个 {球员}", StringComparison.Ordinal);
                 if (!prompt.Contains("【任务 02｜需要 2 条】", StringComparison.Ordinal) ||
-                    !prompt.Contains("【任务 01｜需要 1 条】\n采用风格：普通解说\n\n【场景描述】", StringComparison.Ordinal) ||
-                    !prompt.Contains("【任务 02｜需要 2 条】\n采用风格：精彩镜头\n\n【场景描述】", StringComparison.Ordinal) ||
-                    !prompt.Contains("【任务 03｜需要 1 条】\n采用风格：精彩镜头\n\n【场景描述】", StringComparison.Ordinal) ||
+                    !prompt.Contains("【任务 01｜需要 1 条】\n【场景描述】\n\n第一名球员把球交给队友", StringComparison.Ordinal) ||
+                    !prompt.Contains("【任务 02｜需要 2 条】\n【场景描述】\n\n进球已确认", StringComparison.Ordinal) ||
+                    !prompt.Contains("【任务 03｜需要 1 条】\n【场景描述】\n\n对方传球", StringComparison.Ordinal) ||
                     !prompt.Contains("省去比分播报", StringComparison.Ordinal) ||
-                    styleAt < 0 || styleAt >= tasksAt || lengthAt <= outputAt || namingAt <= outputAt ||
+                    !prompt.Contains("任务 01：普通镜头：") || !prompt.Contains("任务 02：精彩镜头：") ||
+                    !prompt.Contains("任务 03：普通镜头：") || lengthAt <= outputAt || namingAt <= outputAt ||
                     !prompt.Contains("不要自行编造或写入任何具体球员姓名", StringComparison.Ordinal) ||
                     prompt.Split("【已有台词】", StringSplitOptions.None).Length != 2)
-                    throw new InvalidDataException("A mixed batch must keep dramatic style in the style section, length in the output section, and each task's facts and old lines together.");
+                    throw new InvalidDataException("A mixed batch must keep the length in the output section, and each task's facts and old lines together.");
             }
             if (number == 2 && (prompt.Contains("【任务 ", StringComparison.Ordinal) ||
-                !prompt.Contains("采用风格：普通解说\n\n【场景描述】", StringComparison.Ordinal)))
+                !prompt.Contains("【场景描述】\n\n第一名球员把球交给队友", StringComparison.Ordinal)))
                 throw new InvalidDataException("An urgent request must use the single object format even while a batch is waiting.");
             if (number == 3 && (!prompt.Contains("【任务 01｜需要 1 条】", StringComparison.Ordinal) ||
                 prompt.Contains("【任务 02", StringComparison.Ordinal) ||

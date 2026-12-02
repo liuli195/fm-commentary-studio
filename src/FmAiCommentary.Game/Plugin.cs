@@ -138,7 +138,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
     private float liveSpeed;
     private readonly TacticalCommentary tactics = new();
     private CancellationTokenSource tacticalCancellation;
-    private Task<string> tacticalRequest;
+    private Task<LiveLine> tacticalRequest;
     private float tacticalRequestedAt = float.NegativeInfinity;
     private (string Phase, int Home, int Away, int Observations, int StatisticsRevision)? tacticalInput;
     private readonly TacticalTeamStatisticsReader tacticalStatisticsReader = new();
@@ -1398,13 +1398,8 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
     [HideFromIl2Cpp]
     private LiveLine SelectLiveLine(LiveLineFacts facts, float now)
     {
-        if (facts.Scene == LiveScene.Tactics)
-        {
-            var spoken = new SpokenLine(facts.Detail);
-            return recentCommentary.WouldRepeat(spoken, now) ? null :
-                new LiveLine("tactics/" + BaseVoiceCache.VoiceKey(facts.Detail), facts.Detail,
-                    "像现场解说一样自然、简洁。", default, false, spoken);
-        }
+        if (facts.PreparedLine is { } prepared)
+            return recentCommentary.WouldRepeat(prepared.Speech, now) ? null : prepared;
         lastLiveLines.TryGetValue(facts.Scene, out var previous);
         return LiveCommentaryLines.Choose(facts, previous, liveLineLibrary.Lines(facts.Scene),
             candidate => !recentCommentary.WouldRepeat(candidate.Speech, now),
@@ -1448,7 +1443,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
             tacticalInput = input;
             tacticalRequestedAt = now;
             tacticalCancellation = new CancellationTokenSource();
-            tacticalRequest = tactics.WriteAsync(adaptiveWriter, writer, snapshot, phase, fixtureText, roster, tacticalCancellation.Token);
+            tacticalRequest = tactics.WriteAsync(adaptiveWriter, writer, snapshot, phase, fixtureText, roster, tacticalCancellation.Token, configuration.CommentaryStyle);
         }
     }
 

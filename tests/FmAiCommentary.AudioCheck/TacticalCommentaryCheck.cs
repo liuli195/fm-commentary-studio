@@ -7,14 +7,15 @@ using FmAiCommentary;
 
 internal static class TacticalCommentaryCheck
 {
-    internal static async Task Run()
+    internal static async Task Run(ModelChoice testVoice, string speechResponse)
     {
         var frame = new MatchSnapshot(1900, 0, 1, MatchMode.Highlights,
-            new[] { new MatchSignal(7, 1880, "EventDefaultShot", team: "Home", playerText: "甲球员") });
+            new[] { new MatchSignal(7, 1880, "EventDefaultShot", team: "Home", playerText: "亚马尔") });
         var data = new TacticalCommentary();
         data.Observe(frame);
         data.ObserveTrend(new CommentaryCue(CommentaryScene.RepeatedChances, "sample", 1885, 0) { Team = "Home" });
-        var responseText = "【主队】这段时间可以更快把球送到门前。";
+        var responseText = "巴塞罗那可以让亚马尔更早接球。";
+        var speed = 1.12;
         var expectCurrentStatistics = true;
         (int Clock, int AwayGoals)? expectedHistory = null;
         int? expectedEarlierSegment = 500;
@@ -23,12 +24,20 @@ internal static class TacticalCommentaryCheck
             var payload = await request.Content.ReadAsStringAsync();
             using var json = System.Text.Json.JsonDocument.Parse(payload);
             var prompt = json.RootElement.GetProperty("messages")[0].GetProperty("content").GetString();
-            if (!prompt.Contains("示例主队") || !prompt.Contains("乙球员") || !prompt.Contains("EventDefaultShot") ||
+            if (!prompt.Contains("巴塞罗那") || !prompt.Contains("杜罗") || !prompt.Contains("EventDefaultShot") ||
                 expectCurrentStatistics && !prompt.Contains("RepeatedChances"))
                 throw new InvalidDataException("The tactical request must carry both team rosters and observed events.");
-            if (!prompt.Contains("截至采样时刻的累计值"))
+            if (!prompt.Contains("direction：") || !prompt.Contains("parameters：") || !prompt.Contains("text：") ||
+                !prompt.Contains("截至采样时刻的累计值"))
                 throw new InvalidDataException("The tactical prompt must distinguish cumulative totals from each segment's increment.");
-            using var matchData = System.Text.Json.JsonDocument.Parse(prompt[prompt.IndexOf('\n')..].Trim());
+            var sceneAt = prompt.IndexOf("【场景描述】\n\n", StringComparison.Ordinal);
+            var rulesAt = prompt.IndexOf("\n\n【输出规范】", StringComparison.Ordinal);
+            if (!prompt.StartsWith("【解说风格】\n\n测试解说风格\n\n【场景描述】") || sceneAt < 0 || rulesAt <= sceneAt)
+                throw new InvalidDataException("Tactics must share the configured style and the three prompt sections.");
+            const string sceneOpening = "【场景描述】\n\n战术解说：在比赛空档，像和观众聊球一样自然地说一句。综合本场截至现在的全部资料，自己决定聊什么、怎么看、怎么说。\n\n";
+            if (!prompt[sceneAt..rulesAt].StartsWith(sceneOpening, StringComparison.Ordinal))
+                throw new InvalidDataException("The tactical scene must open with the agreed wording, followed by match data.");
+            using var matchData = System.Text.Json.JsonDocument.Parse(prompt[(sceneAt + sceneOpening.Length)..rulesAt]);
             var board = matchData.RootElement.GetProperty("完整统计看板");
             if (expectCurrentStatistics && (board.ValueKind != System.Text.Json.JsonValueKind.Object ||
                 board.GetProperty("采样时间刻").GetInt32() != 1800 ||
@@ -40,8 +49,9 @@ internal static class TacticalCommentaryCheck
             if (expectCurrentStatistics)
             {
                 var ratings = board.GetProperty("本场球员评分");
-                if (ratings.GetProperty("球员1").GetDouble() != 7.3 || ratings.GetProperty("球员2").GetDouble() != 6.8 ||
-                    ratings.TryGetProperty("球员3", out _) || ratings.TryGetProperty("球员99", out _))
+                if (ratings.GetArrayLength() != 2 || ratings[0].GetProperty("姓名").GetString() != "亚马尔" ||
+                    ratings[0].GetProperty("评分").GetDouble() != 7.3 || ratings[1].GetProperty("姓名").GetString() != "杜罗" ||
+                    ratings[1].GetProperty("评分").GetDouble() != 6.8)
                     throw new InvalidDataException("Ratings must belong to the matching player references on both teams.");
             }
             var trend = matchData.RootElement.GetProperty("分段球队统计");
@@ -61,20 +71,20 @@ internal static class TacticalCommentaryCheck
             return new HttpResponseMessage(System.Net.HttpStatusCode.OK)
             {
                 Content = new StringContent(System.Text.Json.JsonSerializer.Serialize(
-                    new { choices = new[] { new { message = new { content = responseText } } } })),
+                    new { choices = new[] { new { message = new { content = System.Text.Json.JsonSerializer.Serialize(new { text = responseText, direction = "平静地说出判断。", parameters = new { speed, volume = 0.9, pitch = -1 } }) } } } })),
             };
         }));
         var model = new ModelChoice("test", "test", System.Text.Json.Nodes.JsonNode.Parse(
             """{"endpoint":"https://example.invalid","model":"test"}""").AsObject());
         var statistics = new TacticalTeamStatistics(1800, 0, 1,
-            new Dictionary<string, double> { ["成功传球"] = 15, ["射门"] = 0 },
+            new Dictionary<string, double> { ["成功传球"] = 15, ["射门"] = 0, ["控球率"] = 63 },
             new Dictionary<string, double> { ["成功传球"] = 11 })
         {
             PlayerRatings = new Dictionary<int, double> { [1] = 7.3, [2] = 6.8, [99] = 9.9 },
         };
-        Task<string> Write() => data.WriteAsync(new TextModelClient(http), model, frame, "上半场",
-            new FixtureDisplayNames("示例主队", "示例客队", "示例赛事"),
-            new[] { new MatchPlayer(1, "Home", "甲球员"), new MatchPlayer(2, "Away", "乙球员"), new MatchPlayer(3, "Home", "替补") });
+        Task<LiveLine> Write() => data.WriteAsync(new TextModelClient(http), model, frame, "上半场",
+            new FixtureDisplayNames("巴塞罗那", "瓦伦西亚", "示例赛事"),
+            new[] { new MatchPlayer(1, "Home", "亚马尔"), new MatchPlayer(2, "Away", "杜罗"), new MatchPlayer(3, "Home", "替补") }, style: "测试解说风格");
         data.ObserveStatistics(statistics with
         {
             Clock = 500,
@@ -85,18 +95,33 @@ internal static class TacticalCommentaryCheck
         if (!data.HasNewCurrentStatistics(frame, null) || data.HasNewCurrentStatistics(frame, data.StatisticsRevision))
             throw new InvalidDataException("A fresh team board alone must qualify for the existing quiet slot, once for each revision.");
         var line = await Write();
-        if (line != "示例主队这段时间可以更快把球送到门前。")
+        if (line?.Text != responseText || line.Direction != "平静地说出判断。" || line.Delivery != new VoiceDelivery(1.12, 0.9, -1))
             throw new InvalidDataException("A single qualified tactical response must reach playback.");
-        foreach (var invalid in new[] { "【主队】已经领先三球，可以稳住节奏。", "【主队】以【客队进球】比【主队进球】领先。",
+        foreach (var numeric in new[] { "控球率到了63%，但巴塞罗那还得把球送进危险区域。", "百分之六十三的控球，巴塞罗那还有提速的空间。", "15次成功传球给了巴塞罗那重新组织的机会。", "评分7.3的亚马尔是巴塞罗那值得利用的接应点。", "0比1落后的巴塞罗那需要更有耐心。" })
+        {
+            responseText = numeric;
+            if ((await Write())?.Text != numeric)
+                throw new InvalidDataException("A tactical line can freely quote figures from its evidence.");
+        }
+        foreach (var invalid in new[] { "【主队】以【客队进球】比【主队进球】领先。",
             "【球员50】可以前插。" })
         {
             responseText = invalid;
             if (await Write() != null)
-                throw new InvalidDataException("A model cannot invent a margin, swap the score, or refer to an unknown player.");
+                throw new InvalidDataException("Unknown score and player references must not reach playback.");
         }
-        responseText = "【比分】，主队还能加强进攻。";
-        if (await Write() != "主队0比1客队，主队还能加强进攻。")
-            throw new InvalidDataException("A requested score line must use its canonical orientation.");
+        responseText = "无";
+        if (await Write() != null)
+            throw new InvalidDataException("An empty opportunity must not open a speech request.");
+        responseText = "亚马尔可以更早接球。";
+        speed = 3;
+        try
+        {
+            await Write();
+            throw new Exception("The shared delivery validation must reject invalid tactical speed.");
+        }
+        catch (InvalidDataException) { }
+        speed = 1.12;
         expectCurrentStatistics = false;
         expectedEarlierSegment = null;
         foreach (var stale in new[] { statistics with { Clock = 1901 }, statistics with { Clock = 649 }, statistics with { AwayGoals = 0 } })
@@ -138,8 +163,22 @@ internal static class TacticalCommentaryCheck
         if (cue?.Scene != CommentaryScene.Shot)
             throw new InvalidDataException("The live shot must come before a tactical response.");
         var quiet = new MatchSnapshot(1901, 0, 1, MatchMode.Highlights, Array.Empty<MatchSignal>());
-        if (match.Observe(quiet, 2, false, _ => true).Next?.LiveLine?.Detail != line)
+        var tacticalCue = match.Observe(quiet, 2, false, _ => true).Next;
+        if (tacticalCue?.LiveLine?.PreparedLine != line)
             throw new InvalidDataException("The shared queue must offer the tactical response in the next gap.");
+        using var speechHttp = new HttpClient(new TestHttpHandler(async request =>
+        {
+            using var body = System.Text.Json.JsonDocument.Parse(await request.Content.ReadAsStringAsync());
+            var settings = body.RootElement.GetProperty("voice_settings");
+            if (body.RootElement.GetProperty("text").GetString() != "巴塞罗那可以让亚马尔更早接球。" ||
+                settings.GetProperty("instructions")[0].GetString() != BaseVoiceLine.CommentaryBackground + " 平静地说出判断。" ||
+                settings.GetProperty("speed").GetDouble() != 1.12 || settings.GetProperty("volume").GetDouble() != 0.9 ||
+                settings.GetProperty("pitch").GetInt32() != -1)
+                throw new InvalidDataException("Tactical names and expression must reach the streaming voice request intact.");
+            return new HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = new StringContent(speechResponse) };
+        }));
+        using (var audio = new LiveSpeechAudio(new DoubaoSpeechClient(speechHttp), testVoice, tacticalCue, tacticalCue.LiveLine.PreparedLine))
+            await audio.Response;
         var review = new MatchCommentary();
         review.QueueTactical(line, frame, "上半场", 1);
         var checkingScore = new MatchSnapshot(1901, 0, 1, MatchMode.Highlights,

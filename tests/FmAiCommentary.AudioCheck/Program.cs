@@ -3377,8 +3377,7 @@ using (var draftHttp = new System.Net.Http.HttpClient(new TestHttpHandler(async 
     if (payload["messages"].AsArray().Count != 1 ||
         payload["messages"][0]["role"].GetValue<string>() != "user" ||
         styleAt != 0 || sceneAt <= styleAt || outputAt <= sceneAt ||
-        !prompt.Contains("把兴奋推到最高", StringComparison.Ordinal) ||
-        !prompt[..sceneAt].Contains("根据【场景描述】给出的动作、细节和结果", StringComparison.Ordinal) ||
+        !prompt[..sceneAt].Contains("起脚！进了！", StringComparison.Ordinal) ||
         !prompt[outputAt..].Contains("把【场景描述】中给出的关键动作和有辨识度的细节写进正文", StringComparison.Ordinal) ||
         prompt.Contains("当前镜头", StringComparison.Ordinal) ||
         prompt.Contains("ImportantChallenge", StringComparison.Ordinal) ||
@@ -3411,7 +3410,9 @@ using (var draftHttp = new System.Net.Http.HttpClient(new TestHttpHandler(async 
     await AdaptiveLineWriter.WriteAsync(writer, draftProfile, CommentaryScene.Woodwork, "woodwork/bar", default);
     await AdaptiveLineWriter.WriteAsync(writer, draftProfile, CommentaryScene.FirstTimeCross, "cross", default);
     await AdaptiveLineWriter.WriteAsync(writer, draftProfile, CommentaryScene.OneTwoPass, "onetwopass", default);
-    if (!capturedWritingPrompts[0].Contains("争夺球权", StringComparison.Ordinal) ||
+    if (!capturedWritingPrompts[0].Contains("普通镜头：") || !capturedWritingPrompts[1].Contains("精彩镜头：") ||
+        !capturedWritingPrompts[2].Contains("精彩镜头：") || !capturedWritingPrompts[3].Contains("普通镜头：") ||
+        !capturedWritingPrompts[0].Contains("争夺球权", StringComparison.Ordinal) ||
         !capturedWritingPrompts[0].Contains("【已有台词】\n\n- 这一下拼得真凶！", StringComparison.Ordinal) ||
         capturedWritingPrompts.Skip(1).Any(prompt => prompt.Contains("【已有台词】", StringComparison.Ordinal)) ||
         !capturedWritingPrompts[1].Contains("进球已确认", StringComparison.Ordinal) ||
@@ -3755,7 +3756,7 @@ var publicNames = new NameVoiceLibrary(".");
 await LiveSpeechTransitionCheck.Run();
 EventRepeatCheck.Run();
 PlaybackPolicyCheck.Run();
-await TacticalCommentaryCheck.Run();
+await TacticalCommentaryCheck.Run(doubaoProfile, completedResponse);
 SentenceRepetitionCheck.Run();
 
 var streamingMatch = new MatchCommentary();
