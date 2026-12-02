@@ -2989,7 +2989,7 @@ internal sealed class MatchCommentary
 
     private static bool IsFreeKickAward(string code) => code is "EventRestartFreekick" or "EventRestartIndirectFreekick";
 
-    private static (HashSet<(int, int)> Fouls, HashSet<(int, int)> Restarts) FindCombinedFouls(
+    private (HashSet<(int, int)> Fouls, HashSet<(int, int)> Restarts) FindCombinedFouls(
         IReadOnlyList<MatchSignal> signals, double now, Func<CommentaryCue, bool> hasRecording)
     {
         var fouls = signals.Where(signal => IsFoul(signal.Code)).ToArray();
@@ -3000,6 +3000,8 @@ internal sealed class MatchCommentary
         {
             var matches = restarts.Where(restart => LinksFoulAndRestart(foul, restart)).Take(2).ToArray();
             if (matches.Length != 1 || fouls.Count(other => LinksFoulAndRestart(other, matches[0])) != 1 ||
+                pending.Any(cue => IsFoulCall(cue) && !HasExpired(cue, now) &&
+                    WithinWindow(matches[0].Clock, cue.Clock, 12) && OpposingMatchTeams(cue.Team, matches[0].Team)) ||
                 !hasRecording(new CommentaryCue(CommentaryScene.FoulFreeKickSequence, foul.Code, foul.Clock, now)))
                 continue;
             combinedFouls.Add((foul.Index, foul.Clock));

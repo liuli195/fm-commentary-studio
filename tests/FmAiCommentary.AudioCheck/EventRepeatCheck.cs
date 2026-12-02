@@ -221,6 +221,18 @@ internal static class EventRepeatCheck
             Tick(batchedFoul, 2.5, 400).Next != null)
             throw new InvalidDataException("The same batch should keep a single foul and free-kick call without the referee preamble.");
 
+        var ambiguousAward = new MatchCommentary();
+        var waitingFoul = Step(ambiguousAward, 1, true, null, 0,
+            new MatchSignal(1, 400, "EventFoulObstruct", team: "Home")).Next;
+        if (waitingFoul != null)
+            throw new InvalidDataException("The initial foul must still be pending in this example.");
+        var unclearRestart = Step(ambiguousAward, 1.1, false, null, 0,
+            new MatchSignal(2, 400, "EventFoulTrip", team: "Home"),
+            new MatchSignal(3, 400, "EventRestartFreekick", team: "Away")).Next;
+        if (unclearRestart?.Scene == CommentaryScene.FoulFreeKickSequence ||
+            Tick(ambiguousAward, 2.0, 400).Next?.Scene == CommentaryScene.FoulFreeKickSequence)
+            throw new InvalidDataException("A restart must not be assigned to one of multiple plausible fouls.");
+
         var added = new MatchCommentary();
         Step(added, 4, false, null, 0, new MatchSignal(1, 22490, "EventVarPreDecisionWasItOffside"));
         if (Step(added, 5, false, null, 0,
