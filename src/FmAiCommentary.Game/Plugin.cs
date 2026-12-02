@@ -1029,7 +1029,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
             nextLineupObjectScan = 0;
             var observedFixture = ReadFixtureId(out var observedController);
             var closing = KeepClosingAcrossViewChange(observedFixture, observedController);
-            if (matchView == null && closing)
+            if (matchView == null && (closing || TryPlayClosingAfterViewChange(now, observedFixture, observedController)))
                 return;
             if (matchView == null && IsOpeningIntroductionPlaying() &&
                 ReadGameState() is null or GameState.Match)
@@ -1069,7 +1069,8 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
                 ObservePlayback(new MatchSnapshot(0, 0, 0, MatchMode.Idle, Array.Empty<MatchSignal>(), competition, true,
                     aggregate: ReadAggregateScore(now, competition), weather: ReadWeather()), now);
             }
-            else if (!IsOpeningIntroductionPlaying() && !KeepClosingAcrossViewChange(matchId, matchController))
+            else if (!IsOpeningIntroductionPlaying() && !KeepClosingAcrossViewChange(matchId, matchController) &&
+                !TryPlayClosingAfterViewChange(now, matchId, matchController))
             {
                 if (speaker != null && speaker.isPlaying && fadeStarted < 0f)
                     Fade(now);
@@ -1237,13 +1238,23 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
     private bool KeepClosingAcrossViewChange(long observedFixture, MatchPlaybackController controller)
     {
         var scene = playbackTimeline.Current?.Scene;
-        if (speaker == null || !speaker.isPlaying || !MatchCommentary.IsFullTime(scene) ||
-            !MatchCommentary.KeepClosing(scene, ReadGameState() is null or GameState.Match, voiceLock.MatchId, observedFixture))
-            return false;
-        if (controller == null || controller.Pointer == playbackController)
-            return true;
-        return observedFixture > 0;
+        return speaker != null && speaker.isPlaying && IsSameClosingView(observedFixture, controller) &&
+            MatchCommentary.KeepClosing(scene, ReadGameState() is null or GameState.Match, voiceLock.MatchId, observedFixture);
     }
+
+    [HideFromIl2Cpp]
+    private bool TryPlayClosingAfterViewChange(float now, long observedFixture, MatchPlaybackController controller)
+    {
+        if (speaker == null || speaker.isPlaying || !IsSameClosingView(observedFixture, controller) ||
+            commentary.ClosingAfterViewChange(ReadGameState() is null or GameState.Match, voiceLock.MatchId, observedFixture) is not { } closing)
+            return false;
+        ObservePlayback(closing, now, keepTacticalTiming: false);
+        return true;
+    }
+
+    [HideFromIl2Cpp]
+    private bool IsSameClosingView(long observedFixture, MatchPlaybackController controller) =>
+        controller == null || controller.Pointer == playbackController || observedFixture > 0;
 
     [HideFromIl2Cpp]
     private bool IsOpeningIntroductionPlaying() => commentary.IsOpeningIntroductionPlaying(speaker != null && speaker.isPlaying);

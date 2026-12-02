@@ -409,10 +409,22 @@ internal static class EventRepeatCheck
             var afterPenalty = Observe(20247, 4.58, true, chipped);
             if (afterPenalty.Next != null || afterPenalty.StopCurrent || afterPenalty.FadeCurrent || Observe(20247, 5, false).Next != null)
                 failures.Add($"A second description of the penalty save must not play (same read: {together}).");
-            Observe(20247, 6, false, new MatchSignal(1649, 20247, "EventTakePenalty"));
+            var nextSetup = Observe(20247, 6, false, new MatchSignal(1649, 20247, "EventTakePenalty")).Next;
+            if (nextSetup?.Scene != CommentaryScene.PenaltyTaken)
+                throw new InvalidDataException("An explicit new penalty must have its own run-up.");
+            match.MarkPlaybackStarted(nextSetup, 6);
             if (Observe(20247, 7, true, new MatchSignal(1650, 20247, "EventSavesPenalty")).Next?.Scene != CommentaryScene.PenaltySave)
                 failures.Add("An explicit new penalty at the same clock must get its own result.");
         }
+
+        match.Reset();
+        var nativeSetup = Observe(20227, 1, false,
+            new MatchSignal(1645, 20227, "EventAnotherPenalty", nativePenaltyContext: true)).Next;
+        match.MarkPlaybackStarted(nativeSetup, 1);
+        var nativeSave = Observe(20247, 4.33, true, new MatchSignal(1647, 20247, "EventSavesPenalty")).Next;
+        match.MarkPlaybackStarted(nativeSave, 4.33);
+        if (Observe(20247, 4.58, true, new MatchSignal(1648, 20247, "EventSavedPenaltyChipped")).Next != null)
+            failures.Add("A penalty reported by the game's native flag must also be treated as one attempt.");
 
         if (failures.Count > 0)
             throw new InvalidDataException(string.Join(Environment.NewLine, failures));

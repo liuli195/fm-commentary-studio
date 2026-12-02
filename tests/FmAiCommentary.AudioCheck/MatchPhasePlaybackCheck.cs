@@ -44,6 +44,10 @@ internal static class MatchPhasePlaybackCheck
             "A match starting directly in fast-forward must retain the opening until the introduction finishes.");
 
         StartIntroduction();
+        Check(Step(Frame(65, MatchMode.Idle, new MatchSignal(0, 5, "EventStartMatch")), 5).Next?.Scene == CommentaryScene.Kickoff,
+            "A first fast-forward read after the introduction must still use the confirmed start event.");
+
+        StartIntroduction();
         Step(kickoff, 0.45, true);
         var started = Step(Frame(3, MatchMode.Highlights), 2).Next;
         match.MarkPlaybackStarted(started, 2);
@@ -68,8 +72,13 @@ internal static class MatchPhasePlaybackCheck
         {
             match.MarkPlaybackStarted(result, 1);
             Check(Step(closing, 2, true).Next == null, "The signoff must wait for the spoken result.");
-            var signoff = Step(closing, 5).Next;
-            Check(signoff?.Scene == CommentaryScene.FullTimeSignoff, "The signoff must follow the result during fast-forward.");
+            Check(match.ClosingAfterViewChange(false, 41, 0) == null &&
+                  match.ClosingAfterViewChange(true, 41, 42) == null,
+                "A queued signoff must not carry across exit or into a new fixture.");
+            var closingWithoutView = match.ClosingAfterViewChange(true, 41, 0);
+            var signoff = closingWithoutView == null ? null : Step(closingWithoutView, 5).Next;
+            Check(signoff?.Scene == CommentaryScene.FullTimeSignoff,
+                "The signoff must follow the result when the old match view disappears.");
             if (signoff != null)
                 match.MarkPlaybackStarted(signoff, 5);
             Check(Step(closing, 6).Next == null, "Duplicate final reports must not repeat the closing.");
