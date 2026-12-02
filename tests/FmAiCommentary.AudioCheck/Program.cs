@@ -3188,6 +3188,18 @@ foreach (var scene in Enum.GetValues<CommentaryScene>())
         situation.Contains(scene.ToString(), StringComparison.Ordinal))
         throw new InvalidDataException($"A match scene was sent without a Chinese description: {scene}.");
 }
+foreach (var passCode in new[] { "EventPassMediumForwardIntoPath", "EventPassMediumLeft", "EventPassMediumBack" })
+{
+    var passFrame = new MatchSnapshot(8885, 1, 0, MatchMode.Highlights, new[] { new MatchSignal(762, 8885, passCode) });
+    var passCue = new MatchCommentary().Observe(passFrame, 1, false, _ => true).Next;
+    if (passCue?.Scene != CommentaryScene.MediumPass ||
+        !AdaptiveSceneDescription.Describe(passCue.Scene, "mediumpass").Contains("中距离", StringComparison.Ordinal))
+        throw new InvalidDataException("The shared medium-pass pool must describe the confirmed distance for all directions.");
+    CommentaryCue missingPass = null;
+    var noPassAudio = new MatchCommentary(reportMissing: cue => missingPass = cue);
+    if (noPassAudio.Observe(passFrame, 1, false, _ => false).Next != null || missingPass?.Scene != CommentaryScene.MediumPass)
+        throw new InvalidDataException("An empty medium-pass pool must register the ordinary missing recording.");
+}
 if (AdaptiveSceneDescription.Describe(CommentaryScene.FirstTimeCross, "cross") !=
     AdaptiveSceneDescription.Describe(CommentaryScene.Cross, "cross") ||
     AdaptiveSceneDescription.Describe(CommentaryScene.Shot, "shot").Contains("已经打进", StringComparison.Ordinal) ||

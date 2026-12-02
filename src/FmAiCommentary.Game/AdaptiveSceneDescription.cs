@@ -209,7 +209,7 @@ internal static class AdaptiveSceneDescription
         ShortPass =>
             "持球球员把球短距离送给身边的接应队友，进攻继续组织。",
         MediumPass =>
-            "持球球员把球送向有一段距离的队友，传球跨过了部分场地，接应和下一步处理还在展开。",
+            "持球球员送出一脚中距离传球。这个镜头只确认已经出球，方向、谁接到和后续结果都还没有确定。",
         LeftPass =>
             "持球球员把球传向场地左侧，球队从左面寻找接应。",
         RightPass =>
