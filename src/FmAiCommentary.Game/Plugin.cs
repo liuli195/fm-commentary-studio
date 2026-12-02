@@ -43,7 +43,6 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
     private string pendingHistoryVoice;
     private float nextHistoryRead;
     private long repetitionGeneration;
-    private string presentationFixture;
     private RepetitionStore repetitionStore;
     private readonly RepeatBacklog repeatBacklog = new();
     private Task<RepetitionPlanItem[]> repeatPlanning;
@@ -146,9 +145,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
     private float nextTacticalStatisticsRead;
     private string speakingTacticalPhase;
     private bool tacticalOpportunity;
-    private (long Fixture, IntPtr Controller) budgetMatch;
-    private float nextBudgetRead;
-    private string budgetStatus;
+    private IntPtr playbackController;
     private MatchStreamingBudget tacticalBudget;
     private ModelChoice StreamVoice
     {
@@ -419,8 +416,13 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
             UpdateStarterPreparation(now);
             UpdateLiveDrafts();
             UpdateFade(now);
-            if ((configuration?.Enabled ?? true) && now >= nextPoll)
-                Poll(now);
+            if (now >= nextPoll)
+            {
+                if (configuration?.Enabled ?? true)
+                    Poll(now);
+                else if (tacticalBudget != null && (matchView == null || !matchView.gameObject.activeInHierarchy))
+                    ResetTacticsAfterExit();
+            }
         }
         catch (Exception error)
         {
@@ -429,11 +431,19 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
         }
     }
 
+    [HideFromIl2Cpp]
+    private void ApplyConfiguration(PluginConfiguration updated)
+    {
+        tacticalBudget?.SetLimit(updated.MatchStreamingBudgetYuan);
+        configuration = updated;
+    }
+
+    [HideFromIl2Cpp]
     private void LoadConfiguration(bool refreshVoice = false)
     {
         try
         {
-            configuration = PluginConfiguration.Load(configPath);
+            ApplyConfiguration(PluginConfiguration.Load(configPath));
             configMessage = File.Exists(configPath) ? "" : "未找到 config.json，使用默认设置。";
             ReadSelectedVoice(refreshVoice);
         }
@@ -953,7 +963,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
                 continue;
             try
             {
-                configuration = PluginConfiguration.Select(configPath, kind, choice.Id);
+                ApplyConfiguration(PluginConfiguration.Select(configPath, kind, choice.Id));
                 ReadSelectedVoice();
                 configMessage = "已保存当前选择。";
                 UpdateSettingsSelections();
@@ -1073,8 +1083,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
                 Fade(now);
             if (matchView == null)
             {
-                if (budgetMatch != default)
-                    ResetTacticalMatch();
+                ResetTacticsAfterExit();
                 EndLiveSpeech("离开比赛");
                 ClearFormAtMainMenu();
                 nextPoll = now + 1f;
@@ -1161,7 +1170,12 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
             Record(FormattableString.Invariant($"比赛播放状态：{gameMode}，速度 {gameSpeed:0.##}，{frame.CurrentTimeSlice}"));
         }
         PrepareMatchNames(now);
-        ObserveTacticalBudget(matchId, matchController, now);
+        playbackController = matchController?.Pointer ?? IntPtr.Zero;
+        if (tacticalBudget == null && configuration != null)
+        {
+            tacticalBudget = new MatchStreamingBudget(configuration.MatchStreamingBudgetYuan);
+            Record($"本次进场流式配音额度：已用 0 / {tacticalBudget.Limit} 估算计费字符。");
+        }
         var signals = ReadSignals(frame, terminalOnly: mode != MatchMode.Highlights);
         foreach (var signal in signals)
             if (reportedSignals.Add(signal.Code))
@@ -1194,6 +1208,19 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
             tacticalInput = null;
         }
         ObservePlayback(snapshot, now, gameSpeed, keepTacticalTiming);
+        if (commentary.HasFinished && repetitionVoice != null && matchId > 0 &&
+            repetition.FinishMatch(matchId.ToString(System.Globalization.CultureInfo.InvariantCulture) + ".json"))
+        {
+            Record($"终场重复统计：已登记本次比赛，最近 {repetition.CompletedMatches} 场。");
+            SaveRepetition(reportFinish: true);
+        }
+    }
+
+    [HideFromIl2Cpp]
+    private void ResetTacticsAfterExit()
+    {
+        if (tacticalBudget != null && MultiplayerManager.Exists() && MultiplayerManager.Instance.GameState != GameState.Match)
+            ResetTacticalMatch();
     }
 
     [HideFromIl2Cpp]
@@ -1204,8 +1231,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
         tacticalRequestedAt = float.NegativeInfinity;
         tacticalStatisticsReader.Reset();
         tacticalBudget = null;
-        budgetMatch = default;
-        budgetStatus = null;
+        playbackController = IntPtr.Zero;
         nextTacticalStatisticsRead = 0;
         tacticalOpportunity = false;
         tactics.Reset();
@@ -1219,7 +1245,6 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
         if (MatchCommentary.IsFullTime(playbackTimeline.Current?.Scene))
             StopPlayback(Time.unscaledTime, "离开本场比赛");
         ResetTacticalMatch();
-        presentationFixture = null;
         if (starterDrafts != null && StarterProfileReady && starterDrafts.Key == lastReadyStarters?.DraftKey)
             liveLineLibrary = starterDrafts.Live;
         retainedMatchVoice = null;
@@ -1250,10 +1275,9 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
             !MatchCommentary.KeepClosing(scene, MultiplayerManager.Exists() &&
                 MultiplayerManager.Instance.GameState == GameState.Match, voiceLock.MatchId, observedFixture))
             return false;
-        if (controller == null || controller.Pointer == budgetMatch.Controller)
+        if (controller == null || controller.Pointer == playbackController)
             return true;
-        var scope = tacticalStatisticsReader.ReadFixtureScope(controller);
-        return scope != null && presentationFixture == MatchStreamingBudget.KeyFor(scope, observedFixture);
+        return observedFixture > 0;
     }
 
     [HideFromIl2Cpp]
@@ -1368,12 +1392,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
                 commentary.MarkPlaybackFailed(speaker != null && speaker.isPlaying);
         }
         UpdateTactics(snapshot, now, keepTacticalTiming, decision.Next == null);
-        if (commentary.HasFinished && repetitionVoice != null && tacticalBudget?.FixtureKey is { } fixtureKey &&
-            repetition.FinishMatch(fixtureKey))
-        {
-            Record($"终场重复统计：已登记本次比赛，最近 {repetition.CompletedMatches} 场。");
-            SaveRepetition(reportFinish: true);
-        }
+
     }
 
     [HideFromIl2Cpp]
@@ -1459,41 +1478,6 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
     }
 
     [HideFromIl2Cpp]
-    private void ObserveTacticalBudget(long fixture, MatchPlaybackController controller, float now)
-    {
-        var match = (fixture, controller?.Pointer ?? IntPtr.Zero);
-        if (budgetMatch == match && (tacticalBudget is { UnavailableReason: null } || now < nextBudgetRead))
-            return;
-        if (budgetMatch != default && budgetMatch != match)
-            ResetTacticalMatch();
-        budgetMatch = match;
-        tacticalBudget = null;
-        nextBudgetRead = now + 1;
-        if (fixture <= 0 || configuration == null)
-            return;
-        var scope = tacticalStatisticsReader.ReadFixtureScope(controller);
-        if (scope != null)
-        {
-            var opened = new MatchStreamingBudget(Path.Combine(Path.GetDirectoryName(configPath), "streaming-budget"),
-                scope, fixture, configuration.MatchStreamingBudgetYuan);
-            if (presentationFixture != null && presentationFixture != opened.FixtureKey)
-            {
-                ClearMatchPresentationData();
-                commentary.Reset();
-                voiceLock.ResetMatch();
-                budgetMatch = match;
-            }
-            presentationFixture = opened.FixtureKey;
-            tacticalBudget = opened;
-        }
-        var status = tacticalBudget == null ? "等待游戏提供本场赛程资料。" : tacticalBudget.UnavailableReason ??
-            $"本场流式配音额度：已用 {tacticalBudget.Used} / {tacticalBudget.Limit} 估算计费字符。";
-        if (status != budgetStatus)
-            Record(status);
-        budgetStatus = status;
-    }
-
-    [HideFromIl2Cpp]
     private float? ReadNormalHighlightSpeed()
     {
         try
@@ -1515,7 +1499,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
             Record($"本场流式配音额度：已预留 {characters}，累计 {budget.Used} / {budget.Limit} 估算计费字符。");
             return true;
         }
-        Record("本场战术播报停止：剩余额度不足或无法保存用量。");
+        Record("本场战术播报停止：剩余额度不足或本次进场已结束。");
         return false;
     }
 

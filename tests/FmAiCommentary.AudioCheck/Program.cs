@@ -2504,12 +2504,12 @@ try
 
     var shared = new PlaybackRepetition();
     shared.Played("shot", "shared-voice.wav");
-    if (!shared.FinishMatch("season/fixture"))
+    if (!shared.FinishMatch(BaseVoiceCache.VoiceKey("old-scope") + "-17.json"))
         throw new InvalidDataException("The first completed fixture must be recorded.");
     store.Write("library-a", shared.Export());
     var anotherSave = new PlaybackRepetition();
     anotherSave.Restore(store.Read("library-a"));
-    if (anotherSave.FinishMatch("season/fixture") || anotherSave.FinishedTotal != 1 ||
+    if (anotherSave.FinishMatch("17.json") || anotherSave.FinishedTotal != 1 ||
         anotherSave.Measure("shot").Appeared != 1 || store.Read("library-b") != null)
         throw new InvalidDataException("The same voice keeps history across loads without double counting a fixture.");
 }

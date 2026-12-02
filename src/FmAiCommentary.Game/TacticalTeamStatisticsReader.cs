@@ -56,33 +56,6 @@ internal sealed class TacticalTeamStatisticsReader
         return cache;
     }
 
-    internal string ReadFixtureScope(MatchPlaybackController controller)
-    {
-        try
-        {
-            var setup = controller?.Setup;
-            var match = CacheFor(controller);
-            if (setup == null || match?.m_bindings == null)
-                return null;
-            int TeamId(string field)
-            {
-                var key = match.m_matchReferenceKey;
-                var buffer = new Il2CppInterop.Runtime.InteropTypes.Arrays.Il2CppStructArray<char>(field.ToCharArray());
-                var span = new Il2CppSystem.ReadOnlySpan<char>(buffer);
-                var team = match.m_bindings.Get(ref key, ref span)?.Get()?.TryCast<TeamReference>();
-                var id = team != null && team.TryGetValue(TeamReference.UID, out var value) ? value : 0;
-                GC.KeepAlive(buffer);
-                return id;
-            }
-            return MatchStreamingBudget.FixtureScope(setup.MatchInfo.competitionYear, setup.UniqueIds.parentCompUniqueId,
-                setup.UniqueIds.subCompUniqueId, TeamId("HomeTeam"), TeamId("AwayTeam"));
-        }
-        catch (Exception)
-        {
-            return null;
-        }
-    }
-
     private static void ReadBindings(IReadOnlyNode node,
         Dictionary<ulong, (Dictionary<string, double> Home, Dictionary<string, double> Away)> pairs,
         Dictionary<int, double?> ratings, int depth)

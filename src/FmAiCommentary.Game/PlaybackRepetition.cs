@@ -268,7 +268,11 @@ internal sealed class PlaybackRepetition
             return;
         FinishedTotal = state.FinishedTotal;
         if (state.CompletedFixtures != null)
-            completedFixtures.UnionWith(state.CompletedFixtures);
+            foreach (var key in state.CompletedFixtures)
+            {
+                var legacy = key != null && System.Text.RegularExpressions.Regex.IsMatch(key, @"\A[0-9a-fA-F]{64}-[0-9]+\.json\z");
+                completedFixtures.Add(legacy ? key.Substring(65) : key);
+            }
         foreach (var match in state.Matches.TakeLast(Window))
             finished.Enqueue(new List<RepetitionPlay>(match));
         foreach (var match in (state.SentenceMatches ?? state.Matches).TakeLast(CrossMatchWindow))
