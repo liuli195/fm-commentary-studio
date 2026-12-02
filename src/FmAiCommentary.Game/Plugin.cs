@@ -1920,12 +1920,14 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
         if (clip == null)
         {
             Record($"录音未能开播：{name}，无法创建录音");
+            commentary.RetryFailedRecording(cue, name, activeRecordings, now);
             return false;
         }
         if (!clip.SetData(decoded.Samples, 0))
         {
             Destroy(clip);
             Record($"录音未能开播：{name}，无法写入录音数据");
+            commentary.RetryFailedRecording(cue, name, activeRecordings, now);
             return false;
         }
 
@@ -1939,16 +1941,17 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
             if (recordRepetition && repetition.SentenceCount(selection.Speech) >= configuration.SentencePlaysPerMatch)
             {
                 var position = selection.Position;
-                if (repetition.RegisterUnserved(cue, position, activeRecordings.SentenceKeys(position)))
+                if (repetition.RegisterUnserved(cue, position, activeRecordings.SentenceKeys(position), selection.Scene))
                     SaveRepetition();
             }
             if (recordRepetition)
-                repetition.Played(selection, cue.Scene);
+                repetition.Played(selection, selection.Scene ?? cue.Scene);
             CommitStartedPlayback(cue, selection.Speech, now, recordRepetition);
             Record($"已开播：{name}，{cue.Scene}，{cue.Source}，{cue.Clock}");
             return true;
         }
         Record($"录音未能开播：{name}");
+        commentary.RetryFailedRecording(cue, name, activeRecordings, now);
         return false;
     }
 

@@ -38,6 +38,7 @@ internal readonly record struct SpokenLine(string Full)
 internal sealed record RecordingSelection(Recording Clip, string Position)
 {
     internal SpokenLine Speech => new(Clip.SpeechKey);
+    internal CommentaryScene? Scene { get; init; }
 }
 
 internal sealed class RecentCommentary
@@ -132,7 +133,14 @@ internal sealed class RecordingCatalog
         Count++;
     }
 
-    internal bool HasRecording(CommentaryCue cue) => HasRecordingAt(PositionFor(cue));
+    internal bool HasRecording(CommentaryCue cue) => HasRecording(cue, excludingFailed: false);
+
+    internal bool HasRecording(CommentaryCue cue, bool excludingFailed)
+    {
+        var position = PositionFor(cue);
+        return byPosition.TryGetValue(position, out var clips) &&
+            (!excludingFailed ? clips.Count > 0 : clips.Exists(clip => cue.FailedRecordings?.Contains(clip.Name) != true));
+    }
 
     internal bool HasRecordingAt(string position) => byPosition.TryGetValue(position, out var recordings) && recordings.Count > 0;
 
@@ -202,7 +210,9 @@ internal sealed class RecordingCatalog
     internal RecordingSelection Reserve(CommentaryCue cue, SpokenLine? excludedSpeech = null)
     {
         var position = PositionFor(cue);
-        Predicate<Recording> allowed = excludedSpeech is { } previous ? candidate => candidate.SpeechKey != previous.Full : null;
+        Predicate<Recording> allowed = excludedSpeech.HasValue || cue.FailedRecordings != null
+            ? candidate => candidate.SpeechKey != excludedSpeech?.Full && cue.FailedRecordings?.Contains(candidate.Name) != true
+            : null;
         var clip = Choose(position, allowed);
         if (clip == null && !cue.ExactPositionOnly && shareStarterRecordings && position != GeneralSavePosition &&
             SharedStarterScene(cue.Scene) == CommentaryScene.ShotSaved)
@@ -210,7 +220,7 @@ internal sealed class RecordingCatalog
             position = GeneralSavePosition;
             clip = Choose(position, allowed);
         }
-        return clip == null ? null : new RecordingSelection(clip, position);
+        return clip == null ? null : new RecordingSelection(clip, position) { Scene = cue.RecordingScene ?? cue.Scene };
     }
 
     internal void MarkPlayed(RecordingSelection selection) => RememberPlayed(selection.Position, selection.Clip.Name);

@@ -72,7 +72,13 @@ internal static class EventRepeatCheck
                 throw new InvalidDataException($"A confirmed goal must only resume after a valid cut: {mode} {home}:{away} {elapsed} {review}");
         }
         CheckDecisionsAndDefence();
-        OneCall("EventGoalkeeperHeld", "EventSoloGoalMissed");
+        var unlinkedShot = new MatchCommentary();
+        var unlinkedSave = Step(unlinkedShot, 1, false, null, 0,
+            new MatchSignal(1, 400, "EventGoalkeeperHeld", team: "Home")).Next;
+        unlinkedShot.MarkPlaybackStarted(unlinkedSave, 1);
+        if (Step(unlinkedShot, 1.3, true, null, 0,
+                new MatchSignal(2, 402, "EventSoloGoalMissed", team: "Home")).Next?.Scene != CommentaryScene.BigMiss)
+            throw new InvalidDataException("An unfamiliar shot result was suppressed solely because its clock and team were close.");
         OneCall("EventRunPastOpponentWithPace", "EventCreateSpaceWithSkillMove");
         OneCall("EventPerfectSlideTackle", "EventGoodIntercept");
         OneCall("EventGoodIntercept", "EventGoodIntercept");

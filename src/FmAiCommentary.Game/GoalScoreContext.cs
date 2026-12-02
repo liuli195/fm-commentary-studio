@@ -9,8 +9,7 @@ internal sealed class GoalScoreContext
 
     internal void Reset() => lastGoalClock = null;
 
-    internal CommentaryCue Describe(int clock, int beforeHome, int beforeAway, MatchSnapshot frame,
-        (int Home, int Away)? aggregateBefore, double now)
+    internal CommentaryCue Describe(int clock, int beforeHome, int beforeAway, MatchSnapshot frame, double now)
     {
         var home = frame.HomeGoals;
         var away = frame.AwayGoals;
@@ -19,15 +18,23 @@ internal sealed class GoalScoreContext
         var minute = Math.Max(1, clock / 250 + 1);
         var scene = Select(clock, minute, beforeHome, beforeAway, home, away, frame.IsDomesticLeague);
         lastGoalClock = clock;
-        var scoringTeam = home > beforeHome ? "Home" : "Away";
-        if (frame.Aggregate is { } aggregate && aggregateBefore is { } previous &&
-            aggregate == (previous.Home + home - beforeHome, previous.Away + away - beforeAway))
-            return new CommentaryCue(CommentaryScene.AggregateGoalContext, Source, clock, now,
-                AggregateCommentary.Position(CommentaryScene.AggregateGoalContext, aggregate, scoringTeam));
         if (!scene.HasValue)
             return null;
         var position = scene == CommentaryScene.GoAheadGoal && minute >= 75 ? "goaheadgoal/late" : null;
         return new CommentaryCue(scene.Value, Source, clock, now, position);
+    }
+
+    internal static CommentaryCue DescribeAggregate(CommentaryCue goal, MatchSnapshot frame,
+        (int Home, int Away)? previous, string scoringTeam)
+    {
+        if (previous is not { } before || frame.Aggregate is not { } after)
+            return null;
+        var home = scoringTeam == "Home";
+        var expected = (before.Home + (home ? 1 : 0), before.Away + (home ? 0 : 1));
+        if (after != expected || Math.Abs((long)after.Home - after.Away) > 1)
+            return null;
+        return new CommentaryCue(CommentaryScene.AggregateGoalContext, Source, goal.Clock, goal.QueuedAt,
+            AggregateCommentary.Position(CommentaryScene.AggregateGoalContext, after, scoringTeam));
     }
 
     internal static bool IsImportant(CommentaryScene scene) => scene is CommentaryScene.AggregateGoalContext or

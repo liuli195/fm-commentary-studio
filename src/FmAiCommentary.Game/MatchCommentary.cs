@@ -247,6 +247,8 @@ internal sealed class CommentaryCue
     internal bool ExactPositionOnly { get; }
     internal RecordingCatalog Recordings { get; set; }
     internal CommentaryCue PlaybackFallback { get; set; }
+    internal CommentaryScene? RecordingScene { get; init; }
+    internal HashSet<string> FailedRecordings { get; set; }
     internal LiveLine LiveLine { get; init; }
     internal double PlaybackDelay { get; set; }
     internal int SignalIndex { get; init; } = -1;
@@ -371,7 +373,8 @@ internal sealed class MatchCommentary
     private int? lastRunClock;
     private int? lastShotClock;
     private int? lastShotIndex;
-    private (CommentaryCue Cue, double At)? lastShotResultPlayback;
+    private readonly HashSet<(int Index, int Clock)> playedShots = new();
+    private CommentaryCue lastUnidentifiedShotResult;
     private (int Clock, int SignalIndex)? lastShotOutcome;
     private int? lastHalfSummaryClock;
     private int? lastKeyChallengeClock;
@@ -594,7 +597,8 @@ internal sealed class MatchCommentary
         lastRunClock = null;
         lastShotClock = null;
         lastShotIndex = null;
-        lastShotResultPlayback = null;
+        playedShots.Clear();
+        lastUnidentifiedShotResult = null;
         lastShotOutcome = null;
         lastHalfSummaryClock = null;
         tacticalIntervalClock = null;
@@ -651,7 +655,12 @@ internal sealed class MatchCommentary
         lastPlaybackStarted = now;
         lastStartedCue = cue;
         if (!shootout.Started && IsShotResult(cue.Scene))
-            lastShotResultPlayback = (cue, now);
+        {
+            if (cue.ShotAttempt is { } shot)
+                playedShots.Add(shot);
+            else
+                lastUnidentifiedShotResult = cue;
+        }
         if (IsInterceptionCommentary(cue.Scene))
             lastInterceptionPlayback = (cue, now);
         if (cue.Scene is CommentaryScene.DisallowedGoal or CommentaryScene.IllegalGoal)
@@ -700,6 +709,13 @@ internal sealed class MatchCommentary
         if (goalAcrossBoundary is { } confirmed && ReferenceEquals(confirmed.Cue, failed))
             goalAcrossBoundary = (fallback, confirmed.Home, confirmed.Away);
         pending.Insert(0, fallback);
+    }
+
+    internal void RetryFailedRecording(CommentaryCue cue, string recording, RecordingCatalog catalog, double now)
+    {
+        (cue.FailedRecordings ??= new(StringComparer.OrdinalIgnoreCase)).Add(recording);
+        if (ReferenceEquals(cue, selectedCue) && !HasExpired(cue, now) && catalog.HasRecording(cue, excludingFailed: true))
+            pending.Insert(0, cue);
     }
 
     internal void DeferPlayback(CommentaryCue cue, double retryAt)
@@ -1425,7 +1441,7 @@ internal sealed class MatchCommentary
         if (scoringScene.HasValue)
         {
             deferredGoalVerdict = null;
-            if (recentGoal?.Clock == signal.Clock)
+            if (recentGoal?.Clock == signal.Clock && !scoreIncreasedFromBaseline)
                 return true;
             if (goalConsultation is { } consultation && InSameReview(signal.Clock, consultation.Clock) &&
                 WithinWindow(signal.Clock, lastShotClock, 8) && !HasPenaltyConsultation(frame, consultation.Clock))
@@ -1512,7 +1528,7 @@ internal sealed class MatchCommentary
         if (!inShootout && shootout.Started)
         {
             DiscardPending(_ => true, "进入点球大战");
-                finalWhistleClaimed = false;
+            finalWhistleClaimed = false;
         }
         if (IsShootoutConclusion(scene))
             DiscardPending(_ => true, "点球大战已分胜负");
@@ -1797,17 +1813,27 @@ internal sealed class MatchCommentary
         matchFlow.RecordGoal(goal.Clock, scoringTeam);
         unmatchedGoal = null;
         unmatchedScoreClock = null;
+        scoreIncreasedFromBaseline = false;
         // Resolve the confirmed outcome after collecting ordinary signals so they can't displace it.
         var position = unmatchedGoalScene == CommentaryScene.ShotGoalSequence && goal.Clock >= 18750
             ? "lateshotgoalsequence" : null;
-        recentGoal = new CommentaryCue(unmatchedGoalScene, goal.Code, goal.Clock, scoreConfirmedAt, position);
+        recentGoal = new CommentaryCue(unmatchedGoalScene, goal.Code, goal.Clock, scoreConfirmedAt, position)
+        {
+            SignalIndex = goal.Index,
+            ShotAttempt = lastShotIndex is int shotIndex && WithinWindow(goal.Clock, lastShotClock, 8)
+                ? (shotIndex, lastShotClock.Value) : null,
+        };
         var confirmedByReview = videoConfirmedGoal is { } confirmed && confirmed.ScoreTotal == scoreTotal &&
             Math.Abs((long)confirmed.Clock - goal.Clock) <= 60;
         recentGoalReviewAt = confirmedByReview ? videoConfirmedGoal?.ObservedAt : null;
-        var context = goalContext.Describe(goal.Clock, scoreBeforeGoal.Home, scoreBeforeGoal.Away, frame, aggregateBeforeGoal, scoreConfirmedAt);
+        var context = goalContext.Describe(goal.Clock, scoreBeforeGoal.Home, scoreBeforeGoal.Away, frame, scoreConfirmedAt);
         if (!confirmedByReview)
         {
-            var fallback = new CommentaryCue(CommentaryScene.Goal, goal.Code, goal.Clock, scoreConfirmedAt);
+            var fallback = new CommentaryCue(CommentaryScene.Goal, goal.Code, goal.Clock, scoreConfirmedAt)
+            {
+                SignalIndex = recentGoal.SignalIndex,
+                ShotAttempt = recentGoal.ShotAttempt,
+            };
             var outcome = recentGoal;
             if (unmatchedGoalScene is CommentaryScene.CounterAttackGoal or CommentaryScene.SoloRunGoal &&
                 !hasRecording(recentGoal) && hasRecording(fallback))
@@ -1818,8 +1844,9 @@ internal sealed class MatchCommentary
             if (context != null && (secondHalfStarted || frame.Clock >= 12000) &&
                 GoalScoreContext.IsFirstHalfOnly(context.Scene))
                 context = null;
-            var chosen = QueuePreferred(outcome, context != null && GoalScoreContext.IsImportant(context.Scene) ? context : null,
-                hasRecording);
+            var aggregate = GoalScoreContext.DescribeAggregate(outcome, frame, aggregateBeforeGoal, scoringTeam);
+            var chosen = QueuePreferred(outcome, hasRecording,
+                context != null && GoalScoreContext.IsImportant(context.Scene) ? context : null, aggregate);
             if (pending.Contains(chosen))
                 goalAcrossBoundary = (chosen, frame.HomeGoals, frame.AwayGoals);
         }
@@ -2043,22 +2070,35 @@ internal sealed class MatchCommentary
     internal bool HasQueuedRecording(string position, string name) =>
         pending.Any(cue => cue.Recordings?.References(cue, position, name) == true);
 
-    private CommentaryCue QueuePreferred(CommentaryCue outcome, CommentaryCue preferred, Func<CommentaryCue, bool> hasRecording)
+    private CommentaryCue QueuePreferred(CommentaryCue outcome, Func<CommentaryCue, bool> hasRecording,
+        params CommentaryCue[] alternatives)
     {
-        if (preferred != null)
+        foreach (var preferred in alternatives)
         {
-            var position = preferred.AudioPosition ?? RecordingCatalog.DefaultPosition(preferred.Scene);
-            if (!hasRecording(ExactPositionCue(preferred.Scene, preferred.Source, preferred.Clock, preferred.QueuedAt, position)))
+            if (preferred == null)
+                continue;
+            var defaultPosition = RecordingCatalog.DefaultPosition(preferred.Scene);
+            var position = preferred.AudioPosition ?? defaultPosition;
+            var available = hasRecording(ExactPositionCue(preferred.Scene, preferred.Source, preferred.Clock,
+                preferred.QueuedAt, position));
+            if (!available)
             {
-                ReportDedicatedMissing(preferred, hasRecording(outcome));
-                position = RecordingCatalog.DefaultPosition(preferred.Scene);
+                available = position != defaultPosition &&
+                    hasRecording(ExactPositionCue(preferred.Scene, preferred.Source, preferred.Clock,
+                        preferred.QueuedAt, defaultPosition));
+                ReportDedicatedMissing(preferred, available || hasRecording(outcome));
+                position = defaultPosition;
             }
-            if (hasRecording(ExactPositionCue(preferred.Scene, preferred.Source, preferred.Clock, preferred.QueuedAt, position)))
+            if (!available)
+                continue;
+            outcome = new CommentaryCue(outcome.Scene, outcome.Source, outcome.Clock, outcome.QueuedAt, position,
+                exactPositionOnly: true)
             {
-                var choice = ExactPositionCue(outcome.Scene, outcome.Source, outcome.Clock, outcome.QueuedAt, position);
-                choice.PlaybackFallback = hasRecording(outcome) ? outcome : null;
-                outcome = choice;
-            }
+                RecordingScene = preferred.Scene,
+                PlaybackFallback = hasRecording(outcome) ? outcome : null,
+                SignalIndex = outcome.SignalIndex,
+                ShotAttempt = outcome.ShotAttempt,
+            };
         }
         Queue(outcome, hasRecording);
         return outcome;
@@ -2102,8 +2142,6 @@ internal sealed class MatchCommentary
             reportSkip?.Invoke(cue, "红牌播报期间");
             return;
         }
-        if (IsScoredGoal(cue.Scene))
-            DiscardPending(_ => true, "进球结束前一轮待播");
         CommentaryCue supersededMiss = null;
         if (IsMissResult(cue.Scene))
         {
@@ -2135,6 +2173,8 @@ internal sealed class MatchCommentary
             ReportMissing(cue);
             return;
         }
+        if (IsScoredGoal(cue.Scene))
+            DiscardPending(item => !IsScoredGoal(item.Scene) && !IsShotResult(item.Scene), "进球结束前一轮待播");
         if (IsRoutineLeadIn(cue.Scene) && pending.Any(item => item.LiveLine == null && CoversRoutineLeadIn(cue, item)))
         {
             reportSkip?.Invoke(cue, "同回合已有更明确的进攻播报");
@@ -2415,12 +2455,14 @@ internal sealed class MatchCommentary
         IsShotResult(first.Scene) && IsShotResult(next.Scene) &&
         (first.ShotAttempt is { } shot && next.ShotAttempt is { } nextShot
             ? shot == nextShot
-            : (next.ShotAttempt == null || next.ShotAttempt.Value.Clock < first.Clock) &&
-                WithinWindow(next.Clock, first.Clock, 8));
+            : !first.ShotAttempt.HasValue && !next.ShotAttempt.HasValue &&
+                first.Clock == next.Clock && first.Source != next.Source);
 
     private bool RepeatsShotResult(CommentaryCue cue, double now) =>
-        lastShotResultPlayback is { } last && now - last.At < 3 &&
-            SameShotResult(last.Cue, cue);
+        IsShotResult(cue.Scene) && (cue.ShotAttempt is { } shot
+            ? playedShots.Contains(shot)
+            : lastUnidentifiedShotResult is { } previous && now - previous.QueuedAt < 3 &&
+              SameShotResult(previous, cue));
 
     private string PlaybackRepeatReason(CommentaryCue cue, double now)
     {
