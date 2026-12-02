@@ -904,6 +904,15 @@ if (match.Observe(videoConfirmed, 1, true, _ => true).Next?.Scene != CommentaryS
     throw new InvalidDataException("Video confirmation did not replace its queued review or generated a duplicate goal.");
 if (match.Observe(replayFromGoal, 2, false, _ => true).Next?.Scene != CommentaryScene.VarGoalReplay)
     throw new InvalidDataException("The replay of a reviewed goal did not get the review-specific recording.");
+
+match.Reset();
+match.Observe(review, 0, false, _ => true);
+var heardReviewVerdict = match.Observe(videoConfirmed, 1, false, _ => true).Next;
+if (heardReviewVerdict?.Scene != CommentaryScene.VarGoalConfirmed)
+    throw new InvalidDataException("The reviewed goal must have an audible confirmation for this example.");
+match.MarkPlaybackStarted(heardReviewVerdict, 1);
+if (match.Observe(replayFromGoal, 2, false, _ => true).Next != null)
+    throw new InvalidDataException("The replay cannot repeat an already heard goal confirmation without a new fact.");
 match.Reset();
 var reviewBeforeAction = new MatchSnapshot(100, 1, 0, MatchMode.Highlights,
     new[] { new MatchSignal(40, 100, "EventVarPreDecisionWasItOffside") });
@@ -3231,6 +3240,32 @@ foreach (var (scoreAudio, dedicatedAngle, shouldReplay) in new[]
     else if (replayCue != null)
         throw new InvalidDataException("Replay must stay quiet without an available new angle.");
 }
+
+var alternativeReplay = new MatchCommentary();
+var alternativeReplayLibrary = new RecordingCatalog(new Random(0), shareStarterRecordings: true);
+alternativeReplayLibrary.Add(CommentaryScene.MidFirstHalfEqualiser, "equaliser.wav", audio);
+alternativeReplayLibrary.Add(CommentaryScene.HatTrickReplay, "milestone.wav", audio);
+alternativeReplayLibrary.Add(CommentaryScene.VolleyGoalReplay, "volley-replay.wav", audio);
+alternativeReplay.Observe(new MatchSnapshot(5999, 1, 0, MatchMode.Highlights, Array.Empty<MatchSignal>()),
+    0, false, alternativeReplayLibrary.HasRecording);
+var volleyHatTrickMatch = new MatchSnapshot(6000, 1, 1, MatchMode.Highlights, new[]
+{
+    new MatchSignal(10, 5999, "EventShotVolleyRightFoot", team: "Away"),
+    new MatchSignal(11, 6000, "EventGoalScored", team: "Away"),
+    new MatchSignal(12, 6000, "EventHatTrick", team: "Away"),
+});
+var liveHatTrick = alternativeReplay.ObserveAfterGoalDetails(volleyHatTrickMatch, 1, false, alternativeReplayLibrary.HasRecording).Next;
+alternativeReplay.MarkPlaybackStarted(liveHatTrick, 1, alternativeReplayLibrary.Reserve(liveHatTrick));
+var hatTrickReplayView = new MatchSnapshot(6000, 1, 1, MatchMode.Replay, Array.Empty<MatchSignal>());
+var milestoneReplayCue = alternativeReplay.Observe(hatTrickReplayView, 2, false, alternativeReplayLibrary.HasRecording).Next;
+var milestoneRecording = milestoneReplayCue == null ? null : alternativeReplayLibrary.Reserve(milestoneReplayCue);
+if (milestoneRecording?.Clip.Name != "milestone.wav")
+    throw new InvalidDataException("A verified standalone milestone should substitute for a missing combined replay recording.");
+alternativeReplay.RetryFailedRecording(milestoneReplayCue, milestoneRecording.Clip.Name, alternativeReplayLibrary, 2);
+alternativeReplay.MarkPlaybackFailed(false);
+var volleyReplayCue = alternativeReplay.Observe(hatTrickReplayView, 2.5, false, alternativeReplayLibrary.HasRecording).Next;
+if (volleyReplayCue == null || alternativeReplayLibrary.Reserve(volleyReplayCue)?.Clip.Name != "volley-replay.wav")
+    throw new InvalidDataException("A failed milestone recording must not block another available replay angle.");
 
 match.Reset();
 var shootoutRecordings = new RecordingCatalog(new Random(1));

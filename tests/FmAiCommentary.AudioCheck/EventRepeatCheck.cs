@@ -46,6 +46,20 @@ internal static class EventRepeatCheck
         if (repeatedReplay.Observe(nextCamera, 3, false, _ => true).Next != null)
             throw new InvalidDataException("Reopening the replay of the same goal must not replay the commentary.");
 
+        var repeatedOffside = new MatchCommentary();
+        Step(repeatedOffside, 1, false, null, 0, new MatchSignal(1, 1000, "EventAssistantRefRaisesFlagForOffside"));
+        var offsideReplay = new MatchSnapshot(1000, 0, 0, MatchMode.Replay, Array.Empty<MatchSignal>());
+        var firstOffsideReplay = repeatedOffside.Observe(offsideReplay, 2, false, _ => true).Next;
+        if (firstOffsideReplay?.Scene != CommentaryScene.OffsideReplay)
+            throw new InvalidDataException("An offside replay must still have a chance to play.");
+        repeatedOffside.MarkPlaybackStarted(firstOffsideReplay, 2);
+        Step(repeatedOffside, 3, false, null, 0, new MatchSignal(2, 1000, "EventCloseOffsideCall"));
+        if (repeatedOffside.Observe(offsideReplay, 4, false, _ => true).Next != null)
+            throw new InvalidDataException("An additional notice must not change the identity of the same offside replay.");
+        Step(repeatedOffside, 4.5, false, null, 0, new MatchSignal(3, 1003, "EventVarResultRefIsNotGoalOffside"));
+        if (repeatedOffside.Observe(offsideReplay, 5, false, _ => true).Next != null)
+            throw new InvalidDataException("A video verdict must not create another replay for the same offside.");
+
         var rapidIdle = new MatchCommentary();
         Step(rapidIdle, 1, false, null, 1, new MatchSignal(1, 400, "EventGoalScored", team: "Away"));
         var sameScoreIdle = new MatchSnapshot(401, 0, 1, MatchMode.Idle, Array.Empty<MatchSignal>());

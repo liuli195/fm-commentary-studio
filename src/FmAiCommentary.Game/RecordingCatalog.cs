@@ -147,7 +147,7 @@ internal sealed class RecordingCatalog
     internal int RecordingCount(string position) => byPosition.TryGetValue(position, out var clips)
         ? clips.Count(clip => !IsStandby(clips, clip)) : 0;
 
-    internal string PositionFor(CommentaryCue cue) => cue.ExactPositionOnly ? cue.AudioPosition : ResolvePosition(cue.Scene, cue.AudioPosition);
+    internal string PositionFor(CommentaryCue cue) => cue.ExactPositionOnly ? cue.AudioPosition ?? DefaultPosition(cue.Scene) : ResolvePosition(cue.Scene, cue.AudioPosition);
 
     internal IEnumerable<string> SentenceKeys(string position) => byPosition.TryGetValue(position, out var clips)
         ? clips.Where(clip => !IsStandby(clips, clip)).Select(clip => clip.SpeechKey).Distinct(StringComparer.Ordinal)
