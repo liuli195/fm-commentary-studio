@@ -709,7 +709,6 @@ internal static class PlaybackPolicyCheck
             Check(Step(match, 95.99, 680, 9, "EventPassShortLeft").Next == null &&
                 Step(match, 96, 681, 10, "EventPassShortLeft").Next != null, "A missing routine interval must restore 18 seconds.");
             Load("""{"routineCommentaryIntervalSeconds":0,"stateOfPlayIntervalSeconds":0}""");
-            Check(match.CanQueueTactical(100), "Zero interval must allow an immediate request.");
             foreach (var json in new[] { """{"stateOfPlayIntervalSeconds":-1}""", """{"routineCommentaryIntervalSeconds":"oops"}""",
                 """{"stateOfPlayIntervalSeconds":null}""", """{"routineCommentaryIntervalSeconds":1e400}""" })
             {
@@ -717,7 +716,6 @@ internal static class PlaybackPolicyCheck
                 catch (InvalidDataException) { continue; }
                 throw new Exception("Invalid playback interval accepted.");
             }
-            Check(match.CanQueueTactical(100), "A rejected reload must preserve the previous limits.");
             var afterReload = Step(match, 100, 730, 11, "EventPassShortForward").Next;
             Check(afterReload != null, "Expected an ordinary line after reload.");
             match.MarkPlaybackStarted(afterReload, 100);
