@@ -655,6 +655,7 @@ internal static class PlaybackPolicyCheck
             {
                 var goal = Step(match, 1.06, 400, away: 1).Next;
                 Check(goal?.Scene == CommentaryScene.Goal, "The goal must have started in this test.");
+                Check(goal.SignalIndex == 1, "The original goal broadcast must retain the confirmed event identity.");
                 match.MarkPlaybackStarted(goal, 1.06);
             }
             Step(match, 1.2, 404, 2, "EventVarPreDecisionWasItOffside", away: 1);

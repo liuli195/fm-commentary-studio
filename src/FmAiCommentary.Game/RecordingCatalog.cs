@@ -11,6 +11,7 @@ internal sealed class Recording
     internal bool Adaptive { get; }
     internal string SupersededStarter { get; }
     internal string SpeechKey { get; }
+    internal string Text { get; }
 
     internal Recording(string name, WavePcm audio, bool adaptive = false,
         string supersededStarter = null, string text = null)
@@ -19,6 +20,7 @@ internal sealed class Recording
         Audio = audio;
         Adaptive = adaptive;
         SupersededStarter = supersededStarter;
+        Text = text;
         SpeechKey = SpokenLine.TextKey(text) ?? "file:" + name;
     }
 }
