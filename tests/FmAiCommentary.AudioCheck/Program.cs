@@ -330,8 +330,8 @@ if (confirmedAnnouncement?.Scene != CommentaryScene.Goal)
     throw new InvalidDataException("The scoring announcement did not start the goal sequence.");
 match.MarkPlaybackStarted(confirmedAnnouncement, 1);
 if (match.Observe(confirmedGoalAndCelebration, 2, true, _ => true).Next != null ||
-    match.Observe(confirmedGoalAndCelebration, 3, false, _ => true).Next?.Scene != CommentaryScene.GoalCelebration)
-    throw new InvalidDataException("The celebration must wait for a confirmed, completed scoring announcement.");
+    match.Observe(confirmedGoalAndCelebration, 3, false, _ => true).Next != null)
+    throw new InvalidDataException("A completed scoring announcement must not be followed by ordinary celebration.");
 match.Reset();
 match.Observe(awaitingGoal, 0, false, _ => true);
 match.ObserveAfterGoalDetails(confirmedGoalAndCelebration, 1, false, _ => true);
@@ -367,13 +367,15 @@ foreach (var (clock, oldHome, oldAway, home, away, expected, position) in goalCo
     var scored = new MatchSnapshot(clock, home, away, MatchMode.Highlights,
         new[] { new MatchSignal(1, clock, "EventGoalScored") });
     match.Observe(before, 0, false, _ => true);
-    if (match.ObserveAfterGoalDetails(scored, 0.5, false, _ => true).Next?.Scene != CommentaryScene.Goal ||
-        match.Observe(scored, 6.49, false, _ => true).Next != null)
-        throw new InvalidDataException("The initial goal was lost or the additional score context appeared too soon.");
-    var cue = match.Observe(scored, 6.5, false, _ => true).Next;
-    if (cue?.Scene != expected || cue.AudioPosition != position ||
-        match.Observe(scored, 7, false, _ => true).Next != null)
-        throw new InvalidDataException($"Expected the transition {oldHome}:{oldAway} to {home}:{away} to select {expected} once.");
+    var cue = match.ObserveAfterGoalDetails(scored, 0.5, false, _ => true).Next;
+    var expectedPosition = expected is CommentaryScene.EarlyEqualiser or CommentaryScene.MidFirstHalfEqualiser or
+        CommentaryScene.FirstHalfEqualiser or CommentaryScene.SecondHalfEqualiser or CommentaryScene.GoAheadGoal or
+        CommentaryScene.LateEqualiser ? position ?? RecordingCatalog.DefaultPosition(expected) : null;
+    if (cue?.Scene != CommentaryScene.Goal || cue.AudioPosition != expectedPosition)
+        throw new InvalidDataException($"Incorrect single announcement for {oldHome}:{oldAway} to {home}:{away}.");
+    match.MarkPlaybackStarted(cue, 0.5);
+    if (match.Observe(scored, 6.5, false, _ => true).Next != null)
+        throw new InvalidDataException("A confirmed goal was followed by a second announcement.");
 }
 match.Reset();
 var firstContextGoal = new MatchSnapshot(1000, 1, 0, MatchMode.Highlights,
@@ -381,9 +383,9 @@ var firstContextGoal = new MatchSnapshot(1000, 1, 0, MatchMode.Highlights,
 var quickEqualiserGoal = new MatchSnapshot(2250, 1, 1, MatchMode.Highlights,
     new[] { new MatchSignal(2, 2250, "EventGoalScored") });
 match.ObserveAfterGoalDetails(firstContextGoal, 0, false, _ => true);
-if (match.Observe(firstContextGoal, 6, false, _ => true).Next?.Scene != CommentaryScene.EarlyGoalContext ||
-    match.ObserveAfterGoalDetails(quickEqualiserGoal, 7, false, _ => true).Next?.Scene != CommentaryScene.Goal ||
-    match.Observe(quickEqualiserGoal, 13, false, _ => true).Next?.Scene != CommentaryScene.QuickEqualiser)
+if (match.Observe(firstContextGoal, 6, false, _ => true).Next != null ||
+    match.ObserveAfterGoalDetails(quickEqualiserGoal, 7, false, _ => true).Next?.AudioPosition != "quickequaliser" ||
+    match.Observe(quickEqualiserGoal, 13, false, _ => true).Next != null)
     throw new InvalidDataException("An equaliser within the reference interval was not recognised.");
 match.Reset();
 match.ObserveAfterGoalDetails(firstContextGoal, 0, false, _ => true);
@@ -419,24 +421,21 @@ match.Observe(saveAfterGoal, 6, true, _ => true);
 if (match.Observe(withdrawn, 6.5, false, _ => true).Next?.Scene != CommentaryScene.DisallowedGoal ||
     match.Observe(withdrawn, 7, false, _ => true).Next != null)
     throw new InvalidDataException("A cancelled goal left its already queued score description playable.");
-Console.WriteLine("Goal context: verified the previous score, timing and delayed follow-up.");
-foreach (var (competition, previousGoals, expected) in new[]
-{
-    ("PremierLeague", 1, (CommentaryScene?)CommentaryScene.FirstHalfTwoGoalLead),
-    ("PremierLeague", 2, (CommentaryScene?)CommentaryScene.FirstHalfCommandingLead),
-    ("DomesticCup", 1, null),
-    ("", 1, null),
-})
-{
-    match.Reset();
-    var leagueBuildUp = new MatchSnapshot(9999, previousGoals, 0, MatchMode.Highlights, Array.Empty<MatchSignal>(), competition);
-    var marginGoal = new MatchSnapshot(10000, previousGoals + 1, 0, MatchMode.Highlights,
-        new[] { new MatchSignal(1, 10000, "EventGoalScored") }, competition);
-    match.Observe(leagueBuildUp, 0, false, _ => true);
-    match.ObserveAfterGoalDetails(marginGoal, 1, false, _ => true);
-    if (match.Observe(marginGoal, 7, false, _ => true).Next?.Scene != expected)
-        throw new InvalidDataException("A first-half two-goal margin used the wrong competition context.");
-}
+Console.WriteLine("Goal context: verified a single confirmed announcement and no delayed follow-up.");
+match.Reset();
+match.Observe(new MatchSnapshot(3999, 1, 0, MatchMode.Highlights, Array.Empty<MatchSignal>()), 0, false, _ => true);
+var equalisingGoal = new MatchSnapshot(4000, 1, 1, MatchMode.Highlights,
+    new[] { new MatchSignal(1, 4000, "EventGoalScored") });
+var preferredGoal = match.ObserveAfterGoalDetails(equalisingGoal, 0.5, false, _ => true).Next;
+if (preferredGoal?.AudioPosition != "midfirsthalfequaliser")
+    throw new InvalidDataException("The available equaliser line did not replace a generic goal.");
+match.MarkPlaybackFailed(false);
+var fallbackGoal = match.Observe(equalisingGoal, 0.8, false, _ => true).Next;
+if (fallbackGoal?.Scene != CommentaryScene.Goal || fallbackGoal.AudioPosition != null)
+    throw new InvalidDataException("A failed equaliser recording prevented the generic goal.");
+match.MarkPlaybackStarted(fallbackGoal, 0.8);
+if (match.Observe(equalisingGoal, 6.5, false, _ => true).Next != null)
+    throw new InvalidDataException("The successful fallback was followed by a second line for the same goal.");
 
 foreach (var (code, gap, goalScene) in new[]
 {
@@ -1707,11 +1706,19 @@ var aggregateGoal = new MatchSnapshot(1000, 1, 0, MatchMode.Highlights,
     new[] { new MatchSignal(1, 1000, "EventGoalScored") }, aggregate: (1, 3));
 var aggregateScoreUpdated = new MatchSnapshot(1000, 1, 0, MatchMode.Highlights, Array.Empty<MatchSignal>(), aggregate: (2, 3));
 match.Observe(aggregateBeforeGoal, 0, false, _ => true);
-match.ObserveAfterGoalDetails(aggregateGoal, 1, false, _ => true);
-var aggregateFollowUp = match.Observe(aggregateScoreUpdated, 7, false, _ => true).Next;
-if (aggregateFollowUp?.Scene != CommentaryScene.AggregateGoalContext ||
-    aggregateFollowUp.AudioPosition != "aggregategoalcontext/home-pulls-one-back")
-    throw new InvalidDataException("The delayed goal context overlooked the updated aggregate score.");
+var legGoal = match.ObserveAfterGoalDetails(aggregateGoal, 1, false, _ => true).Next;
+if (legGoal?.Scene != CommentaryScene.Goal || legGoal.AudioPosition != null)
+    throw new InvalidDataException("An unconfirmed aggregate update displaced the goal.");
+match.MarkPlaybackStarted(legGoal, 1);
+if (match.Observe(aggregateScoreUpdated, 7, false, _ => true).Next != null)
+    throw new InvalidDataException("A late aggregate update replayed the goal.");
+match.Reset();
+match.Observe(aggregateBeforeGoal, 0, false, _ => true);
+var confirmedAggregateGoal = new MatchSnapshot(1000, 1, 0, MatchMode.Highlights,
+    aggregateGoal.Signals, aggregate: (2, 3));
+if (match.ObserveAfterGoalDetails(confirmedAggregateGoal, 1, false, _ => true).Next?.AudioPosition !=
+    "aggregategoalcontext/home-pulls-one-back")
+    throw new InvalidDataException("A confirmed aggregate fact did not replace the generic goal.");
 
 var distinctScenes = new[]
 {
@@ -4336,10 +4343,9 @@ var tiedBeforeGoal = new MatchSnapshot(18999, 1, 1, MatchMode.Highlights, Array.
 var leadLate = new MatchSnapshot(19000, 1, 2, MatchMode.Highlights,
     new[] { new MatchSignal(1, 19000, "EventGoalScored") });
 match.Observe(tiedBeforeGoal, 0, false, referenceRecordings.HasRecording);
-match.ObserveAfterGoalDetails(leadLate, 1, false, referenceRecordings.HasRecording);
-var lateCommentary = match.Observe(leadLate, 7, false, referenceRecordings.HasRecording).Next;
-if (lateCommentary?.Scene != CommentaryScene.GoAheadGoal ||
-    referenceRecordings.Select(lateCommentary.Scene, lateCommentary.AudioPosition)?.Name != "take-lead-late.wav")
+var lateCommentary = match.ObserveAfterGoalDetails(leadLate, 1, false, referenceRecordings.HasRecording).Next;
+if (lateCommentary?.Scene != CommentaryScene.Goal ||
+    referenceRecordings.Select(lateCommentary)?.Name != "take-lead-late.wav")
     throw new InvalidDataException("The late score context did not find the specific decoded recording.");
 match.Reset();
 var signoffOnly = match.Observe(europeanClosing, 0, false, referenceRecordings.HasRecording).Next;

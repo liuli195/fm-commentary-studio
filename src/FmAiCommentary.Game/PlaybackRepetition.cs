@@ -105,6 +105,11 @@ internal sealed class PlaybackRepetition
         {
             catalog.MatchSentenceLimit = int.MaxValue;
             selection = recent.Reserve(catalog, cue, now, out rejected);
+            if (selection == null && MatchCommentary.IsScoredGoal(cue.Scene))
+            {
+                selection = rejected;
+                rejected = null;
+            }
         }
 
         var position = (selection ?? rejected)?.Position ?? catalog.PositionFor(cue);
