@@ -56,9 +56,11 @@ internal sealed class LiveSpeechAudio : IDisposable
     }
 
     internal CommentaryCue Cue { get; }
+    internal double RequestedAt { get; }
     internal LiveLine Line { get; }
     internal Task<byte[]> Response { get; }
     internal bool Started { get; set; }
+    internal bool Deferred { get; set; }
     internal double? FirstSoundMs { get; private set; }
     internal bool HasPlayedAll(int playerPosition)
     {
@@ -86,9 +88,10 @@ internal sealed class LiveSpeechAudio : IDisposable
     }
 
     internal LiveSpeechAudio(DoubaoSpeechClient speech, ModelChoice voice, CommentaryCue cue, LiveLine line,
-        bool capture = false, Func<int, bool> allowDispatch = null)
+        bool capture = false, Func<int, bool> allowDispatch = null, double? requestedAt = null)
     {
         Cue = cue;
+        RequestedAt = requestedAt ?? cue.QueuedAt;
         Line = line;
         if (capture)
         {

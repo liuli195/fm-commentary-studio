@@ -11,10 +11,11 @@ namespace FmAiCommentary;
 internal sealed record TacticalTeamStatistics(int Clock, int HomeGoals, int AwayGoals,
     IReadOnlyDictionary<string, double> Home, IReadOnlyDictionary<string, double> Away)
 {
+    internal const int MaximumAge = 5 * 250;
     internal IReadOnlyDictionary<int, double> PlayerRatings { get; init; }
 
     internal bool AppliesTo(MatchSnapshot frame) =>
-        Clock <= frame.Clock && frame.Clock - Clock <= 1250 && HomeGoals == frame.HomeGoals && AwayGoals == frame.AwayGoals;
+        Clock <= frame.Clock && frame.Clock - Clock <= MaximumAge && HomeGoals == frame.HomeGoals && AwayGoals == frame.AwayGoals;
 
     internal bool HasSameValues(TacticalTeamStatistics previous) => previous != null &&
         HomeGoals == previous.HomeGoals && AwayGoals == previous.AwayGoals &&
@@ -146,15 +147,15 @@ internal sealed class TacticalCommentary
             "正文用一句自然的中文给出战术评论，最多90个字符。没有足够的新依据时正文填「无」。" +
             "根据所给资料自主决定是否引用数字以及怎么表达。只用有依据的事实，不从片段推算全场统计，分清事实和推测。" +
             "需要点名时直接写资料中的球队名和球员名，名字未知就略去，不用主队、客队、球员编号或占位符代称。" +
-            "不复述事件列表，不重复已播评论，正文不加标签、分行或英文事件名。");
+            "不复述事件列表，不重复已播评论，正文不加标签、分行或英文事件名。", tactical: true);
         var output = await writer.WriteAsync(model, prompt, cancellation).ConfigureAwait(false);
-        var draft = AdaptiveLineWriter.Parse(CommentaryScene.TacticalAnalysis, "tactics", output);
+        var draft = AdaptiveLineWriter.Parse(CommentaryScene.TacticalAnalysis, "tactics", output, out var canDeferAcrossHighlight);
         var text = draft.Text;
         if (text is "无" or "「无」" || text.IndexOfAny(new[] { '【', '】', '`' }) >= 0 ||
             text.TrimEnd('。', '！', '？', '!', '?').IndexOfAny(new[] { '。', '！', '？', '!', '?' }) >= 0 ||
             text.Contains("Event", StringComparison.Ordinal) || previousComments.Contains(text))
             return null;
         return new LiveLine("tactics/" + BaseVoiceCache.VoiceKey(text), text, draft.Direction, draft.Delivery,
-            new SpokenLine(text));
+            new SpokenLine(text), canDeferAcrossHighlight);
     }
 }

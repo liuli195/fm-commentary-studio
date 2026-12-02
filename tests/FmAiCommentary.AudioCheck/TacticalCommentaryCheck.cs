@@ -24,6 +24,8 @@ internal static class TacticalCommentaryCheck
             var payload = await request.Content.ReadAsStringAsync();
             using var json = System.Text.Json.JsonDocument.Parse(payload);
             var prompt = json.RootElement.GetProperty("messages")[0].GetProperty("content").GetString();
+            if (!prompt.Contains("canDeferAcrossHighlight"))
+                throw new InvalidDataException("The tactical writer must mark whether the unchanged line can follow another highlight.");
             if (!prompt.Contains("巴塞罗那") || !prompt.Contains("杜罗") || !prompt.Contains("EventDefaultShot") ||
                 expectCurrentStatistics && !prompt.Contains("RepeatedChances"))
                 throw new InvalidDataException("The tactical request must carry both team rosters and observed events.");
@@ -71,7 +73,7 @@ internal static class TacticalCommentaryCheck
             return new HttpResponseMessage(System.Net.HttpStatusCode.OK)
             {
                 Content = new StringContent(System.Text.Json.JsonSerializer.Serialize(
-                    new { choices = new[] { new { message = new { content = System.Text.Json.JsonSerializer.Serialize(new { text = responseText, direction = "平静地说出判断。", parameters = new { speed, volume = 0.9, pitch = -1 } }) } } } })),
+                    new { choices = new[] { new { message = new { content = System.Text.Json.JsonSerializer.Serialize(new { text = responseText, canDeferAcrossHighlight = true, direction = "平静地说出判断。", parameters = new { speed, volume = 0.9, pitch = -1 } }) } } } })),
             };
         }));
         var model = new ModelChoice("test", "test", System.Text.Json.Nodes.JsonNode.Parse(
@@ -95,7 +97,14 @@ internal static class TacticalCommentaryCheck
         if (!data.HasNewCurrentStatistics(frame, null) || data.HasNewCurrentStatistics(frame, data.StatisticsRevision))
             throw new InvalidDataException("A fresh team board alone must qualify for the existing quiet slot, once for each revision.");
         var line = await Write();
-        if (line?.Text != responseText || line.Direction != "平静地说出判断。" || line.Delivery != new VoiceDelivery(1.12, 0.9, -1))
+        foreach (var optionalFlag in new[] { "", ",\"canDeferAcrossHighlight\":false", ",\"canDeferAcrossHighlight\":\"true\"" })
+        {
+            var reply = """{"text":"双方还没射门。","direction":"平静地说。","parameters":{"speed":1,"volume":1,"pitch":0}""" + optionalFlag + "}";
+            AdaptiveLineWriter.Parse(CommentaryScene.TacticalAnalysis, "tacticalanalysis", reply, out var mayWait);
+            if (mayWait)
+                throw new InvalidDataException("Only an explicit true can authorize playing the same sentence after a highlight.");
+        }
+        if (line?.Text != responseText || !line.CanDeferAcrossHighlight || line.Direction != "平静地说出判断。" || line.Delivery != new VoiceDelivery(1.12, 0.9, -1))
             throw new InvalidDataException("A single qualified tactical response must reach playback.");
         foreach (var numeric in new[] { "控球率到了63%，但巴塞罗那还得把球送进危险区域。", "百分之六十三的控球，巴塞罗那还有提速的空间。", "15次成功传球给了巴塞罗那重新组织的机会。", "评分7.3的亚马尔是巴塞罗那值得利用的接应点。", "0比1落后的巴塞罗那需要更有耐心。" })
         {
@@ -159,8 +168,10 @@ internal static class TacticalCommentaryCheck
         if (match.CanQueueTactical(24.99, lastAnalysisRequest: 0) || !match.CanQueueTactical(25, lastAnalysisRequest: 0))
             throw new InvalidDataException("An unanswered model request must reuse the existing tactical interval.");
         var slowWriter = new MatchCommentary();
-        slowWriter.QueueTactical(line, frame, "上半场", queuedAt: 6);
-        if (slowWriter.Observe(frame, 6.1, false, _ => false).Next?.Scene != CommentaryScene.TacticalAnalysis)
+        var quietAfterShot = new MatchSnapshot(1980, 0, 1, MatchMode.Highlights, Array.Empty<MatchSignal>());
+        slowWriter.Observe(quietAfterShot, 0, false, _ => false);
+        slowWriter.QueueTactical(line, quietAfterShot, "上半场", queuedAt: 6);
+        if (slowWriter.Observe(quietAfterShot, 6.1, false, _ => false).Next?.Scene != CommentaryScene.TacticalAnalysis)
             throw new InvalidDataException("A fresh reply can enter the queue after six seconds of model writing.");
         match.QueueTactical(line, frame, "上半场", 1);
         var resultFrame = new MatchSnapshot(frame.Clock, 0, 1, MatchMode.Highlights,

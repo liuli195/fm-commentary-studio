@@ -1,3 +1,4 @@
 namespace FmAiCommentary;
 
-internal sealed record LiveLine(string Id, string Text, string Direction, VoiceDelivery Delivery, SpokenLine Speech);
+internal sealed record LiveLine(string Id, string Text, string Direction, VoiceDelivery Delivery, SpokenLine Speech,
+    bool CanDeferAcrossHighlight = false);
