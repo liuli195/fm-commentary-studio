@@ -3584,7 +3584,7 @@ EventRepeatCheck.Run();
 
 PlaybackPolicyCheck.Run();
 await TacticalCommentaryCheck.Run(doubaoProfile, completedResponse);
-TacticalFollowUpCheck.Run();
+await TacticalFollowUpCheck.Run(doubaoProfile, completedResponse);
 SentenceRepetitionCheck.Run();
 
 

@@ -468,7 +468,7 @@ internal sealed class MatchCommentary
     internal bool CanContinueTactical(CommentaryCue cue, MatchSnapshot frame, bool normalTacticalTiming) =>
         frame.FastForwarding || normalTacticalTiming && TacticalPhase(frame) != null && TacticalContentApplies(cue, frame);
 
-    private bool HasTacticalHighlight(double now) => goalUnderReview || penaltyUnderReview || WaitingForGoalDetails(now) ||
+    internal bool HasTacticalHighlight(double now) => goalUnderReview || penaltyUnderReview || WaitingForGoalDetails(now) ||
         pending.Any(other => BroadcastTier(other.Scene) == 2 && !HasExpired(other, now)) ||
         tacticalFrame is { Mode: MatchMode.Highlights } frame && lastShotClock is int shotClock &&
             (lastShotOutcome is not { } outcome || outcome.Clock < shotClock ||
@@ -1877,7 +1877,8 @@ internal sealed class MatchCommentary
             if (HasVarOffsideVerdict(signal.Clock, now))
                 return true;
             DiscardUnconfirmedGoal();
-            var verdict = new CommentaryCue(CommentaryScene.DisallowedGoal, signal.Code, signal.Clock, now);
+            var verdict = new CommentaryCue(CommentaryScene.DisallowedGoal, signal.Code, signal.Clock, now)
+                { SignalIndex = signal.Index, Team = signal.Team, Player = signal.PlayerText };
             if (deferredGoalVerdict is { Cue.Scene: CommentaryScene.IllegalGoal } illegal &&
                 now - illegal.Cue.QueuedAt < 2)
                 deferredGoalVerdict = (verdict, now + 5.5);
@@ -1891,7 +1892,8 @@ internal sealed class MatchCommentary
         if (signal.Code is "EventIllegalGoalScored" or "EventScoredIllegalPenalty")
         {
             DiscardUnconfirmedGoal();
-            deferredGoalVerdict ??= (new CommentaryCue(CommentaryScene.IllegalGoal, signal.Code, signal.Clock, now), now + 4.5);
+            deferredGoalVerdict ??= (new CommentaryCue(CommentaryScene.IllegalGoal, signal.Code, signal.Clock, now)
+                { SignalIndex = signal.Index, Team = signal.Team, Player = signal.PlayerText }, now + 4.5);
             return true;
         }
         return false;
@@ -2163,7 +2165,8 @@ internal sealed class MatchCommentary
             reportTrendQueued?.Invoke(cue);
         if (tacticalFrame is { FastForwarding: false, Mode: not MatchMode.Replay } && cue.SignalIndex >= 0 && BroadcastTier(cue.Scene) == 2 &&
             (IsShotOutcome(cue.Scene) || cue.Scene is CommentaryScene.VarGoalConfirmed or CommentaryScene.VarGoalOverturnedOffside or
-                CommentaryScene.PenaltyAwarded or CommentaryScene.VarPenaltyConfirmed or CommentaryScene.RedCard or CommentaryScene.RefereeRedAfterWarning))
+                CommentaryScene.PenaltyAwarded or CommentaryScene.VarPenaltyConfirmed or CommentaryScene.RedCard or
+                CommentaryScene.RefereeRedAfterWarning or CommentaryScene.IllegalGoal or CommentaryScene.DisallowedGoal))
             reportHighlightQueued?.Invoke(cue);
     }
 

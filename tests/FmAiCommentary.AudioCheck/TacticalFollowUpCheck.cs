@@ -1,10 +1,15 @@
 using System;
+using System.Linq;
+using System.Net;
+using System.Net.Http;
+using System.Threading;
+using System.Threading.Tasks;
 
 namespace FmAiCommentary;
 
 internal static class TacticalFollowUpCheck
 {
-    internal static void Run()
+    internal static async Task Run(ModelChoice voice, string response)
     {
         void Check(bool condition, string message)
         {
@@ -38,10 +43,9 @@ internal static class TacticalFollowUpCheck
                     "The estimated end must use the same interval as actual opening.");
             }
             match.MarkPlaybackStarted(original, 30);
-            preparation.BeginOriginal(original, "射门击中立柱。", 34, match.TacticalHighlightRevision);
-            Check(preparation.CanPrepareHighlight(match, original, 30, false) == (scenario != "early") &&
-                !preparation.CanPrepareHighlight(match, original, 30, true) &&
-                !preparation.CanPrepareHighlight(match, original, 33.9, false),
+            preparation.BeginOriginal(original, "射门击中立柱。", 34);
+            Check(preparation.CanPrepareHighlight(match, original, 30) == (scenario != "early") &&
+                !preparation.CanPrepareHighlight(match, original, 33.9),
                 "Preparation must wait for an available slot with enough time before the original ends.");
             var waiting = new CommentaryCue(CommentaryScene.TacticalAnalysis, "highlight-tactics", original.Clock, 31)
                 { AnalysisOriginal = original };
@@ -72,15 +76,29 @@ internal static class TacticalFollowUpCheck
             Check(!open, "A follow-up may only open at its original playback ending.");
         }
 
+        var deferred = new TacticalPreparation();
+        var deferredMatch = new MatchCommentary(reportHighlightQueued: deferred.OfferHighlight);
+        deferredMatch.Observe(Frame(1100, 1, "EventIllegalGoalScored"), 0, false, _ => true);
+        deferredMatch.Observe(Frame(1101, 2, "EventGoalDisallowed"), 1, false, _ => true);
+        var verdict = deferredMatch.Observe(Frame(1101), 6.5, false, _ => true).Next;
+        Check(verdict?.Scene == CommentaryScene.DisallowedGoal && verdict.SignalIndex == 2 &&
+            ReferenceEquals(verdict, deferred.Original), "A delayed confirmed verdict must retain its source identity.");
+
         var order = new TacticalPreparation();
         var cue = new CommentaryCue(CommentaryScene.Woodwork, "EventShotHitsPost", 1000, 30) { SignalIndex = 10 };
         order.OfferWhole();
         order.OfferHighlight(cue);
-        Check(order.WholeComesFirst && !order.HighlightComesFirst, "Early whole-match preparation must keep its place.");
+        Check(order.CanPrepareWhole && !order.HighlightComesFirst,
+            "Early whole-match preparation must keep its place without replacing an in-flight write.");
         order.ConsumeWhole();
         Check(order.HighlightComesFirst, "The next still-relevant candidate may take over.");
         order.OfferWhole();
         Check(order.HighlightComesFirst && !order.WholeComesFirst, "Late whole-match preparation must not take over.");
+        var replacement = new CommentaryCue(CommentaryScene.Woodwork, "EventShotHitsBar", 1000, 30.5) { SignalIndex = 10 };
+        order.OfferHighlight(replacement);
+        Check(ReferenceEquals(order.Original, replacement) && order.HighlightComesFirst,
+            "Replacing an unplayed original must preserve the same event's place.");
+        order.BeginOriginal(replacement, "射门击中横梁。", 35);
         order.ForgetHighlight();
         order.OfferHighlight(cue);
         Check(order.Original == null && order.WholeComesFirst, "Duplicate reports must not reopen the analysis opportunity.");
@@ -94,6 +112,70 @@ internal static class TacticalFollowUpCheck
             !order.ReserveSpeech(new SpokenLine("后卫位置很深。"), budget, 1), "Both kinds must share the same match cap.");
         order.Reset();
         Check(order.CanDispatch(line), "A new match entry must use a fresh charge history.");
+        var flow = new TacticalPreparation();
+        var fixtureMatch = new MatchCommentary(reportHighlightQueued: flow.OfferHighlight);
+        var originalCue = fixtureMatch.Observe(Frame(1000, 1, "EventShotHitsPost"), 30, false, _ => true).Next;
+        fixtureMatch.MarkPlaybackStarted(originalCue, 30);
+        flow.BeginOriginal(originalCue, "射门击中立柱。", 34);
+        var modelReply = new TaskCompletionSource<LiveLine>();
+        var writes = 0;
+        CancellationToken departedMatch = default;
+        Check(flow.TryStartWriting(token =>
+        {
+            departedMatch = token;
+            writes++;
+            return modelReply.Task;
+        }), "The earliest whole-match request must get the preparation slot.");
+        flow.OfferWhole();
+        Check(!flow.TryStartWriting(_ => { writes++; return modelReply.Task; }, originalCue) &&
+            !flow.TryStartSpeech(() => throw new InvalidOperationException("Speech started while writing.")) &&
+            !flow.CanPrepareWhole && !flow.CanPrepareHighlight(fixtureMatch, originalCue, 31) && writes == 1,
+            "A slow writer must prevent a second write or synthesis, regardless of the new event type.");
+        flow.CancelWriting(keepHighlight: true);
+        var fakeLine = new LiveLine("tactics/sample", "防线退得太深。", "", default, new SpokenLine("防线退得太深。"));
+        modelReply.SetResult(fakeLine);
+        Check(departedMatch.IsCancellationRequested && flow.Writing == null,
+            "A cancelled request's late reply must not be accepted.");
+        flow.ConsumeWhole();
+        Check(flow.CanPrepareHighlight(fixtureMatch, originalCue, 31) &&
+            flow.TryStartWriting(_ => { writes++; return Task.FromResult(fakeLine); }, originalCue),
+            "A legitimate later highlight can take the released position before its deadline.");
+        var written = await flow.Writing;
+        flow.CancelWriting(keepHighlight: true);
+
+        using var handler = new LocalSpeech(response);
+        using var http = new HttpClient(handler);
+        var speech = new DoubaoSpeechClient(http);
+        var fixtureBudget = new MatchStreamingBudget(0.15m);
+        var analysisCue = new CommentaryCue(CommentaryScene.TacticalAnalysis, "highlight-tactics", originalCue.Clock, 31)
+            { AnalysisOriginal = originalCue, LiveLine = written };
+        Check(flow.TryStartSpeech(() => new LiveSpeechAudio(speech, voice, analysisCue, written,
+            allowDispatch: characters => flow.ReserveSpeech(written.Speech, fixtureBudget, characters))),
+            "The prepared candidate must use the existing speech path.");
+        Check(!flow.TryStartWriting(_ => { writes++; return Task.FromResult(fakeLine); }) && writes == 2,
+            "The reserved synthesis must keep competing writers out until playback is decided.");
+        using var prepared = flow.Speech;
+        await prepared.Response;
+        flow.FinishOriginal(originalCue, true);
+        flow.Observe(fixtureMatch, Frame(1100), 34, false, _ => true, analysisCue, prepared.Ready, true, false,
+            out var speak);
+        Check(speak && handler.Calls == 1 && prepared.Dispatched?.RequestId == handler.RequestId &&
+            fixtureBudget.Used == prepared.Dispatched?.Characters,
+            "Playback readiness and the actual charge must refer to one simulated request.");
+        flow.DetachSpeech();
         Console.WriteLine("Tactical follow-up: original identity, event order, opening deadline, frequency, replay protection and dispatch deduplication verified.");
+    }
+
+    private sealed class LocalSpeech(string response) : HttpMessageHandler
+    {
+        internal int Calls { get; private set; }
+        internal Guid RequestId { get; private set; }
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Calls++;
+            RequestId = Guid.Parse(request.Headers.GetValues("X-Request-Id").Single());
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(response) });
+        }
     }
 }
