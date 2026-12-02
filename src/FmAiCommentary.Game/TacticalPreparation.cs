@@ -87,12 +87,22 @@ internal sealed class TacticalPreparation
 
         internal bool TryStartWriting(Func<CancellationToken, Task<LiveLine>> write, CommentaryCue highlight = null)
     {
-        if (Writing != null || Speech != null)
+        if (Writing != null || Speech != null ||
+            (highlight == null ? !WholeComesFirst : !HighlightComesFirst || !ReferenceEquals(highlight, Original)))
             return false;
         writingCancellation = new CancellationTokenSource();
         WritingHighlight = highlight;
         Writing = write(writingCancellation.Token);
         return true;
+    }
+
+    internal Task<LiveLine> DiscardUnusableWholeWriting()
+    {
+        if (WritingHighlight != null || Writing is not { IsCompleted: true } completed ||
+            completed.IsCompletedSuccessfully && completed.Result != null)
+            return null;
+        CancelWriting(keepHighlight: true);
+        return completed;
     }
 
     internal void CancelWriting(bool keepHighlight)
@@ -131,7 +141,11 @@ internal sealed class TacticalPreparation
         HighlightComesFirst && Writing == null && Speech == null && ReferenceEquals(Original, current) && ExpectedEnd is double end &&
         HasTimeForSpeech(end - now) && match.TacticalIntervalElapsed(end) && !match.HasTacticalHighlight(now);
 
-    internal static bool HasTimeForSpeech(double remaining) =>
+    internal bool CanSendHighlight(MatchCommentary match, CommentaryCue original, double now, bool originalCanFinish) =>
+        originalCanFinish && ReferenceEquals(Original, original) && ExpectedEnd is double end &&
+        HasTimeForSpeech(end - now) && match.TacticalIntervalElapsed(end) && !match.HasTacticalHighlight(now);
+
+    private static bool HasTimeForSpeech(double remaining) =>
         remaining >= (double)LiveSpeechAudio.StartupBufferSamples / DoubaoSpeechClient.SampleRate;
 
     internal bool CanDispatch(SpokenLine line) => !dispatched.Contains(SpokenLine.TextKey(line.Full));

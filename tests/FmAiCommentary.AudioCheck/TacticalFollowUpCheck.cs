@@ -21,7 +21,7 @@ internal static class TacticalFollowUpCheck
             new(clock, 0, 0, MatchMode.Highlights, code == null ? Array.Empty<MatchSignal>() :
                 new[] { new MatchSignal(index, clock, code) }) { FastForwarding = fast };
 
-        foreach (var scenario in new[] { "ready", "late", "new highlight", "fade", "fast", "early", "missing" })
+        foreach (var scenario in new[] { "ready", "late", "new highlight", "unresolved shot", "fade", "fast", "early", "missing" })
         {
             var preparation = new TacticalPreparation();
             var match = new MatchCommentary(reportHighlightQueued: preparation.OfferHighlight);
@@ -54,10 +54,15 @@ internal static class TacticalFollowUpCheck
             var next = scenario switch
             {
                 "new highlight" => Frame(1200, 2, "EventShotHitsBar"),
+                "unresolved shot" => new MatchSnapshot(1200, 0, 0, MatchMode.Highlights, new[]
+                {
+                    new MatchSignal(2, 1199, "EventDefaultShot"),
+                    new MatchSignal(3, 1200, "EventPassShortLeft"),
+                }),
                 "fast" => Frame(1200, fast: true),
                 _ => Frame(1200, 2, "EventPassShortLeft"),
             };
-            var result = preparation.Observe(match, next, 34, false, _ => true, waiting,
+            var result = preparation.Observe(match, next, 34, false, cue => cue.Scene != CommentaryScene.Shot, waiting,
                 scenario != "late", scenario != "fast", false, out var open);
             Check(open == (scenario == "ready"), $"Unexpected decision for the {scenario} follow-up.");
             if (scenario == "ready")
@@ -72,6 +77,9 @@ internal static class TacticalFollowUpCheck
                 Check(result.Next?.Source == "EventShotHitsBar" && ReferenceEquals(result.Next, preparation.Original),
                     "New highlights take over without losing their own follow-up opportunity.");
             }
+            if (scenario == "unresolved shot")
+                Check(result.Next?.Source == "EventPassShortLeft",
+                    $"Rejecting a follow-up must release ordinary playback in the same frame: {result.Next?.Scene}.");
             preparation.Observe(match, Frame(1220), 34.1, false, _ => true, waiting, true, true, false, out open);
             Check(!open, "A follow-up may only open at its original playback ending.");
         }
@@ -102,6 +110,12 @@ internal static class TacticalFollowUpCheck
         order.ForgetHighlight();
         order.OfferHighlight(cue);
         Check(order.Original == null && order.WholeComesFirst, "Duplicate reports must not reopen the analysis opportunity.");
+        var failedOriginal = new CommentaryCue(CommentaryScene.Woodwork, "EventShotHitsPost", 1350, 40) { SignalIndex = 12 };
+        order.ConsumeWhole();
+        order.OfferHighlight(failedOriginal);
+        order.OfferWhole();
+        order.FinishOriginal(failedOriginal, false);
+        Check(order.CanPrepareWhole, "A failed original must immediately release the opportunity to the next eligible event.");
 
         var line = new SpokenLine("射门受到压迫。");
         var budget = new MatchStreamingBudget(0.15m);
@@ -113,6 +127,7 @@ internal static class TacticalFollowUpCheck
         order.Reset();
         Check(order.CanDispatch(line), "A new match entry must use a fresh charge history.");
         var flow = new TacticalPreparation();
+        flow.OfferWhole();
         var fixtureMatch = new MatchCommentary(reportHighlightQueued: flow.OfferHighlight);
         var originalCue = fixtureMatch.Observe(Frame(1000, 1, "EventShotHitsPost"), 30, false, _ => true).Next;
         fixtureMatch.MarkPlaybackStarted(originalCue, 30);
@@ -126,17 +141,15 @@ internal static class TacticalFollowUpCheck
             writes++;
             return modelReply.Task;
         }), "The earliest whole-match request must get the preparation slot.");
-        flow.OfferWhole();
+        flow.ConsumeWhole();
         Check(!flow.TryStartWriting(_ => { writes++; return modelReply.Task; }, originalCue) &&
             !flow.TryStartSpeech(() => throw new InvalidOperationException("Speech started while writing.")) &&
             !flow.CanPrepareWhole && !flow.CanPrepareHighlight(fixtureMatch, originalCue, 31) && writes == 1,
             "A slow writer must prevent a second write or synthesis, regardless of the new event type.");
-        flow.CancelWriting(keepHighlight: true);
+        modelReply.SetResult(null);
+        Check(flow.DiscardUnusableWholeWriting() == modelReply.Task && departedMatch.IsCancellationRequested && flow.Writing == null,
+            "A completed empty analysis must release the position while the original is playing.");
         var fakeLine = new LiveLine("tactics/sample", "防线退得太深。", "", default, new SpokenLine("防线退得太深。"));
-        modelReply.SetResult(fakeLine);
-        Check(departedMatch.IsCancellationRequested && flow.Writing == null,
-            "A cancelled request's late reply must not be accepted.");
-        flow.ConsumeWhole();
         Check(flow.CanPrepareHighlight(fixtureMatch, originalCue, 31) &&
             flow.TryStartWriting(_ => { writes++; return Task.FromResult(fakeLine); }, originalCue),
             "A legitimate later highlight can take the released position before its deadline.");
@@ -149,6 +162,8 @@ internal static class TacticalFollowUpCheck
         var fixtureBudget = new MatchStreamingBudget(0.15m);
         var analysisCue = new CommentaryCue(CommentaryScene.TacticalAnalysis, "highlight-tactics", originalCue.Clock, 31)
             { AnalysisOriginal = originalCue, LiveLine = written };
+        Check(!flow.CanSendHighlight(fixtureMatch, originalCue, 31, false) &&
+            flow.CanSendHighlight(fixtureMatch, originalCue, 31, true), "A fading original must not permit paid synthesis.");
         Check(flow.TryStartSpeech(() => new LiveSpeechAudio(speech, voice, analysisCue, written,
             allowDispatch: characters => flow.ReserveSpeech(written.Speech, fixtureBudget, characters))),
             "The prepared candidate must use the existing speech path.");

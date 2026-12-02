@@ -488,6 +488,8 @@ internal sealed class MatchCommentary
 
     internal bool HasQueuedTacticalAnalysis => pending.Any(cue => cue.Scene == CommentaryScene.TacticalAnalysis);
 
+    internal bool HasPendingPlayback(CommentaryCue cue) => pending.Contains(cue);
+
     internal bool CanStartPreparedTactical(CommentaryCue cue, double now) =>
         !WaitingForTacticalOpening(now) && !(now - lastPlaybackStarted < MinimumPlaybackGap) &&
         RoutineIntervalReason(cue, now, "开播前") == null;
@@ -1241,6 +1243,8 @@ internal sealed class MatchCommentary
         DiscardPending(cue => RoutineIntervalReason(cue, now, "开播前"));
         if (tacticalFrame is { FastForwarding: true })
             return new CommentaryDecision(null, stopCurrent: stopCurrent);
+        var holdForLiveSpeech = liveReservation != null && (liveReservation.AnalysisOriginal == null ||
+            !stopCurrent && !HasTacticalHighlight(now));
         var kickoffAfterIntroduction = !playing && introductionPlayed &&
             pending.Any(cue => cue.Scene == CommentaryScene.Kickoff);
         var nextIndex = -1;
@@ -1253,7 +1257,7 @@ internal sealed class MatchCommentary
                 WaitingForGoalDetails(now) && Priority(candidate) < 95 ||
                 playing && candidate == CommentaryScene.RefereeCallsPlayerOver && lastStartedCue is { } foul &&
                     foul.Clock == cue.Clock && IsFoulCall(foul) ||
-                liveReservation != null && BroadcastTier(candidate) != 2 ||
+                holdForLiveSpeech && BroadcastTier(candidate) != 2 ||
                 protectingIntroduction && (candidate == CommentaryScene.Kickoff || !CanInterruptLive(candidate)) ||
                 kickoffAfterIntroduction && !CanInterruptLive(candidate))
                 continue;
@@ -2166,7 +2170,7 @@ internal sealed class MatchCommentary
         if (tacticalFrame is { FastForwarding: false, Mode: not MatchMode.Replay } && cue.SignalIndex >= 0 && BroadcastTier(cue.Scene) == 2 &&
             (IsShotOutcome(cue.Scene) || cue.Scene is CommentaryScene.VarGoalConfirmed or CommentaryScene.VarGoalOverturnedOffside or
                 CommentaryScene.PenaltyAwarded or CommentaryScene.VarPenaltyConfirmed or CommentaryScene.RedCard or
-                CommentaryScene.RefereeRedAfterWarning or CommentaryScene.IllegalGoal or CommentaryScene.DisallowedGoal))
+                CommentaryScene.RefereeRedAfterWarning))
             reportHighlightQueued?.Invoke(cue);
     }
 

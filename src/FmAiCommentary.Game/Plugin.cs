@@ -1334,7 +1334,11 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
                     commentary.MarkPlaybackFailed(speaker != null && speaker.isPlaying);
             }
             else if (tacticalCue || !Play(next, activeRecordings, now, snapshot.Mode))
+            {
+                if (!commentary.HasPendingPlayback(next))
+                    tacticalPreparation.FinishOriginal(next, false);
                 commentary.MarkPlaybackFailed(speaker != null && speaker.isPlaying);
+            }
         }
         UpdateTactics(snapshot, now, keepTacticalTiming, decision.Next == null);
 
@@ -1369,6 +1373,10 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
         if (tacticalPreparation.WritingHighlight == null && tacticalPreparation.Writing != null && (tacticalInput is not { } previous || previous.Phase != phase ||
             previous.Home != input.Home || previous.Away != input.Away))
             CancelTacticalRequest();
+        var rejected = tacticalPreparation.DiscardUnusableWholeWriting();
+        if (rejected?.IsFaulted == true)
+            Record(rejected.Exception?.GetBaseException() is TextModelRejection rejection
+                ? $"战术写词失败。{rejection.Message}" : "战术写词失败，继续比赛解说。");
         if (TryUpdateHighlightAnalysis(snapshot, now, voice) || phase == null)
             return;
         if (!noSelectedCue || liveSpeech != null || (speaker != null && speaker.isPlaying) ||
@@ -1379,9 +1387,6 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
             CancelTacticalRequest();
             if (ready.IsCompletedSuccessfully && ready.Result is { } line)
                 commentary.QueueTactical(line, snapshot, phase, queuedAt: now, writingOrigin: tacticalWritingOrigin);
-            else if (ready.IsFaulted)
-                Record(ready.Exception?.GetBaseException() is TextModelRejection rejected
-                    ? $"战术写词失败。{rejected.Message}" : "战术写词失败，继续比赛解说。");
             return;
         }
         if (newWhole && tacticalPreparation.CanPrepareWhole && configuration.SelectedTextModel is { } writer &&
@@ -1434,8 +1439,9 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
                 TacticalContext = (phase, context.Home, context.Away, context.Clock,
                     commentary.TacticalHighlightRevision, context.StatisticsRevision),
             };
-            if (line != null && endsAt is double end && TacticalPreparation.HasTimeForSpeech(end - now) &&
-                ReferenceEquals(playbackTimeline.Current, original) && speaker != null && speaker.isPlaying && fadeStarted < 0f &&
+            var originalCanFinish = ReferenceEquals(playbackTimeline.Current, original) &&
+                speaker != null && speaker.isPlaying && fadeStarted < 0f;
+            if (line != null && tacticalPreparation.CanSendHighlight(commentary, original, now, originalCanFinish) &&
                 commentary.TacticalContentApplies(cue, snapshot, tactics.CurrentStatisticsRevision(snapshot)) &&
                 TryPrepareTacticalSpeech(cue, voice, now))
                 return true;
