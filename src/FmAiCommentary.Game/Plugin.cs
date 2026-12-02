@@ -1948,6 +1948,8 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
                 repetition.Played(selection, selection.Scene ?? cue.Scene);
             CommitStartedPlayback(cue, selection.Speech, now, recordRepetition);
             Record($"已开播：{name}，{cue.Scene}，{cue.Source}，{cue.Clock}");
+            if (selection.Scene is { } recordingScene && recordingScene != cue.Scene)
+                Record($"实播录音用途：{recordingScene}，{selection.Position}，{cue.Clock}");
             return true;
         }
         Record($"录音未能开播：{name}");

@@ -133,14 +133,11 @@ internal sealed class RecordingCatalog
         Count++;
     }
 
-    internal bool HasRecording(CommentaryCue cue) => HasRecording(cue, excludingFailed: false);
+    internal bool HasRecording(CommentaryCue cue) => HasRecordingAt(PositionFor(cue));
 
-    internal bool HasRecording(CommentaryCue cue, bool excludingFailed)
-    {
-        var position = PositionFor(cue);
-        return byPosition.TryGetValue(position, out var clips) &&
-            (!excludingFailed ? clips.Count > 0 : clips.Exists(clip => cue.FailedRecordings?.Contains(clip.Name) != true));
-    }
+    internal bool HasRetryRecording(CommentaryCue cue) => CandidatePositions(cue)
+        .Any(position => byPosition.TryGetValue(position, out var clips) &&
+            clips.Exists(clip => cue.FailedRecordings?.Contains(clip.Name) != true));
 
     internal bool HasRecordingAt(string position) => byPosition.TryGetValue(position, out var recordings) && recordings.Count > 0;
 
@@ -209,18 +206,28 @@ internal sealed class RecordingCatalog
 
     internal RecordingSelection Reserve(CommentaryCue cue, SpokenLine? excludedSpeech = null)
     {
-        var position = PositionFor(cue);
         Predicate<Recording> allowed = excludedSpeech.HasValue || cue.FailedRecordings != null
             ? candidate => candidate.SpeechKey != excludedSpeech?.Full && cue.FailedRecordings?.Contains(candidate.Name) != true
             : null;
-        var clip = Choose(position, allowed);
-        if (clip == null && !cue.ExactPositionOnly && shareStarterRecordings && position != GeneralSavePosition &&
-            SharedStarterScene(cue.Scene) == CommentaryScene.ShotSaved)
+        foreach (var position in CandidatePositions(cue))
         {
-            position = GeneralSavePosition;
-            clip = Choose(position, allowed);
+            if (Choose(position, allowed) is { } clip)
+                return new RecordingSelection(clip, position) { Scene = cue.RecordingScene ?? cue.Scene };
         }
-        return clip == null ? null : new RecordingSelection(clip, position) { Scene = cue.RecordingScene ?? cue.Scene };
+        return null;
+    }
+
+    private IEnumerable<string> CandidatePositions(CommentaryCue cue)
+    {
+        var position = PositionFor(cue);
+        yield return position;
+        if (cue.ExactPositionOnly)
+            yield break;
+        var original = DefaultPosition(cue.Scene);
+        if (cue.FailedRecordings != null && position != original && HasClips(original))
+            yield return original;
+        if (shareStarterRecordings && position != GeneralSavePosition && SharedStarterScene(cue.Scene) == CommentaryScene.ShotSaved)
+            yield return GeneralSavePosition;
     }
 
     internal void MarkPlayed(RecordingSelection selection) => RememberPlayed(selection.Position, selection.Clip.Name);

@@ -77,7 +77,7 @@ internal static class EventRepeatCheck
             new MatchSignal(1, 400, "EventGoalkeeperHeld", team: "Home")).Next;
         unlinkedShot.MarkPlaybackStarted(unlinkedSave, 1);
         if (Step(unlinkedShot, 1.3, true, null, 0,
-                new MatchSignal(2, 402, "EventSoloGoalMissed", team: "Home")).Next?.Scene != CommentaryScene.BigMiss)
+                new MatchSignal(2, 400, "EventSoloGoalMissed", team: "Home")).Next?.Scene != CommentaryScene.BigMiss)
             throw new InvalidDataException("An unfamiliar shot result was suppressed solely because its clock and team were close.");
         OneCall("EventRunPastOpponentWithPace", "EventCreateSpaceWithSkillMove");
         OneCall("EventPerfectSlideTackle", "EventGoodIntercept");
@@ -141,6 +141,18 @@ internal static class EventRepeatCheck
         if (Step(match, 1.54, true, null, 0, new MatchSignal(4, 403, "EventShotHitsPost")).Next != null ||
             Step(match, 2.4, false, null, 0, post).Next != null)
             throw new InvalidDataException("A duplicate shot result must not cut the keeper call or play later.");
+
+        var sameShotGoal = new MatchCommentary();
+        var goalAndPost = Step(sameShotGoal, 1, false, null, 1,
+            new MatchSignal(1, 400, "EventDefaultShot"),
+            new MatchSignal(2, 400, "EventShotHitsPost"),
+            new MatchSignal(3, 400, "EventGoalScored", team: "Away"));
+        var confirmedGoal = goalAndPost.Next ?? Tick(sameShotGoal, 1.05, 400, away: 1).Next;
+        if (confirmedGoal == null)
+            throw new InvalidDataException("The confirmed goal must replace the same shot's woodwork report.");
+        sameShotGoal.MarkPlaybackStarted(confirmedGoal, 1.05);
+        if (Tick(sameShotGoal, 1.6, 400, away: 1).Next != null)
+            throw new InvalidDataException("A single confirmed goal must not be followed by the same shot's woodwork.");
 
         var rebound = Step(match, 2.5, false, null, 0,
             new(5, 405, "EventDefaultShot"), new(6, 406, "EventShotHitsPost")).Next;

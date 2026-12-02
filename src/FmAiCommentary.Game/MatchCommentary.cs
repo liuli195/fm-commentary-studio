@@ -374,7 +374,6 @@ internal sealed class MatchCommentary
     private int? lastShotClock;
     private int? lastShotIndex;
     private readonly HashSet<(int Index, int Clock)> playedShots = new();
-    private CommentaryCue lastUnidentifiedShotResult;
     private (int Clock, int SignalIndex)? lastShotOutcome;
     private int? lastHalfSummaryClock;
     private int? lastKeyChallengeClock;
@@ -598,7 +597,6 @@ internal sealed class MatchCommentary
         lastShotClock = null;
         lastShotIndex = null;
         playedShots.Clear();
-        lastUnidentifiedShotResult = null;
         lastShotOutcome = null;
         lastHalfSummaryClock = null;
         tacticalIntervalClock = null;
@@ -654,13 +652,8 @@ internal sealed class MatchCommentary
         current = cue.Scene;
         lastPlaybackStarted = now;
         lastStartedCue = cue;
-        if (!shootout.Started && IsShotResult(cue.Scene))
-        {
-            if (cue.ShotAttempt is { } shot)
-                playedShots.Add(shot);
-            else
-                lastUnidentifiedShotResult = cue;
-        }
+        if (!shootout.Started && (IsShotResult(cue.Scene) || IsScoredGoal(cue.Scene)) && cue.ShotAttempt is { } shot)
+            playedShots.Add(shot);
         if (IsInterceptionCommentary(cue.Scene))
             lastInterceptionPlayback = (cue, now);
         if (cue.Scene is CommentaryScene.DisallowedGoal or CommentaryScene.IllegalGoal)
@@ -714,7 +707,7 @@ internal sealed class MatchCommentary
     internal void RetryFailedRecording(CommentaryCue cue, string recording, RecordingCatalog catalog, double now)
     {
         (cue.FailedRecordings ??= new(StringComparer.OrdinalIgnoreCase)).Add(recording);
-        if (ReferenceEquals(cue, selectedCue) && !HasExpired(cue, now) && catalog.HasRecording(cue, excludingFailed: true))
+        if (ReferenceEquals(cue, selectedCue) && !HasExpired(cue, now) && catalog.HasRetryRecording(cue))
             pending.Insert(0, cue);
     }
 
@@ -2174,7 +2167,8 @@ internal sealed class MatchCommentary
             return;
         }
         if (IsScoredGoal(cue.Scene))
-            DiscardPending(item => !IsScoredGoal(item.Scene) && !IsShotResult(item.Scene), "进球结束前一轮待播");
+            DiscardPending(item => !IsScoredGoal(item.Scene) &&
+                (!IsShotResult(item.Scene) || SameIdentifiedShot(item, cue)), "进球结束前一轮待播");
         if (IsRoutineLeadIn(cue.Scene) && pending.Any(item => item.LiveLine == null && CoversRoutineLeadIn(cue, item)))
         {
             reportSkip?.Invoke(cue, "同回合已有更明确的进攻播报");
@@ -2451,22 +2445,18 @@ internal sealed class MatchCommentary
         first != null && first.Clock == next.Clock && IsMissResult(first.Scene) &&
         SameShotResult(first, next);
 
-    private static bool SameShotResult(CommentaryCue first, CommentaryCue next) =>
-        IsShotResult(first.Scene) && IsShotResult(next.Scene) &&
-        (first.ShotAttempt is { } shot && next.ShotAttempt is { } nextShot
-            ? shot == nextShot
-            : !first.ShotAttempt.HasValue && !next.ShotAttempt.HasValue &&
-                first.Clock == next.Clock && first.Source != next.Source);
+    private static bool SameIdentifiedShot(CommentaryCue first, CommentaryCue next) =>
+        first.ShotAttempt is { } shot && shot == next.ShotAttempt;
 
-    private bool RepeatsShotResult(CommentaryCue cue, double now) =>
-        IsShotResult(cue.Scene) && (cue.ShotAttempt is { } shot
-            ? playedShots.Contains(shot)
-            : lastUnidentifiedShotResult is { } previous && now - previous.QueuedAt < 3 &&
-              SameShotResult(previous, cue));
+    private static bool SameShotResult(CommentaryCue first, CommentaryCue next) =>
+        IsShotResult(first.Scene) && IsShotResult(next.Scene) && SameIdentifiedShot(first, next);
+
+    private bool RepeatsShotResult(CommentaryCue cue) =>
+        IsShotResult(cue.Scene) && cue.ShotAttempt is { } shot && playedShots.Contains(shot);
 
     private string PlaybackRepeatReason(CommentaryCue cue, double now)
     {
-        if (!shootout.Started && RepeatsShotResult(cue, now))
+        if (!shootout.Started && RepeatsShotResult(cue))
             return "同一次射门结果已有播报";
         if (IsInterceptionCommentary(cue.Scene) && lastInterceptionPlayback is { } interception &&
             now - interception.At < 5 && !IsIndependentInterception(interception.Cue, cue))

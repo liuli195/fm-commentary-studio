@@ -107,10 +107,12 @@ internal sealed class PlaybackRepetition
             selection = recent.Reserve(catalog, cue, now, out rejected);
             if (selection == null && MatchCommentary.IsScoredGoal(cue.Scene))
             {
-                var fallback = cue.PlaybackFallback;
-                if (fallback != null)
+                for (var fallback = cue.PlaybackFallback; fallback != null && selection == null; fallback = fallback.PlaybackFallback)
+                {
                     fallback.FailedRecordings = cue.FailedRecordings;
-                selection = (fallback == null ? null : recent.Reserve(catalog, fallback, now, out _)) ?? rejected;
+                    selection = recent.Reserve(catalog, fallback, now, out _);
+                }
+                selection ??= rejected;
                 rejected = null;
             }
         }
