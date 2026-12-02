@@ -2771,7 +2771,8 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
             var code = eventId.ToString();
             var isGoal = mode != MatchMode.Replay && eventId.IsAnyTypeOfGoal();
             var boundaryGoal = mode == MatchMode.Idle && MatchCommentary.IsBoundaryGoalSignal(code, isGoal);
-            if (terminalOnly && !MatchSignal.IsFinalResult(code) && !MatchSignal.IsShootoutEvent(code) &&
+            if (terminalOnly && !(mode == MatchMode.Idle && MatchSignal.IsOpeningKickoff(code, matchEvent.TimeSlice)) &&
+                !MatchSignal.IsFinalResult(code) && !MatchSignal.IsShootoutEvent(code) &&
                 !boundaryGoal && !MatchSignal.IsGoalVerdictOrReview(code) && !MatchSignal.IsHalftimeResult(code) && code != "EventHalfTimeExtraTime")
                 continue;
             var display = MatchSignal.NeedsDisplayText(code) ? ReadDisplayText(matchEvent, MatchSignal.NeedsSaveDescription(code)) : "";
