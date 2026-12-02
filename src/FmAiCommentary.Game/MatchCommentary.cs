@@ -425,7 +425,7 @@ internal sealed class MatchCommentary
     private CommentaryCue lastPlayedPassSequence;
     private int? lastDangerousPositionClock;
     private int? lastOffsideFlagClock;
-    private (int Index, int Clock, double At)? recentOffside;
+    private (int Index, int Clock, double At, string Team, int? ShotIndex)? recentOffside;
     private readonly HashSet<ReplayEvent> playedReplays = new();
     private readonly Dictionary<ReplayEvent, GoalCoverage> spokenGoals = new();
     private CommentaryCue pendingVerbalWarning;
@@ -1430,11 +1430,19 @@ internal sealed class MatchCommentary
 
     private void RecordOffside(MatchSignal signal, double now, bool reviewVerdict = false)
     {
-        if (recentOffside is { } previous && (previous.Clock == signal.Clock ||
-            reviewVerdict && InSameReview(signal.Clock, previous.Clock) &&
-            !(lastShotClock is int shot && shot > previous.Clock && shot <= signal.Clock)))
-            return;
-        recentOffside = (signal.Index, signal.Clock, now);
+        var shotIndex = WithinWindow(signal.Clock, lastShotClock, ReviewWindow) ? lastShotIndex : null;
+        if (recentOffside is { } previous)
+        {
+            var newAction = previous.ShotIndex.HasValue && shotIndex.HasValue && previous.ShotIndex != shotIndex ||
+                !reviewVerdict && OpposingMatchTeams(previous.Team, signal.Team);
+            if (!newAction && (previous.Clock == signal.Clock || reviewVerdict && InSameReview(signal.Clock, previous.Clock)))
+            {
+                if (reviewVerdict)
+                    recentOffside = (previous.Index, previous.Clock, now, previous.Team, previous.ShotIndex);
+                return;
+            }
+        }
+        recentOffside = (signal.Index, signal.Clock, now, signal.Team, shotIndex);
     }
 
     private static bool WithinReplay(MatchSnapshot frame, ReplayEvent replay) =>
