@@ -1097,9 +1097,8 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
         var gameSpeed = MathF.Round(frame.CurrentPlaybackSpeed, 2);
         var jumped = Math.Abs((long)frame.CurrentTimeSlice - lastLiveClock) >= 250;
         var normalHighlightSpeed = mode == MatchMode.Highlights ? ReadNormalHighlightSpeed() : null;
-        var fastForwarding = gameSpeed > 0 &&
-            (gameMode == MatchPlaybackMode.BetweenHighlightsFast || gameSpeed > normalHighlightSpeed);
-        var keepTacticalTiming = !jumped && !fastForwarding &&
+        var fastForwarding = MatchCommentary.IsFastForwarding(mode, gameSpeed, normalHighlightSpeed);
+        var keepTacticalTiming = !jumped &&
             MatchCommentary.CanUseTacticalPlaybackSpeed(mode, gameSpeed, normalHighlightSpeed);
         var atLineup = MatchCommentary.CanStillBeAtLineup(frame.CurrentTimeSlice, mode) && ReadLineup(now);
         if (liveSpeech is { Started: true } && jumped)

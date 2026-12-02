@@ -496,6 +496,9 @@ internal sealed class MatchCommentary
         pending.Count == 0 && !WaitingForTacticalOpening(now) && now - lastAnalysisRequest >= stateOfPlayInterval &&
         RoutineIntervalReason(new CommentaryCue(CommentaryScene.TacticalAnalysis, "tactics", 0, now), now, "") == null;
 
+    internal static bool IsFastForwarding(MatchMode mode, float speed, float? normalHighlightSpeed) =>
+        speed > 0 && (mode == MatchMode.Idle || mode == MatchMode.Highlights && speed > normalHighlightSpeed);
+
     internal static bool CanUseTacticalPlaybackSpeed(MatchMode mode, float speed, float? normalHighlightSpeed) =>
         mode == MatchMode.Idle && speed == 0 ||
         mode == MatchMode.Highlights && speed > 0 && speed <= normalHighlightSpeed;

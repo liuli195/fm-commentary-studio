@@ -189,6 +189,13 @@ internal static class TacticalCommentaryCheck
         var keepSpeech = match.Observe(missingHighlight, 2.1, true, _ => false, tacticalCue);
         if (keepSpeech.Next != null || keepSpeech.StopCurrent || keepSpeech.FadeCurrent)
             throw new InvalidDataException("A highlight without a fixed recording must leave the current tactical line playing.");
+        if (!MatchCommentary.IsFastForwarding(MatchMode.Idle, 20, null) ||
+            !MatchCommentary.IsFastForwarding(MatchMode.Idle, 40, null) ||
+            !MatchCommentary.IsFastForwarding(MatchMode.Highlights, 3, 1.5f) ||
+            MatchCommentary.IsFastForwarding(MatchMode.Highlights, 1.5f, 1.5f) ||
+            MatchCommentary.IsFastForwarding(MatchMode.Idle, 0, null) ||
+            MatchCommentary.IsFastForwarding(MatchMode.Replay, 3, null))
+            throw new InvalidDataException("Fast forward includes both speeds between highlights, but excludes a halted clock and replay.");
         var fastMatch = new MatchCommentary();
         fastMatch.QueueTactical(line, quiet, "上半场", 1);
         var startedCue = fastMatch.Observe(quiet, 2, false, _ => true).Next
@@ -215,10 +222,24 @@ internal static class TacticalCommentaryCheck
         if (resumed.Next?.Scene != CommentaryScene.Woodwork)
             throw new InvalidDataException("Normal playback must resume with an eligible highlight.");
 
-        var fastGoal = new MatchSnapshot(1930, 1, 1, MatchMode.Highlights,
-            new[] { new MatchSignal(1, 1930, "EventGoalScored", team: "Home", nativeAnyGoal: true) }) { FastForwarding = true };
-        if (new MatchCommentary().Observe(fastGoal, 3, false, _ => true).Next != null)
-            throw new InvalidDataException("Fast forward must not start a goal call.");
+        foreach (var fastForwarding in new[] { true, false })
+        {
+            var scoringMatch = new MatchCommentary();
+            scoringMatch.Observe(quiet, 2, false, _ => true);
+            var goal = new MatchSnapshot(1930, 1, 1, MatchMode.Highlights,
+                new[] { new MatchSignal(1, 1930, "EventGoalScored", team: "Home", nativeAnyGoal: true) })
+                { FastForwarding = fastForwarding };
+            var goalCall = scoringMatch.ObserveAfterGoalDetails(goal, 3, false, _ => true).Next;
+            if (fastForwarding ? goalCall != null : goalCall?.Scene == null)
+                throw new InvalidDataException("A confirmed goal can open a call only outside fast forward.");
+        }
+
+        var waitingMatch = new MatchCommentary();
+        waitingMatch.QueueTactical(line, quiet, "上半场", 1);
+        var fastQuiet = new MatchSnapshot(1920, 0, 1, MatchMode.Highlights, Array.Empty<MatchSignal>())
+            { FastForwarding = true };
+        if (waitingMatch.Observe(fastQuiet, 2, false, _ => true).Next != null)
+            throw new InvalidDataException("Fast forward must not start a waiting tactical line.");
 
         var recordedHighlight = new MatchSnapshot(1950, 0, 1, MatchMode.Highlights,
             new[] { new MatchSignal(3, 1950, "EventShotHitsPost") });
