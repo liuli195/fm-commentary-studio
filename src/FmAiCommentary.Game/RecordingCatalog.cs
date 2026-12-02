@@ -212,9 +212,19 @@ internal sealed class RecordingCatalog
         foreach (var position in CandidatePositions(cue))
         {
             if (Choose(position, allowed) is { } clip)
-                return new RecordingSelection(clip, position) { Scene = cue.RecordingScene ?? cue.Scene };
+                return new RecordingSelection(clip, position) { Scene = ActualRecordingScene(cue, position) };
         }
         return null;
+    }
+
+    private static CommentaryScene ActualRecordingScene(CommentaryCue cue, string position)
+    {
+        if (cue.RecordingScene is { } preferred)
+            return preferred;
+        var shared = SharedStarterScene(cue.Scene);
+        if (position == DefaultPosition(shared) || position == GeneralSavePosition)
+            return shared;
+        return cue.Scene;
     }
 
     private IEnumerable<string> CandidatePositions(CommentaryCue cue)

@@ -1946,7 +1946,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
             }
             if (recordRepetition)
                 repetition.Played(selection, selection.Scene ?? cue.Scene);
-            CommitStartedPlayback(cue, selection.Speech, now, recordRepetition);
+            CommitStartedPlayback(cue, selection.Speech, now, recordRepetition, selection);
             Record($"已开播：{name}，{cue.Scene}，{cue.Source}，{cue.Clock}");
             if (selection.Scene is { } recordingScene && recordingScene != cue.Scene)
                 Record($"实播录音用途：{recordingScene}，{selection.Position}，{cue.Clock}");
@@ -2004,11 +2004,12 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
     }
 
     [HideFromIl2Cpp]
-    private void CommitStartedPlayback(CommentaryCue cue, SpokenLine speech, float now, bool statisticsChanged)
+    private void CommitStartedPlayback(CommentaryCue cue, SpokenLine speech, float now, bool statisticsChanged,
+        RecordingSelection recording = null)
     {
         Record(playbackTimeline.Begin(cue, now, DateTimeOffset.UtcNow, MatchCommentary.RoutinePlaybackGroup(cue)));
         recentCommentary.MarkStarted(speech);
-        commentary.MarkPlaybackStarted(cue, now);
+        commentary.MarkPlaybackStarted(cue, now, recording);
         if (statisticsChanged)
             SaveRepetition();
     }

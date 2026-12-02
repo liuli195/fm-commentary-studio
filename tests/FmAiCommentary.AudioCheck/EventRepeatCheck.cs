@@ -221,6 +221,17 @@ internal static class EventRepeatCheck
             Tick(batchedFoul, 2.5, 400).Next != null)
             throw new InvalidDataException("The same batch should keep a single foul and free-kick call without the referee preamble.");
 
+        var throwIns = new MatchCommentary();
+        throwIns.SetPlaybackIntervals(0, 0);
+        var firstThrow = Step(throwIns, 1, false, null, 0,
+            new MatchSignal(1, 400, "EventClearForThrow", team: "Home")).Next;
+        if (firstThrow?.Scene != CommentaryScene.ThrowInAwarded ||
+            Step(throwIns, 1.5, false, null, 0, new MatchSignal(2, 401, "EventTakeThrowIn", team: "Away"))
+                .Next?.Scene != CommentaryScene.ThrowInTaken ||
+            Step(throwIns, 2, false, null, 0, new MatchSignal(3, 430, "EventRestartThrowIn", team: "Home"))
+                .Next?.Scene != CommentaryScene.ThrowInAwarded)
+            throw new InvalidDataException("An executed throw-in must not suppress the next independent award.");
+
         var ambiguousAward = new MatchCommentary();
         var waitingFoul = Step(ambiguousAward, 1, true, null, 0,
             new MatchSignal(1, 400, "EventFoulObstruct", team: "Home")).Next;

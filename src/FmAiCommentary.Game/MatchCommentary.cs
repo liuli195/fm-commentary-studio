@@ -377,7 +377,7 @@ internal sealed class MatchCommentary
     private int? lastShotIndex;
     private readonly HashSet<(int Index, int Clock)> playedShots = new();
     private (int Clock, int SignalIndex)? lastShotOutcome;
-    private int? lastHalfSummaryClock;
+    private int? lastHalfTransitionClock;
     private int? lastKeyChallengeClock;
     private int? lastVolleyClock;
     private int? lastCrossClock;
@@ -601,7 +601,7 @@ internal sealed class MatchCommentary
         lastShotIndex = null;
         playedShots.Clear();
         lastShotOutcome = null;
-        lastHalfSummaryClock = null;
+        lastHalfTransitionClock = null;
         tacticalIntervalClock = null;
         lastKeyChallengeClock = null;
         lastVolleyClock = null;
@@ -651,7 +651,7 @@ internal sealed class MatchCommentary
     internal bool IsOpeningIntroductionPlaying(bool playing) =>
         playing && introductionPlayed && MatchIntroduction.IsOpeningScene(current);
 
-    internal void MarkPlaybackStarted(CommentaryCue cue, double now)
+    internal void MarkPlaybackStarted(CommentaryCue cue, double now, RecordingSelection recording = null)
     {
         current = cue.Scene;
         lastPlaybackStarted = now;
@@ -672,6 +672,9 @@ internal sealed class MatchCommentary
             introductionPlayed = true;
         if (IsMissResult(cue.Scene))
             lastPlayedMiss = cue;
+        if ((recording?.Scene ?? cue.RecordingScene ?? cue.Scene) == CommentaryScene.InjurySubstitution &&
+            cue.Team is "Home" or "Away")
+            reportedInjuryReplacementByTeam[cue.Team] = cue.Clock;
         if (IsHalftimeScene(cue.Scene))
             lastHalftimePlayback = now;
         if (ReferenceEquals(selectedCue, cue))
@@ -937,7 +940,7 @@ internal sealed class MatchCommentary
                 continue;
             }
             if (signal.Code == "EventTeamHadBetterOfHalfWinning" && signal.Clock is >= 11250 and < 12000)
-                lastHalfSummaryClock = signal.Clock;
+                lastHalfTransitionClock = signal.Clock;
             if (IsFoul(signal.Code) || MatchSignal.IsKickoff(signal.Code) ||
                 signal.Code == "EventRestartPenalty" || IsFreeKickAward(signal.Code))
                 lastPenaltyIncidentBreak = Math.Max(lastPenaltyIncidentBreak ?? signal.Clock, signal.Clock);
@@ -1261,7 +1264,7 @@ internal sealed class MatchCommentary
                 WaitingForGoalDetails(now) && Priority(candidate) < 95 ||
                 playing && candidate == CommentaryScene.RefereeCallsPlayerOver && lastStartedCue is { } foul &&
                     foul.Clock == cue.Clock && IsFoulCall(foul) ||
-                liveReservation != null && BroadcastTier(candidate) != 2 ||
+                liveReservation != null && QueuePriority(cue).Tier != 2 ||
                 protectingIntroduction && (candidate == CommentaryScene.Kickoff || !CanInterruptLive(candidate)) ||
                 kickoffAfterIntroduction && !CanInterruptLive(candidate))
                 continue;
@@ -2393,6 +2396,7 @@ internal sealed class MatchCommentary
     };
 
     private static (int Tier, int Scene) QueuePriority(CommentaryCue cue) =>
+        cue.SecondHalfRestart ? (2, Priority(CommentaryScene.SecondHalfRestartLevel)) :
         (BroadcastTier(cue.Scene), Priority(cue.Scene));
 
     internal static bool HasExpired(CommentaryCue cue, double now, double? waitingSince = null) =>
@@ -2758,7 +2762,7 @@ internal sealed class MatchCommentary
         "EventPlayersRaceForLongBall" => IsCornerActive(signal.Clock) ? CommentaryScene.CornerTaken : CommentaryScene.LongBallChase,
         "EventClearForThrow" => NoteClearForThrow(signal.Clock),
         "EventRestartThrowIn" or "EventRestartGoalKick" => BallOutScene(signal),
-        "EventTakeThrowIn" or "EventTakeThrowInNoDest" => CommentaryScene.ThrowInTaken,
+        "EventTakeThrowIn" or "EventTakeThrowInNoDest" => NoteThrowInTaken(),
         "EventTakeGoalKick" => CommentaryScene.GoalKickTaken,
         "EventRestartPenalty" => CommentaryScene.PenaltyAwarded,
         "EventPenaltyClaimSound" => CommentaryScene.PenaltyAppeal,
@@ -2847,7 +2851,7 @@ internal sealed class MatchCommentary
         "EventCleanThrough" => CommentaryScene.OneOnOneChance,
         "EventMakingChange" => CommentaryScene.SubstitutionPreparation,
         "EventSubstitutionAtHalfTime" or "EventDoubleSubstitutionAtHalfTime" or "EventTripleSubstitutionAtHalfTime" or
-            "EventMassChangesAtHalfTime" => ConfirmHalftimeSubstitution(),
+            "EventMassChangesAtHalfTime" => ConfirmHalftimeSubstitution(signal.Clock),
         "EventDoubleSubstitution" => CommentaryScene.DoubleSubstitution,
         "EventTripleSubstitution" => CommentaryScene.TripleSubstitution,
         _ when MatchSignal.IsSubstitution(signal.Code) => SubstitutionScene(signal, frame),
@@ -3020,8 +3024,9 @@ internal sealed class MatchCommentary
     private static bool OpposingMatchTeams(string first, string second) =>
         first is "Home" or "Away" && second is "Home" or "Away" && first != second;
 
-    private CommentaryScene ConfirmHalftimeSubstitution()
+    private CommentaryScene ConfirmHalftimeSubstitution(int clock)
     {
+        lastHalfTransitionClock = clock;
         secondHalfStarted = true;
         return CommentaryScene.HalfTimeSubstitution;
     }
@@ -3064,6 +3069,12 @@ internal sealed class MatchCommentary
     {
         lastClearForThrowClock = clock;
         return CommentaryScene.ThrowInAwarded;
+    }
+
+    private CommentaryScene NoteThrowInTaken()
+    {
+        lastClearForThrowClock = lastThrowOutClock = null;
+        return CommentaryScene.ThrowInTaken;
     }
 
     private CommentaryScene? BallOutScene(MatchSignal signal)
@@ -3127,9 +3138,12 @@ internal sealed class MatchCommentary
 
     private CommentaryScene? ConfirmInjurySubstitution(MatchSignal signal)
     {
-        if (!ConsumeForcedOffInjury(signal) && signal.Team is "Home" or "Away" &&
-            reportedInjuryReplacementByTeam.TryGetValue(signal.Team, out var reportedClock) &&
-            WithinWindow(signal.Clock, reportedClock, 1))
+        var injuredPlayerConfirmed = ConsumeForcedOffInjury(signal);
+        if (!injuredPlayerConfirmed && signal.Team is "Home" or "Away" &&
+            (reportedInjuryReplacementByTeam.TryGetValue(signal.Team, out var reportedClock) &&
+             WithinWindow(signal.Clock, reportedClock, 1) ||
+             pending.Any(cue => cue.Scene == CommentaryScene.InjurySubstitution && cue.Team == signal.Team &&
+                 WithinWindow(signal.Clock, cue.Clock, 1))))
             return null;
         return CommentaryScene.InjurySubstitution;
     }
@@ -3137,11 +3151,7 @@ internal sealed class MatchCommentary
     private CommentaryScene SubstitutionScene(MatchSignal signal, MatchSnapshot frame)
     {
         if (ConsumeForcedOffInjury(signal))
-        {
-            if (signal.Team is "Home" or "Away")
-                reportedInjuryReplacementByTeam[signal.Team] = signal.Clock;
             return CommentaryScene.InjurySubstitution;
-        }
         if (signal.Clock is >= 11250 and <= 13125)
             return CommentaryScene.HalfTimeSubstitution;
         if (signal.Clock <= 6250)
@@ -3208,13 +3218,14 @@ internal sealed class MatchCommentary
         if (now - lastHalftimePlayback < 20 || pending.Any(cue => IsHalftimeScene(cue.Scene)))
             return;
         secondHalfStarted = true;
+        lastHalfTransitionClock ??= signal.Clock;
         activeSetPiece = null;
         activeWoodwork = null;
         matchFlow.MarkHalftime(signal.Clock);
         tacticalIntervalClock = frame.Clock;
         pendingVerbalWarning = null;
         refereeCalledPlayerAt = null;
-        DiscardPending(cue => !IsFullTime(cue.Scene), "比赛进入中场");
+        DiscardPending(cue => !IsFullTime(cue.Scene) && cue.Scene != CommentaryScene.HalfTimeSubstitution, "比赛进入中场");
         if (frame.Aggregate is { } aggregate)
             Queue(new CommentaryCue(CommentaryScene.AggregateHalfTime, signal.Code, signal.Clock, now,
                 AggregateCommentary.Position(CommentaryScene.AggregateHalfTime, aggregate)), hasRecording);
@@ -3226,8 +3237,8 @@ internal sealed class MatchCommentary
     {
         var clock = signal.Clock;
         var goalClock = unmatchedGoal?.Clock ?? recentGoal?.Clock;
-        if (!secondHalfStarted && WithinWindow(clock, lastHalfSummaryClock, 150) &&
-            (!goalClock.HasValue || goalClock.Value <= lastHalfSummaryClock.Value))
+        if (!secondHalfStarted && WithinWindow(clock, lastHalfTransitionClock, 150) &&
+            (!goalClock.HasValue || goalClock.Value <= lastHalfTransitionClock.Value))
             secondHalfStarted = true;
         if (!secondHalfStarted && clock >= 12000 &&
             ((clock <= 13125 && (!goalClock.HasValue || (long)clock - goalClock.Value > 625)) ||
@@ -3240,20 +3251,20 @@ internal sealed class MatchCommentary
 
         var leading = Math.Max(frame.HomeGoals, frame.AwayGoals);
         var trailing = Math.Min(frame.HomeGoals, frame.AwayGoals);
-        if (secondHalfStarted && clock is >= 11250 and <= 13125)
+        var halfTransition = secondHalfKickoffClock ?? lastHalfTransitionClock;
+        var followsGoal = goalClock is int scoredAt && halfTransition is int startedAt &&
+            scoredAt > startedAt && WithinWindow(clock, scoredAt, 625);
+        if (secondHalfStarted && clock is >= 11250 and <= 13125 && !followsGoal)
         {
-            if (!secondHalfKickoffClock.HasValue)
-            {
-                secondHalfKickoffClock = clock;
-                return (leading - trailing) switch
-                {
-                    0 => CommentaryScene.SecondHalfRestartLevel,
-                    1 => CommentaryScene.SecondHalfRestartOneGoal,
-                    _ => CommentaryScene.SecondHalfRestartComfortableLead,
-                };
-            }
-            if (secondHalfKickoffClock == clock && (!goalClock.HasValue || goalClock < clock))
+            if (secondHalfKickoffClock.HasValue)
                 return null;
+            secondHalfKickoffClock = clock;
+            return (leading - trailing) switch
+            {
+                0 => CommentaryScene.SecondHalfRestartLevel,
+                1 => CommentaryScene.SecondHalfRestartOneGoal,
+                _ => CommentaryScene.SecondHalfRestartComfortableLead,
+            };
         }
         return (leading, trailing) switch
         {

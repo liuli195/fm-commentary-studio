@@ -537,13 +537,17 @@ foreach (var gap in new[] { 0, 1 })
     match.Reset();
     match.Observe(new MatchSnapshot(14000, 0, 0, MatchMode.Highlights,
         new[] { new MatchSignal(1, 14000, "EventPlayerInjuredForcedOff", team: "Home") }), 0, false, _ => true);
-    if (match.Observe(new MatchSnapshot(14010, 0, 0, MatchMode.Highlights,
-            new[] { new MatchSignal(2, 14010, "EventSubstitution", team: "Home") }), 1, false, _ => true)
-            .Next?.Scene != CommentaryScene.InjurySubstitution ||
-        match.Observe(new MatchSnapshot(14010 + gap, 0, 0, MatchMode.Highlights,
+    var injuryCue = match.Observe(new MatchSnapshot(14010, 0, 0, MatchMode.Highlights,
+        new[] { new MatchSignal(2, 14010, "EventSubstitution", team: "Home") }), 1, false, _ => true).Next;
+    if (injuryCue?.Scene != CommentaryScene.InjurySubstitution)
+        throw new InvalidDataException("The injury replacement must be reported.");
+    match.MarkPlaybackStarted(injuryCue, 1);
+    match.SetPlaybackIntervals(0, 0);
+    if (match.Observe(new MatchSnapshot(14010 + gap, 0, 0, MatchMode.Highlights,
             new[] { new MatchSignal(3, 14010 + gap, "EventReplacingInjuredPlayer", team: "Home") }), 2, false, _ => true)
             .Next != null)
-        throw new InvalidDataException("An explicit notice must not repeat a matching injury replacement already signaled.");
+        throw new InvalidDataException("An explicit notice must not repeat a matching injury replacement already played.");
+    match.SetPlaybackIntervals(18, 25);
 }
 
 foreach (var (clock, home, away, code, team, expectedPosition) in new[]
@@ -2386,6 +2390,34 @@ var newRestart = new MatchSnapshot(11450, 1, 0, MatchMode.Highlights,
     new[] { new MatchSignal(868, 11450, "EventKickOff") });
 if (match.Observe(newRestart, 20, false, _ => true).Next?.Scene != CommentaryScene.RestartOneNil)
     throw new InvalidDataException("A restart following a goal must keep its own meaning near halftime.");
+match.Reset();
+match.Observe(halfTimeSwap, 0, false, _ => true);
+match.ObserveAfterGoalDetails(earlySecondHalfGoal, 1, false, _ => true);
+if (match.Observe(newRestart, 3, false, _ => true).Next?.Scene != CommentaryScene.RestartOneNil)
+    throw new InvalidDataException("Missing the actual second-half kickoff must not reclassify a later restart.");
+match.Reset();
+var leadingAtHalf = new MatchSnapshot(11363, 1, 0, MatchMode.Highlights, halfTimeSwap.Signals);
+match.Observe(leadingAtHalf, 0, false, _ => true);
+var leadingKickoff = new MatchSnapshot(11368, 1, 0, MatchMode.Highlights, secondHalfKickoff.Signals);
+var kickoffLine = match.Observe(leadingKickoff, 1, false, _ => true).Next;
+if (kickoffLine?.Scene != CommentaryScene.SecondHalfRestartOneGoal)
+    throw new InvalidDataException("An established halftime lead must select the corresponding kickoff.");
+match.MarkPlaybackStarted(kickoffLine, 1);
+var slightlyLaterKickoff = new MatchSnapshot(11369, 1, 0, MatchMode.Highlights,
+    new[] { new MatchSignal(866, 11369, "EventKickOff") });
+if (match.Observe(slightlyLaterKickoff, 3, false, _ => true).Next != null)
+    throw new InvalidDataException("An adjacent repeat must not announce the same kickoff as an ordinary restart.");
+match.Reset();
+var aggregateHalfKickoff = new MatchSnapshot(11368, 0, 0, MatchMode.Highlights,
+    closeHalftimeEvents.Signals, aggregate: (1, 2));
+if (match.Observe(aggregateHalfKickoff, 0, false, _ => true).Next?.Scene != CommentaryScene.AggregateRestart)
+    throw new InvalidDataException("Aggregate audio must keep the priority of the second-half kickoff.");
+match.Reset();
+var halfSummaryWithSwap = new MatchSnapshot(11364, 0, 0, MatchMode.Highlights,
+    halfTimeSwap.Signals.Append(new MatchSignal(869, 11364, "EventHalfTimeWhistle")).ToArray());
+if (match.Observe(halfSummaryWithSwap, 0, false, _ => true).Next?.Scene != CommentaryScene.HalfTimeScoreless ||
+    match.Observe(halfSummaryWithSwap, 1, false, _ => true).Next?.Scene != CommentaryScene.HalfTimeSubstitution)
+    throw new InvalidDataException("An independent substitution must remain eligible after a halftime summary.");
 Console.WriteLine("Restarts: verified six scorelines, three second-half groups and closely spaced halftime announcements.");
 
 foreach (var (competition, position) in new[]
