@@ -596,10 +596,7 @@ internal sealed class MatchCommentary
     }
 
     internal bool IsOpeningIntroductionPlaying(bool playing) =>
-        playing && introductionPlayed && IsOpeningIntroduction(current);
-
-    private static bool IsOpeningIntroduction(CommentaryScene? scene) =>
-        scene == CommentaryScene.MatchIntroduction;
+        playing && introductionPlayed && MatchIntroduction.IsOpeningScene(current);
 
     internal void MarkPlaybackStarted(CommentaryCue cue, double now)
     {
@@ -617,7 +614,7 @@ internal sealed class MatchCommentary
             lastDefensivePlayback = (cue, now);
         if (IsDribble(cue.Scene))
             lastDribblePlayback = (cue, now);
-        if (IsOpeningIntroduction(cue.Scene))
+        if (MatchIntroduction.IsOpeningScene(cue.Scene))
             introductionPlayed = true;
         if (IsMissResult(cue.Scene))
             lastPlayedMiss = cue;
@@ -704,8 +701,16 @@ internal sealed class MatchCommentary
             introductionStarted = true;
             if (startIntroduction)
             {
-                Queue(new CommentaryCue(CommentaryScene.MatchIntroduction, "lineup", 0, now), hasRecording);
-                Queue(new CommentaryCue(MatchIntroduction.CompetitionScene(frame), "lineup", 0, now), hasRecording);
+                var openingScene = CommentaryScene.MatchIntroduction;
+                if (MatchIntroduction.CompetitionScene(frame) is { } competitionScene)
+                {
+                    var competitionCue = new CommentaryCue(competitionScene, "lineup", 0, now);
+                    if (hasRecording(competitionCue))
+                        openingScene = competitionScene;
+                    else
+                        ReportMissing(competitionCue);
+                }
+                Queue(new CommentaryCue(openingScene, "lineup", 0, now), hasRecording);
                 if (MatchIntroduction.FinalPosition(frame) is { } finalPosition)
                     Queue(ExactPositionCue(CommentaryScene.DynamicIntroductionFlavour, "lineup-final", 0, now, finalPosition), hasRecording);
             }
@@ -2830,7 +2835,7 @@ internal sealed class MatchCommentary
     }
 
     internal static bool IsRequiredPlayback(CommentaryCue cue) =>
-        IsShotOutcome(cue.Scene) || CanInterruptLive(cue.Scene) || IsOpeningIntroduction(cue.Scene) || IsAddedTime(cue.Scene) ||
+        IsShotOutcome(cue.Scene) || CanInterruptLive(cue.Scene) || MatchIntroduction.IsOpeningScene(cue.Scene) || IsAddedTime(cue.Scene) ||
         IsPenaltySetup(cue.Scene) || cue.Scene is CommentaryScene.VarReview or CommentaryScene.VarPenaltyReview or
             CommentaryScene.DisallowedGoal or CommentaryScene.IllegalGoal;
 
@@ -3287,7 +3292,7 @@ internal sealed class MatchCommentary
     internal static int Priority(CommentaryScene scene) => scene switch
     {
         CommentaryScene.NamedFixtureIntroduction => 3,
-        CommentaryScene.MatchIntroduction => 2,
+        _ when MatchIntroduction.IsOpeningScene(scene) => 2,
         _ when MatchIntroduction.IsLineupScene(scene) => 1,
         _ when IsScoredGoal(scene) => 100,
         CommentaryScene.VarGoalConfirmed => 99,

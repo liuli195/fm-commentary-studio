@@ -83,7 +83,7 @@ internal static class MatchIntroduction
          value.Contains("matchdetails", StringComparison.OrdinalIgnoreCase) ||
          value.Contains("pre-match", StringComparison.OrdinalIgnoreCase));
 
-    internal static CommentaryScene CompetitionScene(MatchSnapshot frame)
+    internal static CommentaryScene? CompetitionScene(MatchSnapshot frame)
     {
         if (Any("ClubWorldCup", "Club World Cup")) return CommentaryScene.ClubWorldCupIntroduction;
         if (Any("WorldCup", "World Cup")) return CommentaryScene.WorldCupIntroduction;
@@ -103,18 +103,30 @@ internal static class MatchIntroduction
         if (Any("Eredivisie")) return CommentaryScene.EredivisieIntroduction;
         if (Any("PrimeiraLiga", "PortugueseFirst")) return CommentaryScene.PrimeiraLigaIntroduction;
         if (Any("MLS", "MajorLeagueSoccer")) return CommentaryScene.MlsIntroduction;
-        return frame.IsCup ? CommentaryScene.CupIntroduction : CommentaryScene.LeagueIntroduction;
+        // The game reports competition type and subtype before the stage and trophy.
+        var competition = frame.Competition.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        return GenericCompetition(competition.ElementAtOrDefault(0)) ??
+            GenericCompetition(competition.ElementAtOrDefault(1));
 
         bool Any(params string[] markers) => Array.Exists(markers, frame.MatchesCompetition);
     }
 
-    internal static bool IsLineupScene(CommentaryScene? scene) => scene is
-        CommentaryScene.MatchIntroduction or CommentaryScene.AggregateIntroduction or CommentaryScene.LeagueIntroduction or CommentaryScene.CupIntroduction or
+    private static CommentaryScene? GenericCompetition(string type) => type?.ToUpperInvariant() switch
+    {
+        "CUP" or "DOMESTICCUP" or "SUPERCUP" or "KNOCKOUT" or "TROPHY" => CommentaryScene.CupIntroduction,
+        "LEAGUE" or "DOMESTICLEAGUE" => CommentaryScene.LeagueIntroduction,
+        _ => null,
+    };
+
+    internal static bool IsOpeningScene(CommentaryScene? scene) => scene is
+        CommentaryScene.MatchIntroduction or CommentaryScene.LeagueIntroduction or CommentaryScene.CupIntroduction or
         CommentaryScene.FriendlyIntroduction or CommentaryScene.WorldCupIntroduction or CommentaryScene.ClubWorldCupIntroduction or
         CommentaryScene.InternationalIntroduction or CommentaryScene.ChampionsLeagueIntroduction or CommentaryScene.EuropaLeagueIntroduction or
         CommentaryScene.ConferenceLeagueIntroduction or CommentaryScene.PremierLeagueIntroduction or CommentaryScene.LaLigaIntroduction or
         CommentaryScene.BundesligaIntroduction or CommentaryScene.Bundesliga2Introduction or CommentaryScene.SerieAIntroduction or
         CommentaryScene.Ligue1Introduction or CommentaryScene.EredivisieIntroduction or CommentaryScene.PrimeiraLigaIntroduction or
-        CommentaryScene.MlsIntroduction or CommentaryScene.CommunityShieldIntroduction or CommentaryScene.TestimonialIntroduction or
-        CommentaryScene.DynamicIntroductionFlavour or CommentaryScene.NamedFixtureIntroduction;
+        CommentaryScene.MlsIntroduction or CommentaryScene.CommunityShieldIntroduction or CommentaryScene.TestimonialIntroduction;
+
+    internal static bool IsLineupScene(CommentaryScene? scene) => IsOpeningScene(scene) || scene is
+        CommentaryScene.AggregateIntroduction or CommentaryScene.DynamicIntroductionFlavour or CommentaryScene.NamedFixtureIntroduction;
 }
