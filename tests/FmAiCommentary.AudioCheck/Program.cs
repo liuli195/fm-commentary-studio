@@ -2335,6 +2335,57 @@ match.ObserveAfterGoalDetails(new MatchSnapshot(11825, 1, 0, MatchMode.Highlight
 if (match.Observe(new MatchSnapshot(11831, 1, 0, MatchMode.Highlights,
         new[] { new MatchSignal(3, 11831, kickoffCode) }), 2, false, _ => true).Next?.Scene != CommentaryScene.RestartOneNil)
     throw new InvalidDataException("A goal after the half summary must still use the ordinary restart.");
+var halfTimeSwap = new MatchSnapshot(11363, 0, 0, MatchMode.Highlights, new[]
+{
+    new MatchSignal(864, 11363, "EventTripleSubstitutionAtHalfTime", team: "Home"),
+});
+var secondHalfKickoff = new MatchSnapshot(11368, 0, 0, MatchMode.Highlights, new[]
+{
+    new MatchSignal(865, 11368, "EventKickOff"),
+});
+match.Reset();
+var swapCue = match.Observe(halfTimeSwap, 0, false, _ => true).Next;
+if (swapCue?.Scene != CommentaryScene.HalfTimeSubstitution)
+    throw new InvalidDataException("The independent halftime substitution must have a chance to start.");
+match.MarkPlaybackStarted(swapCue, 0);
+if (match.Observe(secondHalfKickoff, 0.763, true, _ => true).Next != null)
+    throw new InvalidDataException("The second-half kickoff cut off an audible halftime substitution.");
+if (match.Observe(secondHalfKickoff, 2.5, false, _ => true).Next?.Scene != CommentaryScene.SecondHalfRestartLevel)
+    throw new InvalidDataException("A still-current kickoff should play once after the substitution has ended.");
+var repeatedSecondHalfKickoff = new MatchSnapshot(11370, 0, 0, MatchMode.Highlights, new[]
+{
+    new MatchSignal(866, 11368, "EventKickOff"),
+});
+if (match.Observe(repeatedSecondHalfKickoff, 3, false, _ => true).Next != null)
+    throw new InvalidDataException("The same second-half kickoff was selected again.");
+
+match.Reset();
+var closeHalftimeEvents = new MatchSnapshot(11368, 0, 0, MatchMode.Highlights,
+    halfTimeSwap.Signals.Concat(secondHalfKickoff.Signals).ToArray());
+if (match.Observe(closeHalftimeEvents, 0, false, _ => true).Next?.Scene != CommentaryScene.SecondHalfRestartLevel)
+    throw new InvalidDataException("An available kickoff should lead when both independent announcements are waiting.");
+match.Reset();
+if (match.Observe(halfTimeSwap, 0, false, cue => cue.Scene != CommentaryScene.HalfTimeSubstitution).Next != null ||
+    match.Observe(secondHalfKickoff, 0.763, false, _ => true).Next?.Scene != CommentaryScene.SecondHalfRestartLevel)
+    throw new InvalidDataException("Missing substitution audio must not suppress the kickoff.");
+match.Reset();
+var longSwapCue = match.Observe(halfTimeSwap, 0, false, _ => true).Next;
+match.MarkPlaybackStarted(longSwapCue, 0);
+match.Observe(secondHalfKickoff, 0.763, true, _ => true);
+if (match.Observe(secondHalfKickoff, 5, false, _ => true).Next != null)
+    throw new InvalidDataException("A kickoff that became stale while waiting must not play.");
+match.Reset();
+var interruptedSwap = match.Observe(halfTimeSwap, 0, false, _ => true).Next;
+match.MarkPlaybackStarted(interruptedSwap, 0);
+match.Observe(secondHalfKickoff, 0.763, true, _ => true);
+var earlySecondHalfGoal = new MatchSnapshot(11400, 1, 0, MatchMode.Highlights,
+    new[] { new MatchSignal(867, 11400, "EventGoalScored") });
+if (match.ObserveAfterGoalDetails(earlySecondHalfGoal, 1, true, _ => true).Next?.Scene != CommentaryScene.Goal)
+    throw new InvalidDataException("A genuinely new goal must take over the halftime substitution.");
+var newRestart = new MatchSnapshot(11450, 1, 0, MatchMode.Highlights,
+    new[] { new MatchSignal(868, 11450, "EventKickOff") });
+if (match.Observe(newRestart, 20, false, _ => true).Next?.Scene != CommentaryScene.RestartOneNil)
+    throw new InvalidDataException("A restart following a goal must keep its own meaning near halftime.");
 Console.WriteLine("Restarts: verified six scorelines, three second-half groups and closely spaced halftime announcements.");
 
 foreach (var (competition, position) in new[]

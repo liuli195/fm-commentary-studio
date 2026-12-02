@@ -418,6 +418,7 @@ internal sealed class MatchCommentary
     private double redCardQuietUntil;
     private int? cornerDeliveryClock;
     private bool secondHalfStarted;
+    private int? secondHalfKickoffClock;
     private bool homeFansLeavingClaimed;
     private bool weatherIntroClaimed;
     private bool extraTimeStarted;
@@ -633,6 +634,7 @@ internal sealed class MatchCommentary
         redCardQuietUntil = 0;
         cornerDeliveryClock = null;
         secondHalfStarted = false;
+        secondHalfKickoffClock = null;
         homeFansLeavingClaimed = false;
         weatherIntroClaimed = false;
         extraTimeStarted = false;
@@ -2404,6 +2406,8 @@ internal sealed class MatchCommentary
         if (!current.HasValue)
             return false;
         var incoming = cue.Scene;
+        if (cue.SecondHalfRestart && lastStartedCue?.Scene == current && current == CommentaryScene.HalfTimeSubstitution)
+            return false;
         if ((IsGoalReview(current) || current == CommentaryScene.VarPenaltyReview) &&
             IsReviewVerdict(MatchSignal.ReviewEvent(cue.Source)))
             return lastStartedCue is { } reason && reason.Scene == current && ReplacesReview(cue, reason);
@@ -3237,12 +3241,20 @@ internal sealed class MatchCommentary
         var leading = Math.Max(frame.HomeGoals, frame.AwayGoals);
         var trailing = Math.Min(frame.HomeGoals, frame.AwayGoals);
         if (secondHalfStarted && clock is >= 11250 and <= 13125)
-            return (leading - trailing) switch
+        {
+            if (!secondHalfKickoffClock.HasValue)
             {
-                0 => CommentaryScene.SecondHalfRestartLevel,
-                1 => CommentaryScene.SecondHalfRestartOneGoal,
-                _ => CommentaryScene.SecondHalfRestartComfortableLead,
-            };
+                secondHalfKickoffClock = clock;
+                return (leading - trailing) switch
+                {
+                    0 => CommentaryScene.SecondHalfRestartLevel,
+                    1 => CommentaryScene.SecondHalfRestartOneGoal,
+                    _ => CommentaryScene.SecondHalfRestartComfortableLead,
+                };
+            }
+            if (secondHalfKickoffClock == clock && (!goalClock.HasValue || goalClock < clock))
+                return null;
+        }
         return (leading, trailing) switch
         {
             (0, 0) => clock is >= 0 and <= 60 ? CommentaryScene.Kickoff : null,
