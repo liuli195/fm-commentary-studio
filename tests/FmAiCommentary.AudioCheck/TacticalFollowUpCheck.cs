@@ -115,12 +115,18 @@ internal static class TacticalFollowUpCheck
             return pendingPenalty.Task;
         }), "Start preparing the confirmed penalty.");
         review.OfferWhole();
-        var denied = Frame(1504, 21, "EventVarResultFoulNotInTheBox");
+        var denied = new MatchSnapshot(1511, 0, 0, MatchMode.Highlights, new[]
+        {
+            new MatchSignal(21, 1504, "EventVarResultFoulNotInTheBox"),
+            new MatchSignal(22, 1510, "EventRestartFreeKick"),
+            new MatchSignal(23, 1511, "EventVarResultRefIsPenalty"),
+        });
         review.Observe(reviewMatch, denied, 74, false, _ => true, _ => true, true, true, out _);
         pendingPenalty.SetResult(line);
         review.AdvanceWriting(reviewMatch, denied, 74, 0,
             _ => throw new InvalidOperationException("A reversed penalty cannot request speech."), _ => { });
-        Check(review.TryStartWriting(reviewMatch, Frame(1510), 75, 0, (topic, _) =>
+        review.Observe(reviewMatch, Frame(1512), 75, false, _ => true, _ => true, true, true, out _);
+        Check(review.TryStartWriting(reviewMatch, Frame(1512), 75, 0, (topic, _) =>
         {
             Check(topic == null, "The earlier highlight must leave the waiting whole-match topic intact.");
             return Task.FromResult<LiveLine>(null);

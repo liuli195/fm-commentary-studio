@@ -388,6 +388,7 @@ internal sealed class MatchCommentary
     private readonly HashSet<int> spokenGoalVerdicts = new();
     private (int Clock, int? ReasonClock, bool Resolved, VideoReviewEvent Verdict, int Index)? goalReview;
     private (int Clock, int? ReasonClock, bool Resolved, VideoReviewEvent Verdict, int Index)? penaltyReview;
+    private readonly HashSet<(VideoReviewEvent Verdict, int Clock, int Index, int? Separator)> tacticalVerdicts = new();
     private int? lastPenaltyIncidentBreak;
     private (int Clock, int Index)? goalConsultation;
     private const int ReviewWindow = 96;
@@ -499,21 +500,19 @@ internal sealed class MatchCommentary
     {
         if (source == null)
             return true;
-        if (source.Scene is CommentaryScene.PenaltyAwarded or CommentaryScene.VarPenaltyConfirmed)
-            return !(penaltyReview is { Verdict: VideoReviewEvent.NoPenalty } denied &&
-                SameTacticalIncident(source, denied.Clock, lastPenaltyIncidentBreak));
-        if (IsScoredGoal(source.Scene) || source.Scene == CommentaryScene.VarGoalConfirmed)
-            return !(rejectedGoalClock is int rejected && SameTacticalIncident(source, rejected, lastShotClock) ||
-                lastGoalLineSequenceClock is int goalLine && SameTacticalIncident(source, goalLine, lastShotClock));
-        if (source.Scene == CommentaryScene.VarGoalOverturnedOffside)
-            return !(goalReview is { Verdict: VideoReviewEvent.GoalAllowed } allowed &&
-                SameTacticalIncident(source, allowed.Clock, lastShotClock));
-        return true;
+        var contradiction = source.Scene switch
+        {
+            CommentaryScene.PenaltyAwarded or CommentaryScene.VarPenaltyConfirmed => VideoReviewEvent.NoPenalty,
+            CommentaryScene.VarGoalOverturnedOffside => VideoReviewEvent.GoalAllowed,
+            CommentaryScene.VarGoalConfirmed => VideoReviewEvent.OffsideConfirmed,
+            _ when IsScoredGoal(source.Scene) => VideoReviewEvent.OffsideConfirmed,
+            _ => VideoReviewEvent.None,
+        };
+        return contradiction == VideoReviewEvent.None || !tacticalVerdicts.Any(verdict =>
+            verdict.Verdict == contradiction && (verdict.Clock, verdict.Index).CompareTo((source.Clock, source.SignalIndex)) >= 0 &&
+            InSameReview(verdict.Clock, source.Clock) &&
+            !(verdict.Separator is int nextPlay && nextPlay > source.Clock && nextPlay <= verdict.Clock));
     }
-
-    private static bool SameTacticalIncident(CommentaryCue source, int verdictClock, int? separator) =>
-        verdictClock >= source.Clock && InSameReview(verdictClock, source.Clock) &&
-        !(separator is int nextPlay && nextPlay > source.Clock && nextPlay <= verdictClock);
 
     internal bool CanContinueTactical(CommentaryCue cue, MatchSnapshot frame, bool normalTacticalTiming) =>
         frame.FastForwarding || normalTacticalTiming && TacticalPhase(frame) != null && TacticalContentApplies(cue, frame);
@@ -648,6 +647,7 @@ internal sealed class MatchCommentary
         videoConfirmedGoal = null;
         goalReview = null;
         penaltyReview = null;
+        tacticalVerdicts.Clear();
         lastPenaltyIncidentBreak = null;
         goalConsultation = null;
         lastRunClock = null;
@@ -1872,6 +1872,7 @@ internal sealed class MatchCommentary
                 !seen.Add((signal.Index, signal.Clock, signal.Code)))
                 continue;
             lastGoalLineSequenceClock = signal.Clock;
+            tacticalVerdicts.Add((VideoReviewEvent.OffsideConfirmed, signal.Clock, signal.Index, lastShotClock));
             DiscardUnconfirmedGoal();
             Queue(ExactPositionCue(CommentaryScene.DisallowedGoal, source, signal.Clock, now,
                 "goallinetechnology/sequence/no-goal"), hasRecording);
@@ -2144,7 +2145,10 @@ internal sealed class MatchCommentary
         if (HandleVideoReview(signal, frame, now, hasRecording))
             return true;
         if (signal.Code is "EventGoalDisallowed" or "EventIllegalGoalScored" or "EventScoredIllegalPenalty")
+        {
             rejectedGoalClock = signal.Clock;
+            tacticalVerdicts.Add((VideoReviewEvent.OffsideConfirmed, signal.Clock, signal.Index, lastShotClock));
+        }
         if (signal.Code == "EventGoalDisallowed")
         {
             if (HasVarOffsideVerdict(signal.Clock, now))
@@ -2265,6 +2269,8 @@ internal sealed class MatchCommentary
         if (InSameReview(signal.Clock, goalConsultation?.Clock))
             ClearGoalConsultation();
         incident = (signal.Clock, question ? signal.Clock : reviewClock, !question, question ? VideoReviewEvent.None : review, signal.Index);
+        if (review is VideoReviewEvent.NoPenalty or VideoReviewEvent.OffsideConfirmed or VideoReviewEvent.GoalAllowed)
+            tacticalVerdicts.Add((review, signal.Clock, signal.Index, separator));
 
         CommentaryScene scene;
         string position = null;
