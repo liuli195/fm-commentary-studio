@@ -1350,8 +1350,8 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
 
         tacticalPreparation.AdvanceWriting(commentary, snapshot, now, input.StatisticsRevision,
             cue => PrepareTacticalSpeech(cue, voice, now),
-            error => Record(error is TextModelRejection rejection
-                ? $"战术写词失败。{rejection.Message}" : "战术写词失败，继续比赛解说。"),
+            error => Record(error is TextModelRejection or InvalidDataException
+                ? $"战术写词失败。{error.Message}" : "战术写词失败，继续比赛解说。"),
             maxCharacters: configuration.TacticalAnalysisMaxCharacters);
         if (configuration.SelectedTextModel is { } writer &&
             tacticalPreparation.TryStartWriting(commentary, snapshot, now, input.StatisticsRevision,
