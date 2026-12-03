@@ -120,7 +120,7 @@ internal readonly struct MatchSignal
         clock is >= 0 and <= 60 && (code == "EventStartMatch" || IsKickoff(code));
 
     internal static bool NeedsDisplayText(string code) => IsKickoff(code) || code == "EventWait" ||
-        code.StartsWith("EventTimeAddedOn", StringComparison.Ordinal) || NeedsSaveDescription(code);
+        code.StartsWith("EventTimeAddedOn", StringComparison.Ordinal) || NeedsSaveDescription(code) || IsConfirmedSubstitution(code);
 
     internal static bool IsSave(string code) => code.Contains("Save", StringComparison.Ordinal) ||
         code.Contains("GoalkeeperTipped", StringComparison.Ordinal) || code.Contains("GoalkeeperHeld", StringComparison.Ordinal) ||
@@ -138,6 +138,10 @@ internal readonly struct MatchSignal
     internal static bool IsHalftimeResult(string code) => code != "EventHalfTimeExtraTime" &&
         (code.StartsWith("EventHalfTime", StringComparison.Ordinal) || code == "EventDismalHalf" ||
          code.StartsWith("EventTeamNotExpectingToWinDoing", StringComparison.Ordinal) && code.EndsWith("HalfTime", StringComparison.Ordinal));
+
+    internal static bool IsConfirmedSubstitution(string code) => code is "EventSubstitution" or "EventReplacingInjuredPlayer" or
+        "EventSubstitutionAtHalfTime" or "EventDoubleSubstitution" or "EventTripleSubstitution" or
+        "EventDoubleSubstitutionAtHalfTime" or "EventTripleSubstitutionAtHalfTime";
 
     internal static bool IsSubstitution(string code) => code.Contains("Substitution", StringComparison.Ordinal) ||
         code.Contains("Substitute", StringComparison.Ordinal);

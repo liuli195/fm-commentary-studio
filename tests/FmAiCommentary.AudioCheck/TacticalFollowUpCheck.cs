@@ -72,6 +72,10 @@ internal static class TacticalFollowUpCheck
         Check(session.CurrentFile == null, "A load request alone cannot authorize reading the file.");
         session.Observe(true, false);
         Check(session.CurrentFile?.Path == temp.Path, "The loaded career should establish a versioned file.");
+        Check(!session.ShouldPollCommentary(false, false, true) && session.ShouldPollCommentary(true, true, false) &&
+            session.CurrentFile == null, "Re-enabling after creating a new career retained the previous save.");
+        session.Loading(temp.Path, false);
+        session.Observe(true, false);
         session.Loading(null, true);
         Check(session.CurrentFile == null, "Suppress the old career as soon as another load starts.");
         session.ConfirmLoaded();

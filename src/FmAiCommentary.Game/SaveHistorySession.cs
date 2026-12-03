@@ -139,6 +139,12 @@ internal sealed class SaveHistorySession
             leftWorld = true;
     }
 
+    internal bool ShouldPollCommentary(bool enabled, bool? inWorld, bool atMenu)
+    {
+        if (inWorld.HasValue) Observe(inWorld.Value, atMenu);
+        return enabled;
+    }
+
     internal bool Observe(bool inWorld, bool atMenu)
     {
         if (!inWorld)

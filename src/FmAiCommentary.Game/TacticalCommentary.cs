@@ -130,7 +130,7 @@ internal sealed class TacticalCommentary
             relevant = relevant.Where(s => s.Clock == shot.Clock && s.Index == shot.Index && s.Team == topic.Team);
         }
         var latest = relevant.Where(s => s.Clock <= frame.Clock && frame.Clock - s.Clock <= 250 &&
-            !string.IsNullOrWhiteSpace(s.PlayerText) && (s.NativeAnyGoal || MatchSignal.IsLiveSave(s.Code) ||
+            !string.IsNullOrWhiteSpace(s.PlayerText) && (s.NativeAnyGoal || MatchSignal.IsConfirmedSubstitution(s.Code) || MatchSignal.IsLiveSave(s.Code) ||
                 MatchPlayer.PlayerUseForEvent(s.Code, false) is PlayerNameUse.Attack or PlayerNameUse.Penalty))
             .OrderByDescending(s => s.Clock).ThenByDescending(s => s.Index).FirstOrDefault();
         return (latest.Team, latest.PlayerText);
@@ -149,17 +149,16 @@ internal sealed class TacticalCommentary
             t.Scene != CommentaryScene.QuietSpell).OrderByDescending(t => t.Clock).FirstOrDefault();
         string signal = null;
         BackgroundSubject question = null;
+        var opponent = person == null ? null : scope.Team(player.Side == "Home" ? "Away" : "Home");
+        var formerClub = opponent == null ? null : person with { Question = "是否曾效力对手", Hint = opponent.Name, Context = opponent.Key };
+        var savedFormer = formerClub != null && saved.FormerClub(player.Id, opponent.Name, opponent.GameId).HasValue;
         if (highlight != null)
         {
             signal = $"镜头/{highlight.SignalIndex}/{highlight.Clock}";
             if (person != null)
             {
-                var opponent = scope.Team(player.Side == "Home" ? "Away" : "Home");
-                if (MatchCommentary.IsScoredGoal(highlight.Scene) && opponent != null)
-                {
-                    if (saved.Rows?.Any(row => row?.PlayerId == player.Id && row.Club == opponent.Name && row.Appearances > 0) != true)
-                        question = person with { Question = "是否曾效力对手", Hint = opponent.Name, Context = opponent.Key };
-                }
+                if (MatchCommentary.IsScoredGoal(highlight.Scene) && formerClub != null)
+                    question = savedFormer ? null : formerClub;
                 else question = person;
             }
             else if (string.IsNullOrWhiteSpace(topic.Name))
@@ -170,46 +169,49 @@ internal sealed class TacticalCommentary
             question = scope.Fixture();
             signal = phase;
         }
+        else if (person != null)
+        {
+            var shot = observations.Values.Where(s => s.PlayerText == player.Name && s.Team == player.Side && s.Clock <= frame.Clock &&
+                frame.Clock - s.Clock <= 250 && (s.NativeAnyGoal || MatchSignal.IsConfirmedSubstitution(s.Code) || MatchSignal.IsLiveSave(s.Code) ||
+                MatchPlayer.PlayerUseForEvent(s.Code, false) is PlayerNameUse.Attack or PlayerNameUse.Penalty))
+                .OrderByDescending(s => s.Clock).ThenByDescending(s => s.Index).FirstOrDefault();
+            if (!string.IsNullOrEmpty(shot.Code))
+            {
+                question = MatchSignal.IsConfirmedSubstitution(shot.Code) ? (savedFormer ? null : formerClub) : person with { Question = "近期新闻" };
+                signal = $"表现/{shot.Index}/{shot.Clock}";
+            }
+        }
         else if (trend != default && scope.Team(trend.Team) is { } team)
         {
             question = team with { Question = "近期新闻" };
             signal = $"走势/{trend.Clock}/{trend.Scene}/{trend.Team}";
         }
-        else if (person != null)
-        {
-            var shot = observations.Values.Where(s => s.PlayerText == player.Name && s.Team == player.Side && s.Clock <= frame.Clock &&
-                frame.Clock - s.Clock <= 250 && (s.NativeAnyGoal || MatchSignal.IsLiveSave(s.Code) ||
-                MatchPlayer.PlayerUseForEvent(s.Code, false) is PlayerNameUse.Attack or PlayerNameUse.Penalty))
-                .OrderByDescending(s => s.Clock).ThenByDescending(s => s.Index).FirstOrDefault();
-            if (!string.IsNullOrEmpty(shot.Code))
-            {
-                question = person with { Question = "近期新闻" };
-                signal = $"表现/{shot.Index}/{shot.Clock}";
-            }
-        }
-        return background.Opening(scope, question, person, signal);
+        return background.Opening(scope, question, person, signal, savedFormer ? null : formerClub, spokenFacts);
     }
 
     internal async Task<LiveLine> WriteAsync(TextModelClient writer, ModelChoice model, MatchSnapshot frame,
         string phase, FixtureDisplayNames? fixture, IReadOnlyList<MatchPlayer> players, CancellationToken cancellation = default, string style = null,
         (CommentaryCue Cue, string OriginalText)? highlight = null,
         int maxCharacters = PluginConfiguration.DefaultTacticalAnalysisMaxCharacters, string matchDate = null, SavedMatchHistory saved = null,
-        IReadOnlyList<BackgroundFact> real = null)
+        IReadOnlyList<BackgroundFact> real = null, BackgroundScope scope = null)
     {
         var previousComments = spoken.ToArray();
         var previousFacts = spokenFacts.Values.ToArray();
         var facts = (real ?? Array.Empty<BackgroundFact>()).Where(f => f?.Applies(f.Subject, matchDate) == true &&
             !spokenFacts.ContainsKey(f.EvidenceKey)).Take(3).ToArray();
         var playerRows = players.Select(player => new { 球队 = player.Side, 球员编号 = player.Id, 姓名 = player.Name }).ToArray();
+        var topicPlayer = BackgroundPlayer(frame, highlight?.Cue);
+        var opponentSide = topicPlayer.Side == "Home" ? "Away" : "Home";
+        var opponentName = opponentSide == "Home" ? fixture?.Home : fixture?.Away;
         var currentStatistics = CurrentStatisticsRevision(frame) > 0;
         var evidence = JsonSerializer.Serialize(new
         {
             现场来源 = "当前比赛画面与已播记录", 比赛日期 = matchDate,
             场次编号 = frame.Identity?.Match, 赛季 = frame.Identity?.Season > 0 ? frame.Identity?.Season : null,
             赛事编号 = frame.Identity?.Competition > 0 ? frame.Identity?.Competition : null,
-            存档资料 = saved?.For(matchDate, BackgroundPlayer(frame, highlight?.Cue), players) ?? Array.Empty<object>(),
+            存档资料 = saved?.For(matchDate, topicPlayer, players, opponentName, scope?.Team(opponentSide)?.GameId ?? 0) ?? Array.Empty<object>(),
             现实资料 = facts
-                .Select(f => new { 对象 = f.Subject.Name, 类别 = f.Subject.Kind, 主题 = f.Subject.Question, 发生日期 = f.EventDate,
+                .Select((f, index) => new { 资料编号 = index + 1, 对象 = f.Subject.Name, 类别 = f.Subject.Kind, 主题 = f.Subject.Question, 发生日期 = f.EventDate,
                     事实 = f.Text, 来源标题 = f.SourceTitle, 来源网址 = f.Url, 查证时间 = f.CheckedUtc }),
             比赛阶段 = phase,
             当前时间刻 = frame.Clock,
@@ -249,7 +251,7 @@ internal sealed class TacticalCommentary
             "需要点名时直接写资料中的球队名和球员名，名字未知就略去，不用主队、客队、球员编号或占位符代称。" +
             "不复述事件列表。已播过的同一件往事不要换个说法再讲，另有新角度才开口。正文不加标签、分行或英文事件名。", tactical: true);
         var output = await writer.WriteAsync(model, prompt, cancellation).ConfigureAwait(false);
-        var draft = AdaptiveLineWriter.Parse(CommentaryScene.TacticalAnalysis, "tactics", output, out var canDeferAcrossHighlight, maxCharacters);
+        var draft = AdaptiveLineWriter.Parse(CommentaryScene.TacticalAnalysis, "tactics", output, out var canDeferAcrossHighlight, out var backgroundIds, maxCharacters);
         var text = draft.Text;
         if (text is "无" or "「无」" || text.IndexOfAny(new[] { '【', '】', '`' }) >= 0 ||
             text.TrimEnd('。', '！', '？', '!', '?').IndexOfAny(new[] { '。', '！', '？', '!', '?' }) >= 0 ||
@@ -259,7 +261,7 @@ internal sealed class TacticalCommentary
         return new LiveLine("tactics/" + BaseVoiceCache.VoiceKey(text), text, draft.Direction, draft.Delivery,
             new SpokenLine(text), canDeferAcrossHighlight)
         {
-            QuotedBackground = facts.Where(f => f.ClearlyQuotedBy(text)).ToArray(),
+            QuotedBackground = facts.Where((f, index) => backgroundIds.Contains(index + 1) || f.ClearlyQuotedBy(text)).ToArray(),
         };
     }
 }

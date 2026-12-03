@@ -100,7 +100,7 @@ internal static class AdaptiveLineWriter
             : "只返回一个 JSON 数组。每条包含 taskId、text、direction、parameters 四项。数组外不加说明或代码框。\n\n" +
               "taskId：原样返回任务标题中的编号字符串。同一任务需要多条时使用同一个编号。";
         if (tactical)
-            shape = "只返回一个 JSON 对象，包含 text、direction、parameters 和 canDeferAcrossHighlight。对象外不加说明或代码框。\n\n" +
+            shape = "只返回一个 JSON 对象，包含 text、direction、parameters 和 canDeferAcrossHighlight；引用所给现实资料时可加 backgroundIds（实际引用的资料编号数组，改写也要标明）。对象外不加说明或代码框。\n\n" +
                 "canDeferAcrossHighlight：这句原话在同比分同阶段再过一个精彩镜头后仍然合适，才填 true。依赖此刻的次数、占比、球权、人员或当前这次攻防的判断填 false。不确定填 false。";
         var selectedStyle = string.IsNullOrWhiteSpace(style) ? Style : style;
         return $"【解说风格】\n\n{selectedStyle}\n\n{scenes}\n\n【输出规范】\n\n{output}\n\n{shape}\n\n{DeliveryFields}";
@@ -135,20 +135,33 @@ internal static class AdaptiveLineWriter
         Parse(scene, position, output, out _);
 
     internal static BaseVoiceLine Parse(CommentaryScene scene, string position, string output, out bool canDeferAcrossHighlight,
-        int textLimit = TextLimit)
+        int textLimit = TextLimit) => Parse(scene, position, output, out canDeferAcrossHighlight, out _, textLimit);
+
+    internal static BaseVoiceLine Parse(CommentaryScene scene, string position, string output, out bool canDeferAcrossHighlight,
+        out int[] backgroundIds, int textLimit)
     {
         try
         {
             using var document = JsonDocument.Parse(output);
             var root = document.RootElement;
+            backgroundIds = Array.Empty<int>();
+            var fields = 3;
+            if (scene == CommentaryScene.TacticalAnalysis && root.ValueKind == JsonValueKind.Object &&
+                root.TryGetProperty("backgroundIds", out var used))
+            {
+                fields++;
+                if (used.ValueKind == JsonValueKind.Array)
+                    backgroundIds = used.EnumerateArray().Where(id => id.ValueKind == JsonValueKind.Number &&
+                        id.TryGetInt32(out var n) && n is >= 1 and <= 3).Select(id => id.GetInt32()).Distinct().ToArray();
+            }
             canDeferAcrossHighlight = false;
             if (scene == CommentaryScene.TacticalAnalysis && root.ValueKind == JsonValueKind.Object &&
                 root.TryGetProperty("canDeferAcrossHighlight", out var permission))
             {
                 canDeferAcrossHighlight = permission.ValueKind == JsonValueKind.True;
-                return ParseLine(scene, position, root, fieldCount: 4, textLimit: textLimit);
+                fields++;
             }
-            return ParseLine(scene, position, root, fieldCount: 3, textLimit: textLimit);
+            return ParseLine(scene, position, root, fieldCount: fields, textLimit: textLimit);
         }
         catch (JsonException)
         {

@@ -392,10 +392,18 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
             UpdateFade(now);
             if (now >= nextPoll)
             {
-                if (configuration?.Enabled ?? true)
+                var state = ReadGameState();
+                var commentaryEnabled = savedCareer.ShouldPollCommentary(configuration?.Enabled ?? true,
+                    state.HasValue ? state is GameState.GameWorld or GameState.Match : null, state == GameState.MainMenu);
+                ObserveCareerChange();
+                if (commentaryEnabled)
                     Poll(now);
-                else if (matchViewSeen && (matchView == null || !matchView.gameObject.activeInHierarchy))
-                    ResetMatchAfterExit();
+                else
+                {
+                    nextPoll = now + 0.25f;
+                    if (matchViewSeen && (matchView == null || !matchView.gameObject.activeInHierarchy))
+                        ResetMatchAfterExit();
+                }
             }
         }
         catch (Exception error)
@@ -1018,11 +1026,8 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
             label.text = text;
     }
 
-    private void Poll(float now)
+    private void ObserveCareerChange()
     {
-        var state = ReadGameState();
-        if (state.HasValue)
-            savedCareer.Observe(state is GameState.GameWorld or GameState.Match, state == GameState.MainMenu);
         if (observedSaveGeneration != savedCareer.Generation)
         {
             observedSaveGeneration = savedCareer.Generation;
@@ -1032,6 +1037,10 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
             background.Prepare(null, configuration?.BackgroundSearch);
             DiscardUnplayedAnalysis();
         }
+    }
+
+    private void Poll(float now)
+    {
         nextPoll = now + (liveSpeech != null ? 0.05f : 0.25f);
         if (matchView == null || !matchView.gameObject.activeInHierarchy)
         {
@@ -1402,7 +1411,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
                     var reality = tactics.BackgroundAtOpening(background, scope, snapshot, topic?.Cue, phase, roster, saved);
                     return tactics.WriteAsync(adaptiveWriter, writer, snapshot, phase, fixtureText, roster,
                         token, configuration.CommentaryStyle, topic, configuration.TacticalAnalysisMaxCharacters,
-                        matchDate.Date, saved, reality);
+                        matchDate.Date, saved, reality, scope);
                 }))
             nextPoll = Math.Min(nextPoll, now + 0.05f);
     }
@@ -2063,12 +2072,12 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
     }
 
     [HideFromIl2Cpp]
-    private BackgroundScope CreateBackgroundScope(SaveFileVersion file, SavedMatchHistory saved) =>
-        BackgroundScope.For(fixtureText, matchDate.Date, roster, saved, ReadLeagueFixture()) with
-        {
-            Career = file == null ? backgroundSession + "/" + savedCareer.Generation :
-                BaseVoiceCache.VoiceKey(file.Path + "/" + file.Size + "/" + file.Written.Ticks),
-        };
+    private BackgroundScope CreateBackgroundScope(SaveFileVersion file, SavedMatchHistory saved)
+    {
+        var fixture = ReadLeagueFixture();
+        return BackgroundScope.For(fixtureText, matchDate.Date, roster, saved, fixture)
+            .ForCareer(file, backgroundSession + "/" + savedCareer.Generation, fixture);
+    }
 
     [HideFromIl2Cpp]
     private void PrepareSavedHistory(MatchPlaybackController matchController, float now)
@@ -2190,7 +2199,8 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
         string code, string team, bool goal, string display)
     {
         var use = MatchPlayer.PlayerUseForEvent(code, goal);
-        if (!use.HasValue)
+        var substitution = MatchSignal.IsConfirmedSubstitution(code);
+        if (!use.HasValue && !substitution)
             return default;
         var scorer = use == PlayerNameUse.Goal;
         if (roster.Length == 0 || team is not ("Home" or "Away"))
@@ -2209,6 +2219,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
                 return default;
             }
             MatchPlayer? resolved;
+            if (substitution) return MatchPlayer.IncomingSubstitute(team, ids, roster, display)?.Name;
             if (scorer)
             {
                 var slots = ids.ToArray();

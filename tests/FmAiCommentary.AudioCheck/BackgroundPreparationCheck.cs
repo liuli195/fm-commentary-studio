@@ -41,12 +41,12 @@ internal static class BackgroundPreparationCheck
         var names = new[] { new MatchPlayer(32, "Home", "林海") };
         var frame = new MatchSnapshot(1500, 1, 0, MatchMode.Highlights, Array.Empty<MatchSignal>());
         var topic = new CommentaryCue(CommentaryScene.Woodwork, "EventShotHitsPost", 1500, 15) { Team = "Home", Player = "林海" };
-        var saved = new SavedMatchHistory("2026-10-08", new[] { new SavedLeagueAppearance(32, 5, "旧东家", 8) });
+        var saved = new SavedMatchHistory("2026-10-08", new[] { new SavedLeagueAppearance(32, 1, "旧甲", 1), new(32, 2, "旧乙", 1), new(32, 3, "旧丙", 1), new(32, 5, "旧东家", 8) });
         using var writing = new HttpClient(new TestHttpHandler(async request =>
         {
             using var json = JsonDocument.Parse(await request.Content.ReadAsStringAsync());
             var prompt = json.RootElement.GetProperty("messages")[0].GetProperty("content").GetString();
-            if (!prompt.Contains("旧东家") || !prompt.Contains("2026-10-08") || !prompt.Contains("2026-10-10") ||
+            if (!prompt.Contains("\"效力过的球队\":\"旧东家\"") || !prompt.Contains("2026-10-08") || !prompt.Contains("2026-10-10") ||
                 prompt.Contains("https://example.org/archive") != expected || prompt.Contains("1998-10-10") != expected ||
                 !prompt.Contains("游戏内信息和现实信息有冲突时，以游戏内信息为准。"))
                 throw new InvalidDataException("The production writer mixed or lost the dated sources.");
@@ -54,7 +54,7 @@ internal static class BackgroundPreparationCheck
                 new { choices = new[] { new { message = new { content = """{"text":"无","direction":"平静","parameters":{}}""" } } } })) };
         }));
         var model = new ModelChoice("writer", "writer", System.Text.Json.Nodes.JsonNode.Parse("""{"endpoint":"https://example.invalid","model":"writer"}""").AsObject());
-        await new TacticalCommentary().WriteAsync(new TextModelClient(writing), model, frame, "上半场", null, names,
+        await new TacticalCommentary().WriteAsync(new TextModelClient(writing), model, frame, "上半场", new FixtureDisplayNames("主场", "旧东家", "示例杯"), names,
             highlight: (topic, ""), matchDate: "2026-10-10", saved: saved, real: facts);
     }
 

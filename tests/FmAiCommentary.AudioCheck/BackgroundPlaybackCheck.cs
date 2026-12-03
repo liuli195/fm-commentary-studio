@@ -15,6 +15,13 @@ internal static class BackgroundPlaybackCheck
     {
         var fixture = new FixtureDisplayNames("南岸", "北城", "示例杯");
         var players = new[] { new MatchPlayer(42, "Home", "林海") { KnownRealPlayer = true } };
+        var eventRoster = players.Append(new MatchPlayer(93, "Home", "江川")).ToArray();
+        var participants = new[] { 93, 42 };
+        var entering = MatchPlayer.IncomingSubstitute("Home", participants, eventRoster, "江川下场，换上 林海。");
+        if (!MatchSignal.NeedsDisplayText("EventSubstitution") || entering?.Id != 42 ||
+            MatchPlayer.IncomingSubstitute("Home", participants, eventRoster, "林海、江川换人。") != null ||
+            MatchPlayer.IncomingSubstitute("Home", new[] { 93 }, eventRoster, "换上 林海。") != null)
+            throw new InvalidDataException("Only the event participant explicitly named as coming on can be attributed.");
         var saved = new SavedMatchHistory("2026-10-08", Array.Empty<SavedLeagueAppearance>(),
             new[] { new SavedPersonIdentity(42, "Hai Lin", "1990-01-02") });
         var scope = BackgroundScope.For(fixture, "2026-10-10", Array.Empty<MatchPlayer>(), null);
@@ -41,15 +48,15 @@ internal static class BackgroundPlaybackCheck
 
         foreach (var (question, story) in eventTexts)
         {
-            var goal = question == eventTexts[0].Item1;
+            var playerTopic = question == eventTexts[0].Item1;
             var half = question == eventTexts[2].Item1;
             var writer = new TacticalCommentary();
             var prior = new MatchSnapshot(1000, 0, 0, MatchMode.Highlights, Array.Empty<MatchSignal>());
             MatchSnapshot Source(int index) => half
                 ? new MatchSnapshot(index == 1 ? 11500 : 23000, 0, 0, MatchMode.Idle, Array.Empty<MatchSignal>())
-                : new MatchSnapshot(1000 * index + 1, goal ? index : 0, 0, MatchMode.Highlights,
-                    new[] { new MatchSignal(index, 1000 * index + 1, goal ? "EventGoalScored" : "EventShotHitsPost",
-                        team: "Home", playerText: goal ? "林海" : null) });
+                : new MatchSnapshot(1000 * index + 1, 0, 0, MatchMode.Highlights,
+                    new[] { new MatchSignal(index, 1000 * index + 1, playerTopic && index == 1 ? "EventSubstitution" : "EventShotHitsPost",
+                        team: "Home", playerText: playerTopic ? entering.Value.Name : null) });
             var preparation = new TacticalPreparation();
             var match = new MatchCommentary(reportHighlightQueued: preparation.OfferHighlight);
             var budget = new MatchStreamingBudget(0.10m);
@@ -68,7 +75,8 @@ internal static class BackgroundPlaybackCheck
                     }), opening - 1);
                     preparation.OfferWhole();
                 }
-                if (goal) Select(source, opening - 1);
+                writer.Observe(source);
+                if (playerTopic && pass == 0) preparation.OfferWhole();
                 Select(source, opening);
                 Task<LiveLine> draft = null;
                 var hasSource = false;
@@ -77,8 +85,10 @@ internal static class BackgroundPlaybackCheck
                     using var json = JsonDocument.Parse(await req.Content.ReadAsStringAsync());
                     var prompt = json.RootElement.GetProperty("messages")[0].GetProperty("content").GetString();
                     hasSource = prompt.Contains(story);
-                    var line = hasSource ? story : "无";
-                    var output = JsonSerializer.Serialize(new { text = line, direction = "平静地说。", parameters = new { }, canDeferAcrossHighlight = true });
+                    var line = hasSource ? (playerTopic ? "对面的北城，也是他以前穿过的球衣。" : story) : "无";
+                    var output = playerTopic && hasSource
+                        ? JsonSerializer.Serialize(new { text = line, direction = "平静地说。", parameters = new { }, canDeferAcrossHighlight = true, backgroundIds = new[] { 1, 99 } })
+                        : JsonSerializer.Serialize(new { text = line, direction = "平静地说。", parameters = new { }, canDeferAcrossHighlight = true });
                     return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(
                         new { choices = new[] { new { message = new { content = output } } } })) };
                 }));
@@ -100,7 +110,7 @@ internal static class BackgroundPlaybackCheck
                         (_, _) => throw new InvalidDataException("Late facts revived an old opening."))) throw new InvalidDataException("Late result opened a new slot.");
                     continue;
                 }
-                if (line?.Text != story || !hasSource) throw new InvalidDataException("The next valid opening missed the source: " + question);
+                if (line?.Text != (playerTopic ? "对面的北城，也是他以前穿过的球衣。" : story) || !hasSource) throw new InvalidDataException("The next valid opening missed the source: " + question);
                 using var audioHttp = new HttpClient(new TestHttpHandler(_ => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
                 { Content = new StringContent(speechResponse) })));
                 var speech = new DoubaoSpeechClient(audioHttp);
@@ -126,6 +136,6 @@ internal static class BackgroundPlaybackCheck
                     throw new InvalidDataException("Repeating the same already-spoken fact under a different opening was allowed.");
             }
         }
-        Console.WriteLine("Background playback: real goal, pair of clubs and half-time fixture contexts all reached the shared speech selector; no late opening or repeated fact.");
+        Console.WriteLine("Background playback: a confirmed substitution followed by a shot, pair of clubs and half-time fixture contexts all reached the shared speech selector; no late opening or repeated fact.");
     }
 }

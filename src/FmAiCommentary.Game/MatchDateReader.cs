@@ -29,8 +29,12 @@ internal sealed class MatchDateReader
                     return;
                 try
                 {
-                    Date = value == null || value.IsNull || value.Get() is not { } raw ? null :
-                        FM.GamePlugin.GameDate.ToDateTime(raw.Unbox<FM.GamePlugin.GameDate>()).ToString("yyyy-MM-dd");
+                    Date = null;
+                    if (value != null && !value.IsNull && value.Get() is { } raw)
+                    {
+                        var day = FM.GamePlugin.GameDate.ToDateTime(raw.Unbox<FM.GamePlugin.GameDate>());
+                        Date = SavedMatchHistory.CalendarDate(day.Year, day.Month, day.Day);
+                    }
                 }
                 catch (Exception) { Date = null; }
             });

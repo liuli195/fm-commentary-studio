@@ -75,6 +75,21 @@ internal readonly record struct MatchPlayer(int Id, string Side, string Name)
         return Resolve(side, new[] { goalPlayers[0] }, roster);
     }
 
+    internal static MatchPlayer? IncomingSubstitute(string team, IEnumerable<int> ids, IReadOnlyList<MatchPlayer> roster, string display)
+    {
+        if (string.IsNullOrWhiteSpace(display)) return null;
+        var text = FixtureDisplayNames.ReadName(display)?.Replace("\u200b", "");
+        var candidates = roster.Where(p => p.Side == team && ids.Contains(p.Id) && !string.IsNullOrWhiteSpace(p.Name) &&
+            roster.Count(other => other.Name == p.Name) == 1).Where(p =>
+        {
+            var name = Regex.Escape(p.Name);
+            return Regex.IsMatch(text ?? "", @"(?:换上|派上)\s*" + name + @"(?=[\s，。！、,!.]|$)|" +
+                name + @"\s*(?:替补登场|替补上场|上场换下)|(?<![\p{L}])" + name + @"\s+(?:comes on for|replaces)\s+",
+                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        }).Take(2).ToArray();
+        return candidates.Length == 1 ? candidates[0] : null;
+    }
+
     internal const string InterceptionEvent = "EventGoodIntercept";
 
     internal static PlayerNameUse? PlayerUseForEvent(string code, bool goal) => code switch

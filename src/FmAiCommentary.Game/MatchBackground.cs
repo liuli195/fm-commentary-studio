@@ -34,6 +34,15 @@ internal sealed record BackgroundFact(BackgroundSubject Subject, string EventDat
 internal sealed record BackgroundScope(string Date, BackgroundSubject[] Subjects)
 {
     internal string Career { get; init; }
+    internal BackgroundScope ForCareer(SaveFileVersion file, string session, LeagueFixture? identity)
+    {
+        if (file != null)
+            return this with { Career = BaseVoiceCache.VoiceKey(file.Path + "/" + file.Size + "/" + file.Written.Ticks) };
+        // Only public work can survive an unknown career. Require the game's own match, season, club and competition identities.
+        var verified = identity is { MatchId: > 0, Season: > 0, TeamId: > 0, CompetitionId: > 0 } && ValidDate(Date) && Fixture() != null;
+        return this with { Career = verified ? "public/" + JsonSerializer.Serialize(identity) : session, PublicOnly = true };
+    }
+    private bool PublicOnly { get; init; }
     internal BackgroundSubject[] KnownPeople { get; init; } = Array.Empty<BackgroundSubject>();
     internal string MatchKey => JsonSerializer.Serialize(new { Career, Date, Teams = Subjects.Where(s => s.Kind == "球队")
         .Select(s => s.Key).Take(2).ToArray(), Competition = Subjects.FirstOrDefault(s => s.Kind == "赛事")?.Key });
@@ -88,7 +97,7 @@ internal sealed record BackgroundScope(string Date, BackgroundSubject[] Subjects
 
     internal bool Allows(BackgroundSubject subject)
     {
-        if (subject == null) return false;
+        if (subject == null || PublicOnly && subject.Kind == "球员") return false;
         if (Subjects.Any(s => s.Key == subject.Key)) return true;
         if (subject.Kind == "球员" && KnownPeople.FirstOrDefault(p => p.Name == subject.Name && p.Born == subject.Born) is { } player)
         {
@@ -183,11 +192,13 @@ internal sealed class MatchBackground : IDisposable
         }
     }
 
-    internal BackgroundFact[] Opening(BackgroundScope scope, BackgroundSubject question, BackgroundSubject person, string signal)
+    internal BackgroundFact[] Opening(BackgroundScope scope, BackgroundSubject question, BackgroundSubject person, string signal, BackgroundSubject formerClub = null, IReadOnlyDictionary<string, BackgroundFact> spoken = null)
     {
         lock (gate)
         {
             if (scope == null || scope.MatchKey != current?.MatchKey) return Array.Empty<BackgroundFact>();
+            if (question?.Kind == "球员" && formerClub != null && Find(formerClub, scope.Date) is { } oldClub &&
+                spoken?.ContainsKey(oldClub.EvidenceKey) != true) question = formerClub;
             var candidates = (question == null ? Array.Empty<BackgroundSubject>() : new[] { question })
                 .Concat(person == null ? Array.Empty<BackgroundSubject>() : new[] { person })
                 .Concat(scope.Subjects.Where(s => s.Kind != "球员"));
@@ -317,7 +328,7 @@ internal sealed class MatchBackground : IDisposable
                 token.ThrowIfCancellationRequested();
                 if (fact == null)
                 {
-                    WriteAtomic(Path.Combine(folder, "missing.json"), new Miss(work.Subject.Key, work.Date, utc().AddHours(24)));
+                    WriteAtomic(Path.Combine(folder, "missing-" + work.Date + ".json"), new Miss(work.Subject.Key, work.Date, utc().AddHours(24)));
                     report("背景搜索没有可核实的事实。");
                 }
                 else
@@ -401,9 +412,9 @@ internal sealed class MatchBackground : IDisposable
 
     private bool ReadMiss(string folder, Work job)
     {
-        var miss = Read<Miss>(Path.Combine(folder, "missing.json"));
+        var miss = Read<Miss>(Path.Combine(folder, "missing-" + job.Date + ".json")) ?? Read<Miss>(Path.Combine(folder, "missing.json"));
         return miss?.SubjectKey == job.Subject.Key && miss.Until > utc() && miss.Until <= utc().AddHours(24).AddMinutes(1) &&
-            BackgroundScope.ValidDate(miss.Date);
+            miss.Date == job.Date;
     }
 
     private void Load(string folder, BackgroundSubject subject)

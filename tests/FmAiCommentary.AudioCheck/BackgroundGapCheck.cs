@@ -23,6 +23,17 @@ internal static class BackgroundGapCheck
 
     internal static async Task Run(string root)
     {
+        var culture = System.Globalization.CultureInfo.CurrentCulture;
+        try
+        {
+            foreach (var region in new[] { "th-TH", "ar-SA", "zh-CN" })
+            {
+                System.Globalization.CultureInfo.CurrentCulture = new(region);
+                var actual = SavedMatchHistory.CalendarDate(2026, 10, 10);
+                Check(actual == "2026-10-10", $"Game date in {region} became {actual}.");
+            }
+        }
+        finally { System.Globalization.CultureInfo.CurrentCulture = culture; }
         var time = DateTime.UtcNow.AddDays(-10);
         var calls = new ConcurrentQueue<string>();
         var log = new ConcurrentQueue<string>();
@@ -99,6 +110,20 @@ internal static class BackgroundGapCheck
         noSource = false;
         restart.Opening(scope, fixture, null, "phase/full");
         await BackgroundPreparationCheck.Until(() => log.Any(x => x.Contains("已就绪：比赛")), "A new topic failed to reuse its gap after 24 hours.");
+        var absentDir = Path.Combine(root, "missing-cutoff");
+        // A pair of clubs has the same key at two dates; the absence of a story at the first date says nothing about the second.
+        using var emptyHttp = new HttpClient(new TestHttpHandler(_ =>
+        {
+            calls.Enqueue("两次截止日");
+            return Task.FromResult(BackgroundPreparationCheck.Cited("南岸与北城", includeSource: false));
+        }));
+        using var empty = new MatchBackground(absentDir, new BackgroundSearchClient(emptyHttp), log.Enqueue, () => time);
+        var onlyPair = new BackgroundScope(scope.Date, new[] { pair });
+        var missingBefore = log.Count(x => x.Contains("没有可核实"));
+        empty.Prepare(onlyPair, enabled);
+        await BackgroundPreparationCheck.Until(() => log.Count(x => x.Contains("没有可核实")) > missingBefore, "Missing initial cutoff.");
+        empty.Prepare(onlyPair with { Date = "2026-10-11" }, enabled);
+        await BackgroundPreparationCheck.Until(() => Count("两次截止日") == 2, "Earlier missing result blocked a later cutoff.");
         var resumeDir = Path.Combine(root, "pending-restart");
         var pairCount = Count(pair.Question);
         using (var disabled = new MatchBackground(resumeDir, new BackgroundSearchClient(http), log.Enqueue, () => time))
@@ -115,6 +140,26 @@ internal static class BackgroundGapCheck
         Check(Count(pair.Question) == pairCount, "A different career resumed an old fixture's pending work.");
         resumed.Prepare(scope, enabled);
         await BackgroundPreparationCheck.Until(() => Count(pair.Question) == pairCount + 1, "Restart lost an eligible pending gap.");
+        var knownFixture = new LeagueFixture(13, 21, 0, 2026, 1234, true);
+        BackgroundScope Unknown(string session, LeagueFixture? game) => BackgroundScope.For(new("南岸", "北城", "示例杯"),
+            scope.Date, Array.Empty<MatchPlayer>(), null, game).ForCareer(null, session, game);
+        var first = Unknown("run-a", knownFixture);
+        var afterRestart = Unknown("run-b", knownFixture);
+        var anonymousDir = Path.Combine(root, "unidentified-restart");
+        using (var off = new MatchBackground(anonymousDir, new BackgroundSearchClient(http), log.Enqueue, () => time))
+        {
+            off.Prepare(first, null);
+            off.Opening(first, first.Opponents(), null, "pair");
+            await BackgroundPreparationCheck.Until(() => Directory.Exists(anonymousDir) &&
+                Directory.EnumerateFiles(anonymousDir, "*.json", SearchOption.AllDirectories).Any(), "Missing public pending file.");
+        }
+        using var on = new MatchBackground(anonymousDir, new BackgroundSearchClient(http), log.Enqueue, () => time);
+        var priorPairs = Count(pair.Question);
+        on.Prepare(afterRestart, enabled);
+        await BackgroundPreparationCheck.Until(() => Count(pair.Question) == priorPairs + 1,
+            "An unidentified save lost its confirmed public fixture gap after restart.");
+        Check(first.MatchKey != Unknown("run-c", knownFixture with { MatchId = 999 }).MatchKey &&
+            Unknown("run-d", null).MatchKey != Unknown("run-e", null).MatchKey, "Unconfirmed fixtures shared pending work.");
         var swapped = BackgroundScope.For(new("北城", "南岸", "示例杯"), scope.Date, Array.Empty<MatchPlayer>(), null);
         Check(swapped.Opponents().Key == pair.Key && swapped.Fixture().Key != fixture.Key &&
             (scope with { Date = "2026-10-11" }).Fixture().Key != fixture.Key, "Pair and fixture identities were conflated.");
