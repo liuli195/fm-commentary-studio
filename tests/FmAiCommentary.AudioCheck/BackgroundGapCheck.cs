@@ -11,7 +11,7 @@ namespace FmAiCommentary;
 
 internal static class BackgroundGapCheck
 {
-    private static readonly BackgroundSearchSettings enabled = new("model", "local");
+    private static readonly BackgroundSearchSettings enabled = new("model", "local", "https://example.invalid/v1/chat/completions");
     private static readonly BackgroundScope scope = BackgroundScope.For(new("南岸", "北城", "示例杯"), "2026-10-10",
         Array.Empty<MatchPlayer>(), null) with { Career = "career-a" };
     private static readonly BackgroundSubject news = scope.Team("Home") with { Question = "近期新闻" };

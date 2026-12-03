@@ -58,6 +58,53 @@ internal static class BackgroundPreparationCheck
             highlight: (topic, ""), matchDate: "2026-10-10", saved: saved, real: facts);
     }
 
+    private static async Task CheckSharedModelSwitch(string directory, BackgroundScope scope)
+    {
+        var path = Path.Combine(directory, "shared-settings.json");
+        File.WriteAllText(path, """
+            {"activeTextModel":"first","textModels":[
+                {"id":"first","model":"first-model","endpoint":"http://localhost:8444/gateway/v1/chat/completions","apiKey":"first-key"},
+                {"id":"second","model":"second-model","endpoint":"http://localhost:8555/v1/chat/completions","apiKey":""},
+                {"id":"custom","model":"custom-model","endpoint":"http://localhost:8666/generate"}],
+             "backgroundSearch":{"enabled":true,"model":"ignored","apiKey":"ignored"}}
+            """);
+        var first = PluginConfiguration.Load(path);
+        var calls = new ConcurrentQueue<string>();
+        var log = new ConcurrentQueue<string>();
+        using var http = new HttpClient(new TestHttpHandler(async request =>
+        {
+            using var body = JsonDocument.Parse(await request.Content.ReadAsStringAsync());
+            var model = body.RootElement.GetProperty("model").GetString();
+            var url = request.RequestUri.AbsoluteUri;
+            var auth = request.Headers.Authorization?.Parameter;
+            calls.Enqueue(url);
+            if (url == "http://localhost:8444/gateway/v1/chat/completions" && model == "first-model" && auth == "first-key")
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("""{"choices":[{"message":{"content":"写词照常"}}]}""") };
+            if (url == "http://localhost:8444/gateway/v1/responses" && model == "first-model" && auth == "first-key")
+                return new HttpResponseMessage(HttpStatusCode.NotFound);
+            if (url == "http://localhost:8555/v1/responses" && model == "second-model" && auth == null)
+            {
+                using var query = JsonDocument.Parse(body.RootElement.GetProperty("input").GetString());
+                return Cited(query.RootElement.GetProperty("名称").GetString());
+            }
+            throw new InvalidDataException("Unexpected model, credential or destination.");
+        }));
+        using var research = new MatchBackground(Path.Combine(directory, "shared-switch"), new BackgroundSearchClient(http), log.Enqueue);
+        research.Prepare(scope, first.BackgroundSearch);
+        await Until(() => log.Any(x => x.Contains("未接受网页搜索")), "No unsupported-capability notice.");
+        if (await new TextModelClient(http).WriteAsync(first.SelectedTextModel, "比赛情况") != "写词照常")
+            throw new InvalidDataException("An unsupported web tool interrupted ordinary writing.");
+        research.Prepare(scope, first.BackgroundSearch);
+        var second = PluginConfiguration.Select(path, ModelChoices.Text, "second");
+        research.Prepare(scope, second.BackgroundSearch);
+        await Until(() => research.Ready(scope).Length == 3, "Selecting the next writing model did not restore search.");
+        var custom = PluginConfiguration.Select(path, ModelChoices.Text, "custom");
+        research.Prepare(scope, custom.BackgroundSearch);
+        if (!log.Any(x => x.Contains("未配置兼容的网页搜索入口")) || research.Ready(scope).Length != 3 ||
+            calls.Count(x => x == "http://localhost:8444/gateway/v1/responses") != 1 || calls.Count != 5)
+            throw new InvalidDataException("Rejected, custom or cached routes caused extra requests or hid existing facts.");
+    }
+
     private static async Task CheckFailures(string directory, BackgroundScope scope, HttpClient previous)
     {
         var cache = Path.Combine(directory, "unwritable");
@@ -66,7 +113,7 @@ internal static class BackgroundPreparationCheck
         using var good = new HttpClient(new TestHttpHandler(_ => Task.FromResult(Cited(scope.Subjects[0].Name))));
         using var unwritable = new MatchBackground(cache, new BackgroundSearchClient(good), failures.Enqueue);
         var one = scope with { Subjects = new[] { scope.Subjects[0] } };
-        unwritable.Prepare(one, new("model", "credential"));
+        unwritable.Prepare(one, new("model", "credential", "https://example.invalid/v1/chat/completions"));
         await Until(() => failures.Any(x => x.Contains("保存失败")), "A failed local save was not reported.");
         if (unwritable.Ready(one).Length != 0) throw new InvalidDataException("A partially written fact was published.");
 
@@ -85,8 +132,8 @@ internal static class BackgroundPreparationCheck
             }));
             var log = new ConcurrentQueue<string>();
             using var failed = new MatchBackground(Path.Combine(directory, failure), new BackgroundSearchClient(service), log.Enqueue);
-            failed.Prepare(one, new("model", "key"));
-            await Until(() => log.Any(m => m.Contains("失败") || m.Contains("超时") || m.Contains("没有可核实")),
+            failed.Prepare(one, new("model", "key", "https://example.invalid/v1/chat/completions"));
+            await Until(() => log.Any(m => m.Contains("失败") || m.Contains("超时") || m.Contains("没有可核实") || m.Contains("未接受网页搜索")),
                 "Failure did not release the search or report an outcome: " + failure);
             if (failed.Ready(one).Length != 0) throw new InvalidDataException("Unverified search content leaked: " + failure);
         }
@@ -98,7 +145,7 @@ internal static class BackgroundPreparationCheck
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.PaymentRequired));
         }));
         using var noFunds = new MatchBackground(Path.Combine(directory, "no-funds"), new BackgroundSearchClient(emptyBalance), quotaLog.Enqueue);
-        noFunds.Prepare(scope, new("model", "empty"));
+        noFunds.Prepare(scope, new("model", "empty", "https://example.invalid/v1/chat/completions"));
         await Until(() => quotaLog.Any(m => m.Contains("暂缓")), "Account rejection did not defer remaining searches.");
         if (billableAttempts != 1) throw new InvalidDataException("An empty account was billed again for the next subject.");
 
@@ -136,12 +183,12 @@ internal static class BackgroundPreparationCheck
             return await waiting.Task;
         }));
         using var research = new MatchBackground(Path.Combine(directory, "late"), new BackgroundSearchClient(service), logs.Enqueue);
-        research.Prepare(direct, new("model", "credential"));
+        research.Prepare(direct, new("model", "credential", "https://example.invalid/v1/chat/completions"));
         var body = await sent.Task.WaitAsync(TimeSpan.FromSeconds(2));
         if (body.Contains(person.Born) || body.Contains("credential") || body.Contains("Generated Person"))
             throw new InvalidDataException("Private local matching data leaked into the web request.");
         var other = BackgroundScope.For(new("另一队", "另一对手", null), scope.Date, Array.Empty<MatchPlayer>(), null);
-        research.Prepare(null, new("model", "credential"));
+        research.Prepare(null, new("model", "credential", "https://example.invalid/v1/chat/completions"));
         waiting.SetResult(Cited(person.Name, person.Born));
         await Until(() => logs.Any(x => x.Contains("已就绪")), "A verified late public source was not preserved.");
         if (research.Ready(other).Length != 0 || research.Ready(direct).Length != 0 ||
@@ -151,7 +198,7 @@ internal static class BackgroundPreparationCheck
         using var wrong = new HttpClient(new TestHttpHandler(_ => Task.FromResult(Cited(person.Name, "1990-01-03"))));
         var rejected = new ConcurrentQueue<string>();
         using var checkedPerson = new MatchBackground(Path.Combine(directory, "homonym"), new BackgroundSearchClient(wrong), rejected.Enqueue);
-        checkedPerson.Prepare(direct, new("model", "key"));
+        checkedPerson.Prepare(direct, new("model", "key", "https://example.invalid/v1/chat/completions"));
         await Until(() => rejected.Any(x => x.Contains("没有可核实")), "A matching name with a conflicting birth date must be rejected.");
     }
 
@@ -171,7 +218,7 @@ internal static class BackgroundPreparationCheck
         var saved = new SavedMatchHistory("2026-10-09", Array.Empty<SavedLeagueAppearance>(),
             new[] { new SavedPersonIdentity(4, "Young Forward", "2000-01-02") });
         var scope = BackgroundScope.For(new("甲队", "乙队", "测试杯"), "2026-10-10", Array.Empty<MatchPlayer>(), null);
-        research.Prepare(scope, new("model", "key"));
+        research.Prepare(scope, new("model", "key", "https://example.invalid/v1/chat/completions"));
         await Until(() => research.Ready(scope).Length == 3, "Fixture prefetch did not finish.");
         var preparation = new TacticalPreparation();
         var match = new MatchCommentary(reportHighlightQueued: preparation.OfferHighlight);
@@ -197,9 +244,9 @@ internal static class BackgroundPreparationCheck
         using var http = new HttpClient(new TestHttpHandler(async request =>
         {
             var body = await request.Content.ReadAsStringAsync();
-            if (request.RequestUri.AbsoluteUri != "https://api.openai.com/v1/responses" ||
+            if (request.RequestUri.AbsoluteUri != "http://127.0.0.1:8484/proxy/v1/responses" ||
                 request.Headers.Authorization?.Scheme != "Bearer" || request.Headers.Authorization.Parameter != "local-key")
-                throw new InvalidDataException("Background searches must use their own credentials and the Responses endpoint.");
+                throw new InvalidDataException("Search must use the selected writer's host, port, prefix and credential.");
             Interlocked.Increment(ref calls);
             sent.TrySetResult(body);
             using var args = JsonDocument.Parse(body);
@@ -215,15 +262,19 @@ internal static class BackgroundPreparationCheck
             using var research = new MatchBackground(directory, new BackgroundSearchClient(http), logs.Enqueue);
             var configPath = Path.Combine(directory, "old-config.json");
             Directory.CreateDirectory(directory);
-            File.WriteAllText(configPath, """{"textModels":[],"backgroundSearch":{"enabled":true,"model":"test-model","apiKey":"local-key"}}""");
-            if (PluginConfiguration.Load(configPath).BackgroundSearch != new BackgroundSearchSettings("test-model", "local-key"))
-                throw new InvalidDataException("Explicit independent background settings did not enable search.");
+            File.WriteAllText(configPath, """{"activeTextModel":"chosen","textModels":[{"id":"chosen","endpoint":"http://127.0.0.1:8484/proxy/v1/chat/completions","model":"test-model","apiKey":"local-key"}],"backgroundSearch":{"enabled":true,"model":"obsolete","apiKey":"obsolete-key"}}""");
+            var shared = PluginConfiguration.Load(configPath).BackgroundSearch;
+            if (shared?.Model != "test-model" || shared.Key != "local-key")
+                throw new InvalidDataException("Background search did not use the selected writing model and credential.");
+            File.WriteAllText(configPath, """{"backgroundSearch":{"enabled":true,"model":"obsolete","apiKey":"obsolete-key"}}""");
+            if (PluginConfiguration.Load(configPath).BackgroundSearch != null)
+                throw new InvalidDataException("Obsolete search credentials enabled a request without a selected writer.");
             File.WriteAllText(configPath, "{}");
             if (PluginConfiguration.Load(configPath).BackgroundSearch != null)
                 throw new InvalidDataException("An old configuration must keep paid searches disabled.");
             var fixture = new FixtureDisplayNames("示例海港", "示例山城", "示例杯");
             var scope = BackgroundScope.For(fixture, "2026-10-10", Array.Empty<MatchPlayer>(), null);
-            research.Prepare(scope, new BackgroundSearchSettings("test-model", "local-key"));
+            research.Prepare(scope, shared);
             if (await Task.WhenAny(sent.Task, Task.Delay(2000)) != sent.Task)
                 throw new InvalidDataException("Confirmed teams failed to start the first background web search.");
             var body = await sent.Task;
@@ -236,7 +287,7 @@ internal static class BackgroundPreparationCheck
             waiting.SetResult(Cited("示例海港"));
             await Until(() => research.Ready(scope).Length == 3, "Three dated, cited initial results never became available.");
             await WriterGets(research.Ready(scope), true);
-            research.Prepare(scope, new BackgroundSearchSettings("test-model", "local-key"));
+            research.Prepare(scope, shared);
             if (logs.Count(x => x.Contains("背景搜索用量：网页查询 1 次，输入 18 词元，输出 12 词元")) != 3)
                 throw new InvalidDataException("Search usage must be recorded separately for each successful dispatch.");
             if (calls != 3 || research.Ready(scope).Any(f => f.Url != "https://example.org/archive" || f.EventDate != "1998-10-10"))
@@ -250,6 +301,7 @@ internal static class BackgroundPreparationCheck
             await Until(() => offline.Ready(another).Length == 1, "A club history must survive a different opponent, competition and side.");
             var earlier = another with { Date = "1998-10-09" };
             if (offline.Ready(earlier).Length != 0) throw new InvalidDataException("A future event leaked into an older career date.");
+            await CheckSharedModelSwitch(directory, scope);
             await CheckFailures(directory, scope, http);
             await CheckIdentityAndLateResult(directory);
             await CheckNewGoal(directory);

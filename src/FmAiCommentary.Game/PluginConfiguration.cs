@@ -86,12 +86,6 @@ internal sealed class PluginConfiguration
         CrossMatchWindow = root["crossMatchWindow"]?.GetValue<int>() ?? 6;
         CrossMatchRepeatRatio = root["crossMatchRepeatRatio"]?.GetValue<double>() ?? 1;
         CrossMatchRotationGap = root["crossMatchRotationGap"]?.GetValue<int>() ?? 1;
-        if (root["backgroundSearch"] is JsonObject search &&
-            search["enabled"] is JsonValue flag && flag.TryGetValue<bool>(out var enabled) && enabled &&
-            search["model"] is JsonValue model && model.TryGetValue<string>(out var modelName) &&
-            search["apiKey"] is JsonValue key && key.TryGetValue<string>(out var credential) &&
-            !string.IsNullOrWhiteSpace(modelName) && !string.IsNullOrWhiteSpace(credential))
-            BackgroundSearch = new(modelName.Trim(), credential.Trim());
         VoiceTranscriptEndpoint = root["voiceTranscriptEndpoint"]?.GetValue<string>()?.Trim() ?? "";
         if (VoiceLibraryCapacityMb <= 0)
             throw new InvalidDataException("通用语音库容量必须大于零。");
@@ -104,6 +98,9 @@ internal sealed class PluginConfiguration
         VoiceProfiles = ReadChoices(root["voiceProfiles"]);
         ActiveTextModel = root["activeTextModel"]?.GetValue<string>() ?? "";
         ActiveVoiceProfile = root["activeVoiceProfile"]?.GetValue<string>() ?? "";
+        if (root["backgroundSearch"] is JsonObject search && search["enabled"] is JsonValue flag &&
+            flag.TryGetValue<bool>(out var enabled) && enabled && SelectedTextModel is { } selected)
+            BackgroundSearch = new(selected.Model, selected.ApiKey, selected.Endpoint);
     }
 
     internal static PluginConfiguration Load(string path) => new(ReadFile(path));

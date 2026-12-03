@@ -63,7 +63,7 @@ def build_candidate(loader: Path, output: Path, materials: Path, unity_libs: Pat
         config = json.loads(settings.read_text(encoding="utf-8"))
         if any(item["apiKey"] or item.get("voice") for item in config["voiceProfiles"]) or any(
             item["apiKey"] or item["endpoint"] for item in config["textModels"]
-        ) or config.get("backgroundSearch", {}).get("apiKey") or config.get("backgroundSearch", {}).get("enabled"):
+        ) or config.get("backgroundSearch") != {"enabled": False}:
             raise ValueError("配置样例含配音音色、写词地址或密钥。")
         project_files = {
             "BepInEx/config/BepInEx.cfg": loader_config,

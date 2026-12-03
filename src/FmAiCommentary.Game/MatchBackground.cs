@@ -146,7 +146,7 @@ internal sealed class MatchBackground : IDisposable
     private CancellationTokenSource request;
     private DateTime? retryAfter;
     private long settingsRevision;
-    private bool recover, running, disposed;
+    private bool recover, running, disposed, searchUnavailable;
 
     internal MatchBackground(string directory, BackgroundSearchClient client, Action<string> report, Func<DateTime> utc = null)
     {
@@ -164,6 +164,8 @@ internal sealed class MatchBackground : IDisposable
             if (configured != settings)
             {
                 configured = settings;
+                searchUnavailable = settings != null && (settings.SearchEndpoint == null || string.IsNullOrWhiteSpace(settings.Model));
+                if (searchUnavailable) report("当前写词地址或模型未配置兼容的网页搜索入口，仅使用已有背景资料。");
                 settingsRevision++;
                 retryAfter = null;
                 initial.Clear();
@@ -250,7 +252,7 @@ internal sealed class MatchBackground : IDisposable
     }
 
     private bool Due(Work work) => work.MatchKey == current?.MatchKey &&
-        (work.LoadLocal || configured != null && work.After <= utc() && !(retryAfter > utc()));
+        (work.LoadLocal || configured != null && !searchUnavailable && work.After <= utc() && !(retryAfter > utc()));
 
     private void Start()
     {
@@ -319,7 +321,7 @@ internal sealed class MatchBackground : IDisposable
                 // Record genuine gaps before dispatch so turning search off, leaving the match or restarting retains them.
                 if (work.Gap) SavePending(work);
                 lock (gate)
-                    if (settings == null || configured != settings || current?.MatchKey != work.MatchKey ||
+                    if (settings == null || searchUnavailable || configured != settings || current?.MatchKey != work.MatchKey ||
                         work.After > utc() || retryAfter > utc()) continue;
                 token.ThrowIfCancellationRequested();
                 if (work.Gap) SavePending(work with { After = utc().AddMinutes(2) });
@@ -340,12 +342,18 @@ internal sealed class MatchBackground : IDisposable
                 }
                 Complete(work);
             }
+            catch (Exception error) when (error is BackgroundSearchUnavailable or JsonException)
+            {
+                lock (gate) if (revision == settingsRevision) searchUnavailable = true;
+                Defer(work, revision, TimeSpan.Zero);
+                report("当前写词服务或模型未接受网页搜索，仅使用已有背景资料。");
+            }
             catch (OperationCanceledException)
             {
                 Defer(work, revision, TimeSpan.FromMinutes(2));
                 report("背景搜索超时或已取消。");
             }
-            catch (BackgroundSearchRejected error) when ((int?)error.StatusCode is 400 or 401 or 402 or 403 or 404 or 422 or 429)
+            catch (BackgroundSearchRejected error) when ((int?)error.StatusCode is 401 or 402 or 403 or 429)
             {
                 var delay = TimeSpan.FromSeconds(Math.Clamp((error.Wait ?? TimeSpan.FromMinutes(5)).TotalSeconds, 1, 86400));
                 lock (gate) if (revision == settingsRevision) retryAfter = utc() + delay;
