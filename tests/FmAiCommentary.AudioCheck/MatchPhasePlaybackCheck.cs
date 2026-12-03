@@ -88,6 +88,37 @@ internal static class MatchPhasePlaybackCheck
             new[] { new MatchSignal(10, 22504, "EventEndOfNinetyMinutes") }, "Cup Final") { FastForwarding = true };
         Check(Step(extraTime, 8).Next == null, "A tied cup final awaiting extra time must not announce full time.");
 
+        MatchSnapshot FinalFrame(long id, bool finished, MatchMode mode, int clock = 23000, bool ceremony = false) =>
+            new(clock, 3, 2, mode, ceremony ? new[] { new MatchSignal(1915, 22754, "EventWonCompetition") } :
+                Array.Empty<MatchSignal>(), "Cup Final", trophyShowing: ceremony)
+                { Identity = (id, 2027, 10), AtFullTime = finished };
+        match.Reset();
+        Step(FinalFrame(41, false, MatchMode.Highlights, 21000), 10);
+        Check(Step(FinalFrame(41, false, MatchMode.Idle), 11).Next == null &&
+            Step(FinalFrame(41, true, MatchMode.Replay), 12).Next == null &&
+            Step(FinalFrame(42, true, MatchMode.Idle), 13).Next == null,
+            "Neither an interval, replay nor a different fixture may finish this match.");
+        foreach (var clock in new[] { 22504, 30010 })
+        {
+            var undecidedCup = new MatchSnapshot(clock, 2, 2, MatchMode.Idle, Array.Empty<MatchSignal>(), "Cup Final")
+                { Identity = (41, 2027, 10), AtFullTime = true };
+            Check(Step(undecidedCup, 13.5).Next == null, "A tied cup final awaiting extra time or penalties must not close.");
+        }
+        var ceremony = FinalFrame(41, true, MatchMode.Idle, ceremony: true);
+        var score = Step(ceremony, 14).Next;
+        Check(score?.Scene == CommentaryScene.FullTimeHomeOneGoalWin, "A confirmed full-time state without a whistle must announce the score before the ceremony.");
+        if (score?.Scene == CommentaryScene.FullTimeHomeOneGoalWin)
+        {
+            match.MarkPlaybackStarted(score, 14);
+            Check(Step(ceremony, 15, true).Next == null, "The ceremony must wait for the result.");
+            var farewell = Step(ceremony, 18).Next;
+            Check(farewell?.Scene == CommentaryScene.FullTimeCupSignoff, "The result must be followed by the farewell.");
+            if (farewell != null) match.MarkPlaybackStarted(farewell, 18);
+            Check(Step(ceremony, 19, true).Next == null, "The ceremony must wait for the farewell.");
+            Check(Step(ceremony, 24).Next?.Scene == CommentaryScene.TrophyLift, "The queued ceremony must still be available after the farewell.");
+            Check(!MatchCommentary.IsFullTime(Step(ceremony, 26).Next?.Scene), "Repeated full-time state must not repeat the result or farewell.");
+        }
+
         match.Reset();
         var ordinary = new MatchSnapshot(400, 0, 0, MatchMode.Highlights,
             new[] { new MatchSignal(2, 400, "EventGoalkeeperHeld") }) { FastForwarding = true };

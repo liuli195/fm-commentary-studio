@@ -152,7 +152,7 @@ internal static class AdaptiveLineWriter
                 fields++;
                 if (used.ValueKind == JsonValueKind.Array)
                     backgroundIds = used.EnumerateArray().Where(id => id.ValueKind == JsonValueKind.Number &&
-                        id.TryGetInt32(out var n) && n is >= 1 and <= 3).Select(id => id.GetInt32()).Distinct().ToArray();
+                        id.TryGetInt32(out var n) && n >= 1).Select(id => id.GetInt32()).Distinct().ToArray();
             }
             canDeferAcrossHighlight = false;
             if (scene == CommentaryScene.TacticalAnalysis && root.ValueKind == JsonValueKind.Object &&

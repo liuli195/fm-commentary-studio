@@ -11,6 +11,14 @@ namespace FmAiCommentary;
 
 internal static class BackgroundPlaybackCheck
 {
+    private static JsonElement[] FactsInRequest(string prompt)
+    {
+        var start = prompt.LastIndexOf('{', prompt.IndexOf("\"现场来源\"", StringComparison.Ordinal));
+        var reader = new Utf8JsonReader(System.Text.Encoding.UTF8.GetBytes(prompt[start..]));
+        using var evidence = JsonDocument.ParseValue(ref reader);
+        return evidence.RootElement.GetProperty("现实资料").EnumerateArray().Select(row => row.Clone()).ToArray();
+    }
+
     internal static async Task Run(string directory, ModelChoice voice, string speechResponse)
     {
         var fixture = new FixtureDisplayNames("南岸", "北城", "示例杯");
@@ -24,32 +32,35 @@ internal static class BackgroundPlaybackCheck
             throw new InvalidDataException("Only the event participant explicitly named as coming on can be attributed.");
         var saved = new SavedMatchHistory("2026-10-08", Array.Empty<SavedLeagueAppearance>(),
             new[] { new SavedPersonIdentity(42, "Hai Lin", "1990-01-02") });
-        var scope = BackgroundScope.For(fixture, "2026-10-10", Array.Empty<MatchPlayer>(), null);
+        var scope = BackgroundScope.For(fixture, "2026-10-10", Array.Empty<MatchPlayer>(), null) with { KnownPeople = new[] { BackgroundScope.Person(players[0], players, saved) } };
         var eventTexts = new[]
         {
-            ("是否曾效力对手", "他曾经为北城踢过联赛。"),
+            ("是否曾效力对手", "这名球员曾经效力于北城。"),
+            ("近期新闻", "这名球员本月在杯赛完成首秀。"),
             ("双方交锋往事", "两队曾经在杯赛决赛相遇。"),
             ("本场比赛的赛前背景", "这是两队在这项赛事的第三次碰面。"),
         };
-        var log = new ConcurrentQueue<string>();
         using var external = new HttpClient(new TestHttpHandler(async req =>
         {
             using var body = JsonDocument.Parse(await req.Content.ReadAsStringAsync());
             using var q = BackgroundPreparationCheck.ReadQuery(body.RootElement);
             var name = q.RootElement.GetProperty("名称").GetString();
             var question = q.RootElement.GetProperty("问题").GetString();
-            var story = eventTexts.FirstOrDefault(x => x.Item1 == question).Item2 ?? "球场在开幕日正式启用。";
-            return BackgroundPreparationCheck.Cited(name, name == "Hai Lin" ? "1990-01-02" : "-", statement: story);
+            var story = eventTexts.FirstOrDefault(x => x.Item1 == question).Item2 ?? (name + "的球场在开幕日正式启用。");
+            return BackgroundPreparationCheck.Cited(name, name == "Hai Lin" ? "1990-01-02" : "-", statement: question == "是否曾效力对手" ? "北城" : story,
+                eventDate: question == "近期新闻" ? "2026-10-01" : "1998-10-10");
         }));
-        using var research = new MatchBackground(Path.Combine(directory, "three-kinds"), new BackgroundSearchClient(external), log.Enqueue);
-        research.Prepare(scope, new("example", "key", "https://example.invalid/v1/responses", ModelChoice.Responses));
-        await BackgroundPreparationCheck.Until(() => research.Ready(scope).Length == 3, "Initial preparation failed.");
         var model = new ModelChoice("test", "test", System.Text.Json.Nodes.JsonNode.Parse("""{"endpoint":"https://example.invalid","model":"test"}""").AsObject());
 
         foreach (var (question, story) in eventTexts)
         {
+            var log = new ConcurrentQueue<string>();
+            using var research = new MatchBackground(Path.Combine(directory, "three-kinds-" + question), new BackgroundSearchClient(external), log.Enqueue);
+            research.Prepare(scope, new("example", "key", "https://example.invalid/v1/responses", ModelChoice.Responses));
+            await BackgroundPreparationCheck.Until(() => research.Ready(scope).Length == 3, "Initial preparation failed.");
             var playerTopic = question == eventTexts[0].Item1;
-            var half = question == eventTexts[2].Item1;
+            var news = question == "近期新闻";
+            var half = question == "本场比赛的赛前背景";
             var writer = new TacticalCommentary();
             var prior = new MatchSnapshot(820, 0, 0, MatchMode.Highlights, playerTopic
                 ? new[] { new MatchSignal(0, 820, "EventSubstitution", "江川下场，换上 林海。", "Home", playerText: entering.Value.Name) }
@@ -68,6 +79,12 @@ internal static class BackgroundPlaybackCheck
             {
                 // The second shot is outside the substitution window. Only the first shot should register the old-club question.
                 var source = Source(playerTopic && pass == 1 ? 3 : pass + 1);
+                if (news && pass == 0)
+                {
+                    source = new MatchSnapshot(1249, 0, 0, MatchMode.Highlights, new[] {
+                        new MatchSignal(2, 1000, "EventDefaultShot", team: "Home", playerText: entering.Value.Name) });
+                    preparation.OfferWhole();
+                }
                 var opening = 31d + pass * 31;
                 CommentaryCue Select(MatchSnapshot frame, double now) => preparation.Observe(match, frame, now, false,
                     _ => false, _ => true, true, true, out _).Next;
@@ -95,10 +112,13 @@ internal static class BackgroundPlaybackCheck
                 {
                     using var json = JsonDocument.Parse(await req.Content.ReadAsStringAsync());
                     var prompt = json.RootElement.GetProperty("messages")[0].GetProperty("content").GetString();
-                    hasSource = prompt.Contains(story);
+                    var factsInRequest = FactsInRequest(prompt);
+                    hasSource = factsInRequest.Any(f => f.GetProperty("事实").GetString() == story);
+                    if (news && pass == 1 && (!hasSource || !new[] { "南岸的球场", "北城的球场", "示例杯的球场" }.All(prompt.Contains)))
+                        throw new InvalidDataException("The next unrelated highlight did not receive all four verified match facts.");
                     var line = hasSource ? (playerTopic ? "对面的北城，也是他以前穿过的球衣。" : story) : "无";
                     var output = playerTopic && hasSource
-                        ? JsonSerializer.Serialize(new { text = line, direction = "平静地说。", parameters = new { }, canDeferAcrossHighlight = true, backgroundIds = new[] { 1, 99 } })
+                        ? JsonSerializer.Serialize(new { text = line, direction = "平静地说。", parameters = new { }, canDeferAcrossHighlight = true, backgroundIds = new[] { factsInRequest.Single(f => f.GetProperty("事实").GetString() == story).GetProperty("资料编号").GetInt32(), 99 } })
                         : JsonSerializer.Serialize(new { text = line, direction = "平静地说。", parameters = new { }, canDeferAcrossHighlight = true });
                     return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(
                         new { choices = new[] { new { message = new { content = output } } } })) };
@@ -109,7 +129,7 @@ internal static class BackgroundPlaybackCheck
                     var facts = writer.BackgroundAtOpening(research, scope, source, topic?.Cue, phase, players, saved);
                     return draft = writer.WriteAsync(new TextModelClient(localWriter), model, source, phase, fixture, players, token,
                         highlight: topic, matchDate: scope.Date, saved: saved, real: facts);
-                })) throw new InvalidDataException("The real opening did not accept " + question);
+                })) throw new InvalidDataException("The real opening did not accept " + question + " pass " + pass);
                 var line = await draft;
                 if (pass == 0)
                 {
@@ -145,6 +165,29 @@ internal static class BackgroundPlaybackCheck
                 if (await writer.WriteAsync(new TextModelClient(repeatHttp), model, source, "上半场", fixture, players,
                     matchDate: scope.Date, real: line.QuotedBackground) != null)
                     throw new InvalidDataException("Repeating the same already-spoken fact under a different opening was allowed.");
+            }
+            if (news)
+            {
+                var nextMatch = scope with { Date = "2026-10-11" };
+                research.Prepare(nextMatch, null);
+                await BackgroundPreparationCheck.Until(() => research.Ready(nextMatch).Length == 3, "Next match did not load its initial facts.");
+                var opening = new TacticalCommentary();
+                var shot = new MatchSnapshot(1300, 0, 0, MatchMode.Highlights, new[] {
+                    new MatchSignal(1, 1051, "EventDefaultShot", team: "Home", playerText: entering.Value.Name) });
+                opening.Observe(shot);
+                opening.BackgroundAtOpening(research, nextMatch, shot, null, "上半场", players, saved);
+                var next = new MatchSnapshot(2000, 0, 0, MatchMode.Highlights, Array.Empty<MatchSignal>());
+                var ready = opening.BackgroundAtOpening(research, nextMatch, next, null, "上半场", players, saved);
+                using var check = new HttpClient(new TestHttpHandler(async req =>
+                {
+                    using var json = JsonDocument.Parse(await req.Content.ReadAsStringAsync());
+                    var prompt = json.RootElement.GetProperty("messages")[0].GetProperty("content").GetString();
+                    if (!FactsInRequest(prompt).Any(f => f.GetProperty("事实").GetString() == story))
+                        throw new InvalidDataException("News reused by this match was missing at its next writing request.");
+                    return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(
+                        new { choices = new[] { new { message = new { content = "{\"text\":\"无\",\"direction\":\"平静\",\"parameters\":{}}" } } } })) };
+                }));
+                await opening.WriteAsync(new TextModelClient(check), model, next, "上半场", fixture, players, matchDate: nextMatch.Date, real: ready);
             }
         }
         Console.WriteLine("Background playback: a confirmed substitution followed by a shot, pair of clubs and half-time fixture contexts all reached the shared speech selector; no late opening or repeated fact.");

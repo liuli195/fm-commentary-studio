@@ -1160,13 +1160,14 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
                 Record($"已读到比赛事件：{signal.Code}，{signal.Clock}，编号 {signal.Index}");
 
         var matchCompetition = ReadCompetition();
-        var needLeagueFixture = frame.CurrentTimeSlice <= 60 || signals.Any(signal => MatchSignal.IsFinalResult(signal.Code));
+        var atFullTime = frame.CurrentTimeSlice >= 22500 && mode != MatchMode.Replay && AtFullTime();
+        var needLeagueFixture = atFullTime && !commentary.HasFinished || frame.CurrentTimeSlice <= 60 || signals.Any(signal => MatchSignal.IsFinalResult(signal.Code));
         var snapshot = new MatchSnapshot(frame.CurrentTimeSlice, frame.HomeGoals, frame.AwayGoals, mode, signals, matchCompetition,
             atLineup,
             frame.CurrentTimeSlice >= 22000 && ReadTrophyCutscene(now),
             mode == MatchMode.Replay ? aggregateScore : ReadAggregateScore(now, matchCompetition),
             atLineup ? ReadWeather() : "",
-            needLeagueFixture ? ReadLeagueFixture() : null) { FastForwarding = fastForwarding, Identity = ReadMatchIdentity(matchController) };
+            needLeagueFixture ? ReadLeagueFixture() : null) { FastForwarding = fastForwarding, Identity = ReadMatchIdentity(matchController), AtFullTime = atFullTime };
         if (tactics.Observe(snapshot))
         {
             DiscardUnplayedAnalysis();
@@ -1394,7 +1395,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
             maxCharacters: configuration.TacticalAnalysisMaxCharacters);
         if (configuration.SelectedTextModel is { } writer &&
             tacticalPreparation.TryStartWriting(commentary, snapshot, now, input.StatisticsRevision,
-                (topic, token) =>
+                async (topic, token) =>
                 {
                     if (topic is { } item)
                         Record($"智能解说写词：精彩镜头，事件 {item.Cue.SignalIndex}，比赛时刻 {item.Cue.Clock}");
@@ -1407,9 +1408,13 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
                     var saved = savedHistory.Ready(file);
                     var scope = CreateBackgroundScope(file, saved);
                     var reality = tactics.BackgroundAtOpening(background, scope, snapshot, topic?.Cue, phase, roster, saved);
-                    return tactics.WriteAsync(adaptiveWriter, writer, snapshot, phase, fixtureText, roster,
+                    Record($"智能解说写词资料：比赛时刻 {snapshot.Clock}，本场现实资料 {reality.Length} 条。");
+                    var draft = await tactics.WriteAsync(adaptiveWriter, writer, snapshot, phase, fixtureText, roster,
                         token, configuration.CommentaryStyle, topic, configuration.TacticalAnalysisMaxCharacters,
-                        matchDate.Date, saved, reality, scope);
+                        matchDate.Date, saved, reality, scope).ConfigureAwait(false);
+                    modelLog.Enqueue(draft == null ? $"智能解说写词结果：比赛时刻 {snapshot.Clock}，未形成可播台词。" :
+                        $"智能解说写词结果：比赛时刻 {snapshot.Clock}，台词引用现实资料 {draft.QuotedBackground.Length} 条。");
+                    return draft;
                 }))
             nextPoll = Math.Min(nextPoll, now + 0.05f);
     }
@@ -1662,6 +1667,13 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
         }
         for (var index = 0; index < element.childCount; index++)
             FindAggregateScores(element.ElementAt(index), isSecondLeg, ref home, ref away);
+    }
+
+    [HideFromIl2Cpp]
+    private bool AtFullTime()
+    {
+        try { return matchView.m_matchUIState?.m_matchStatePeriod?.Value == SI.Match.MatchPeriod.FullTime; }
+        catch (Exception) { return false; }
     }
 
     [HideFromIl2Cpp]

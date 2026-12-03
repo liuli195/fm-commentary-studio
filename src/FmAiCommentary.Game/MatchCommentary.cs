@@ -210,6 +210,7 @@ internal sealed class MatchSnapshot
     internal bool FastForwarding { get; init; }
     internal bool LineupVisible { get; }
     internal bool TrophyShowing { get; }
+    internal bool AtFullTime { get; init; }
     internal (int Home, int Away)? Aggregate { get; }
     internal (long Match, int Season, long Competition)? Identity { get; init; }
     internal string Weather { get; }
@@ -354,6 +355,7 @@ internal sealed class MatchCommentary
     private bool finalWhistleClaimed;
     private MatchMode previousMode;
     private int previousLiveClock;
+    private long observedLiveFixture;
     private (int Start, int End, double? ClosedAt) highlight;
     private int? rejectedGoalClock;
     private (int Home, int Away) previousScore;
@@ -619,6 +621,7 @@ internal sealed class MatchCommentary
         current = null;
         currentFromGoalReplay = false;
         previousLiveClock = 0;
+        observedLiveFixture = 0;
         previousScore = default;
         hasScoreBaseline = false;
         scoreIncreasedFromBaseline = false;
@@ -840,7 +843,19 @@ internal sealed class MatchCommentary
         else if (frame.Mode == MatchMode.Replay)
             highlight.ClosedAt = null;
         previousMode = frame.Mode;
-        if (HandleTrophy(frame, now, hasRecording))
+        if (frame.Mode != MatchMode.Replay && frame.Identity is { Match: > 0 } identity)
+        {
+            if (!frame.AtFullTime && frame.Clock > 0)
+                observedLiveFixture = identity.Match;
+            else if (frame.AtFullTime && frame.Clock >= 22500 && observedLiveFixture == identity.Match &&
+                !finalWhistleClaimed && !shootout.Started &&
+                !(frame.Aggregate is { } aggregate ? aggregate.Home == aggregate.Away : frame.IsCup && frame.HomeGoals == frame.AwayGoals))
+                QueueFinalWhistle(frame, new MatchSignal(-1, frame.Clock, "match-period-full-time"), now, hasRecording);
+        }
+        var ceremony = HandleTrophy(frame, now, hasRecording);
+        if (finalWhistleClaimed && (IsFullTime(current) || pending.Any(cue => IsFullTime(cue.Scene))))
+            return TakeNext(now, playing, cue => IsFullTime(cue.Scene));
+        if (ceremony)
             return TakeNext(now, playing, cue => cue.Scene == CommentaryScene.TrophyLift);
         if (HandleGoalLine(frame, now, playing, hasRecording, out var lineDecision))
             return lineDecision;
@@ -1833,7 +1848,7 @@ internal sealed class MatchCommentary
         if (frame.TrophyShowing)
         {
             trophyStarted = true;
-            DiscardPending(_ => true, "颁奖画面已开始");
+            DiscardPending(cue => !IsFullTime(cue.Scene), "颁奖画面已开始");
             var liftPosition = MatchClosing.TrophyPosition(frame);
             if (liftPosition != "trophycelebration/beat-2" && !hasRecording(
                 ExactPositionCue(CommentaryScene.TrophyLift, "trophy-ceremony", frame.Clock, now + 25, liftPosition)))
@@ -1853,7 +1868,7 @@ internal sealed class MatchCommentary
                  frame.Signals.Any(signal => signal.Code == "EventWonCompetition"))
         {
             trophyWinnerAnnounced = true;
-            DiscardPending(_ => true, "收到夺冠结果");
+            DiscardPending(cue => !IsFullTime(cue.Scene), "收到夺冠结果");
             AddTrophyBeat("trophycelebration/beat-0", 0);
         }
         return trophyStarted || pending.Any(cue => cue.Scene == CommentaryScene.TrophyLift) || current == CommentaryScene.TrophyLift;
@@ -1971,7 +1986,7 @@ internal sealed class MatchCommentary
         waitingForCupContinuation = false;
         pendingVerbalWarning = null;
         deferredGoalVerdict = null;
-        DiscardPending(_ => true, "终场结束常规播报");
+        DiscardPending(cue => cue.Scene != CommentaryScene.TrophyLift, "终场结束常规播报");
         if (frame.Aggregate is { } aggregate)
         {
             Queue(new CommentaryCue(CommentaryScene.AggregateFullTime, signal.Code, signal.Clock, now,

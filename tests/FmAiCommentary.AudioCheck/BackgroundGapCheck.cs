@@ -34,6 +34,19 @@ internal static class BackgroundGapCheck
             }
         }
         finally { System.Globalization.CultureInfo.CurrentCulture = culture; }
+        using (var sharedSource = new HttpClient(new TestHttpHandler(async request =>
+        {
+            using var body = JsonDocument.Parse(await request.Content.ReadAsStringAsync());
+            using var query = BackgroundPreparationCheck.ReadQuery(body.RootElement);
+            return BackgroundPreparationCheck.Cited(query.RootElement.GetProperty("名称").GetString(), statement: "南岸在杯赛决赛击败北城。");
+        })))
+        {
+            var seen = new ConcurrentQueue<string>();
+            using var shared = new MatchBackground(Path.Combine(root, "same-match-fact"), new BackgroundSearchClient(sharedSource), seen.Enqueue);
+            shared.Prepare(scope, enabled);
+            await BackgroundPreparationCheck.Until(() => seen.Count(entry => entry.Contains("已就绪")) == 3, "Shared history was never checked for all three subjects.");
+            Check(shared.Ready(scope).Length == 1, "The same dated story under the clubs and cup must occupy only one entry.");
+        }
         var time = DateTime.UtcNow.AddDays(-10);
         var calls = new ConcurrentQueue<string>();
         var log = new ConcurrentQueue<string>();
@@ -50,14 +63,14 @@ internal static class BackgroundGapCheck
             calls.Enqueue(question);
             if (waitForGap && question == "近期新闻") return await hold.Task;
             if (fail && question == "近期新闻") return new HttpResponseMessage(HttpStatusCode.ServiceUnavailable);
-            return BackgroundPreparationCheck.Cited(name, includeSource: !noSource || question != "本场比赛的赛前背景");
+            return BackgroundPreparationCheck.Cited(name, eventDate: question == "近期新闻" ? "2026-10-01" : "1998-10-10", statement: name + "在本场之前赢得比赛。", includeSource: !noSource || question != "本场比赛的赛前背景");
         }));
         string directory = Path.Combine(root, "gap-queue");
         using var b = new MatchBackground(directory, new BackgroundSearchClient(http), log.Enqueue, () => time);
         b.Prepare(scope, enabled);
         await BackgroundPreparationCheck.Until(() => b.Ready(scope).Length == 3, "Seed topics missing.");
         int Count(string q) => calls.Count(s => s == q);
-        void Ask(string signal, BackgroundSubject subject) => b.Opening(scope, subject, null, signal);
+        void Ask(string signal, BackgroundSubject subject) => b.Opening(scope, subject, signal);
         waitForGap = true;
         Ask("team/1", news);
         await BackgroundPreparationCheck.Until(() => Count("近期新闻") == 1, "A new team subject was never dispatched.");
@@ -72,7 +85,7 @@ internal static class BackgroundGapCheck
             "The second paid gap was not saved while the first was still blocked.");
         var nextCareer = scope with { Career = "career-b", Date = "1997-01-01" };
         b.Prepare(nextCareer, null);
-        hold.TrySetResult(BackgroundPreparationCheck.Cited(news.Name));
+        hold.TrySetResult(BackgroundPreparationCheck.Cited(news.Name, eventDate: "2026-10-01"));
         Check(b.Ready(nextCareer).Length == 0, "A future source from the old career was selected in the new one.");
         waitForGap = false;
         b.Prepare(scope, enabled);
@@ -87,7 +100,7 @@ internal static class BackgroundGapCheck
         b.Prepare(scope, enabled);
         Check(Count("近期新闻") == before, "The elapsed time alone started a new search.");
         fail = true;
-        Check(b.Opening(scope, news, null, "team/5").Any(f => f.Subject.Question == news.Question),
+        Check(b.Opening(scope, news, "team/5").Any(f => f.Subject.Question == news.Question),
             "Refreshing discarded the earlier verified story before the network replied.");
         await BackgroundPreparationCheck.Until(() => log.Any(x => x.Contains("503")), "A news refresh failure was not recorded.");
         fail = false;
@@ -101,14 +114,14 @@ internal static class BackgroundGapCheck
         await BackgroundPreparationCheck.Until(() => log.Any(x => x.Contains("没有可核实")), "A missing fixture source was not recorded.");
         using var restart = new MatchBackground(directory, new BackgroundSearchClient(http), log.Enqueue, () => time);
         restart.Prepare(scope, enabled);
-        restart.Opening(scope, fixture, null, "phase/half");
+        restart.Opening(scope, fixture, "phase/half");
         await BackgroundPreparationCheck.Until(() => log.Any(x => x.Contains("上次没有可靠来源")), "Missing-result cooldown was lost on restart.");
         Check(Count(fixture.Question) == 1, "A reopened match repeated a missing search during its waiting period.");
         time = time.AddHours(24);
         restart.Prepare(scope, enabled);
         Check(Count(fixture.Question) == 1, "An expired missing result refreshed without a new topic.");
         noSource = false;
-        restart.Opening(scope, fixture, null, "phase/full");
+        restart.Opening(scope, fixture, "phase/full");
         await BackgroundPreparationCheck.Until(() => log.Any(x => x.Contains("已就绪：比赛")), "A new topic failed to reuse its gap after 24 hours.");
         var absentDir = Path.Combine(root, "missing-cutoff");
         // A pair of clubs has the same key at two dates; the absence of a story at the first date says nothing about the second.
@@ -129,7 +142,7 @@ internal static class BackgroundGapCheck
         using (var disabled = new MatchBackground(resumeDir, new BackgroundSearchClient(http), log.Enqueue, () => time))
         {
             disabled.Prepare(scope, null);
-            disabled.Opening(scope, pair, null, "important");
+            disabled.Opening(scope, pair, "important");
             await BackgroundPreparationCheck.Until(() => Directory.Exists(resumeDir) &&
                 Directory.EnumerateFiles(resumeDir, "*.json", SearchOption.AllDirectories).Any(),
                 "A disabled missed opportunity was not saved as pending.");
@@ -149,7 +162,7 @@ internal static class BackgroundGapCheck
         using (var off = new MatchBackground(anonymousDir, new BackgroundSearchClient(http), log.Enqueue, () => time))
         {
             off.Prepare(first, null);
-            off.Opening(first, first.Opponents(), null, "pair");
+            off.Opening(first, first.Opponents(), "pair");
             await BackgroundPreparationCheck.Until(() => Directory.Exists(anonymousDir) &&
                 Directory.EnumerateFiles(anonymousDir, "*.json", SearchOption.AllDirectories).Any(), "Missing public pending file.");
         }

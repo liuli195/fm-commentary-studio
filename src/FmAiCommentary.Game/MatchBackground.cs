@@ -16,16 +16,24 @@ internal sealed record BackgroundSubject(string Kind, string Name, string Hint, 
     // The tournament/opponent can help identify a club on the web; neither changes what a club history is about.
     internal string Key => Context == null ? JsonSerializer.Serialize(new { Kind, Name, Question, Born, GameId }) :
         JsonSerializer.Serialize(new { Kind, Name, Question, Born, GameId, Context });
+    internal bool IsFormerClub => Kind == "球员" && Question == "是否曾效力对手";
+    internal string FormerClubStatement => $"这名球员曾经效力于{Hint}。";
+    internal const int NewsWindowDays = 30;
     internal bool IsNews => Question == "近期新闻";
 }
 internal sealed record BackgroundFact(BackgroundSubject Subject, string EventDate, string Text, string SourceTitle, string Url, DateTime CheckedUtc)
 {
-    internal string EvidenceKey => Subject.Name + "/" + EventDate + "/" + SpokenLine.TextKey(Text);
+    internal string EvidenceKey => (Subject.Kind == "球员" ? Subject.Name + "/" + Subject.Born : "") +
+        "/" + EventDate + "/" + SpokenLine.TextKey(Text);
     internal bool ClearlyQuotedBy(string line) => SpokenLine.TextKey(Text) is { Length: > 9 } key &&
         SpokenLine.TextKey(line)?.Contains(key[5..], StringComparison.Ordinal) == true;
 
     internal bool Applies(BackgroundSubject subject, string date) => subject != null && Subject?.Key == subject.Key && BackgroundScope.ValidDate(date) &&
         BackgroundScope.ValidDate(EventDate) && string.CompareOrdinal(EventDate, date) <= 0 &&
+        (!subject.IsNews || (DateTime.ParseExact(date, "yyyy-MM-dd", CultureInfo.InvariantCulture) -
+            DateTime.ParseExact(EventDate, "yyyy-MM-dd", CultureInfo.InvariantCulture)).Days <= BackgroundSubject.NewsWindowDays) &&
+        (!subject.IsFormerClub || !string.IsNullOrWhiteSpace(subject.Hint) && Subject.Hint == subject.Hint &&
+            Text == subject.FormerClubStatement && BackgroundScope.ValidDate(subject.Born) && string.CompareOrdinal(EventDate, subject.Born) >= 0) &&
         CheckedUtc != default && CheckedUtc <= DateTime.UtcNow.AddMinutes(1) && string.CompareOrdinal(EventDate, CheckedUtc.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)) <= 0 &&
         !string.IsNullOrWhiteSpace(Text) && Text.Length <= 300 && !string.IsNullOrWhiteSpace(SourceTitle) &&
         SourceTitle.Length <= 300 && Url?.Length <= 2000 && Uri.TryCreate(Url, UriKind.Absolute, out var uri) &&
@@ -138,6 +146,7 @@ internal sealed class MatchBackground : IDisposable
     private readonly Func<DateTime> utc;
     private readonly object gate = new();
     private readonly Dictionary<string, List<BackgroundFact>> available = new();
+    private readonly Dictionary<string, BackgroundFact> matchFacts = new();
     private readonly Dictionary<string, Work> queue = new();
     private readonly Dictionary<string, Task> registrations = new();
     private readonly HashSet<string> initial = new(), signals = new();
@@ -177,6 +186,7 @@ internal sealed class MatchBackground : IDisposable
             {
                 initial.Clear();
                 signals.Clear();
+                matchFacts.Clear();
                 recover = scope != null;
                 foreach (var stale in queue.Values.Where(job => job.MatchKey != scope?.MatchKey).ToArray())
                 {
@@ -194,40 +204,41 @@ internal sealed class MatchBackground : IDisposable
         }
     }
 
-    internal BackgroundFact[] Opening(BackgroundScope scope, BackgroundSubject question, BackgroundSubject person, string signal, BackgroundSubject formerClub = null, IReadOnlyDictionary<string, BackgroundFact> spoken = null)
+    internal BackgroundFact[] Opening(BackgroundScope scope, BackgroundSubject question, string signal, BackgroundSubject formerClub = null, IReadOnlyDictionary<string, BackgroundFact> spoken = null)
     {
         lock (gate)
         {
             if (scope == null || scope.MatchKey != current?.MatchKey) return Array.Empty<BackgroundFact>();
             if (question?.Kind == "球员" && formerClub != null && Find(formerClub, scope.Date) is { } oldClub &&
                 spoken?.ContainsKey(oldClub.EvidenceKey) != true) question = formerClub;
-            var candidates = (question == null ? Array.Empty<BackgroundSubject>() : new[] { question })
-                .Concat(person == null ? Array.Empty<BackgroundSubject>() : new[] { person })
-                .Concat(scope.Subjects.Where(s => s.Kind != "球员"));
-            var snapshot = Facts(scope, candidates);
+
             if (question != null && signal != null && signals.Add(signal + question.Key))
             {
-                if (!Fresh(Find(question, scope.Date), question))
+                var local = Find(question, scope.Date);
+                Include(scope.MatchKey, local);
+                if (!Fresh(local, question))
                 {
                     if (Enqueue(scope, question, true)) report($"背景资料缺口：{question.Kind}，{question.Question}。");
                     Start();
                 }
                 else report($"背景资料复用：{question.Kind}，{question.Question}。");
             }
-            return snapshot;
+            return Ready(scope);
         }
     }
 
-    internal BackgroundFact[] Ready(BackgroundScope scope, BackgroundSubject person = null)
+    internal BackgroundFact[] Ready(BackgroundScope scope)
     {
         lock (gate)
-            return scope == null ? Array.Empty<BackgroundFact>() : Facts(scope, scope.Subjects
-                .Where(s => s.Kind != "球员" || s.Key == person?.Key).OrderByDescending(s => s.Kind == "球员"));
+            return scope == null || scope.MatchKey != current?.MatchKey ? Array.Empty<BackgroundFact>() :
+                matchFacts.Values.Where(f => scope.Allows(f.Subject) && f.Applies(f.Subject, scope.Date)).ToArray();
     }
 
-    private BackgroundFact[] Facts(BackgroundScope scope, IEnumerable<BackgroundSubject> candidates) =>
-        candidates.DistinctBy(s => s.Key).Select(s => Find(s, scope.Date)).Where(f => f != null)
-            .Take(3).ToArray();
+    private void Include(string matchKey, BackgroundFact fact)
+    {
+        if (fact != null && current?.MatchKey == matchKey && current.Allows(fact.Subject))
+            matchFacts[fact.EvidenceKey] = fact;
+    }
 
     private BackgroundFact Find(BackgroundSubject subject, string date) =>
         available.TryGetValue(subject.Key, out var rows) ? rows.Where(row => row.Applies(subject, date))
@@ -305,7 +316,12 @@ internal sealed class MatchBackground : IDisposable
                     lock (gate) work.LoadLocal = false;
                 }
                 bool fresh;
-                lock (gate) fresh = Fresh(Find(work.Subject, work.Date), work.Subject);
+                lock (gate)
+                {
+                    var local = Find(work.Subject, work.Date);
+                    Include(work.MatchKey, local);
+                    fresh = Fresh(local, work.Subject);
+                }
                 if (fresh)
                 {
                     report($"背景资料复用：{work.Subject.Kind}，{work.Subject.Question}。");
@@ -338,6 +354,7 @@ internal sealed class MatchBackground : IDisposable
                     fact = fact with { CheckedUtc = utc() };
                     WriteAtomic(Path.Combine(folder, fact.EventDate + ".json"), fact);
                     Remember(fact);
+                    lock (gate) Include(work.MatchKey, fact);
                     report($"背景资料已就绪：{work.Subject.Kind}，{work.Subject.Question}。");
                 }
                 Complete(work);

@@ -14,6 +14,9 @@ internal static class BackgroundPreparationCheck
 {
     internal static JsonDocument ReadQuery(JsonElement request)
     {
+        var instructions = request.GetProperty("instructions").GetString();
+        if (!instructions.Contains("直接证实这条事实及其发生日期") || !instructions.Contains("仅用于确认身份"))
+            throw new InvalidDataException("The search request must distinguish a fact's dated source from an identity-only page.");
         var input = request.GetProperty("input");
         if (input.ValueKind != JsonValueKind.Array || input.GetArrayLength() != 1 ||
             input[0].GetProperty("role").GetString() != "user")
@@ -31,9 +34,14 @@ internal static class BackgroundPreparationCheck
         if (!condition()) throw new InvalidDataException(failed);
     }
 
-    internal static HttpResponseMessage Cited(string subject, string born = "-", bool includeSource = true, string toolStatus = "completed", string statement = "这座球场在当天启用。")
+    internal static HttpResponseMessage Cited(string subject, string born = "-", bool includeSource = true, string toolStatus = "completed", string statement = null, string eventDate = "1998-10-10", bool doubleCitation = false)
     {
-        var text = $"1998-10-10 | {subject} | {born} | {statement}[1]";
+        statement ??= subject + "的球场在当天启用。";
+        var prefix = $"{eventDate} | {subject} | {born} | {statement}";
+        var text = prefix + (doubleCitation ? "[1] [2]。" : "[1]");
+        var annotations = includeSource ? Enumerable.Range(0, doubleCitation ? 2 : 1).Select(i => new {
+            type = "url_citation", url = "https://example.org/archive", title = "官方历史",
+            start_index = prefix.Length + i * 4, end_index = prefix.Length + i * 4 + 3 }) : null;
         return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(new
         {
             status = "completed", usage = new { input_tokens = 18, output_tokens = 12 },
@@ -42,8 +50,7 @@ internal static class BackgroundPreparationCheck
                 new { type = "web_search_call", status = toolStatus, action = new { type = "search" } },
                 new { type = "message", role = "assistant", status = "completed", content = new[]
                 {
-                    new { type = "output_text", text, annotations = includeSource ? new object[] { new { type = "url_citation", url = "https://example.org/archive",
-                        title = "官方历史", start_index = text.Length - 3, end_index = text.Length } } : Array.Empty<object>() }
+                    new { type = "output_text", text, annotations = annotations?.ToArray() ?? Array.Empty<object>() }
                 } }
             }
         })) };
@@ -97,6 +104,24 @@ internal static class BackgroundPreparationCheck
         var model = new ModelChoice("writer", "writer", System.Text.Json.Nodes.JsonNode.Parse("""{"endpoint":"https://example.invalid","model":"writer"}""").AsObject());
         await new TacticalCommentary().WriteAsync(new TextModelClient(writing), model, frame, "上半场", new FixtureDisplayNames("主场", "旧东家", "示例杯"), names,
             highlight: (topic, ""), matchDate: "2026-10-10", saved: saved, real: facts);
+    }
+
+    private static async Task CheckNewsAge()
+    {
+        var history = new BackgroundSubject("球队", "老城", "", "球队历史");
+        var news = history with { Question = "近期新闻" };
+        var serviceDate = "2026-01-11";
+        using var http = new HttpClient(new TestHttpHandler(_ => Task.FromResult(Cited("老城", eventDate: serviceDate))));
+        var client = new BackgroundSearchClient(http);
+        Task<BackgroundFact> Fetch(BackgroundSubject subject, string matchDate) => client.Search(subject, matchDate,
+            new("model", "", "https://example.invalid/v1/responses", ModelChoice.Responses), _ => { }, default);
+        var historical = await Fetch(history, "2027-02-07");
+        if (historical == null || await Fetch(news, "2027-02-07") != null)
+            throw new InvalidDataException("A year-old match result must qualify as history only.");
+        await WriterGets(new[] { historical with { Subject = news, EventDate = "1998-10-10" } }, false);
+        serviceDate = "2026-09-10";
+        if (await Fetch(news, "2026-10-10") == null || await Fetch(news, "2026-10-11") != null)
+            throw new InvalidDataException("Recent news must include day 30 and exclude day 31 at the match date.");
     }
 
     private static async Task CheckSharedModelSwitch(string directory, BackgroundScope scope)
@@ -244,8 +269,11 @@ internal static class BackgroundPreparationCheck
         var sent = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
         using var service = new HttpClient(new TestHttpHandler(async req =>
         {
-            sent.SetResult(await req.Content.ReadAsStringAsync());
-            return await waiting.Task;
+            var request = await req.Content.ReadAsStringAsync();
+            if (sent.TrySetResult(request)) return await waiting.Task;
+            using var body = JsonDocument.Parse(request);
+            using var query = ReadQuery(body.RootElement);
+            return Cited(query.RootElement.GetProperty("名称").GetString());
         }));
         using var research = new MatchBackground(Path.Combine(directory, "late"), new BackgroundSearchClient(service), logs.Enqueue);
         research.Prepare(direct, new("model", "credential", "https://example.invalid/v1/responses", ModelChoice.Responses));
@@ -253,18 +281,90 @@ internal static class BackgroundPreparationCheck
         if (body.Contains(person.Born) || body.Contains("credential") || body.Contains("Generated Person"))
             throw new InvalidDataException("Private local matching data leaked into the web request.");
         var other = BackgroundScope.For(new("另一队", "另一对手", null), scope.Date, Array.Empty<MatchPlayer>(), null);
-        research.Prepare(null, new("model", "credential", "https://example.invalid/v1/responses", ModelChoice.Responses));
+        research.Prepare(other, new("model", "credential", "https://example.invalid/v1/responses", ModelChoice.Responses));
         waiting.SetResult(Cited(person.Name, person.Born));
         await Until(() => logs.Any(x => x.Contains("已就绪")), "A verified late public source was not preserved.");
-        if (research.Ready(other).Length != 0 || research.Ready(direct).Length != 0 ||
-            research.Ready(direct, person).Length != 1)
-            throw new InvalidDataException("A late result crossed matches or was offered without a matching player topic.");
+        await Until(() => research.Ready(other).Length == 2, "The next fixture did not receive its own two clubs.");
+        if (research.Ready(other).Any(f => f.Subject.Name == person.Name) || research.Ready(direct).Length != 0)
+            throw new InvalidDataException("A late result from an inactive fixture crossed into the new match.");
 
         using var wrong = new HttpClient(new TestHttpHandler(_ => Task.FromResult(Cited(person.Name, "1990-01-03"))));
         var rejected = new ConcurrentQueue<string>();
         using var checkedPerson = new MatchBackground(Path.Combine(directory, "homonym"), new BackgroundSearchClient(wrong), rejected.Enqueue);
         checkedPerson.Prepare(direct, new("model", "key", "https://example.invalid/v1/responses", ModelChoice.Responses));
         await Until(() => rejected.Any(x => x.Contains("没有可核实")), "A matching name with a conflicting birth date must be rejected.");
+    }
+
+    private static async Task CheckFormerClub(string directory)
+    {
+        const string club = "马德里竞技";
+        var subject = new BackgroundSubject("球员", "Fermín López", club, "是否曾效力对手", "2003-05-11");
+        var settings = new BackgroundSearchSettings("test", "", "https://example.invalid/model", ModelChoice.Responses);
+        const string wrongStory = "他曾效力马德里竞技的对手巴塞罗那，并在客场对阵马德里竞技时打入巴萨的第三球。";
+        foreach (var (answer, date, accept) in new[] { (wrongStory, "2024-10-10", false), ("巴塞罗那", "2024-10-10", false),
+            (club, "1998-10-10", false), (club, "2024-10-10", true) })
+        {
+            var requestedClub = "";
+            using var http = new HttpClient(new TestHttpHandler(async req =>
+            {
+                using var body = JsonDocument.Parse(await req.Content.ReadAsStringAsync());
+                using var query = ReadQuery(body.RootElement);
+                if (query.RootElement.TryGetProperty("要证实的俱乐部", out var target)) requestedClub = target.GetString();
+                return Cited(subject.Name, subject.Born, statement: answer, eventDate: date, doubleCitation: accept);
+            }));
+            var fact = await new BackgroundSearchClient(http).Search(subject, "2026-10-10", settings, _ => { }, default);
+            if (!accept && fact != null) throw new InvalidDataException("An unrelated club or a date before birth was accepted as former membership.");
+            if (requestedClub != club || accept && fact?.Text != "这名球员曾经效力于马德里竞技。")
+                throw new InvalidDataException("The requested and confirmed former clubs must match exactly.");
+        }
+
+        foreach (var suffix in new[] { "的对手巴塞罗那", "" })
+        {
+            using var http = new HttpClient(new TestHttpHandler(async _ =>
+            {
+                using var source = Cited(subject.Name, subject.Born, statement: club + suffix, eventDate: "2024-10-10");
+                var json = System.Text.Json.Nodes.JsonNode.Parse(await source.Content.ReadAsStringAsync());
+                var part = json["output"][1]["content"][0];
+                var text = part["text"].GetValue<string>();
+                var annotated = suffix.Length == 0 ? club : suffix;
+                var at = text.IndexOf(annotated, StringComparison.Ordinal);
+                part["annotations"].AsArray().Add(new System.Text.Json.Nodes.JsonObject {
+                    ["type"] = "url_citation", ["title"] = "比赛档案", ["url"] = "https://example.org/match",
+                    ["start_index"] = at, ["end_index"] = at + annotated.Length });
+                part["text"] = text + "。";
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(json.ToJsonString()) };
+            }));
+            var fact = await new BackgroundSearchClient(http).Search(subject, "2026-10-10", settings, _ => { }, default);
+            if ((fact != null) != (suffix.Length == 0))
+                throw new InvalidDataException("A citation covering ordinary words must preserve the whole club answer.");
+        }
+
+        var root = Path.Combine(directory, "former-club-cache");
+        var scope = new BackgroundScope("2026-10-10", new[] { subject });
+        using var goodHttp = new HttpClient(new TestHttpHandler(_ => Task.FromResult(Cited(subject.Name, subject.Born,
+            statement: club, eventDate: "2024-10-10"))));
+        using (var seed = new MatchBackground(root, new BackgroundSearchClient(goodHttp), _ => { }))
+        {
+            seed.Prepare(scope, settings);
+            await Until(() => seed.Ready(scope).Length == 1, "No verified former club saved to disk.");
+        }
+        var path = Directory.EnumerateFiles(root, "*.json", SearchOption.AllDirectories).Single();
+        var original = JsonSerializer.Deserialize<BackgroundFact>(File.ReadAllText(path));
+        File.WriteAllText(path, JsonSerializer.Serialize(original with { Text = wrongStory }));
+        var waiting = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var requested = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var retryHttp = new HttpClient(new TestHttpHandler(_ => { requested.TrySetResult(true); return waiting.Task; }));
+        var cacheLog = new ConcurrentQueue<string>();
+        using var reload = new MatchBackground(root, new BackgroundSearchClient(retryHttp), cacheLog.Enqueue);
+        try
+        {
+            reload.Prepare(scope, settings);
+            await Until(() => requested.Task.IsCompleted || reload.Ready(scope).Length != 0, "Cached former club never checked.");
+            if (!requested.Task.IsCompleted || reload.Opening(scope, subject, "next-shot").Length != 0)
+                throw new InvalidDataException("A legacy wrong-club cached story reached the next writing opportunity.");
+        }
+        finally { waiting.TrySetResult(Cited(subject.Name, subject.Born, includeSource: false)); }
+        await Until(() => cacheLog.Any(entry => entry.Contains("没有可核实")), "Replacement search did not finish.");
     }
 
     private static async Task CheckNewGoal(string directory)
@@ -369,9 +469,11 @@ internal static class BackgroundPreparationCheck
             await Until(() => offline.Ready(another).Length == 1, "A club history must survive a different opponent, competition and side.");
             var earlier = another with { Date = "1998-10-09" };
             if (offline.Ready(earlier).Length != 0) throw new InvalidDataException("A future event leaked into an older career date.");
+            await CheckNewsAge();
             await CheckSharedModelSwitch(directory, scope);
             await CheckFailures(directory, scope, http);
             await CheckIdentityAndLateResult(directory);
+            await CheckFormerClub(directory);
             await CheckNewGoal(directory);
             await BackgroundGapCheck.Run(directory);
             await BackgroundPlaybackCheck.Run(directory, voice, speechResponse);
