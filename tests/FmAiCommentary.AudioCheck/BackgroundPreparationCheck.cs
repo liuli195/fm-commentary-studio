@@ -1,0 +1,230 @@
+using System;
+using System.IO;
+using System.Linq;
+using System.Collections.Concurrent;
+using System.Threading;
+using System.Net;
+using System.Net.Http;
+using System.Text.Json;
+using System.Threading.Tasks;
+
+namespace FmAiCommentary;
+
+internal static class BackgroundPreparationCheck
+{
+    private static async Task Until(Func<bool> condition, string failed)
+    {
+        for (var i = 0; i < 120 && !condition(); i++) await Task.Delay(15);
+        if (!condition()) throw new InvalidDataException(failed);
+    }
+
+    private static HttpResponseMessage Cited(string subject, string born = "-", bool includeSource = true, string toolStatus = "completed")
+    {
+        var text = $"1998-10-10 | {subject} | {born} | 这座球场在当天启用。[1]";
+        return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(new
+        {
+            status = "completed", usage = new { input_tokens = 18, output_tokens = 12 },
+            output = new object[]
+            {
+                new { type = "web_search_call", status = toolStatus, action = new { type = "search" } },
+                new { type = "message", role = "assistant", status = "completed", content = new[]
+                {
+                    new { type = "output_text", text, annotations = includeSource ? new object[] { new { type = "url_citation", url = "https://example.org/archive",
+                        title = "官方历史", start_index = text.Length - 3, end_index = text.Length } } : Array.Empty<object>() }
+                } }
+            }
+        })) };
+    }
+
+    private static async Task WriterGets(BackgroundFact[] facts, bool expected)
+    {
+        var names = new[] { new MatchPlayer(32, "Home", "林海") };
+        var frame = new MatchSnapshot(1500, 1, 0, MatchMode.Highlights, Array.Empty<MatchSignal>());
+        var topic = new CommentaryCue(CommentaryScene.Woodwork, "EventShotHitsPost", 1500, 15) { Team = "Home", Player = "林海" };
+        var saved = new SavedMatchHistory("2026-10-08", new[] { new SavedLeagueAppearance(32, 5, "旧东家", 8) });
+        using var writing = new HttpClient(new TestHttpHandler(async request =>
+        {
+            using var json = JsonDocument.Parse(await request.Content.ReadAsStringAsync());
+            var prompt = json.RootElement.GetProperty("messages")[0].GetProperty("content").GetString();
+            if (!prompt.Contains("旧东家") || !prompt.Contains("2026-10-08") || !prompt.Contains("2026-10-10") ||
+                prompt.Contains("https://example.org/archive") != expected || prompt.Contains("1998-10-10") != expected ||
+                !prompt.Contains("游戏内信息和现实信息有冲突时，以游戏内信息为准。"))
+                throw new InvalidDataException("The production writer mixed or lost the dated sources.");
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(
+                new { choices = new[] { new { message = new { content = """{"text":"无","direction":"平静","parameters":{}}""" } } } })) };
+        }));
+        var model = new ModelChoice("writer", "writer", System.Text.Json.Nodes.JsonNode.Parse("""{"endpoint":"https://example.invalid","model":"writer"}""").AsObject());
+        await new TacticalCommentary().WriteAsync(new TextModelClient(writing), model, frame, "上半场", null, names,
+            highlight: (topic, ""), matchDate: "2026-10-10", saved: saved, real: facts);
+    }
+
+    private static async Task CheckFailures(string directory, BackgroundScope scope, HttpClient previous)
+    {
+        var cache = Path.Combine(directory, "unwritable");
+        File.WriteAllText(cache, "regular file, not a directory");
+        var failures = new ConcurrentQueue<string>();
+        using var good = new HttpClient(new TestHttpHandler(_ => Task.FromResult(Cited(scope.Subjects[0].Name))));
+        using var unwritable = new MatchBackground(cache, new BackgroundSearchClient(good), failures.Enqueue);
+        var one = scope with { Subjects = new[] { scope.Subjects[0] } };
+        unwritable.Prepare(one, new("model", "credential"));
+        await Until(() => failures.Any(x => x.Contains("保存失败")), "A failed local save was not reported.");
+        if (unwritable.Ready(one).Length != 0) throw new InvalidDataException("A partially written fact was published.");
+
+        foreach (var failure in new[] { "denied", "limited", "unsupported", "offline", "timeout", "no-citation", "no-tool" })
+        {
+            using var service = new HttpClient(new TestHttpHandler(_ => failure switch
+            {
+                "offline" => throw new HttpRequestException(),
+                "timeout" => throw new TaskCanceledException(),
+                "no-citation" => Task.FromResult(Cited(one.Subjects[0].Name, includeSource: false)),
+                "no-tool" => Task.FromResult(Cited(one.Subjects[0].Name, toolStatus: "failed")),
+                _ => Task.FromResult(new HttpResponseMessage(failure switch
+                {
+                    "limited" => HttpStatusCode.TooManyRequests, "denied" => HttpStatusCode.PaymentRequired, _ => HttpStatusCode.BadRequest,
+                })),
+            }));
+            var log = new ConcurrentQueue<string>();
+            using var failed = new MatchBackground(Path.Combine(directory, failure), new BackgroundSearchClient(service), log.Enqueue);
+            failed.Prepare(one, new("model", "key"));
+            await Until(() => log.Any(m => m.Contains("失败") || m.Contains("超时") || m.Contains("没有可核实")),
+                "Failure did not release the search or report an outcome: " + failure);
+            if (failed.Ready(one).Length != 0) throw new InvalidDataException("Unverified search content leaked: " + failure);
+        }
+        var quotaLog = new ConcurrentQueue<string>();
+        int billableAttempts = 0;
+        using var emptyBalance = new HttpClient(new TestHttpHandler(_ =>
+        {
+            Interlocked.Increment(ref billableAttempts);
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.PaymentRequired));
+        }));
+        using var noFunds = new MatchBackground(Path.Combine(directory, "no-funds"), new BackgroundSearchClient(emptyBalance), quotaLog.Enqueue);
+        noFunds.Prepare(scope, new("model", "empty"));
+        await Until(() => quotaLog.Any(m => m.Contains("暂缓")), "Account rejection did not defer remaining searches.");
+        if (billableAttempts != 1) throw new InvalidDataException("An empty account was billed again for the next subject.");
+
+        var corrupted = Directory.EnumerateFiles(directory, "*.json", SearchOption.AllDirectories)
+            .First(file => File.ReadAllText(file).Contains("CheckedUtc"));
+        File.WriteAllText(corrupted, "{truncated");
+        using var reloaded = new MatchBackground(directory, new BackgroundSearchClient(previous), _ => { });
+        reloaded.Prepare(scope, null);
+        await Until(() => reloaded.Ready(scope).Length == 2, "Corrupt data hid a healthy cached fact.");
+    }
+
+    private static async Task CheckIdentityAndLateResult(string directory)
+    {
+        var players = new[]
+        {
+            new MatchPlayer(10, "Home", "林海") { KnownRealPlayer = true },
+            new MatchPlayer(11, "Away", "新秀"),
+        };
+        var people = new[] { new SavedPersonIdentity(10, "Hai Lin", "1990-01-02"), new SavedPersonIdentity(11, "Generated Person", "2007-12-01") };
+        var saved = new SavedMatchHistory("2026-10-08", Array.Empty<SavedLeagueAppearance>(), people);
+        var scope = BackgroundScope.For(new("球队甲", "球队乙", null), "2026-10-10", players, saved);
+        var person = scope.Subjects.Single(x => x.Kind == "球员");
+        if (person.Name != "Hai Lin" || scope.Subjects.Any(x => x.Name == "Generated Person") ||
+            BackgroundScope.For(new("球队甲", "球队乙", null), null, players, saved).Subjects.Length != 0 ||
+            BackgroundScope.For(null, scope.Date, players, saved).Subjects.Length != 0 ||
+            BackgroundScope.Person(players[0], players.Append(new MatchPlayer(4, "Away", "林海")).ToArray(), saved) != null)
+            throw new InvalidDataException("Missing fixture/date, generated players or duplicate names must not trigger a public-person lookup.");
+        var direct = scope with { Subjects = new[] { person } };
+        var logs = new ConcurrentQueue<string>();
+        var waiting = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var sent = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var service = new HttpClient(new TestHttpHandler(async req =>
+        {
+            sent.SetResult(await req.Content.ReadAsStringAsync());
+            return await waiting.Task;
+        }));
+        using var research = new MatchBackground(Path.Combine(directory, "late"), new BackgroundSearchClient(service), logs.Enqueue);
+        research.Prepare(direct, new("model", "credential"));
+        var body = await sent.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        if (body.Contains(person.Born) || body.Contains("credential") || body.Contains("Generated Person"))
+            throw new InvalidDataException("Private local matching data leaked into the web request.");
+        var other = BackgroundScope.For(new("另一队", "另一对手", null), scope.Date, Array.Empty<MatchPlayer>(), null);
+        research.Prepare(null, new("model", "credential"));
+        waiting.SetResult(Cited(person.Name, person.Born));
+        await Until(() => logs.Any(x => x.Contains("已就绪")), "A verified late public source was not preserved.");
+        if (research.Ready(other).Length != 0 || research.Ready(direct).Length != 0 ||
+            research.Ready(direct, person).Length != 1)
+            throw new InvalidDataException("A late result crossed matches or was offered without a matching player topic.");
+
+        using var wrong = new HttpClient(new TestHttpHandler(_ => Task.FromResult(Cited(person.Name, "1990-01-03"))));
+        var rejected = new ConcurrentQueue<string>();
+        using var checkedPerson = new MatchBackground(Path.Combine(directory, "homonym"), new BackgroundSearchClient(wrong), rejected.Enqueue);
+        checkedPerson.Prepare(direct, new("model", "key"));
+        await Until(() => rejected.Any(x => x.Contains("没有可核实")), "A matching name with a conflicting birth date must be rejected.");
+    }
+
+    internal static async Task Run()
+    {
+        var waiting = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var sent = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var calls = 0;
+        var logs = new ConcurrentQueue<string>();
+        using var http = new HttpClient(new TestHttpHandler(async request =>
+        {
+            var body = await request.Content.ReadAsStringAsync();
+            if (request.RequestUri.AbsoluteUri != "https://api.openai.com/v1/responses" ||
+                request.Headers.Authorization?.Scheme != "Bearer" || request.Headers.Authorization.Parameter != "local-key")
+                throw new InvalidDataException("Background searches must use their own credentials and the Responses endpoint.");
+            Interlocked.Increment(ref calls);
+            sent.TrySetResult(body);
+            using var args = JsonDocument.Parse(body);
+            using var query = JsonDocument.Parse(args.RootElement.GetProperty("input").GetString());
+            var subject = query.RootElement.GetProperty("名称").GetString();
+            if (subject == "示例海港")
+                return await waiting.Task;
+            return Cited(subject);
+        }));
+        var directory = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        try
+        {
+            using var research = new MatchBackground(directory, new BackgroundSearchClient(http), logs.Enqueue);
+            var configPath = Path.Combine(directory, "old-config.json");
+            Directory.CreateDirectory(directory);
+            File.WriteAllText(configPath, """{"textModels":[],"backgroundSearch":{"enabled":true,"model":"test-model","apiKey":"local-key"}}""");
+            if (PluginConfiguration.Load(configPath).BackgroundSearch != new BackgroundSearchSettings("test-model", "local-key"))
+                throw new InvalidDataException("Explicit independent background settings did not enable search.");
+            File.WriteAllText(configPath, "{}");
+            if (PluginConfiguration.Load(configPath).BackgroundSearch != null)
+                throw new InvalidDataException("An old configuration must keep paid searches disabled.");
+            var fixture = new FixtureDisplayNames("示例海港", "示例山城", "示例杯");
+            var scope = BackgroundScope.For(fixture, "2026-10-10", Array.Empty<MatchPlayer>(), null);
+            research.Prepare(scope, new BackgroundSearchSettings("test-model", "local-key"));
+            if (await Task.WhenAny(sent.Task, Task.Delay(2000)) != sent.Task)
+                throw new InvalidDataException("Confirmed teams failed to start the first background web search.");
+            var body = await sent.Task;
+            using var payload = JsonDocument.Parse(body);
+            if (payload.RootElement.GetProperty("tools")[0].GetProperty("type").GetString() != "web_search" ||
+                research.Ready(scope).Length != 0)
+                throw new InvalidDataException("The original writer must keep working while the first real search request is pending.");
+            await WriterGets(research.Ready(scope), false);
+            if (calls != 1) throw new InvalidDataException("Only one search can be running.");
+            waiting.SetResult(Cited("示例海港"));
+            await Until(() => research.Ready(scope).Length == 3, "Three dated, cited initial results never became available.");
+            await WriterGets(research.Ready(scope), true);
+            research.Prepare(scope, new BackgroundSearchSettings("test-model", "local-key"));
+            if (logs.Count(x => x.Contains("背景搜索用量：网页查询 1 次，输入 18 词元，输出 12 词元")) != 3)
+                throw new InvalidDataException("Search usage must be recorded separately for each successful dispatch.");
+            if (calls != 3 || research.Ready(scope).Any(f => f.Url != "https://example.org/archive" || f.EventDate != "1998-10-10"))
+                throw new InvalidDataException("Stable public sources should be kept without another dispatch.");
+            using var offline = new MatchBackground(directory, new BackgroundSearchClient(http), _ => { });
+            offline.Prepare(scope, null);
+            await Until(() => offline.Ready(scope).Length == 3, "Disabled search must reuse the verified cache on restart.");
+            if (calls != 3) throw new InvalidDataException("Disabled search sent a request.");
+            var another = BackgroundScope.For(new("新对手", "示例海港", "另一杯赛"), "2026-11-10", Array.Empty<MatchPlayer>(), null);
+            offline.Prepare(another, null);
+            await Until(() => offline.Ready(another).Length == 1, "A club history must survive a different opponent, competition and side.");
+            var earlier = another with { Date = "1998-10-09" };
+            if (offline.Ready(earlier).Length != 0) throw new InvalidDataException("A future event leaked into an older career date.");
+            await CheckFailures(directory, scope, http);
+            await CheckIdentityAndLateResult(directory);
+            Console.WriteLine("Background preparation: verified cited web results, independent usage, private identities, nonblocking writing and offline cross-match reuse.");
+        }
+        finally
+        {
+            waiting.TrySetResult(new HttpResponseMessage(HttpStatusCode.ServiceUnavailable));
+            if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true);
+        }
+    }
+}

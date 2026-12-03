@@ -8,6 +8,9 @@ namespace FmAiCommentary;
 
 internal readonly record struct MatchPlayer(int Id, string Side, string Name)
 {
+    internal bool Captain { get; init; } = false;
+    internal bool KnownRealPlayer { get; init; } = false;
+
     internal static string ReadSpokenName(string displayName, string shirtName)
     {
         var display = displayName?.Trim();

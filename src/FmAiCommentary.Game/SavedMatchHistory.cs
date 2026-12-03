@@ -6,7 +6,8 @@ using System.Linq;
 namespace FmAiCommentary;
 
 internal sealed record SavedLeagueAppearance(int PlayerId, int ClubId, string Club, int Appearances, int? ArchiveYear = null);
-internal sealed record SavedMatchHistory(string SavedDate, SavedLeagueAppearance[] Rows)
+internal sealed record SavedPersonIdentity(int PlayerId, string FullName, string BirthDate);
+internal sealed record SavedMatchHistory(string SavedDate, SavedLeagueAppearance[] Rows, SavedPersonIdentity[] People = null)
 {
     internal object[] For(string matchDate, (string Side, string Name) topic, IReadOnlyList<MatchPlayer> roster)
     {

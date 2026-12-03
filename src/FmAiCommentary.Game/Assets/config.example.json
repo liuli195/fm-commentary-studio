@@ -11,6 +11,11 @@
   "crossMatchWindow": 6,
   "crossMatchRepeatRatio": 1.0,
   "crossMatchRotationGap": 1,
+  "backgroundSearch": {
+    "enabled": false,
+    "model": "",
+    "apiKey": ""
+  },
   "activeTextModel": "",
   "activeVoiceProfile": "",
   "textModels": [

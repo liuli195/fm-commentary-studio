@@ -15,6 +15,8 @@ def read_history(path, player_ids):
         save_counts = Counter(p.uid for p in players)
         game_id = {p.uid: p.unique_id for p in players if p.unique_id in player_ids
                    and game_counts[p.unique_id] == 1 and save_counts[p.uid] == 1}
+        people = [dict(PlayerId=p.unique_id, FullName=p.full_name, BirthDate=p.birth_date.isoformat())
+                  for p in players if p.uid in game_id and p.full_name and p.birth_date]
         rows = []
         for row in save.player_season_history():
             if row.player_uid not in game_id or row.kind != "league" or not row.club_uid or not row.club_name:
@@ -23,7 +25,7 @@ def read_history(path, player_ids):
             if appearances > 0:
                 rows.append(dict(PlayerId=game_id[row.player_uid], ClubId=row.club_uid, Club=row.club_name,
                                  Appearances=appearances, ArchiveYear=row.season_year))
-        return dict(SavedDate=save.info.game_date.isoformat(), Rows=rows)
+        return dict(SavedDate=save.info.game_date.isoformat(), Rows=rows, People=people)
 
 
 if __name__ == "__main__":

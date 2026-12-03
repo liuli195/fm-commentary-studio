@@ -126,6 +126,8 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
     private readonly SaveHistorySession savedCareer = new();
     private readonly MatchDateReader matchDate = new();
     private SaveHistoryReader savedHistory;
+    private MatchBackground background;
+    private BackgroundScope backgroundScope;
     private long observedSaveGeneration;
     private float nextHistoryPrepare;
     private bool tacticalOpportunity;
@@ -231,6 +233,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
             if (usage.Diagnostic != null)
                 modelLog.Enqueue($"豆包错误：{usage.RequestId}，{type}，{usage.Diagnostic}");
         });
+        background = new MatchBackground(Path.Combine(directory, "background"), new BackgroundSearchClient(speechHttp), modelLog.Enqueue);
         adaptiveWriter = new TextModelClient(speechHttp, (input, output) =>
             modelLog.Enqueue($"写词用量：输入 {input} 词元，输出 {output} 词元。"));
         voiceLock = new MatchVoiceLock(recordings, baseVoiceCache.RememberLastVoice);
@@ -408,6 +411,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
             updated.TacticalAnalysisIntervalSeconds);
         tacticalBudget?.SetLimit(updated.MatchStreamingBudgetYuan);
         configuration = updated;
+        background?.Prepare(updated.Enabled ? backgroundScope : null, updated.Enabled ? updated.BackgroundSearch : null);
     }
 
     [HideFromIl2Cpp]
@@ -1023,6 +1027,8 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
             observedSaveGeneration = savedCareer.Generation;
             matchDate.Reset();
             savedHistory.Reset();
+            backgroundScope = null;
+            background.Prepare(null, configuration?.BackgroundSearch);
             DiscardUnplayedAnalysis();
         }
         nextPoll = now + (liveSpeech != null ? 0.05f : 0.25f);
@@ -1213,6 +1219,8 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
         tacticalStatisticsReader.Reset();
         matchDate.Reset();
         savedHistory.Reset();
+        backgroundScope = null;
+        background.Prepare(null, configuration?.BackgroundSearch);
         nextHistoryPrepare = 0;
         tacticalBudget = null;
         playbackController = IntPtr.Zero;
@@ -1387,9 +1395,14 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
                         tacticalOpportunity = false;
                         tacticalInput = input;
                     }
+                    var saved = savedHistory.Ready(savedCareer.CurrentFile);
+                    var scope = BackgroundScope.For(fixtureText, matchDate.Date, roster, saved, ReadLeagueFixture());
+                    var player = tactics.BackgroundPlayer(snapshot, topic?.Cue);
+                    var person = roster.FirstOrDefault(p => p.Name == player.Name && p.Side == player.Side);
+                    var reality = background.Ready(scope, BackgroundScope.Person(person, roster, saved));
                     return tactics.WriteAsync(adaptiveWriter, writer, snapshot, phase, fixtureText, roster,
                         token, configuration.CommentaryStyle, topic, configuration.TacticalAnalysisMaxCharacters,
-                        matchDate.Date, savedHistory.Ready(savedCareer.CurrentFile));
+                        matchDate.Date, saved, reality);
                 }))
             nextPoll = Math.Min(nextPoll, now + 0.05f);
     }
@@ -2056,10 +2069,18 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
         try
         {
             matchDate.Observe(tacticalStatisticsReader.CacheFor(matchController)?.m_bindings, this);
+            var file = savedCareer.CurrentFile;
             if (matchDate.Date != null && roster.Length > 0)
-                savedHistory.Prepare(savedCareer.CurrentFile, roster);
+                savedHistory.Prepare(file, roster);
+            backgroundScope = BackgroundScope.For(fixtureText, matchDate.Date, roster, savedHistory.Ready(file), ReadLeagueFixture());
+            background.Prepare(backgroundScope, configuration?.BackgroundSearch);
         }
-        catch (Exception) { matchDate.Reset(); }
+        catch (Exception)
+        {
+            matchDate.Reset();
+            backgroundScope = null;
+            background.Prepare(null, configuration?.BackgroundSearch);
+        }
     }
 
     [HideFromIl2Cpp]
@@ -2083,7 +2104,8 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
                         continue;
                     var name = MatchPlayer.ReadSpokenName(entity.billboardName, entity.shirtName);
                     if (!string.IsNullOrWhiteSpace(name))
-                        players.Add(new MatchPlayer(entity.uniqueID, entity.teamIndex == 0 ? "Home" : "Away", name));
+                        players.Add(new MatchPlayer(entity.uniqueID, entity.teamIndex == 0 ? "Home" : "Away", name)
+                            { KnownRealPlayer = !entity.isRegenerated, Captain = entity.isCaptain });
                 }
                 var additions = players.Except(roster).ToArray();
                 if (additions.Length > 0)
@@ -2753,6 +2775,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
         SaveLoadObserver.Detach();
         matchDate.Reset();
         savedHistory?.Reset();
+        background?.Dispose();
         if (pendingHistoryVoice != null && repetitionVoice == null)
             unreadVoiceHistories[pendingHistoryVoice] = repetition;
         foreach (var (voice, pending) in unreadVoiceHistories)
