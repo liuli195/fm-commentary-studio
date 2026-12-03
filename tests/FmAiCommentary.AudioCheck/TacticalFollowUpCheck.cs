@@ -102,6 +102,67 @@ internal static class TacticalFollowUpCheck
         Check(invalidated.Speech == null && writes == 2 && handler.Calls == 1,
             "Stale replies must not charge or prevent later legitimate work.");
 
+        var review = new TacticalPreparation();
+        var reviewMatch = new MatchCommentary(reportHighlightQueued: review.OfferHighlight);
+        MatchSnapshot awardedFrame = Frame(1500, 20, "EventVarResultRefIsPenalty");
+        var award = review.Observe(reviewMatch, awardedFrame, 72, false, _ => true, _ => true, true, true, out _).Next;
+        Check(award?.Scene == CommentaryScene.VarPenaltyConfirmed, "The confirmed penalty must supply a topic.");
+        reviewMatch.MarkPlaybackStarted(award, 72);
+        var pendingPenalty = new TaskCompletionSource<LiveLine>();
+        Check(review.TryStartWriting(reviewMatch, awardedFrame, 72, 0, (topic, _) =>
+        {
+            Check(topic?.Cue == award, "The penalty's source should be preserved.");
+            return pendingPenalty.Task;
+        }), "Start preparing the confirmed penalty.");
+        review.OfferWhole();
+        var denied = Frame(1504, 21, "EventVarResultFoulNotInTheBox");
+        review.Observe(reviewMatch, denied, 74, false, _ => true, _ => true, true, true, out _);
+        pendingPenalty.SetResult(line);
+        review.AdvanceWriting(reviewMatch, denied, 74, 0,
+            _ => throw new InvalidOperationException("A reversed penalty cannot request speech."), _ => { });
+        Check(review.TryStartWriting(reviewMatch, Frame(1510), 75, 0, (topic, _) =>
+        {
+            Check(topic == null, "The earlier highlight must leave the waiting whole-match topic intact.");
+            return Task.FromResult<LiveLine>(null);
+        }), "A second topic should still advance when the first becomes obsolete.");
+
+        var interval = new TacticalPreparation();
+        var intervalMatch = new MatchCommentary();
+        var ready = new CommentaryCue(CommentaryScene.TacticalAnalysis, "tactics", 1600, 80)
+        {
+            LiveLine = line,
+            TacticalContext = ("上半场", 0, 0, 1600, 0, 0),
+        };
+        intervalMatch.MarkPlaybackStarted(ready, 80);
+        var intervalFrame = Frame(1640);
+        interval.OfferWhole();
+        Check(!interval.TryStartWriting(intervalMatch, intervalFrame, 104.99, 0,
+            (_, _) => throw new InvalidOperationException("Writing must still use the existing interval.")),
+            "The same existing interval governs preparation, even if the queue is empty.");
+        Check(intervalMatch.Observe(intervalFrame, 104.99, false, _ => true, ready).Next == null &&
+            ReferenceEquals(intervalMatch.Observe(intervalFrame, 105, false, _ => true, ready).Next, ready),
+            "The production selector chooses a ready line only when the actual interval elapses.");
+        intervalMatch.MarkPlaybackFailed(false);
+        Check(ReferenceEquals(intervalMatch.Observe(intervalFrame, 105.01, false, _ => true, ready).Next, ready),
+            "A failed start does not reset the interval.");
+
+        var resetFlow = new TacticalPreparation();
+        var resetMatch = new MatchCommentary(reportHighlightQueued: resetFlow.OfferHighlight);
+        var lateDraft = new TaskCompletionSource<LiveLine>();
+        CancellationToken pendingToken = default;
+        resetFlow.OfferWhole();
+        Check(resetFlow.TryStartWriting(resetMatch, intervalFrame, 106, 0, (_, token) =>
+        {
+            pendingToken = token;
+            return lateDraft.Task;
+        }), "A write may still be pending when the player leaves.");
+        resetFlow.Reset();
+        lateDraft.SetResult(line);
+        resetFlow.AdvanceWriting(resetMatch, intervalFrame, 107, 0,
+            _ => throw new InvalidOperationException("A prior match cannot be billed."), _ => { });
+        Check(pendingToken.IsCancellationRequested && resetFlow.Speech == null,
+            "Leaving the match cancels writing and ignores late results.");
+
         Console.WriteLine("Tactical playback: shared topic preparation, normal queue priority, real opening interval and paid speech verified.");
     }
 

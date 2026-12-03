@@ -1151,11 +1151,6 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
                     tacticalPreparation.OfferWhole();
             }
         }
-        if (tacticalInput is { } analysis && analysis.StatisticsRevision != tactics.CurrentStatisticsRevision(snapshot))
-        {
-            DiscardUnplayedAnalysis(keepPreparedAudio: true);
-            tacticalInput = null;
-        }
         ObservePlayback(snapshot, now, keepTacticalTiming);
 
     }
@@ -1275,6 +1270,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
 
         var playing = speaker != null && speaker.isPlaying;
         var waiting = liveSpeech is { Started: false } ? liveSpeech : null;
+        var wasDeferred = waiting?.Deferred == true;
         var decision = tacticalPreparation.Observe(commentary, snapshot, now, playing,
             cue => voiceLock.ForCue(cue, requestedVoiceSignature).HasRecording(cue),
             line => CanUseLiveSentence(line) && !recentCommentary.WouldRepeat(line.Speech, now),
@@ -1290,7 +1286,8 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
         }
         else if (waiting != null)
         {
-            if (commentary.TacticalLineObsolete(waiting.Cue, now, decision.Next))
+            if (!commentary.TacticalContentApplies(waiting.Cue, snapshot, statisticsRevision) ||
+                commentary.TacticalLineObsolete(waiting.Cue, now, decision.Next))
                 EndLiveSpeech("战术数据已过时");
             else if (readiness is LiveSpeechReadiness.Unavailable or LiveSpeechReadiness.Expired or LiveSpeechReadiness.Repeated)
                 EndLiveSpeech(LiveSpeechRejection(readiness.Value));
@@ -1300,11 +1297,12 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
                 UpdateTactics(snapshot, now, keepTacticalTiming);
                 return;
             }
-            else if (!waiting.Deferred && (decision.Next != null || playing || !keepTacticalTiming ||
-                !commentary.CanStartPreparedTactical(waiting.Cue, now)))
+            else
             {
-                waiting.Deferred = true;
-                Record(playbackTimeline.Note(waiting.Cue, now, DateTimeOffset.UtcNow, "延后", "等待可开口"));
+                if (decision.Next != null || playing || !keepTacticalTiming || !commentary.CanStartPreparedTactical(waiting.Cue, now))
+                    waiting.Deferred = true;
+                if (waiting.Deferred && !wasDeferred)
+                    Record(playbackTimeline.Note(waiting.Cue, now, DateTimeOffset.UtcNow, "延后", "等待可开口"));
             }
         }
         if (decision.StopCurrent && speaker != null && speaker.isPlaying && liveSpeech is not { Started: true })
@@ -1360,14 +1358,15 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
                 {
                     if (topic is { } item)
                         Record($"战术写词：精彩镜头，事件 {item.Cue.SignalIndex}，比赛时刻 {item.Cue.Clock}");
+                    else
+                    {
+                        tacticalOpportunity = false;
+                        tacticalInput = input;
+                    }
                     return tactics.WriteAsync(adaptiveWriter, writer, snapshot, phase, fixtureText, roster,
                         token, configuration.CommentaryStyle, topic);
                 }))
-        {
-            tacticalOpportunity = false;
-            tacticalInput = input;
             nextPoll = Math.Min(nextPoll, now + 0.05f);
-        }
     }
 
     [HideFromIl2Cpp]
@@ -1392,12 +1391,12 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
     }
 
     [HideFromIl2Cpp]
-    private void DiscardUnplayedAnalysis(bool keepPreparedAudio = false)
+    private void DiscardUnplayedAnalysis()
     {
         tacticalOpportunity |= tacticalPreparation.IsWriting;
         tacticalPreparation.CancelWriting();
         commentary.DiscardTacticalAnalysis();
-        if (!keepPreparedAudio && liveSpeech is { Started: false })
+        if (liveSpeech is { Started: false })
             EndLiveSpeech("战术数据已更新");
     }
 
@@ -1756,17 +1755,9 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
             return;
         }
 
-        var readiness = LiveSpeechTransition.Inspect(audio, now, line => !recentCommentary.WouldRepeat(line.Speech, now));
-        if (readiness is LiveSpeechReadiness.Waiting or LiveSpeechReadiness.Deferred)
-            return;
-        if (readiness != LiveSpeechReadiness.Ready)
+        if (audio.Response.IsFaulted || audio.Response.IsCanceled)
         {
-            SkipLiveSpeech(LiveSpeechRejection(readiness));
-            return;
-        }
-        if (!CanUseLiveSentence(audio.Line))
-        {
-            SkipLiveSpeech("同一战术句已达本场播放上限");
+            SkipLiveSpeech(LiveSpeechRejection(LiveSpeechReadiness.Unavailable));
             return;
         }
 

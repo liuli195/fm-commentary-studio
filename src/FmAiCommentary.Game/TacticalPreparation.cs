@@ -15,6 +15,7 @@ internal sealed class TacticalPreparation
     private readonly HashSet<string> dispatched = new(StringComparer.Ordinal);
     private CancellationTokenSource writingCancellation;
     private Task<LiveLine> writing;
+    private CommentaryCue writingTopic;
     private (string Phase, int Home, int Away, int Clock, long HighlightRevision, int? StatisticsRevision) writingContext;
 
     internal bool IsWriting => writing != null;
@@ -62,7 +63,7 @@ internal sealed class TacticalPreparation
 
         if (highlight is { } pending && (pending.Home != frame.HomeGoals ||
             pending.Away != frame.AwayGoals || pending.Phase != phase ||
-            frame.Clock < pending.Cue.Clock || frame.Clock - pending.Cue.Clock > TacticalTeamStatistics.MaximumAge))
+            !match.TacticalTopicApplies(pending.Cue) || frame.Clock < pending.Cue.Clock || frame.Clock - pending.Cue.Clock > TacticalTeamStatistics.MaximumAge))
             ForgetHighlight();
 
         (CommentaryCue Cue, string OriginalText)? topic = null;
@@ -79,6 +80,7 @@ internal sealed class TacticalPreparation
 
         writingContext = (phase, frame.HomeGoals, frame.AwayGoals, topic?.Cue.Clock ?? frame.Clock,
             match.TacticalHighlightRevision, statisticsRevision);
+        writingTopic = topic?.Cue;
         writingCancellation = new CancellationTokenSource();
         writing = write(topic, writingCancellation.Token);
         return true;
@@ -90,16 +92,19 @@ internal sealed class TacticalPreparation
         if (writing == null)
             return;
         if (writingContext.Phase != match.TacticalContentPhase(frame) ||
-            writingContext.Home != frame.HomeGoals || writingContext.Away != frame.AwayGoals)
+            writingContext.Home != frame.HomeGoals || writingContext.Away != frame.AwayGoals ||
+            !match.TacticalTopicApplies(writingTopic))
         {
             CancelWriting();
             return;
         }
-        if (!writing.IsCompleted)
+        if (!writing.IsCompleted ||
+            writing.IsCompletedSuccessfully && writing.Result != null && !match.CanQueueTactical(now))
             return;
         if (writing.IsFaulted)
             reportError(writing.Exception.GetBaseException());
         var line = writing.IsCompletedSuccessfully ? writing.Result : null;
+        var topic = writingTopic;
         CancelWriting();
         if (line == null)
             return;
@@ -108,6 +113,7 @@ internal sealed class TacticalPreparation
         {
             LiveLine = line,
             TacticalContext = writingContext,
+            TacticalTopic = topic,
         };
         if (match.TacticalContentApplies(cue, frame, statisticsRevision) &&
             !match.TacticalLineObsolete(cue, now))
@@ -124,6 +130,7 @@ internal sealed class TacticalPreparation
         writingCancellation?.Dispose();
         writingCancellation = null;
         writing = null;
+        writingTopic = null;
     }
 
     internal LiveSpeechAudio DetachSpeech()

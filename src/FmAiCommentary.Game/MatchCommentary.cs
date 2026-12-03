@@ -263,6 +263,7 @@ internal sealed class CommentaryCue
     internal CommentaryScene? RecordingScene { get; init; }
     internal HashSet<string> FailedRecordings { get; set; }
     internal LiveLine LiveLine { get; init; }
+    internal CommentaryCue TacticalTopic { get; init; }
     internal double PlaybackDelay { get; set; }
     internal int SignalIndex { get; init; } = -1;
     internal int? ReviewReasonClock { get; init; }
@@ -487,11 +488,32 @@ internal sealed class MatchCommentary
 
     internal bool TacticalContentApplies(CommentaryCue cue, MatchSnapshot frame, int? statisticsRevision = null) =>
         cue.TacticalContext is { } context && !frame.LineupVisible && !shootout.Started &&
+        TacticalTopicApplies(cue.TacticalTopic) &&
         (frame.Mode == MatchMode.Replay ||
             context.Home == frame.HomeGoals && context.Away == frame.AwayGoals &&
             context.Phase == TacticalContentPhase(frame) && WithinWindow(frame.Clock, context.Clock, TacticalTeamStatistics.MaximumAge) &&
             (cue.LiveLine is not { CanDeferAcrossHighlight: false } ||
                 !statisticsRevision.HasValue || !context.StatisticsRevision.HasValue || statisticsRevision == context.StatisticsRevision));
+
+    internal bool TacticalTopicApplies(CommentaryCue source)
+    {
+        if (source == null)
+            return true;
+        if (source.Scene is CommentaryScene.PenaltyAwarded or CommentaryScene.VarPenaltyConfirmed)
+            return !(penaltyReview is { Verdict: VideoReviewEvent.NoPenalty } denied &&
+                SameTacticalIncident(source, denied.Clock, lastPenaltyIncidentBreak));
+        if (IsScoredGoal(source.Scene) || source.Scene == CommentaryScene.VarGoalConfirmed)
+            return !(rejectedGoalClock is int rejected && SameTacticalIncident(source, rejected, lastShotClock) ||
+                lastGoalLineSequenceClock is int goalLine && SameTacticalIncident(source, goalLine, lastShotClock));
+        if (source.Scene == CommentaryScene.VarGoalOverturnedOffside)
+            return !(goalReview is { Verdict: VideoReviewEvent.GoalAllowed } allowed &&
+                SameTacticalIncident(source, allowed.Clock, lastShotClock));
+        return true;
+    }
+
+    private static bool SameTacticalIncident(CommentaryCue source, int verdictClock, int? separator) =>
+        verdictClock >= source.Clock && InSameReview(verdictClock, source.Clock) &&
+        !(separator is int nextPlay && nextPlay > source.Clock && nextPlay <= verdictClock);
 
     internal bool CanContinueTactical(CommentaryCue cue, MatchSnapshot frame, bool normalTacticalTiming) =>
         frame.FastForwarding || normalTacticalTiming && TacticalPhase(frame) != null && TacticalContentApplies(cue, frame);
