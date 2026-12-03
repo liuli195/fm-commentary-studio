@@ -137,6 +137,27 @@ internal static class BackgroundPreparationCheck
                 "Failure did not release the search or report an outcome: " + failure);
             if (failed.Ready(one).Length != 0) throw new InvalidDataException("Unverified search content leaked: " + failure);
         }
+        var attempts = 0;
+        var minutes = 0;
+        var start = DateTime.UtcNow.AddDays(-1);
+        var retryLog = new ConcurrentQueue<string>();
+        using var interrupted = new HttpClient(new TestHttpHandler(_ => Task.FromResult(Interlocked.Increment(ref attempts) == 1
+            ? new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("{\"output\":[") }
+            : Cited(one.Subjects[0].Name))));
+        using var retry = new MatchBackground(Path.Combine(directory, "truncated-response"), new BackgroundSearchClient(interrupted),
+            retryLog.Enqueue, () => start.AddMinutes(Volatile.Read(ref minutes)));
+        var settings = new BackgroundSearchSettings("model", "key", "https://example.invalid/v1/chat/completions");
+        retry.Prepare(one, settings);
+        await Until(() => retryLog.Any(x => x.Contains("失败") || x.Contains("未接受网页搜索")), "Truncation went unreported.");
+        if (retry.Ready(one).Length != 0 || attempts != 1) throw new InvalidDataException("A truncated response supplied a fact or retried immediately.");
+        await Until(() =>
+        {
+            Interlocked.Increment(ref minutes);
+            retry.Prepare(one, settings);
+            return retry.Ready(one).Length == 1;
+        }, "A truncated response permanently disabled search for the same model.");
+        if (attempts != 2) throw new InvalidDataException("Expected exactly one retry of the interrupted search.");
+
         var quotaLog = new ConcurrentQueue<string>();
         int billableAttempts = 0;
         using var emptyBalance = new HttpClient(new TestHttpHandler(_ =>

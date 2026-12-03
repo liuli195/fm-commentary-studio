@@ -342,7 +342,7 @@ internal sealed class MatchBackground : IDisposable
                 }
                 Complete(work);
             }
-            catch (Exception error) when (error is BackgroundSearchUnavailable or JsonException)
+            catch (BackgroundSearchUnavailable)
             {
                 lock (gate) if (revision == settingsRevision) searchUnavailable = true;
                 Defer(work, revision, TimeSpan.Zero);
