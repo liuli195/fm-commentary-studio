@@ -510,8 +510,6 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
         starterVoiceRetry.Reset();
         starterReadyRetry.Reset();
         readingVoice?.Dispose();
-        roster = Array.Empty<MatchPlayer>();
-        fixtureText = null;
         if (signature == null)
         {
             readingVoice = null;
@@ -2087,10 +2085,19 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
         nextHistoryPrepare = now + 1f;
         try
         {
-            matchDate.Observe(tacticalStatisticsReader.CacheFor(matchController)?.m_bindings, this);
             var file = savedCareer.CurrentFile;
-            if (matchDate.Date != null && roster.Length > 0)
-                savedHistory.Prepare(file, roster);
+            savedHistory.Prepare(file, roster);
+            var bindings = tacticalStatisticsReader.CacheFor(matchController)?.m_bindings;
+            if (bindings == null && ReadGameState() is GameState.GameWorld or GameState.Match)
+            {
+                // This module is a ScriptableObject without an active hierarchy. Multiple binding sources are ambiguous.
+                var sources = Resources.FindObjectsOfTypeAll<global::GameWorldTabsAndBookmarksModule>()
+                    .Where(module => module != null && module.m_bindings != null)
+                    .Select(module => module.m_bindings).DistinctBy(binding => binding.Pointer).Take(2).ToArray();
+                if (sources.Length == 1) bindings = sources[0];
+            }
+            matchDate.Observe(bindings, this);
+            savedHistory.ReportStatus(file, roster.Length, matchDate.Date, Record);
             backgroundScope = CreateBackgroundScope(file, savedHistory.Ready(file));
             background.Prepare(backgroundScope, configuration?.BackgroundSearch);
         }
@@ -2105,8 +2112,6 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
     [HideFromIl2Cpp]
     private void PrepareMatchNames(float now)
     {
-        if (requestedVoiceLibrary == null || string.IsNullOrEmpty(requestedVoiceSignature))
-            return;
         try
         {
             var setup = matchView?.m_controller?.Setup;

@@ -15,6 +15,7 @@ internal sealed class SaveHistoryReader
     private int[] ids = Array.Empty<int>();
     private Task<SavedMatchHistory> reading;
     private CancellationTokenSource stop;
+    private string lastStatus;
 
     internal SaveHistoryReader(string pluginDirectory) => directory = Path.Combine(pluginDirectory, "save-reader");
 
@@ -36,8 +37,21 @@ internal sealed class SaveHistoryReader
     internal SavedMatchHistory Ready(SaveFileVersion file) =>
         file != null && file == requested && reading?.IsCompletedSuccessfully == true ? reading.Result : null;
 
+    internal void ReportStatus(SaveFileVersion file, int players, string date, Action<string> report)
+    {
+        var history = Ready(file);
+        string status = file == null ? "等待已确认存档" : players == 0 ? "等待本场名单" :
+            history != null ? $"读取成功，球员身份 {history.People?.Length ?? 0} 条，联赛履历 {history.Rows?.Length ?? 0} 条" :
+            reading?.IsCompleted == true ? "读取未成功" : "正在读取";
+        status += BackgroundScope.ValidDate(date) ? "，比赛日期已确认。" : "，比赛日期待确认。";
+        if (status == lastStatus) return;
+        lastStatus = status;
+        report("存档资料：" + status);
+    }
+
     internal void Reset()
     {
+        lastStatus = null;
         stop?.Cancel();
         stop?.Dispose();
         stop = null;
