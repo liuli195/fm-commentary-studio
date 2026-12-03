@@ -42,7 +42,7 @@ internal static class BackgroundPlaybackCheck
             return BackgroundPreparationCheck.Cited(name, name == "Hai Lin" ? "1990-01-02" : "-", statement: story);
         }));
         using var research = new MatchBackground(Path.Combine(directory, "three-kinds"), new BackgroundSearchClient(external), log.Enqueue);
-        research.Prepare(scope, new("example", "key", "https://example.invalid/v1/chat/completions"));
+        research.Prepare(scope, new("example", "key", "https://example.invalid/v1/responses", ModelChoice.Responses));
         await BackgroundPreparationCheck.Until(() => research.Ready(scope).Length == 3, "Initial preparation failed.");
         var model = new ModelChoice("test", "test", System.Text.Json.Nodes.JsonNode.Parse("""{"endpoint":"https://example.invalid","model":"test"}""").AsObject());
 

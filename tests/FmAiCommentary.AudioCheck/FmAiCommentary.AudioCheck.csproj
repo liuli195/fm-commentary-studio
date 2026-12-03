@@ -17,6 +17,7 @@
     <Compile Include="../../src/FmAiCommentary.Game/PlaybackTimeline.cs" Link="PlaybackTimeline.cs" />
     <Compile Include="../../src/FmAiCommentary.Game/GoalScoreContext.cs" Link="GoalScoreContext.cs" />
     <Compile Include="../../src/FmAiCommentary.Game/MatchFlowContext.cs" Link="MatchFlowContext.cs" />
+    <Compile Include="../../src/FmAiCommentary.Game/ResponsesProtocol.cs" Link="ResponsesProtocol.cs" />
     <Compile Include="../../src/FmAiCommentary.Game/BackgroundSearchClient.cs" Link="BackgroundSearchClient.cs" />
     <Compile Include="../../src/FmAiCommentary.Game/MatchBackground.cs" Link="MatchBackground.cs" />
     <Compile Include="../../src/FmAiCommentary.Game/SaveHistoryReader.cs" Link="SaveHistoryReader.cs" />

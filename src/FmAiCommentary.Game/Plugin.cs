@@ -63,7 +63,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
     private HttpClient transcriptHttp;
     private Task<(PreparedAdaptiveAudio Audio, BaseVoiceLine? Draft, Exception Failure)> adaptiveJob;
     private CancellationTokenSource adaptiveJobStop;
-    private (bool Enabled, string Voice, string VoiceCredential, string Endpoint, string Model, string TextCredential,
+    private (bool Enabled, string Voice, string VoiceCredential, string Endpoint, string ApiType, string Model, string TextCredential,
         string TranscriptEndpoint, string CommentaryStyle) adaptiveRequestSettings;
     private (string Voice, string Position, string Retired, long Configuration) adaptiveDraftKey;
     private BaseVoiceLine? adaptiveDraft;
@@ -449,7 +449,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
         var voice = configuration?.SelectedVoice;
         var writer = configuration?.SelectedTextModel;
         var requestSettings = (configuration?.Enabled == true, StarterVoiceSignature(voice), voice?.ApiKey,
-            writer?.Endpoint, writer?.Model, writer?.ApiKey, configuration?.VoiceTranscriptEndpoint, configuration?.CommentaryStyle);
+            writer?.Endpoint, writer?.ApiType, writer?.Model, writer?.ApiKey, configuration?.VoiceTranscriptEndpoint, configuration?.CommentaryStyle);
         if (adaptiveRequestSettings != requestSettings)
         {
             configurationGeneration++;

@@ -26,7 +26,7 @@
 
 正常载入存档并进比赛即可。插件先用现场画面，再从确认过的同一份存档补球员经历。随包的 `save-reader`（只读存档工具目录）包含 Python（便携运行环境）3.14.10、fmsave（只读存档工具）0.17.0 和两份许可。文件不确定、损坏或正在保存时，插件继续用已确认的现场事实。
 
-网页搜索默认关闭。要开启，只需把 `backgroundSearch.enabled`（后台网页搜索开关）改为 `true`（开启）。保存后重开 F8（设置面板）。搜索和写词共用当前选中的模型、地址和密钥，切换写词模型时一起切换。旧搜索设置中的模型和密钥会被忽略。插件使用同一服务的网页搜索入口，服务或模型未接受时，继续用现场、存档和已有背景写词。[配置样例](https://github.com/liuli195/fm-commentary-studio/blob/main/src/FmAiCommentary.Game/Assets/config.example.json) · [OpenAI 网页搜索说明](https://developers.openai.com/api/docs/guides/tools-web-search)
+网页搜索默认关闭。要开启，只需把 `backgroundSearch.enabled`（后台网页搜索开关）改为 `true`（开启）。保存后重开 F8（设置面板）。搜索和写词共用当前选中的模型、地址和密钥，切换写词模型时一起切换。旧搜索设置中的模型和密钥会被忽略。在该模型条目的 `apiType`（接口类型）中选 `responses`（响应接口），在 `endpoint`（完整请求地址）中填服务给出的响应地址。写词和搜索都直接发往这个完整地址。选 `chat-completions`（聊天接口）或省略类型时，当前版本只用该地址写词，背景取自已有资料。响应接口的模型若未接受网页搜索，也会沿用现场、存档和已有背景。[配置样例](https://github.com/liuli195/fm-commentary-studio/blob/main/src/FmAiCommentary.Game/Assets/config.example.json) · [OpenAI 网页搜索说明](https://developers.openai.com/api/docs/guides/tools-web-search)
 
 插件先准备双方、赛事和少数身份已核实的球员。赛中有新话头时，当前句只用已备资料，缺的内容在后台逐项查。俱乐部队史可跨对手复用，双方交锋按两队保存，具体比赛另按双方、赛事和日期保存。新闻满 7 个现实日后遇到新话头才更新。查无可靠结果，同一问题等 24 个现实小时再查。余额不足或限流会暂缓，恢复后再处理。
 

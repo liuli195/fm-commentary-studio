@@ -20,6 +20,7 @@
     {
       "id": "text-primary",
       "name": "写词模型",
+      "apiType": "chat-completions",
       "endpoint": "",
       "model": "",
       "apiKey": ""

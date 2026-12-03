@@ -165,7 +165,7 @@ internal sealed class MatchBackground : IDisposable
             {
                 configured = settings;
                 searchUnavailable = settings != null && (settings.SearchEndpoint == null || string.IsNullOrWhiteSpace(settings.Model));
-                if (searchUnavailable) report("当前写词地址或模型未配置兼容的网页搜索入口，仅使用已有背景资料。");
+                if (searchUnavailable) report("当前模型配置未启用可用的响应式网页搜索接口，仅使用已有背景资料。");
                 settingsRevision++;
                 retryAfter = null;
                 initial.Clear();
