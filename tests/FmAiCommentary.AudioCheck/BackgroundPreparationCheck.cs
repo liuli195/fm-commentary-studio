@@ -12,15 +12,15 @@ namespace FmAiCommentary;
 
 internal static class BackgroundPreparationCheck
 {
-    private static async Task Until(Func<bool> condition, string failed)
+    internal static async Task Until(Func<bool> condition, string failed)
     {
         for (var i = 0; i < 120 && !condition(); i++) await Task.Delay(15);
         if (!condition()) throw new InvalidDataException(failed);
     }
 
-    private static HttpResponseMessage Cited(string subject, string born = "-", bool includeSource = true, string toolStatus = "completed")
+    internal static HttpResponseMessage Cited(string subject, string born = "-", bool includeSource = true, string toolStatus = "completed", string statement = "这座球场在当天启用。")
     {
-        var text = $"1998-10-10 | {subject} | {born} | 这座球场在当天启用。[1]";
+        var text = $"1998-10-10 | {subject} | {born} | {statement}[1]";
         return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(new
         {
             status = "completed", usage = new { input_tokens = 18, output_tokens = 12 },
@@ -155,7 +155,40 @@ internal static class BackgroundPreparationCheck
         await Until(() => rejected.Any(x => x.Contains("没有可核实")), "A matching name with a conflicting birth date must be rejected.");
     }
 
-    internal static async Task Run()
+    private static async Task CheckNewGoal(string directory)
+    {
+        var calls = new ConcurrentQueue<string>();
+        using var http = new HttpClient(new TestHttpHandler(async req =>
+        {
+            using var body = JsonDocument.Parse(await req.Content.ReadAsStringAsync());
+            using var query = JsonDocument.Parse(body.RootElement.GetProperty("input").GetString());
+            var name = query.RootElement.GetProperty("名称").GetString();
+            calls.Enqueue(name);
+            return Cited(name, name == "Young Forward" ? "2000-01-02" : "-");
+        }));
+        using var research = new MatchBackground(Path.Combine(directory, "goal"), new BackgroundSearchClient(http), _ => { });
+        var roster = new[] { new MatchPlayer(4, "Home", "替补前锋") { KnownRealPlayer = true } };
+        var saved = new SavedMatchHistory("2026-10-09", Array.Empty<SavedLeagueAppearance>(),
+            new[] { new SavedPersonIdentity(4, "Young Forward", "2000-01-02") });
+        var scope = BackgroundScope.For(new("甲队", "乙队", "测试杯"), "2026-10-10", Array.Empty<MatchPlayer>(), null);
+        research.Prepare(scope, new("model", "key"));
+        await Until(() => research.Ready(scope).Length == 3, "Fixture prefetch did not finish.");
+        var preparation = new TacticalPreparation();
+        var match = new MatchCommentary(reportHighlightQueued: preparation.OfferHighlight);
+        var frame = new MatchSnapshot(1000, 0, 0, MatchMode.Highlights,
+            new[] { new MatchSignal(1, 1000, "EventShotHitsPost", team: "Home", playerText: "替补前锋") });
+        preparation.Observe(match, frame, 30, false, _ => false, _ => true, true, true, out _);
+        var writing = new TacticalCommentary();
+        if (!preparation.TryStartWriting(match, frame, 30, 0, (topic, _) =>
+        {
+            writing.BackgroundAtOpening(research, scope, frame, topic?.Cue, "上半场", roster, saved);
+            return Task.FromResult<LiveLine>(null);
+        })) throw new InvalidDataException("A confirmed named highlight must reach the normal writing opportunity.");
+        await Until(() => calls.Count(name => name == "Young Forward") == 1,
+            "The newly involved substitute never registered a search gap at the real opening.");
+    }
+
+    internal static async Task Run(ModelChoice voice, string speechResponse)
     {
         var waiting = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
         var sent = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -219,6 +252,9 @@ internal static class BackgroundPreparationCheck
             if (offline.Ready(earlier).Length != 0) throw new InvalidDataException("A future event leaked into an older career date.");
             await CheckFailures(directory, scope, http);
             await CheckIdentityAndLateResult(directory);
+            await CheckNewGoal(directory);
+            await BackgroundGapCheck.Run(directory);
+            await BackgroundPlaybackCheck.Run(directory, voice, speechResponse);
             Console.WriteLine("Background preparation: verified cited web results, independent usage, private identities, nonblocking writing and offline cross-match reuse.");
         }
         finally

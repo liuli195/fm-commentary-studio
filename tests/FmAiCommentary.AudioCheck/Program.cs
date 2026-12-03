@@ -3819,7 +3819,7 @@ MatchPhasePlaybackCheck.Run();
 PlaybackPolicyCheck.Run();
 await TacticalCommentaryCheck.Run(doubaoProfile, completedResponse);
 await TacticalFollowUpCheck.Run(doubaoProfile, completedResponse);
-await BackgroundPreparationCheck.Run();
+await BackgroundPreparationCheck.Run(doubaoProfile, completedResponse);
 SentenceRepetitionCheck.Run();
 
 

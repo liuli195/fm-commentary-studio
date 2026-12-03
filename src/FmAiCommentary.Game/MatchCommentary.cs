@@ -2458,10 +2458,7 @@ internal sealed class MatchCommentary
             reportSkip?.Invoke(cue, "同类事件已在队列中");
             return;
         }
-        if (tacticalFrame is { FastForwarding: false, Mode: not MatchMode.Replay } frame && cue.SignalIndex >= 0 && BroadcastTier(cue.Scene) == 2 &&
-            (IsShotOutcome(cue.Scene) || cue.Scene is CommentaryScene.VarGoalConfirmed or CommentaryScene.VarGoalOverturnedOffside or
-                CommentaryScene.PenaltyAwarded or CommentaryScene.VarPenaltyConfirmed or CommentaryScene.RedCard or
-                CommentaryScene.RefereeRedAfterWarning))
+        if (tacticalFrame is { FastForwarding: false, Mode: not MatchMode.Replay } frame && IsConfirmedHighlight(cue))
             reportHighlightQueued?.Invoke(cue, frame, TacticalContentPhase(frame));
         if (cue.LiveLine == null && !RecordingAvailable(cue, hasRecording))
         {
@@ -2597,6 +2594,11 @@ internal sealed class MatchCommentary
             CommentaryScene.VarPenaltyReview or CommentaryScene.VarReview or CommentaryScene.VarGoalConfirmed or
             CommentaryScene.VarGoalOverturnedOffside or CommentaryScene.IllegalGoal or
             CommentaryScene.DisallowedGoal or CommentaryScene.RedCard or CommentaryScene.RefereeRedAfterWarning;
+
+    internal static bool IsConfirmedHighlight(CommentaryCue cue) => cue.SignalIndex >= 0 && BroadcastTier(cue.Scene) == 2 &&
+            (IsShotOutcome(cue.Scene) || cue.Scene is CommentaryScene.VarGoalConfirmed or CommentaryScene.VarGoalOverturnedOffside or
+                CommentaryScene.PenaltyAwarded or CommentaryScene.VarPenaltyConfirmed or CommentaryScene.RedCard or
+                CommentaryScene.RefereeRedAfterWarning);
 
     internal static int BroadcastTier(CommentaryScene scene) => scene switch
     {

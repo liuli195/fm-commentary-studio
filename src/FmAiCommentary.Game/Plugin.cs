@@ -128,6 +128,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
     private SaveHistoryReader savedHistory;
     private MatchBackground background;
     private BackgroundScope backgroundScope;
+    private readonly string backgroundSession = Guid.NewGuid().ToString("N");
     private long observedSaveGeneration;
     private float nextHistoryPrepare;
     private bool tacticalOpportunity;
@@ -1395,11 +1396,10 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
                         tacticalOpportunity = false;
                         tacticalInput = input;
                     }
-                    var saved = savedHistory.Ready(savedCareer.CurrentFile);
-                    var scope = BackgroundScope.For(fixtureText, matchDate.Date, roster, saved, ReadLeagueFixture());
-                    var player = tactics.BackgroundPlayer(snapshot, topic?.Cue);
-                    var person = roster.FirstOrDefault(p => p.Name == player.Name && p.Side == player.Side);
-                    var reality = background.Ready(scope, BackgroundScope.Person(person, roster, saved));
+                    var file = savedCareer.CurrentFile;
+                    var saved = savedHistory.Ready(file);
+                    var scope = CreateBackgroundScope(file, saved);
+                    var reality = tactics.BackgroundAtOpening(background, scope, snapshot, topic?.Cue, phase, roster, saved);
                     return tactics.WriteAsync(adaptiveWriter, writer, snapshot, phase, fixtureText, roster,
                         token, configuration.CommentaryStyle, topic, configuration.TacticalAnalysisMaxCharacters,
                         matchDate.Date, saved, reality);
@@ -1850,7 +1850,9 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
             SkipLiveSpeech("游戏未能开播");
             return;
         }
-        tactics.MarkSpoken(audio.Line.Text);
+        tactics.MarkSpoken(audio.Line);
+        foreach (var fact in audio.Line.QuotedBackground)
+            Record($"背景资料实播：{fact.Subject.Kind}，{fact.Subject.Question}，{fact.Url}");
         repetition.Played("live/tactics", audio.Line.Id, audio.Line.Speech);
         CommitStartedPlayback(audio.Cue, audio.Line.Speech, now, true);
         Record(FormattableString.Invariant($"流式开播：{audio.Line.Id}，{audio.Cue.Clock}，入队后 {now - audio.Cue.QueuedAt:F3} 秒，首段有声 {audio.FirstSoundMs:F0} 毫秒，请求 {audio.Dispatched?.RequestId}"));
@@ -2061,6 +2063,14 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
     }
 
     [HideFromIl2Cpp]
+    private BackgroundScope CreateBackgroundScope(SaveFileVersion file, SavedMatchHistory saved) =>
+        BackgroundScope.For(fixtureText, matchDate.Date, roster, saved, ReadLeagueFixture()) with
+        {
+            Career = file == null ? backgroundSession + "/" + savedCareer.Generation :
+                BaseVoiceCache.VoiceKey(file.Path + "/" + file.Size + "/" + file.Written.Ticks),
+        };
+
+    [HideFromIl2Cpp]
     private void PrepareSavedHistory(MatchPlaybackController matchController, float now)
     {
         if (savedCareer.Pending || now < nextHistoryPrepare)
@@ -2072,7 +2082,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
             var file = savedCareer.CurrentFile;
             if (matchDate.Date != null && roster.Length > 0)
                 savedHistory.Prepare(file, roster);
-            backgroundScope = BackgroundScope.For(fixtureText, matchDate.Date, roster, savedHistory.Ready(file), ReadLeagueFixture());
+            backgroundScope = CreateBackgroundScope(file, savedHistory.Ready(file));
             background.Prepare(backgroundScope, configuration?.BackgroundSearch);
         }
         catch (Exception)
