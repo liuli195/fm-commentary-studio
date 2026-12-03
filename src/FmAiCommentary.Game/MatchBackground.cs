@@ -237,11 +237,12 @@ internal sealed class MatchBackground : IDisposable
     private void Include(string matchKey, BackgroundFact fact)
     {
         if (fact == null || current?.MatchKey != matchKey || !current.Allows(fact.Subject)) return;
-        // Identical wording can describe different clubs. Merge across subjects only for an explicitly named fixture.
-        var sameFixture = fact.Subject.Kind != "球员" && current.Team("Home") is { } home && current.Team("Away") is { } away &&
-            fact.Text.Contains(home.Name, StringComparison.Ordinal) && fact.Text.Contains(away.Name, StringComparison.Ordinal);
-        var key = sameFixture ? fact.EventDate + "/" + SpokenLine.TextKey(fact.Text) : fact.EvidenceKey;
-        matchFacts.TryAdd(key, fact);
+        // Identical generic wording can describe different clubs. Require two named match entities to merge across subjects.
+        var shared = fact.Subject.Kind != "球员" && current.Subjects.Where(s => s.Kind is "球队" or "赛事")
+            .Select(s => s.Name).Distinct(StringComparer.Ordinal).Count(name => fact.Text.Contains(name, StringComparison.Ordinal)) >= 2;
+        var key = shared ? fact.EventDate + "/" + SpokenLine.TextKey(fact.Text) : fact.EvidenceKey;
+        if (!matchFacts.TryGetValue(key, out var existing) || existing.EvidenceKey == fact.EvidenceKey && existing.CheckedUtc <= fact.CheckedUtc)
+            matchFacts[key] = fact;
     }
 
     private IEnumerable<BackgroundFact> Applicable(BackgroundSubject subject, string date) =>
@@ -366,7 +367,7 @@ internal sealed class MatchBackground : IDisposable
                 else
                 {
                     fact = fact with { CheckedUtc = utc() };
-                    WriteAtomic(Path.Combine(folder, fact.EventDate + ".json"), fact);
+                    WriteAtomic(FactFile(folder, fact), fact);
                     Remember(fact);
                     lock (gate) Include(work.MatchKey, fact);
                     report($"背景资料已就绪：{work.Subject.Kind}，{work.Subject.Question}。");
@@ -459,7 +460,7 @@ internal sealed class MatchBackground : IDisposable
     private void Load(string folder, BackgroundSubject subject)
     {
         if (!Directory.Exists(folder)) return;
-        foreach (var path in Directory.EnumerateFiles(folder, "????-??-??.json"))
+        foreach (var path in Directory.EnumerateFiles(folder, "????-??-??*.json"))
         {
             var fact = Read<BackgroundFact>(path);
             if (fact?.Applies(subject, fact.EventDate) == true) Remember(fact);
@@ -489,6 +490,14 @@ internal sealed class MatchBackground : IDisposable
         finally { if (File.Exists(temporary)) File.Delete(temporary); }
     }
 
+    private static string FactFile(string folder, BackgroundFact fact)
+    {
+        var first = Path.Combine(folder, fact.EventDate + ".json");
+        var existing = Read<BackgroundFact>(first);
+        return existing?.Subject != null && existing.EvidenceKey == fact.EvidenceKey ? first :
+            Path.Combine(folder, fact.EventDate + "-" + Hash(fact.EvidenceKey) + ".json");
+    }
+
     private static string Hash(string key) => Convert.ToHexString(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(key)));
     private string SubjectFolder(BackgroundSubject subject) => Path.Combine(directory, Hash(subject.Key));
     private string PendingFolder(string matchKey) => Path.Combine(directory, "pending", Hash(matchKey));
@@ -505,7 +514,8 @@ internal sealed class MatchBackground : IDisposable
         {
             if (!available.TryGetValue(fact.Subject.Key, out var list))
                 available.Add(fact.Subject.Key, list = new List<BackgroundFact>());
-            list.RemoveAll(old => old.EventDate == fact.EventDate);
+            if (list.Any(old => old.EvidenceKey == fact.EvidenceKey && old.CheckedUtc > fact.CheckedUtc)) return;
+            list.RemoveAll(old => old.EvidenceKey == fact.EvidenceKey);
             list.Add(fact);
         }
     }

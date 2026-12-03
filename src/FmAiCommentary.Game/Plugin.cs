@@ -1079,9 +1079,11 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
         var frame = matchView.m_currentMatchFrame;
         if (frame == null)
         {
-            if (!commentary.HasFinished && matchController != null && matchController.Pointer == playbackController &&
+            if (matchController != null && matchController.Pointer == playbackController &&
                 matchId > 0 && matchId == voiceLock.MatchId && ReadFinalScore() is { } finalScore &&
-                commentary.ClosingAfterViewChange(ReadGameState() == GameState.Match, voiceLock.MatchId, matchId, finalScore) is { } closing)
+                commentary.ClosingAfterViewChange(ReadGameState() == GameState.Match, voiceLock.MatchId, matchId, finalScore,
+                    aggregateScore.HasValue && !commentary.HasFinished ? ReadAggregateScore(now, ReadCompetition(), requireCurrent: true) : null,
+                    ReadTrophyCutscene(now)) is { } closing)
             {
                 ObservePlayback(closing, now, keepTacticalTiming: false);
                 return;
@@ -1624,11 +1626,11 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
     }
 
     [HideFromIl2Cpp]
-    private (int Home, int Away)? ReadAggregateScore(float now, string competition)
+    private (int Home, int Away)? ReadAggregateScore(float now, string competition, bool requireCurrent = false)
     {
-        if (now < nextAggregateScan || (lastLiveClock > 60 && !aggregateScore.HasValue &&
+        if (!requireCurrent && (now < nextAggregateScan || (lastLiveClock > 60 && !aggregateScore.HasValue &&
             !competition.Contains("Cup", StringComparison.OrdinalIgnoreCase) && !competition.Contains("Knockout", StringComparison.OrdinalIgnoreCase) &&
-            !competition.Contains("Europa", StringComparison.OrdinalIgnoreCase) && !competition.Contains("Champions", StringComparison.OrdinalIgnoreCase)))
+            !competition.Contains("Europa", StringComparison.OrdinalIgnoreCase) && !competition.Contains("Champions", StringComparison.OrdinalIgnoreCase))))
             return aggregateScore;
         nextAggregateScan = now + 1f;
         try
@@ -1643,7 +1645,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
                 if (home.HasValue && away.HasValue)
                 {
                     aggregateScore = (home.Value, away.Value);
-                    break;
+                    return aggregateScore;
                 }
             }
         }
@@ -1651,7 +1653,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
         {
             nextAggregateScan = now + 5f;
         }
-        return aggregateScore;
+        return requireCurrent ? null : aggregateScore;
     }
 
     [HideFromIl2Cpp]

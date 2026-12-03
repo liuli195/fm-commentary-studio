@@ -848,7 +848,9 @@ internal sealed class MatchCommentary
         else if (frame.Mode == MatchMode.Replay)
             highlight.ClosedAt = null;
         previousMode = frame.Mode;
-        var nativeClosing = !finalWhistleClaimed && frame.Signals.Any(s => MatchSignal.IsFinalResult(s.Code) &&
+        bool HistoricalReplay(MatchSignal signal) => frame.Mode == MatchMode.Replay && MatchSignal.IsFinalResult(signal.Code) &&
+            (previousLiveClock <= 0 || frame.Clock < previousLiveClock || signal.Clock < previousLiveClock);
+        var nativeClosing = !finalWhistleClaimed && frame.Signals.Any(s => MatchSignal.IsFinalResult(s.Code) && !HistoricalReplay(s) &&
             !seen.Contains((s.Index, s.Clock, s.Code)));
         if (frame.Mode != MatchMode.Replay && frame.Identity is { Match: > 0 } identity)
         {
@@ -960,6 +962,7 @@ internal sealed class MatchCommentary
                 matchFlow.Pause(frame.Clock);
             foreach (var signal in frame.Signals.OrderBy(signal => signal.Clock))
             {
+                if (HistoricalReplay(signal)) continue;
                 if (frame.Mode == MatchMode.Idle && MatchSignal.IsOpeningKickoff(signal.Code, signal.Clock))
                 {
                     if (!openingClaimed && !finalWhistleClaimed && signal.Clock <= frame.Clock &&
@@ -3756,20 +3759,24 @@ internal sealed class MatchCommentary
         IsFullTime(playingScene) && stillInMatch && (observedFixture <= 0 || previousFixture == observedFixture);
 
     internal MatchSnapshot ClosingAfterViewChange(bool stillInMatch, long previousFixture, long observedFixture,
-        (int Clock, int Home, int Away)? finalScore = null)
+        (int Clock, int Home, int Away)? finalScore = null, (int Home, int Away)? finalAggregate = null, bool trophyShowing = false)
     {
         if (tacticalFrame is not { } frame) return null;
-        if (!finalWhistleClaimed && stillInMatch && observedFixture > 0 && previousFixture == observedFixture &&
+        var ceremony = trophyShowing && (!trophyStarted || current == CommentaryScene.TrophyLift || pending.Any(cue => cue.Scene == CommentaryScene.TrophyLift));
+        if ((!finalWhistleClaimed || ceremony) && stillInMatch && observedFixture > 0 && previousFixture == observedFixture &&
             frame.Mode != MatchMode.Replay && frame.Identity?.Match == observedFixture && observedLiveFixture == observedFixture &&
             finalScore is { Clock: >= 22500, Home: >= 0, Away: >= 0 } score && score.Clock >= frame.Clock &&
-            (!frame.Aggregate.HasValue || (score.Home, score.Away) == (frame.HomeGoals, frame.AwayGoals)))
+            (frame.Aggregate is not { } prior || (finalAggregate is { } total
+                ? total.Home >= score.Home && total.Away >= score.Away && (total.Home - score.Home, total.Away - score.Away) ==
+                    (prior.Home - frame.HomeGoals, prior.Away - frame.AwayGoals)
+                : (score.Home, score.Away) == (frame.HomeGoals, frame.AwayGoals))))
             return new MatchSnapshot(score.Clock, score.Home, score.Away, MatchMode.Idle, Array.Empty<MatchSignal>(),
-                frame.Competition, aggregate: frame.Aggregate, league: frame.League) { Identity = frame.Identity, AtFullTime = true };
+                frame.Competition, trophyShowing: trophyShowing, aggregate: finalAggregate ?? frame.Aggregate, league: frame.League) { Identity = frame.Identity, AtFullTime = true };
         if (!finalWhistleClaimed || !KeepClosing(lastStartedCue?.Scene, stillInMatch, previousFixture, observedFixture) ||
             !pending.Any(cue => IsFullTime(cue.Scene)))
             return null;
         return new MatchSnapshot(frame.Clock, frame.HomeGoals, frame.AwayGoals, MatchMode.Idle,
-            Array.Empty<MatchSignal>(), frame.Competition, aggregate: frame.Aggregate) { FastForwarding = true };
+            Array.Empty<MatchSignal>(), frame.Competition, aggregate: frame.Aggregate) { FastForwarding = true, Identity = frame.Identity };
     }
 
     internal static bool IsFullTime(CommentaryScene? scene) => MatchClosing.IsSignoff(scene) || scene is

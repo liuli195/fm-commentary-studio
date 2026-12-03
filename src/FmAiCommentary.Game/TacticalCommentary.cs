@@ -256,16 +256,22 @@ internal sealed class TacticalCommentary
         var output = await writer.WriteAsync(model, prompt, cancellation).ConfigureAwait(false);
         var draft = AdaptiveLineWriter.Parse(CommentaryScene.TacticalAnalysis, "tactics", output, out var canDeferAcrossHighlight, out var backgroundIds, maxCharacters);
         var text = draft.Text;
-        if (facts.Where((f, index) => backgroundIds.Contains(index + 1)).Any(f => spokenFacts.ContainsKey(f.EvidenceKey)) ||
+        var cited = facts.Where((_, index) => backgroundIds.Contains(index + 1)).ToArray();
+        if (cited.Length == 0)
+        {
+            var inferred = facts.Concat(previousFacts).DistinctBy(f => f.EvidenceKey).Where(f => f.ClearlyQuotedBy(text)).Take(2).ToArray();
+            if (inferred.Length == 1) cited = inferred;
+        }
+        if (cited.Any(f => spokenFacts.ContainsKey(f.EvidenceKey)) ||
             text is "无" or "「无」" || text.IndexOfAny(new[] { '【', '】', '`' }) >= 0 ||
             text.TrimEnd('。', '！', '？', '!', '?').IndexOfAny(new[] { '。', '！', '？', '!', '?' }) >= 0 ||
-            text.Contains("Event", StringComparison.Ordinal) || previousComments.Contains(text) || previousFacts.Any(f => f.ClearlyQuotedBy(text)) ||
+            text.Contains("Event", StringComparison.Ordinal) || previousComments.Contains(text) ||
             highlight is { } source && SpokenLine.TextKey(text) == SpokenLine.TextKey(source.OriginalText))
             return null;
         return new LiveLine("tactics/" + BaseVoiceCache.VoiceKey(text), text, draft.Direction, draft.Delivery,
             new SpokenLine(text), canDeferAcrossHighlight)
         {
-            QuotedBackground = facts.Where((f, index) => backgroundIds.Contains(index + 1) || f.ClearlyQuotedBy(text)).ToArray(),
+            QuotedBackground = cited,
         };
     }
 }

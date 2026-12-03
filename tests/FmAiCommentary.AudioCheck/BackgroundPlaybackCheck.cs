@@ -19,6 +19,29 @@ internal static class BackgroundPlaybackCheck
         return evidence.RootElement.GetProperty("现实资料").EnumerateArray().Select(row => row.Clone()).ToArray();
     }
 
+    internal static async Task SameWordsDifferentClubs(BackgroundFact[] facts)
+    {
+        var writer = new TacticalCommentary();
+        var model = new ModelChoice("test", "test", System.Text.Json.Nodes.JsonNode.Parse("""{"endpoint":"https://example.invalid","model":"test"}""").AsObject());
+        var frame = new MatchSnapshot(1000, 0, 0, MatchMode.Highlights, Array.Empty<MatchSignal>());
+        foreach (var club in new[] { "南岸", "北城" })
+        {
+            using var http = new HttpClient(new TestHttpHandler(async request =>
+            {
+                using var body = JsonDocument.Parse(await request.Content.ReadAsStringAsync());
+                var prompt = body.RootElement.GetProperty("messages")[0].GetProperty("content").GetString();
+                var id = FactsInRequest(prompt).Single(f => f.GetProperty("对象").GetString() == club).GetProperty("资料编号").GetInt32();
+                var content = JsonSerializer.Serialize(new { text = club + "这支球队在当天启用了新球场。", direction = "平静", parameters = new { }, backgroundIds = new[] { id } });
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(new { choices = new[] { new { message = new { content } } } })) };
+            }));
+            var line = await writer.WriteAsync(new TextModelClient(http), model, frame, "上半场", new("南岸", "北城", "示例杯"),
+                Array.Empty<MatchPlayer>(), matchDate: "2026-10-10", real: facts);
+            if (line?.QuotedBackground.Length != 1 || line.QuotedBackground[0].Subject.Name != club)
+                throw new InvalidDataException("An explicit source ID must mark only its own club, leaving the other club available.");
+            writer.MarkSpoken(line);
+        }
+    }
+
     internal static async Task Run(string directory, ModelChoice voice, string speechResponse)
     {
         var fixture = new FixtureDisplayNames("南岸", "北城", "示例杯");
@@ -203,7 +226,7 @@ internal static class BackgroundPlaybackCheck
                 }));
                 await opening.WriteAsync(new TextModelClient(check), model, next, "上半场", fixture, players, matchDate: nextMatch.Date, real: ready);
                 var cache = Path.Combine(directory, "three-kinds-" + question);
-                var latest = Directory.EnumerateFiles(cache, "2026-10-01.json", SearchOption.AllDirectories).Single();
+                var latest = Directory.EnumerateFiles(cache, "2026-10-01*.json", SearchOption.AllDirectories).Single();
                 var row = JsonSerializer.Deserialize<BackgroundFact>(File.ReadAllText(latest));
                 var old = row with { EventDate = "2026-09-25", Text = "这名球员九月首次戴上队长袖标。" };
                 File.WriteAllText(Path.Combine(Path.GetDirectoryName(latest), old.EventDate + ".json"), JsonSerializer.Serialize(old));

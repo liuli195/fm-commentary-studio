@@ -34,12 +34,12 @@ internal static class BackgroundGapCheck
             }
         }
         finally { System.Globalization.CultureInfo.CurrentCulture = culture; }
-        var sameFixtureStory = true;
+        var commonStory = "南岸在杯赛决赛击败北城。";
         using (var sharedSource = new HttpClient(new TestHttpHandler(async request =>
         {
             using var body = JsonDocument.Parse(await request.Content.ReadAsStringAsync());
             using var query = BackgroundPreparationCheck.ReadQuery(body.RootElement);
-            return BackgroundPreparationCheck.Cited(query.RootElement.GetProperty("名称").GetString(), statement: sameFixtureStory ? "南岸在杯赛决赛击败北城。" : "这支球队在当天启用了新球场。");
+            return BackgroundPreparationCheck.Cited(query.RootElement.GetProperty("名称").GetString(), statement: commonStory);
         })))
         {
             var seen = new ConcurrentQueue<string>();
@@ -47,21 +47,30 @@ internal static class BackgroundGapCheck
             shared.Prepare(scope, enabled);
             await BackgroundPreparationCheck.Until(() => seen.Count(entry => entry.Contains("已就绪")) == 3, "Shared history was never checked for all three subjects.");
             Check(shared.Ready(scope).Length == 1, "The same dated story under the clubs and cup must occupy only one entry.");
-            sameFixtureStory = false;
+            commonStory = "南岸夺得示例杯首冠。";
+            var clubAndCup = scope with { Subjects = scope.Subjects.Where(s => s.Name != "北城").ToArray() };
+            var namedLog = new ConcurrentQueue<string>();
+            using var named = new MatchBackground(Path.Combine(root, "named-club-and-cup"), new BackgroundSearchClient(sharedSource), namedLog.Enqueue);
+            named.Prepare(clubAndCup, enabled);
+            await BackgroundPreparationCheck.Until(() => namedLog.Count(entry => entry.Contains("已就绪")) == 2, "Club and cup were not checked.");
+            Check(named.Ready(clubAndCup).Length == 1, "An explicitly named club winning a named cup was duplicated across the two subjects.");
+            commonStory = "这支球队在当天启用了新球场。";
             var twoTeams = scope with { Subjects = scope.Subjects.Where(s => s.Kind == "球队").ToArray() };
             var separateLog = new ConcurrentQueue<string>();
             using var separate = new MatchBackground(Path.Combine(root, "separate-club-facts"), new BackgroundSearchClient(sharedSource), separateLog.Enqueue);
             separate.Prepare(twoTeams, enabled);
             await BackgroundPreparationCheck.Until(() => separateLog.Count(entry => entry.Contains("已就绪")) == 2, "Both club histories were not queried.");
             Check(separate.Ready(twoTeams).Length == 2, "Two unrelated clubs opening different stadiums on the same day lost one verified fact.");
+            await BackgroundPlaybackCheck.SameWordsDifferentClubs(separate.Ready(twoTeams));
         }
-        var time = DateTime.UtcNow.AddDays(-10);
+        var time = DateTime.UtcNow.AddDays(-20);
         var calls = new ConcurrentQueue<string>();
         var log = new ConcurrentQueue<string>();
         var hold = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
         var waitForGap = false;
         var fail = false;
         var noSource = false;
+        var newsStory = "南岸在本场之前赢得比赛。";
         using var http = new HttpClient(new TestHttpHandler(async request =>
         {
             using var body = JsonDocument.Parse(await request.Content.ReadAsStringAsync());
@@ -71,7 +80,7 @@ internal static class BackgroundGapCheck
             calls.Enqueue(question);
             if (waitForGap && question == "近期新闻") return await hold.Task;
             if (fail && question == "近期新闻") return new HttpResponseMessage(HttpStatusCode.ServiceUnavailable);
-            return BackgroundPreparationCheck.Cited(name, eventDate: question == "近期新闻" ? "2026-10-01" : "1998-10-10", statement: name + "在本场之前赢得比赛。", includeSource: !noSource || question != "本场比赛的赛前背景");
+            return BackgroundPreparationCheck.Cited(name, eventDate: question == "近期新闻" ? "2026-10-01" : "1998-10-10", statement: question == "近期新闻" ? newsStory : name + "在本场之前赢得比赛。", includeSource: !noSource || question != "本场比赛的赛前背景");
         }));
         string directory = Path.Combine(root, "gap-queue");
         using var b = new MatchBackground(directory, new BackgroundSearchClient(http), log.Enqueue, () => time);
@@ -112,10 +121,24 @@ internal static class BackgroundGapCheck
             "Refreshing discarded the earlier verified story before the network replied.");
         await BackgroundPreparationCheck.Until(() => log.Any(x => x.Contains("503")), "A news refresh failure was not recorded.");
         fail = false;
+        newsStory = "南岸在同一天宣布新球场正式启用。";
         time = time.AddMinutes(2);
         b.Prepare(scope, enabled);
         await BackgroundPreparationCheck.Until(() => log.Count(x => x.Contains("已就绪：球队，近期新闻")) == 2,
             "A transient failure never released its queued work.");
+        time = time.AddDays(7);
+        Ask("team/6", news);
+        await BackgroundPreparationCheck.Until(() => log.Count(x => x.Contains("已就绪：球队，近期新闻")) == 3,
+            "The same fact was not refreshed when next requested.");
+        Check(b.Ready(scope).Count(f => f.Subject.IsNews) == 2 && b.Ready(scope).Any(f => f.Text == newsStory && f.CheckedUtc == time),
+            "Refreshing identical same-day evidence must replace the earlier check without adding another story.");
+        using (var reload = new MatchBackground(directory, new BackgroundSearchClient(http), log.Enqueue, () => time))
+        {
+            reload.Prepare(scope, null);
+            reload.Opening(scope, news, "team/restart");
+            await BackgroundPreparationCheck.Until(() => reload.Ready(scope).Count(f => f.Subject.IsNews) == 2,
+                "Restart lost one of two different verified facts for the same club, topic and day.");
+        }
         var fixture = scope.Fixture();
         noSource = true;
         Ask("phase/half", fixture);
