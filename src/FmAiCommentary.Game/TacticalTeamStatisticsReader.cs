@@ -46,7 +46,7 @@ internal sealed class TacticalTeamStatisticsReader
         }
     }
 
-    private MatchStateCache CacheFor(MatchPlaybackController controller)
+    internal MatchStateCache CacheFor(MatchPlaybackController controller)
     {
         if (controller == null)
             return null;

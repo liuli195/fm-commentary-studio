@@ -207,6 +207,7 @@ internal sealed class MatchSnapshot
     internal bool LineupVisible { get; }
     internal bool TrophyShowing { get; }
     internal (int Home, int Away)? Aggregate { get; }
+    internal (long Match, int Season, long Competition)? Identity { get; init; }
     internal string Weather { get; }
     internal LeagueFixture? League { get; }
 
@@ -575,9 +576,9 @@ internal sealed class MatchCommentary
     }
 
     internal void DiscardTactics(bool keepAnalysis = false) => DiscardPending(cue => BroadcastTier(cue.Scene) == 1 &&
-        (!keepAnalysis || cue.Scene != CommentaryScene.TacticalAnalysis), "本场战术播报暂停");
+        (!keepAnalysis || cue.Scene != CommentaryScene.TacticalAnalysis), "本场智能解说暂停");
 
-    internal void DiscardTacticalAnalysis(string reason = "战术数据已更新") =>
+    internal void DiscardTacticalAnalysis(string reason = "智能解说资料已更新") =>
         DiscardPending(cue => cue.Scene == CommentaryScene.TacticalAnalysis, reason);
 
     internal void ResetAfterExit(bool? stillInMatch, Action resetPresentation)
@@ -749,7 +750,7 @@ internal sealed class MatchCommentary
         if (ReferenceEquals(selectedCue, cue))
             selectedCue = null;
         var routineGroup = RoutinePlaybackGroup(cue);
-        if (routineGroup == "战术")
+        if (routineGroup == "智能解说")
             lastTacticalAnalysisPlayback = now;
         if (routineGroup == "走势")
         {
@@ -1334,10 +1335,10 @@ internal sealed class MatchCommentary
         if (tacticalFrame is { } frame)
         {
             DiscardPending(cue => cue.TacticalContext.HasValue && !TacticalContentApplies(cue, frame),
-                "战术评论已过时");
+                "智能解说已过时");
             var currentCue = playing && lastStartedCue?.Scene == current ? lastStartedCue : null;
             DiscardPending(cue => TacticalLineObsolete(cue, now, playing: currentCue),
-                "战术评论不适合延后");
+                "智能解说不适合延后");
         }
         var protectingIntroduction = IsOpeningIntroductionPlaying(playing);
         if (protectingIntroduction)
@@ -3227,7 +3228,7 @@ internal sealed class MatchCommentary
     internal static string RoutinePlaybackGroup(CommentaryCue cue)
     {
         if (cue.Scene == CommentaryScene.TacticalAnalysis)
-            return "战术";
+            return "智能解说";
         var tier = BroadcastTier(cue.Scene);
         if (tier == 1 || IsStateOfPlay(cue.Scene))
             return "走势";
@@ -3245,8 +3246,8 @@ internal sealed class MatchCommentary
             "走势" => (lastStateOfPlayPlayback, stateOfPlayInterval),
             _ => ((double?)null, 0),
         };
-        if (group == "战术" && !TacticalIntervalElapsed(now))
-            return $"{stage}：战术分析间隔未到";
+        if (group == "智能解说" && !TacticalIntervalElapsed(now))
+            return $"{stage}：智能解说间隔未到";
         return previous is double started && now - started < minimum
             ? FormattableString.Invariant($"{stage}：{group}播报间隔未到（{now - started:F3} / {minimum} 秒）")
             : null;

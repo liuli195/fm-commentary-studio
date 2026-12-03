@@ -20,7 +20,7 @@ internal static class TacticalFollowUpCheck
         static MatchSnapshot Frame(int clock, int index = 0, string code = null, int home = 0,
             MatchMode mode = MatchMode.Highlights, bool fast = false) =>
             new MatchSnapshot(clock, home, 0, mode, code == null ? Array.Empty<MatchSignal>() :
-                new[] { new MatchSignal(index, clock, code, team: "Home") }) { FastForwarding = fast };
+                new[] { new MatchSignal(index, clock, code, team: "Home", playerText: "林海") }) { FastForwarding = fast };
 
         var preparation = new TacticalPreparation();
         var match = new MatchCommentary(reportHighlightQueued: preparation.OfferHighlight);
@@ -28,7 +28,7 @@ internal static class TacticalFollowUpCheck
         using var handler = new LocalSpeech();
         using var http = new HttpClient(handler);
         var speech = new DoubaoSpeechClient(http);
-        const string text = "刚才那脚打中立柱，起脚前已经甩开了盯防。";
+        const string text = "林海这脚打中立柱，他曾经为海港踢过联赛。";
         var line = new LiveLine("tactics/sample", text, "", default, new SpokenLine(text), true);
         var budget = new MatchStreamingBudget(DoubaoSpeechClient.EstimateBillableCharacters(text) * MatchStreamingBudget.YuanPerCharacter);
 
@@ -44,10 +44,12 @@ internal static class TacticalFollowUpCheck
         Check(Select(source, 30, recordings: false) == null, "A missing fixed recording should remain silent.");
         var written = new TaskCompletionSource<LiveLine>();
         var writes = 0;
+        (CommentaryCue Cue, string OriginalText)? offered = null;
         Check(preparation.TryStartWriting(match, source, 30, 0, (topic, _) =>
         {
             Check(topic?.Cue.Source == "EventShotHitsPost" && topic.Value.Cue.SignalIndex == 1,
                 "A confirmed highlight can offer facts without a fixed recording.");
+            offered = topic;
             writes++;
             return written.Task;
         }), "A confirmed highlight should enter the unified preparation path.");
@@ -55,7 +57,57 @@ internal static class TacticalFollowUpCheck
         var throwIn = Select(Frame(1080, 2, "EventRestartThrowIn"), 34);
         Check(throwIn?.Scene == CommentaryScene.ThrowInAwarded, "Writing must not block ordinary playback.");
         match.MarkPlaybackStarted(throwIn, 34);
-        written.SetResult(line);
+        var sample = new SavedLeagueAppearance(42, 73, "海港", 2);
+        var saved = new SavedMatchHistory("2027-02-02", new[] { sample });
+        var names = new[] { new MatchPlayer(42, "Home", "林海") };
+        var cue = ("Home", "林海");
+        Check(saved.For(null, cue, names).Length == 0 && saved.For("2027-02-01", cue, names).Length == 0 &&
+            saved.For("2027-02-03", cue, names.Append(new MatchPlayer(54, "Away", "林海")).ToArray()).Length == 0 &&
+            saved.For("2027-02-03", default, names).Length == 0 &&
+            saved.For("2027-02-03", cue, new[] { new MatchPlayer(81, "Home", "林海") }).Length == 0,
+            "Missing date, rewind, duplicate names, no topic and another identity must omit saved history.");
+        using var temp = new TemporarySaveForCommentary();
+        var session = new SaveHistorySession();
+        session.Loading(temp.Path, false);
+        Check(session.CurrentFile == null, "A load request alone cannot authorize reading the file.");
+        session.Observe(true, false);
+        Check(session.CurrentFile?.Path == temp.Path, "The loaded career should establish a versioned file.");
+        session.Loading(null, true);
+        Check(session.CurrentFile == null, "Suppress the old career as soon as another load starts.");
+        session.ConfirmLoaded();
+        session.Observe(true, false);
+        Check(session.CurrentFile == null, "A different, unidentified career cannot use the old file.");
+        session.Loading(temp.Path, false);
+        System.IO.File.AppendAllText(temp.Path, "changed");
+        session.Observe(true, false);
+        Check(session.CurrentFile == null, "A save rewritten during load must never supply stale facts.");
+        var expectSaved = true;
+        using var writerHttp = new HttpClient(new TestHttpHandler(async request =>
+        {
+            using var json = System.Text.Json.JsonDocument.Parse(await request.Content.ReadAsStringAsync());
+            var prompt = json.RootElement.GetProperty("messages")[0].GetProperty("content").GetString();
+            Check(prompt.Contains("海港") == expectSaved && prompt.Contains("2027-02-02") == expectSaved &&
+                prompt.Contains("2027-02-03") && prompt.Contains("普通触球") &&
+                prompt.Contains("游戏内信息和现实信息有冲突时，以游戏内信息为准。"), "Only a relevant topic receives dated history.");
+            var reply = System.Text.Json.JsonSerializer.Serialize(new { text = expectSaved ? text : "无", direction = "平静地说。", parameters = new { }, canDeferAcrossHighlight = true });
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(System.Text.Json.JsonSerializer.Serialize(
+                new { choices = new[] { new { message = new { content = reply } } } })) };
+        }));
+        var model = new ModelChoice("test", "test", System.Text.Json.Nodes.JsonNode.Parse("""{"endpoint":"https://example.invalid","model":"test"}""").AsObject());
+        var writing = new TacticalCommentary();
+        var generated = await writing.WriteAsync(new TextModelClient(writerHttp), model, source, "上半场", null, names,
+            highlight: offered, matchDate: "2027-02-03", saved: saved);
+        Check(generated?.Text == text, "Saved history should be playable using the original slot.");
+        var recentShot = Frame(1002, 9, "EventDefaultShot");
+        writing.Observe(recentShot);
+        Check((await writing.WriteAsync(new TextModelClient(writerHttp), model, recentShot, "上半场", null, names,
+            matchDate: "2027-02-03", saved: saved))?.Text == text, "A whole-match opportunity can follow a recent named shot.");
+        expectSaved = false;
+        var touch = Frame(1400, 10, "EventRunPastOpponent");
+        writing.Observe(touch);
+        Check(await writing.WriteAsync(new TextModelClient(writerHttp), model, touch, "上半场", null, names,
+            matchDate: "2027-02-03", saved: saved) == null, "An unrelated touch cannot revive the old subject and may stay silent.");
+        written.SetResult(generated);
         preparation.AdvanceWriting(match, Frame(1080), 34, 0, Send, _ => throw new InvalidOperationException());
         using var paid = preparation.Speech;
         Check(paid != null && !paid.Ready && handler.Calls == 1 && !budget.CanRequest,
@@ -172,6 +224,13 @@ internal static class TacticalFollowUpCheck
             "Leaving the match cancels writing and ignores late results.");
 
         Console.WriteLine("Tactical playback: shared topic preparation, normal queue priority, real opening interval and paid speech verified.");
+    }
+
+    private sealed class TemporarySaveForCommentary : IDisposable
+    {
+        internal string Path { get; } = System.IO.Path.Combine(System.IO.Path.GetTempPath(), Guid.NewGuid() + ".fm");
+        internal TemporarySaveForCommentary() => System.IO.File.WriteAllText(Path, "sample");
+        public void Dispose() => System.IO.File.Delete(Path);
     }
 
     private sealed class LocalSpeech : HttpMessageHandler

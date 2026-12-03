@@ -38,10 +38,13 @@ internal static class TacticalCommentaryCheck
             var rulesAt = prompt.IndexOf("\n\n【输出规范】", StringComparison.Ordinal);
             if (!prompt.StartsWith("【解说风格】\n\n测试解说风格\n\n【场景描述】") || sceneAt < 0 || rulesAt <= sceneAt)
                 throw new InvalidDataException("Tactics must share the configured style and the three prompt sections.");
-            const string sceneOpening = "【场景描述】\n\n战术解说：像和观众聊球一样自然地说一句。综合本场截至现在的全部资料，自己决定聊什么、怎么看、怎么说。\n\n";
+            const string sceneOpening = "【场景描述】\n\n智能解说：像和观众聊球一样自然地说一句。综合本场截至现在的全部资料，自己决定聊什么、怎么看、怎么说。\n\n";
             if (!prompt[sceneAt..rulesAt].StartsWith(sceneOpening, StringComparison.Ordinal))
                 throw new InvalidDataException("The tactical scene must open with the agreed wording, followed by match data.");
             using var matchData = System.Text.Json.JsonDocument.Parse(prompt[(sceneAt + sceneOpening.Length)..rulesAt]);
+            if (!matchData.RootElement.TryGetProperty("存档资料", out var saved) || saved.GetArrayLength() != 0 ||
+                !matchData.RootElement.TryGetProperty("现实资料", out var real) || real.GetArrayLength() != 0)
+                throw new InvalidDataException("Missing background must reach the writer as two empty source lists.");
             var board = matchData.RootElement.GetProperty("完整统计看板");
             if (expectCurrentStatistics && (board.ValueKind != System.Text.Json.JsonValueKind.Object ||
                 board.GetProperty("采样时间刻").GetInt32() != 1800 ||

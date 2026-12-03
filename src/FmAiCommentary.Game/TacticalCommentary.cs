@@ -110,16 +110,39 @@ internal sealed class TacticalCommentary
             .Select(player => new { 球队 = player.Side, 姓名 = player.Name, 评分 = statistics.PlayerRatings[player.Id] }),
     };
 
+    internal (string Side, string Name) BackgroundPlayer(MatchSnapshot frame, CommentaryCue topic)
+    {
+        if (!string.IsNullOrWhiteSpace(topic?.Player))
+            return (topic.Team, topic.Player);
+        IEnumerable<MatchSignal> relevant = observations.Values;
+        if (topic != null)
+        {
+            if (topic.ShotAttempt is not { } shot)
+                return default;
+            relevant = relevant.Where(s => s.Clock == shot.Clock && s.Index == shot.Index && s.Team == topic.Team);
+        }
+        var latest = relevant.Where(s => s.Clock <= frame.Clock && frame.Clock - s.Clock <= 250 &&
+            !string.IsNullOrWhiteSpace(s.PlayerText) && (s.NativeAnyGoal || MatchSignal.IsLiveSave(s.Code) ||
+                MatchPlayer.PlayerUseForEvent(s.Code, false) is PlayerNameUse.Attack or PlayerNameUse.Penalty))
+            .OrderByDescending(s => s.Clock).ThenByDescending(s => s.Index).FirstOrDefault();
+        return (latest.Team, latest.PlayerText);
+    }
+
     internal async Task<LiveLine> WriteAsync(TextModelClient writer, ModelChoice model, MatchSnapshot frame,
         string phase, FixtureDisplayNames? fixture, IReadOnlyList<MatchPlayer> players, CancellationToken cancellation = default, string style = null,
         (CommentaryCue Cue, string OriginalText)? highlight = null,
-        int maxCharacters = PluginConfiguration.DefaultTacticalAnalysisMaxCharacters)
+        int maxCharacters = PluginConfiguration.DefaultTacticalAnalysisMaxCharacters, string matchDate = null, SavedMatchHistory saved = null)
     {
         var previousComments = spoken.ToArray();
-        var playerRows = players.Select(player => new { 球队 = player.Side, 姓名 = player.Name }).ToArray();
+        var playerRows = players.Select(player => new { 球队 = player.Side, 球员编号 = player.Id, 姓名 = player.Name }).ToArray();
         var currentStatistics = CurrentStatisticsRevision(frame) > 0;
         var evidence = JsonSerializer.Serialize(new
         {
+            现场来源 = "当前比赛画面与已播记录", 比赛日期 = matchDate,
+            场次编号 = frame.Identity?.Match, 赛季 = frame.Identity?.Season > 0 ? frame.Identity?.Season : null,
+            赛事编号 = frame.Identity?.Competition > 0 ? frame.Identity?.Competition : null,
+            存档资料 = saved?.For(matchDate, BackgroundPlayer(frame, highlight?.Cue), players) ?? Array.Empty<object>(),
+            现实资料 = Array.Empty<object>(),
             比赛阶段 = phase,
             当前时间刻 = frame.Clock,
             本次确认镜头 = highlight is { } item ? new
@@ -139,7 +162,7 @@ internal sealed class TacticalCommentary
                 .Select(signal => new { 时间刻 = signal.Clock, 事件 = signal.Code, 球队 = signal.Team, 球员 = signal.PlayerText }),
             已观察到的阶段走势 = observedTrends.Where(trend => trend.Clock <= frame.Clock).OrderBy(trend => trend.Clock)
                 .Select(trend => new { 时间刻 = trend.Clock, 球队 = trend.Team, 走势 = trend.Scene.ToString() }),
-            已播战术评论 = previousComments,
+            已播智能解说 = previousComments,
             完整统计看板 = currentStatistics ? Describe(teamStatistics, players) : null,
             较早的统计看板 = !currentStatistics && teamStatistics is { } earlier && earlier.Clock < frame.Clock
                 ? Describe(earlier, players) : null,
@@ -148,12 +171,12 @@ internal sealed class TacticalCommentary
                 .Select(sample => Describe(sample, players)),
         }, readably);
         var scenePrompt = highlight.HasValue
-            ? "战术解说：用一句解释已确认的镜头说明了什么。结合镜头和可靠的本场资料，交代听懂这句所需的场面，只补充新判断。"
-            : "战术解说：像和观众聊球一样自然地说一句。综合本场截至现在的全部资料，自己决定聊什么、怎么看、怎么说。";
+            ? "智能解说：顺着已确认的镜头，分析场面或讲一句有关联的可靠背景。交代听懂这句所需的场面，只补充新内容。"
+            : "智能解说：像和观众聊球一样自然地说一句。综合本场截至现在的全部资料，自己决定聊什么、怎么看、怎么说。";
         var prompt = AdaptiveLineWriter.FormatPrompt(style, "【场景描述】\n\n" + scenePrompt + "\n\n" + evidence,
             "精彩画面只是不完整观察，约250时间刻为一个比赛分钟。统计以采样时刻和当时比分为准，历史统计不能当作当前数字。" +
             "次数是截至采样时刻的累计值，比较相邻样本才能得出这段的增量。本场球员评分只对应采样时刻。没提供的字段是未知。" +
-            $"正文用一句自然的中文给出战术评论，最多{maxCharacters}个字符。没有足够的新依据时正文填「无」。" +
+            $"游戏内信息和现实信息有冲突时，以游戏内信息为准。只在镜头或走势确有话头时讲相关经历、球队或赛事背景，普通触球、同队或同名都不足以引出趣闻。正文用一句自然的中文给出评论，最多{maxCharacters}个字符。没有足够的新依据时正文填「无」。" +
             "根据所给资料自主决定是否引用数字以及怎么表达。只用有依据的事实，不从片段推算全场统计，分清事实和推测。" +
             "需要点名时直接写资料中的球队名和球员名，名字未知就略去，不用主队、客队、球员编号或占位符代称。" +
             "不复述事件列表，不重复已播评论，正文不加标签、分行或英文事件名。", tactical: true);

@@ -18,8 +18,8 @@ PLUGIN_DIR = "BepInEx/plugins/FM-AI-Commentary"
 PROJECT = Path(__file__).resolve().parents[1]
 
 
-def read_materials(directory: Path, fetch_missing: bool) -> dict[str, bytes]:
-    manifest = Path(__file__).with_name("loader-materials.json")
+def read_materials(directory: Path, fetch_missing: bool, manifest_name: str = "loader-materials.json") -> dict[str, bytes]:
+    manifest = Path(__file__).with_name(manifest_name)
     files = {}
     for name, origin in json.loads(manifest.read_text(encoding="utf-8")).items():
         path = directory / name
@@ -77,6 +77,7 @@ def build_candidate(loader: Path, output: Path, materials: Path, unity_libs: Pat
         if output.exists():
             raise FileExistsError(f"输出文件已存在：{output}")
         verified_materials = read_materials(materials, fetch_missing)
+        reader = read_materials(materials, fetch_missing, "save-reader-materials.json")
         with TemporaryDirectory(dir=output.parent) as temporary:
             archive = Path(temporary) / "candidate.zip"
             with ZipFile(source) as upstream, ZipFile(archive, "w", ZIP_DEFLATED) as candidate:
@@ -84,6 +85,13 @@ def build_candidate(loader: Path, output: Path, materials: Path, unity_libs: Pat
                     candidate.writestr(entry, upstream.read(entry))
                 for name, path in project_files.items():
                     candidate.write(path, name)
+                reader_dir = f"{PLUGIN_DIR}/save-reader"
+                candidate.write(PROJECT / "tools/read_history.py", f"{reader_dir}/read_history.py")
+                for data in reader.values():
+                    with ZipFile(BytesIO(data)) as runtime:
+                        for entry in runtime.infolist():
+                            if not entry.is_dir():
+                                candidate.writestr(f"{reader_dir}/{entry.filename}", runtime.read(entry))
                 candidate.writestr(UNITY_LIBS_ENTRY, unity_archive)
                 for name, content in verified_materials.items():
                     candidate.writestr(f"ThirdParty/{name}", content)

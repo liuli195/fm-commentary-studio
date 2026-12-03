@@ -123,6 +123,11 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
     private (string Phase, int Home, int Away, int Observations, int StatisticsRevision)? tacticalInput;
     private readonly TacticalTeamStatisticsReader tacticalStatisticsReader = new();
     private float nextTacticalStatisticsRead;
+    private readonly SaveHistorySession savedCareer = new();
+    private readonly MatchDateReader matchDate = new();
+    private SaveHistoryReader savedHistory;
+    private long observedSaveGeneration;
+    private float nextHistoryPrepare;
     private bool tacticalOpportunity;
     private readonly TacticalPreparation tacticalPreparation = new();
     private IntPtr playbackController;
@@ -193,6 +198,9 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
     {
         playbackLog = new PlaybackLog(Path.Combine(directory, "probe.log"), reportLogFailure);
         playbackLog.Write(FormattableString.Invariant($"插件已加载，{DateTimeOffset.UtcNow:O}"));
+        savedHistory = new SaveHistoryReader(directory);
+        try { SaveLoadObserver.Install(savedCareer, Record); }
+        catch (Exception) { Record("无法确认存档来源，智能解说继续使用比赛画面。"); }
         repetitionStore = new RepetitionStore(Path.Combine(directory, "repetition-history"));
         starterDirectory = Path.Combine(directory, "starter-drafts");
         lastReadyStarters = ReadLastStarterProfile();
@@ -1007,6 +1015,16 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
 
     private void Poll(float now)
     {
+        var state = ReadGameState();
+        if (state.HasValue)
+            savedCareer.Observe(state is GameState.GameWorld or GameState.Match, state == GameState.MainMenu);
+        if (observedSaveGeneration != savedCareer.Generation)
+        {
+            observedSaveGeneration = savedCareer.Generation;
+            matchDate.Reset();
+            savedHistory.Reset();
+            DiscardUnplayedAnalysis();
+        }
         nextPoll = now + (liveSpeech != null ? 0.05f : 0.25f);
         if (matchView == null || !matchView.gameObject.activeInHierarchy)
         {
@@ -1058,6 +1076,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
                     lastLiveClock = 0;
                 }
                 PrepareMatchNames(now);
+                PrepareSavedHistory(matchController, now);
             }
             if (lineup)
             {
@@ -1114,6 +1133,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
             Record($"现场比分：{frame.HomeGoals} 比 {frame.AwayGoals}，比赛时刻 {frame.CurrentTimeSlice}，{gameMode}");
         }
         PrepareMatchNames(now);
+        PrepareSavedHistory(matchController, now);
         playbackController = matchController?.Pointer ?? IntPtr.Zero;
         if (tacticalBudget == null && configuration != null)
         {
@@ -1132,7 +1152,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
             frame.CurrentTimeSlice >= 22000 && ReadTrophyCutscene(now),
             mode == MatchMode.Replay ? aggregateScore : ReadAggregateScore(now, matchCompetition),
             atLineup ? ReadWeather() : "",
-            needLeagueFixture ? ReadLeagueFixture() : null) { FastForwarding = fastForwarding };
+            needLeagueFixture ? ReadLeagueFixture() : null) { FastForwarding = fastForwarding, Identity = ReadMatchIdentity(matchController) };
         if (tactics.Observe(snapshot))
         {
             DiscardUnplayedAnalysis();
@@ -1191,6 +1211,9 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
         tacticalPreparation.CancelWriting();
         tacticalInput = null;
         tacticalStatisticsReader.Reset();
+        matchDate.Reset();
+        savedHistory.Reset();
+        nextHistoryPrepare = 0;
         tacticalBudget = null;
         playbackController = IntPtr.Zero;
         nextTacticalStatisticsRead = 0;
@@ -1266,7 +1289,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
                 (held.Started
                     ? !commentary.CanContinueTactical(held.Cue, snapshot, keepTacticalTiming)
                     : !commentary.TacticalContentApplies(held.Cue, snapshot, statisticsRevision))))
-            EndLiveSpeech("战术数据已过时");
+            EndLiveSpeech("智能解说资料已过时");
 
         var playing = speaker != null && speaker.isPlaying;
         var waiting = liveSpeech is { Started: false } ? liveSpeech : null;
@@ -1288,7 +1311,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
         {
             if (!commentary.TacticalContentApplies(waiting.Cue, snapshot, statisticsRevision) ||
                 commentary.TacticalLineObsolete(waiting.Cue, now, decision.Next))
-                EndLiveSpeech("战术数据已过时");
+                EndLiveSpeech("智能解说资料已过时");
             else if (readiness is LiveSpeechReadiness.Unavailable or LiveSpeechReadiness.Expired or LiveSpeechReadiness.Repeated)
                 EndLiveSpeech(LiveSpeechRejection(readiness.Value));
             else if (ReferenceEquals(decision.Next, waiting.Cue))
@@ -1351,21 +1374,22 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
         tacticalPreparation.AdvanceWriting(commentary, snapshot, now, input.StatisticsRevision,
             cue => PrepareTacticalSpeech(cue, voice, now),
             error => Record(error is TextModelRejection or InvalidDataException
-                ? $"战术写词失败。{error.Message}" : "战术写词失败，继续比赛解说。"),
+                ? $"智能解说写词失败。{error.Message}" : "智能解说写词失败，继续比赛解说。"),
             maxCharacters: configuration.TacticalAnalysisMaxCharacters);
         if (configuration.SelectedTextModel is { } writer &&
             tacticalPreparation.TryStartWriting(commentary, snapshot, now, input.StatisticsRevision,
                 (topic, token) =>
                 {
                     if (topic is { } item)
-                        Record($"战术写词：精彩镜头，事件 {item.Cue.SignalIndex}，比赛时刻 {item.Cue.Clock}");
+                        Record($"智能解说写词：精彩镜头，事件 {item.Cue.SignalIndex}，比赛时刻 {item.Cue.Clock}");
                     else
                     {
                         tacticalOpportunity = false;
                         tacticalInput = input;
                     }
                     return tactics.WriteAsync(adaptiveWriter, writer, snapshot, phase, fixtureText, roster,
-                        token, configuration.CommentaryStyle, topic, configuration.TacticalAnalysisMaxCharacters);
+                        token, configuration.CommentaryStyle, topic, configuration.TacticalAnalysisMaxCharacters,
+                        matchDate.Date, savedHistory.Ready(savedCareer.CurrentFile));
                 }))
             nextPoll = Math.Min(nextPoll, now + 0.05f);
     }
@@ -1398,7 +1422,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
         tacticalPreparation.CancelWriting();
         commentary.DiscardTacticalAnalysis();
         if (liveSpeech is { Started: false })
-            EndLiveSpeech("战术数据已更新");
+            EndLiveSpeech("智能解说资料已更新");
     }
 
     [HideFromIl2Cpp]
@@ -1423,7 +1447,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
             Record($"本场流式配音额度：已预留 {characters}，累计 {budget.Used} / {budget.Limit} 估算计费字符。");
             return true;
         }
-        Record("本场战术播报停止：剩余额度不足或本次进场已结束。");
+        Record("本场智能解说停止：剩余额度不足或本次进场已结束。");
         return false;
     }
 
@@ -1706,6 +1730,19 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
     }
 
     [HideFromIl2Cpp]
+    private static (long Match, int Season, long Competition)? ReadMatchIdentity(MatchPlaybackController controller)
+    {
+        try
+        {
+            var setup = controller?.Setup;
+            if (setup == null || setup.UniqueIds.matchUniqueId <= 0)
+                return null;
+            return (setup.UniqueIds.matchUniqueId, setup.MatchInfo.competitionYear, setup.UniqueIds.parentCompUniqueId);
+        }
+        catch (Exception) { return null; }
+    }
+
+    [HideFromIl2Cpp]
     private long ReadFixtureId(out MatchPlaybackController controller)
     {
         try
@@ -1772,7 +1809,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
     {
         LiveSpeechReadiness.Expired => "待播已过期",
         LiveSpeechReadiness.Repeated => "相邻同句已拦截",
-        _ => "未开播，跳过本句战术解说",
+        _ => "未开播，跳过本句智能解说",
     };
 
     [HideFromIl2Cpp]
@@ -2008,6 +2045,21 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
         commentary.MarkPlaybackStarted(cue, now, recording);
         if (statisticsChanged)
             SaveRepetition();
+    }
+
+    [HideFromIl2Cpp]
+    private void PrepareSavedHistory(MatchPlaybackController matchController, float now)
+    {
+        if (savedCareer.Pending || now < nextHistoryPrepare)
+            return;
+        nextHistoryPrepare = now + 1f;
+        try
+        {
+            matchDate.Observe(tacticalStatisticsReader.CacheFor(matchController)?.m_bindings, this);
+            if (matchDate.Date != null && roster.Length > 0)
+                savedHistory.Prepare(savedCareer.CurrentFile, roster);
+        }
+        catch (Exception) { matchDate.Reset(); }
     }
 
     [HideFromIl2Cpp]
@@ -2698,6 +2750,9 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
 
     private void OnDestroy()
     {
+        SaveLoadObserver.Detach();
+        matchDate.Reset();
+        savedHistory?.Reset();
         if (pendingHistoryVoice != null && repetitionVoice == null)
             unreadVoiceHistories[pendingHistoryVoice] = repetition;
         foreach (var (voice, pending) in unreadVoiceHistories)
