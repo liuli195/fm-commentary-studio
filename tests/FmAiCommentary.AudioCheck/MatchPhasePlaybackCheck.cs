@@ -180,6 +180,31 @@ internal static class MatchPhasePlaybackCheck
             cached.AgreesWith(new((2, 0), (3, 2))) && updated?.Aggregate == (3, 2) && Step(updated, 53).Next?.Scene == CommentaryScene.AggregateFullTime,
             "A cached 2-2 aggregate from a 1-0 frame blocked the official 3-2 result after the final 2-0 goal.");
         match.Reset();
+        foreach (var tied in new[] { false, true })
+        {
+            match.Reset();
+            var earlier = new MatchSnapshot(22550, 1, 0, MatchMode.Highlights, Array.Empty<MatchSignal>(), "Cup Knockout",
+                aggregate: (2, tied ? 3 : 2)) { Identity = (41, 2027, 10) };
+            Step(earlier, 55);
+            var code = tied ? "EventEndOfNinetyMinutes" : "EventFinalWhistle";
+            var waiting = new MatchSnapshot(23090, 2, 0, tied ? MatchMode.Idle : MatchMode.Highlights,
+                new[] { new MatchSignal(2100, 23090, code) }, "Cup Knockout")
+                { Identity = (41, 2027, 10), AggregatePending = true, AtFullTime = true };
+            var tooEarly = Step(waiting, 56).Next;
+            Check(!MatchCommentary.IsFullTime(tooEarly?.Scene) && !match.HasFinished,
+                "A whistle while the second-leg total is pending must not announce the single-leg score.");
+            var stillPending = new MatchSnapshot(23091, 2, 0, MatchMode.Idle, Array.Empty<MatchSignal>(), "Cup Knockout")
+                { Identity = (41, 2027, 10), AggregatePending = true, AtFullTime = true };
+            Check(Step(stillPending, 56.5).Next == null && !match.HasFinished, "The only whistle must survive a second waiting poll.");
+            var confirmed = tied
+                ? new MatchSnapshot(23100, 2, 0, MatchMode.Idle, Array.Empty<MatchSignal>(), "Cup Knockout",
+                    aggregate: (3, 3)) { Identity = (41, 2027, 10) }
+                : match.ClosingAfterViewChange(true, 41, 41, (23100, 2, 0), (3, 2));
+            var next = confirmed == null ? null : Step(confirmed, 57).Next;
+            Check(next?.Source == code && next.Scene == (tied ? CommentaryScene.ExtraTimeStart : CommentaryScene.AggregateFullTime),
+                "The only native whistle must be resolved against the official aggregate even after the final frame disappears.");
+        }
+        match.Reset();
         Step(FinalFrame(41, false, MatchMode.Highlights, 29000), 52);
         var oldWhistle = new MatchSignal(1900, 22600, "EventFinalWhistle");
         var oldReplay = new MatchSnapshot(22600, 3, 2, MatchMode.Replay, new[] { oldWhistle }, "Cup Final")

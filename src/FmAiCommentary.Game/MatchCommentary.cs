@@ -216,6 +216,7 @@ internal sealed class MatchSnapshot
     internal bool LineupVisible { get; }
     internal bool TrophyShowing { get; }
     internal bool AtFullTime { get; init; }
+    internal bool AggregatePending { get; init; }
     internal (int Home, int Away)? Aggregate { get; }
     internal (long Match, int Season, long Competition)? Identity { get; init; }
     internal string Weather { get; }
@@ -361,6 +362,7 @@ internal sealed class MatchCommentary
     private MatchMode previousMode;
     private int previousLiveClock;
     private long observedLiveFixture;
+    private (long Fixture, int Home, int Away, MatchSignal Whistle)? pendingAggregateWhistle;
     private (int Start, int End, double? ClosedAt) highlight;
     private int? rejectedGoalClock;
     private (int Home, int Away) previousScore;
@@ -627,6 +629,7 @@ internal sealed class MatchCommentary
         currentFromGoalReplay = false;
         previousLiveClock = 0;
         observedLiveFixture = 0;
+        pendingAggregateWhistle = null;
         previousScore = default;
         hasScoreBaseline = false;
         scoreIncreasedFromBaseline = false;
@@ -814,6 +817,32 @@ internal sealed class MatchCommentary
 
     internal static bool CanStillBeAtLineup(int clock, MatchMode mode) => clock == 0 && mode == MatchMode.Idle;
 
+    private IReadOnlyList<MatchSignal> SignalsWithConfirmedAggregate(MatchSnapshot frame)
+    {
+        if (!frame.AggregatePending && pendingAggregateWhistle == null) return frame.Signals;
+        var fixture = frame.Identity?.Match;
+        if (frame.Mode != MatchMode.Replay && pendingAggregateWhistle is { } old &&
+            (old.Fixture != fixture || frame.Clock < old.Whistle.Clock || (old.Home, old.Away) != (frame.HomeGoals, frame.AwayGoals)))
+            pendingAggregateWhistle = null;
+        if (frame.AggregatePending)
+        {
+            foreach (var signal in frame.Signals)
+            {
+                if (!MatchSignal.IsFinalResult(signal.Code) || fixture is not > 0 || signal.Clock > frame.Clock ||
+                    seen.Contains((signal.Index, signal.Clock, signal.Code)) ||
+                    frame.Mode == MatchMode.Replay && (previousLiveClock <= 0 || signal.Clock < previousLiveClock || frame.Clock < previousLiveClock)) continue;
+                pendingAggregateWhistle ??= (fixture.Value, frame.HomeGoals, frame.AwayGoals, signal);
+            }
+            return frame.Signals.Where(s => !MatchSignal.IsFinalResult(s.Code)).ToArray();
+        }
+        if (pendingAggregateWhistle is not { } pending) return frame.Signals;
+        if (frame.Mode == MatchMode.Replay) return frame.Signals.Where(s => !MatchSignal.IsFinalResult(s.Code)).ToArray();
+        pendingAggregateWhistle = null;
+        if (frame.Aggregate == null || frame.Signals.Any(s => MatchSignal.IsFinalResult(s.Code)))
+            return frame.Signals;
+        return frame.Signals.Append(pending.Whistle).ToArray();
+    }
+
     internal CommentaryDecision Observe(MatchSnapshot frame, double now, bool playing, Func<CommentaryCue, bool> hasRecording,
         CommentaryCue readyTactical = null, bool allowTactics = true)
     {
@@ -850,13 +879,14 @@ internal sealed class MatchCommentary
         previousMode = frame.Mode;
         bool HistoricalReplay(MatchSignal signal) => frame.Mode == MatchMode.Replay && MatchSignal.IsFinalResult(signal.Code) &&
             (previousLiveClock <= 0 || frame.Clock < previousLiveClock || signal.Clock < previousLiveClock);
-        var nativeClosing = !finalWhistleClaimed && frame.Signals.Any(s => MatchSignal.IsFinalResult(s.Code) && !HistoricalReplay(s) &&
+        var signals = SignalsWithConfirmedAggregate(frame);
+        var nativeClosing = !finalWhistleClaimed && signals.Any(s => MatchSignal.IsFinalResult(s.Code) && !HistoricalReplay(s) &&
             !seen.Contains((s.Index, s.Clock, s.Code)));
         if (frame.Mode != MatchMode.Replay && frame.Identity is { Match: > 0 } identity)
         {
             if (!frame.AtFullTime && frame.Clock > 0)
                 observedLiveFixture = identity.Match;
-            else if (frame.AtFullTime && frame.Clock >= 22500 && observedLiveFixture == identity.Match &&
+            else if (frame.AtFullTime && !frame.AggregatePending && frame.Clock >= 22500 && observedLiveFixture == identity.Match &&
                 !nativeClosing && !finalWhistleClaimed && !shootout.Started &&
                 !(frame.Aggregate is { } aggregate ? aggregate.Home == aggregate.Away : frame.IsCup && frame.HomeGoals == frame.AwayGoals))
                 QueueFinalWhistle(frame, new MatchSignal(-1, frame.Clock, "match-period-full-time"), now, hasRecording);
@@ -864,6 +894,7 @@ internal sealed class MatchCommentary
         var ceremony = HandleTrophy(frame, now, hasRecording);
         if (ClosingTakesPriority)
             return TakeNext(now, playing, cue => IsFullTime(cue.Scene));
+        if (ceremony && frame.AggregatePending) return default;
         if (ceremony && !nativeClosing)
             return TakeNext(now, playing, cue => cue.Scene == CommentaryScene.TrophyLift);
         if (HandleGoalLine(frame, now, playing, hasRecording, out var lineDecision))
@@ -960,7 +991,7 @@ internal sealed class MatchCommentary
         {
             if (frame.Mode == MatchMode.Idle)
                 matchFlow.Pause(frame.Clock);
-            foreach (var signal in frame.Signals.OrderBy(signal => signal.Clock))
+            foreach (var signal in signals.OrderBy(signal => signal.Clock))
             {
                 if (HistoricalReplay(signal)) continue;
                 if (frame.Mode == MatchMode.Idle && MatchSignal.IsOpeningKickoff(signal.Code, signal.Clock))
@@ -1029,7 +1060,7 @@ internal sealed class MatchCommentary
             .Select(signal => signal.Clock).ToHashSet();
         var headedClearances = frame.Signals.Where(signal => IsHeadedClearance(signal.Code))
             .Select(signal => signal.Clock).ToHashSet();
-        foreach (var signal in frame.Signals.OrderBy(signal => signal.Clock)
+        foreach (var signal in signals.OrderBy(signal => signal.Clock)
                      .ThenBy(signal => IsFreeKickAward(signal.Code) ? 1 : 0))
         {
             if (!seen.Add((signal.Index, signal.Clock, signal.Code)))

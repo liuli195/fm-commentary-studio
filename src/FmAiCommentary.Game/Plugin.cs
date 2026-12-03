@@ -1174,7 +1174,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
             frame.CurrentTimeSlice >= 22000 && ReadTrophyCutscene(now),
             total,
             atLineup ? ReadWeather() : "",
-            needLeagueFixture ? ReadLeagueFixture() : null) { FastForwarding = fastForwarding, Identity = ReadMatchIdentity(matchController), AtFullTime = atFullTime && (!aggregateScore.HasValue || total.HasValue) };
+            needLeagueFixture ? ReadLeagueFixture() : null) { FastForwarding = fastForwarding, Identity = ReadMatchIdentity(matchController), AtFullTime = atFullTime, AggregatePending = aggregateScore.HasValue && !total.HasValue };
         if (tactics.Observe(snapshot))
         {
             DiscardUnplayedAnalysis();
