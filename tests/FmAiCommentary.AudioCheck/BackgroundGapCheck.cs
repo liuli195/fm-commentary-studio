@@ -34,11 +34,12 @@ internal static class BackgroundGapCheck
             }
         }
         finally { System.Globalization.CultureInfo.CurrentCulture = culture; }
+        var sameFixtureStory = true;
         using (var sharedSource = new HttpClient(new TestHttpHandler(async request =>
         {
             using var body = JsonDocument.Parse(await request.Content.ReadAsStringAsync());
             using var query = BackgroundPreparationCheck.ReadQuery(body.RootElement);
-            return BackgroundPreparationCheck.Cited(query.RootElement.GetProperty("名称").GetString(), statement: "南岸在杯赛决赛击败北城。");
+            return BackgroundPreparationCheck.Cited(query.RootElement.GetProperty("名称").GetString(), statement: sameFixtureStory ? "南岸在杯赛决赛击败北城。" : "这支球队在当天启用了新球场。");
         })))
         {
             var seen = new ConcurrentQueue<string>();
@@ -46,6 +47,13 @@ internal static class BackgroundGapCheck
             shared.Prepare(scope, enabled);
             await BackgroundPreparationCheck.Until(() => seen.Count(entry => entry.Contains("已就绪")) == 3, "Shared history was never checked for all three subjects.");
             Check(shared.Ready(scope).Length == 1, "The same dated story under the clubs and cup must occupy only one entry.");
+            sameFixtureStory = false;
+            var twoTeams = scope with { Subjects = scope.Subjects.Where(s => s.Kind == "球队").ToArray() };
+            var separateLog = new ConcurrentQueue<string>();
+            using var separate = new MatchBackground(Path.Combine(root, "separate-club-facts"), new BackgroundSearchClient(sharedSource), separateLog.Enqueue);
+            separate.Prepare(twoTeams, enabled);
+            await BackgroundPreparationCheck.Until(() => separateLog.Count(entry => entry.Contains("已就绪")) == 2, "Both club histories were not queried.");
+            Check(separate.Ready(twoTeams).Length == 2, "Two unrelated clubs opening different stadiums on the same day lost one verified fact.");
         }
         var time = DateTime.UtcNow.AddDays(-10);
         var calls = new ConcurrentQueue<string>();

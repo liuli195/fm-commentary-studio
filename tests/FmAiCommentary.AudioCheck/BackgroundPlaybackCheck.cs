@@ -116,6 +116,8 @@ internal static class BackgroundPlaybackCheck
                     hasSource = factsInRequest.Any(f => f.GetProperty("事实").GetString() == story);
                     if (news && pass == 1 && (!hasSource || !new[] { "南岸的球场", "北城的球场", "示例杯的球场" }.All(prompt.Contains)))
                         throw new InvalidDataException("The next unrelated highlight did not receive all four verified match facts.");
+                    if (playerTopic && pass == 1 && !factsInRequest.Any(f => f.GetProperty("主题").GetString() == "近期新闻"))
+                        throw new InvalidDataException("The next writing opportunity did not receive both player topics.");
                     var line = hasSource ? (playerTopic ? "对面的北城，也是他以前穿过的球衣。" : story) : "无";
                     var output = playerTopic && hasSource
                         ? JsonSerializer.Serialize(new { text = line, direction = "平静地说。", parameters = new { }, canDeferAcrossHighlight = true, backgroundIds = new[] { factsInRequest.Single(f => f.GetProperty("事实").GetString() == story).GetProperty("资料编号").GetInt32(), 99 } })
@@ -139,6 +141,15 @@ internal static class BackgroundPlaybackCheck
                         "The real opening failed to register " + question);
                     if (Select(source, opening + 1) != null || preparation.TryStartWriting(match, source, opening + 1, 0,
                         (_, _) => throw new InvalidDataException("Late facts revived an old opening."))) throw new InvalidDataException("Late result opened a new slot.");
+                    if (playerTopic)
+                    {
+                        var nextShot = new MatchSnapshot(1850, 0, 0, MatchMode.Highlights, new[] {
+                            new MatchSignal(7, 1800, "EventDefaultShot", team: "Home", playerText: entering.Value.Name) });
+                        writer.Observe(nextShot);
+                        writer.BackgroundAtOpening(research, scope, nextShot, null, "上半场", players, saved);
+                        await BackgroundPreparationCheck.Until(() => research.Ready(scope).Any(f => f.Subject.IsNews),
+                            "An unused former-club fact kept replacing the next player's genuine news question.");
+                    }
                     continue;
                 }
                 if (line?.Text != (playerTopic ? "对面的北城，也是他以前穿过的球衣。" : story) || !hasSource) throw new InvalidDataException("The next valid opening missed the source: " + question);
@@ -178,15 +189,31 @@ internal static class BackgroundPlaybackCheck
                 opening.BackgroundAtOpening(research, nextMatch, shot, null, "上半场", players, saved);
                 var next = new MatchSnapshot(2000, 0, 0, MatchMode.Highlights, Array.Empty<MatchSignal>());
                 var ready = opening.BackgroundAtOpening(research, nextMatch, next, null, "上半场", players, saved);
+                var expectTwoDates = false;
                 using var check = new HttpClient(new TestHttpHandler(async req =>
                 {
                     using var json = JsonDocument.Parse(await req.Content.ReadAsStringAsync());
                     var prompt = json.RootElement.GetProperty("messages")[0].GetProperty("content").GetString();
+                    if (expectTwoDates && !FactsInRequest(prompt).Any(f => f.GetProperty("发生日期").GetString() == "2026-09-25"))
+                        throw new InvalidDataException("An older valid cached story for the same subject was lost at the real writer.");
                     if (!FactsInRequest(prompt).Any(f => f.GetProperty("事实").GetString() == story))
                         throw new InvalidDataException("News reused by this match was missing at its next writing request.");
                     return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(
                         new { choices = new[] { new { message = new { content = "{\"text\":\"无\",\"direction\":\"平静\",\"parameters\":{}}" } } } })) };
                 }));
+                await opening.WriteAsync(new TextModelClient(check), model, next, "上半场", fixture, players, matchDate: nextMatch.Date, real: ready);
+                var cache = Path.Combine(directory, "three-kinds-" + question);
+                var latest = Directory.EnumerateFiles(cache, "2026-10-01.json", SearchOption.AllDirectories).Single();
+                var row = JsonSerializer.Deserialize<BackgroundFact>(File.ReadAllText(latest));
+                var old = row with { EventDate = "2026-09-25", Text = "这名球员九月首次戴上队长袖标。" };
+                File.WriteAllText(Path.Combine(Path.GetDirectoryName(latest), old.EventDate + ".json"), JsonSerializer.Serialize(old));
+                var reloadLog = new ConcurrentQueue<string>();
+                using var reload = new MatchBackground(cache, new BackgroundSearchClient(external), reloadLog.Enqueue);
+                reload.Prepare(nextMatch, null);
+                opening.BackgroundAtOpening(reload, nextMatch, shot, null, "上半场", players, saved);
+                await BackgroundPreparationCheck.Until(() => reloadLog.Any(entry => entry.Contains("复用：球员，近期新闻")), "News cache did not reload offline.");
+                expectTwoDates = true;
+                ready = opening.BackgroundAtOpening(reload, nextMatch, next, null, "上半场", players, saved);
                 await opening.WriteAsync(new TextModelClient(check), model, next, "上半场", fixture, players, matchDate: nextMatch.Date, real: ready);
             }
         }

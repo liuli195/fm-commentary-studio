@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using FmAiCommentary;
 
 internal static class MatchPhasePlaybackCheck
@@ -118,6 +119,48 @@ internal static class MatchPhasePlaybackCheck
             Check(Step(ceremony, 24).Next?.Scene == CommentaryScene.TrophyLift, "The queued ceremony must still be available after the farewell.");
             Check(!MatchCommentary.IsFullTime(Step(ceremony, 26).Next?.Scene), "Repeated full-time state must not repeat the result or farewell.");
         }
+
+        foreach (var showTrophy in new[] { false, true })
+        {
+            match.Reset();
+            var combined = new MatchSnapshot(23000, 4, 0, MatchMode.Idle, new[] {
+                new MatchSignal(1900, 22999, "EventFinalWhistle"), new MatchSignal(1901, 23000, "EventWonCompetition") }
+                    .Where(s => MatchSignal.ShouldRead(MatchMode.Idle, s.Code, s.Clock, false)).ToArray(),
+                "Cup Final", trophyShowing: showTrophy) { FastForwarding = true };
+            Check(combined.Signals.Count == 2, "The normal event filter must admit both the whistle and winner during fast-forward.");
+            var realWhistle = Step(combined, 40).Next;
+            Check(realWhistle?.Scene == CommentaryScene.FullTimeHomeComfortableWin && realWhistle.Source == "EventFinalWhistle",
+                "A real final whistle must be heard during fast-forward even when the trophy event or ceremony arrives together.");
+            if (realWhistle?.Scene == CommentaryScene.FullTimeHomeComfortableWin)
+            {
+                match.MarkPlaybackStarted(realWhistle, 40);
+                Check(Step(combined, 46).Next?.Scene == CommentaryScene.FullTimeCupSignoff, "The native whistle also needs the separate farewell.");
+            }
+        }
+
+        match.Reset();
+        Step(FinalFrame(41, false, MatchMode.Highlights, 22550), 46);
+        Check(match.ClosingAfterViewChange(true, 41, 41) == null &&
+            match.ClosingAfterViewChange(true, 41, 42, (23100, 4, 2)) == null &&
+            match.ClosingAfterViewChange(false, 41, 41, (23100, 4, 2)) == null,
+            "Without a current final score or matching live fixture the missing frame must remain silent.");
+        var screenOnly = match.ClosingAfterViewChange(true, 41, 41, (23100, 4, 2));
+        var screenResult = screenOnly == null ? null : Step(screenOnly, 47).Next;
+        Check(screenResult?.Scene == CommentaryScene.FullTimeHomeComfortableWin,
+            "The same fixture's confirmed final scoreboard must start closing without a final frame or earlier whistle.");
+        if (screenResult != null)
+        {
+            match.MarkPlaybackStarted(screenResult, 47);
+            var follow = match.ClosingAfterViewChange(true, 41, 41);
+            Check(follow != null && Step(follow, 52).Next?.Scene == CommentaryScene.FullTimeCupSignoff,
+                "A screen-only final result must continue to its farewell.");
+        }
+
+        match.Reset();
+        var replayWinner = new MatchSignal(1901, 23000, "EventWonCompetition");
+        var replay = new MatchSnapshot(23000, 4, 0, MatchMode.Replay, new[] { replayWinner }
+            .Where(s => MatchSignal.ShouldRead(MatchMode.Replay, s.Code, s.Clock, false)).ToArray(), "Cup Final", trophyShowing: true);
+        Check(Step(replay, 48).Next == null, "The winner and trophy visual in a replay must not start a live ceremony.");
 
         match.Reset();
         var ordinary = new MatchSnapshot(400, 0, 0, MatchMode.Highlights,

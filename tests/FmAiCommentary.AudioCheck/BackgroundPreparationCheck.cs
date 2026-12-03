@@ -350,6 +350,17 @@ internal static class BackgroundPreparationCheck
         }
         var path = Directory.EnumerateFiles(root, "*.json", SearchOption.AllDirectories).Single();
         var original = JsonSerializer.Deserialize<BackgroundFact>(File.ReadAllText(path));
+        // A legacy cache may contain the exact current wording even though it did not validate the answer.
+        File.WriteAllText(path, JsonSerializer.Serialize(new { original.Subject, original.EventDate, original.Text,
+            original.SourceTitle, original.Url, original.CheckedUtc }));
+        var legacyLog = new ConcurrentQueue<string>();
+        using (var legacy = new MatchBackground(root, new BackgroundSearchClient(goodHttp), legacyLog.Enqueue))
+        {
+            legacy.Prepare(scope, settings);
+            await Until(() => legacy.Ready(scope).Length == 1, "Legacy cache did not recover by rechecking.");
+            if (!legacyLog.Any(line => line.Contains("搜索发起")))
+                throw new InvalidDataException("An unversioned former-club statement bypassed the stronger verification.");
+        }
         File.WriteAllText(path, JsonSerializer.Serialize(original with { Text = wrongStory }));
         var waiting = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
         var requested = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);

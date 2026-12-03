@@ -132,6 +132,11 @@ internal readonly struct MatchSignal
     internal static bool NeedsSaveDescription(string code) => IsSave(code) || code is
         "EventGoalieSpillsBall" or "EventGoalieSpillsBallWet" or "EventGoalieDropsBall" or "EventBlockShot" or "EventBlockShotHeader";
 
+    internal static bool ShouldRead(MatchMode mode, string code, int clock, bool boundaryGoal) =>
+        mode == MatchMode.Highlights || mode == MatchMode.Idle && IsOpeningKickoff(code, clock) ||
+        IsFinalResult(code) || IsShootoutEvent(code) || boundaryGoal || IsGoalVerdictOrReview(code) ||
+        IsHalftimeResult(code) || code == "EventHalfTimeExtraTime";
+
     internal static bool IsFinalResult(string code) => code is "EventFinalWhistle" or "EventThrillingMatch" or "EventEndOfNinetyMinutes" ||
         code.Contains("FullTime", StringComparison.Ordinal) || code.StartsWith("EventTeamHadBetterOfMatch", StringComparison.Ordinal);
 
@@ -843,19 +848,21 @@ internal sealed class MatchCommentary
         else if (frame.Mode == MatchMode.Replay)
             highlight.ClosedAt = null;
         previousMode = frame.Mode;
+        var nativeClosing = !finalWhistleClaimed && frame.Signals.Any(s => MatchSignal.IsFinalResult(s.Code) &&
+            !seen.Contains((s.Index, s.Clock, s.Code)));
         if (frame.Mode != MatchMode.Replay && frame.Identity is { Match: > 0 } identity)
         {
             if (!frame.AtFullTime && frame.Clock > 0)
                 observedLiveFixture = identity.Match;
             else if (frame.AtFullTime && frame.Clock >= 22500 && observedLiveFixture == identity.Match &&
-                !finalWhistleClaimed && !shootout.Started &&
+                !nativeClosing && !finalWhistleClaimed && !shootout.Started &&
                 !(frame.Aggregate is { } aggregate ? aggregate.Home == aggregate.Away : frame.IsCup && frame.HomeGoals == frame.AwayGoals))
                 QueueFinalWhistle(frame, new MatchSignal(-1, frame.Clock, "match-period-full-time"), now, hasRecording);
         }
         var ceremony = HandleTrophy(frame, now, hasRecording);
-        if (finalWhistleClaimed && (IsFullTime(current) || pending.Any(cue => IsFullTime(cue.Scene))))
+        if (ClosingTakesPriority)
             return TakeNext(now, playing, cue => IsFullTime(cue.Scene));
-        if (ceremony)
+        if (ceremony && !nativeClosing)
             return TakeNext(now, playing, cue => cue.Scene == CommentaryScene.TrophyLift);
         if (HandleGoalLine(frame, now, playing, hasRecording, out var lineDecision))
             return lineDecision;
@@ -1773,9 +1780,11 @@ internal sealed class MatchCommentary
     private bool HasReplayMarker(CommentaryScene scene, double now, int seconds) =>
         goalReplayMarkers.TryGetValue(scene, out var marker) && marker.Clock == recentGoal.Clock && now - marker.ObservedAt < seconds;
 
+    private bool ClosingTakesPriority => finalWhistleClaimed && (IsFullTime(current) || pending.Any(cue => IsFullTime(cue.Scene)));
+
     private CommentaryDecision FinishMatch(double now, bool playing)
     {
-        var decision = TakeNext(now, playing);
+        var decision = ClosingTakesPriority ? TakeNext(now, playing, cue => IsFullTime(cue.Scene)) : TakeNext(now, playing);
         return decision.Next != null ? decision : new CommentaryDecision(null,
             fadeCurrent: playing && current != CommentaryScene.TacticalAnalysis && !IsOpeningIntroductionPlaying(playing) && !IsFullTime(current) && !IsSecondHalfRestart(current) &&
                          !(current == CommentaryScene.Kickoff && tacticalFrame is { Mode: MatchMode.Idle, FastForwarding: true } && !finalWhistleClaimed) &&
@@ -3746,10 +3755,18 @@ internal sealed class MatchCommentary
     internal static bool KeepClosing(CommentaryScene? playingScene, bool stillInMatch, long previousFixture, long observedFixture) =>
         IsFullTime(playingScene) && stillInMatch && (observedFixture <= 0 || previousFixture == observedFixture);
 
-    internal MatchSnapshot ClosingAfterViewChange(bool stillInMatch, long previousFixture, long observedFixture)
+    internal MatchSnapshot ClosingAfterViewChange(bool stillInMatch, long previousFixture, long observedFixture,
+        (int Clock, int Home, int Away)? finalScore = null)
     {
+        if (tacticalFrame is not { } frame) return null;
+        if (!finalWhistleClaimed && stillInMatch && observedFixture > 0 && previousFixture == observedFixture &&
+            frame.Mode != MatchMode.Replay && frame.Identity?.Match == observedFixture && observedLiveFixture == observedFixture &&
+            finalScore is { Clock: >= 22500, Home: >= 0, Away: >= 0 } score && score.Clock >= frame.Clock &&
+            (!frame.Aggregate.HasValue || (score.Home, score.Away) == (frame.HomeGoals, frame.AwayGoals)))
+            return new MatchSnapshot(score.Clock, score.Home, score.Away, MatchMode.Idle, Array.Empty<MatchSignal>(),
+                frame.Competition, aggregate: frame.Aggregate, league: frame.League) { Identity = frame.Identity, AtFullTime = true };
         if (!finalWhistleClaimed || !KeepClosing(lastStartedCue?.Scene, stillInMatch, previousFixture, observedFixture) ||
-            !pending.Any(cue => IsFullTime(cue.Scene)) || tacticalFrame is not { } frame)
+            !pending.Any(cue => IsFullTime(cue.Scene)))
             return null;
         return new MatchSnapshot(frame.Clock, frame.HomeGoals, frame.AwayGoals, MatchMode.Idle,
             Array.Empty<MatchSignal>(), frame.Competition, aggregate: frame.Aggregate) { FastForwarding = true };

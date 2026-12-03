@@ -1079,6 +1079,13 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
         var frame = matchView.m_currentMatchFrame;
         if (frame == null)
         {
+            if (!commentary.HasFinished && matchController != null && matchController.Pointer == playbackController &&
+                matchId > 0 && matchId == voiceLock.MatchId && ReadFinalScore() is { } finalScore &&
+                commentary.ClosingAfterViewChange(ReadGameState() == GameState.Match, voiceLock.MatchId, matchId, finalScore) is { } closing)
+            {
+                ObservePlayback(closing, now, keepTacticalTiming: false);
+                return;
+            }
             var lineup = ReadLineup(now);
             if (lineup || matchId > 0)
             {
@@ -1667,6 +1674,19 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
         }
         for (var index = 0; index < element.childCount; index++)
             FindAggregateScores(element.ElementAt(index), isSecondLeg, ref home, ref away);
+    }
+
+    [HideFromIl2Cpp]
+    private (int Clock, int Home, int Away)? ReadFinalScore()
+    {
+        try
+        {
+            if (!AtFullTime() || matchView.m_matchUIState?.m_showReplayBanner?.Value != false ||
+                matchView.m_matchInfo is not { } info || info.CurrentTimeSlice?.Value is not int clock ||
+                info.HomeGoals?.Value is not int home || info.AwayGoals?.Value is not int away) return null;
+            return (clock, home, away);
+        }
+        catch (Exception) { return null; }
     }
 
     [HideFromIl2Cpp]
@@ -2765,9 +2785,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
             var code = eventId.ToString();
             var isGoal = mode != MatchMode.Replay && eventId.IsAnyTypeOfGoal();
             var boundaryGoal = mode == MatchMode.Idle && MatchCommentary.IsBoundaryGoalSignal(code, isGoal);
-            if (terminalOnly && !(mode == MatchMode.Idle && MatchSignal.IsOpeningKickoff(code, matchEvent.TimeSlice)) &&
-                !MatchSignal.IsFinalResult(code) && !MatchSignal.IsShootoutEvent(code) &&
-                !boundaryGoal && !MatchSignal.IsGoalVerdictOrReview(code) && !MatchSignal.IsHalftimeResult(code) && code != "EventHalfTimeExtraTime")
+            if (!MatchSignal.ShouldRead(mode, code, matchEvent.TimeSlice, boundaryGoal))
                 continue;
             var display = MatchSignal.NeedsDisplayText(code) ? ReadDisplayText(matchEvent, MatchSignal.NeedsSaveDescription(code)) : "";
             var team = terminalOnly && !boundaryGoal && !MatchSignal.IsShootoutEvent(code) ? "" : matchEvent.Team.ToString();

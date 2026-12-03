@@ -190,7 +190,7 @@ internal sealed class TacticalCommentary
             question = team with { Question = "近期新闻" };
             signal = $"走势/{trend.Clock}/{trend.Scene}/{trend.Team}";
         }
-        return background.Opening(scope, question, signal, savedFormer ? null : formerClub, spokenFacts);
+        return background.Opening(scope, question, signal, savedFormer ? null : formerClub);
     }
 
     internal async Task<LiveLine> WriteAsync(TextModelClient writer, ModelChoice model, MatchSnapshot frame,

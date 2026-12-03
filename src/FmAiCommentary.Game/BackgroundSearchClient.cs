@@ -116,7 +116,7 @@ internal sealed class BackgroundSearchClient
                         statement = subject.FormerClubStatement;
                     }
                     var fact = new BackgroundFact(subject, split[0], statement, StringAt(citation, "title"),
-                        StringAt(citation, "url"), DateTime.UtcNow);
+                        StringAt(citation, "url"), DateTime.UtcNow) { VerifiedFormerClub = formerClub };
                     if (fact.Applies(subject, date))
                         return fact;
                 }
