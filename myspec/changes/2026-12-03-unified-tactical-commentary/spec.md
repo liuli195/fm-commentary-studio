@@ -45,9 +45,9 @@
 
 本次范围为战术解说和现有选播的配合。游戏安装、实机试听、在线写词、配音和账单对照另行安排。旧规格中的专用接话条件和两类分析用语随本次交付更新。
 
-工作区为 `D:\My Project\fm-commentary-studio`。本机与远端主分支起点均为 `912432b247e6cc92490e09e21ecc80d78b3a9ca2`。拟在同一工作区新建 `feat/unified-tactical-commentary`。采用完整流程，因为准备、配音与播放交接同时改变，且有两个可独立验证的交付结果。
+按门禁一最终确认，在独立工作区 `D:\My Project\fm-commentary-studio-unified-tactical` 的 `feat/unified-tactical-commentary` 功能分支开发。本机与远端主分支起点均为 `912432b247e6cc92490e09e21ecc80d78b3a9ca2`。采用完整流程，因为准备、配音与播放交接同时改变，且有两个可独立验证的交付结果。
 
 1. [统一战术解说的准备和选播](issues/01-unified-tactical-playback.md)。
 2. [让战术正文字数可配置](issues/02-tactical-text-limit.md)。
 
-两票没有功能上的前置依赖。建议同一工作区串行执行，避免同时改战术写词入口和测试。
+两票没有功能上的前置依赖。两票在该独立工作区串行执行，每票通过独立的代码规范与需求审查后才结束。
