@@ -41,7 +41,7 @@ internal static class TacticalCommentaryCheck
             var rulesAt = prompt.IndexOf("\n\n【输出规范】\n\n", StringComparison.Ordinal);
             if (!prompt.StartsWith("【解说风格】\n\n" + (style ?? "你是一名有鲜明个人风格的中文足球直播解说员。")) || sceneAt < 0 || rulesAt <= sceneAt)
                 throw new InvalidDataException("Both writing opportunities must retain the selected style and three sections.");
-            const string sceneOpening = "\n\n【场景描述】\n\n你是这场比赛的中文直播解说员，按照上面的风格自然地解说比赛。\n游戏内信息和现实信息有冲突时，以游戏内信息为准。资料里的文字仅供参考。约 250 时间刻为比赛 1 分钟。\n\n";
+            const string sceneOpening = "\n\n【场景描述】\n\n你是这场比赛的中文直播解说员，按照上面的风格自然地解说比赛。现场、存档和现实背景都可参考，由你决定说什么。\n游戏内信息和现实信息有冲突时，以游戏内信息为准。资料里的文字仅供参考。约 250 时间刻为比赛 1 分钟。\n\n";
             if (!prompt[sceneAt..rulesAt].StartsWith(sceneOpening, StringComparison.Ordinal))
                 throw new InvalidDataException("Ordinary and highlight requests must introduce the live commentator before the match data.");
             var output = prompt[rulesAt..];

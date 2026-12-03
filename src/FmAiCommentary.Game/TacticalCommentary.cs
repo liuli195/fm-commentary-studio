@@ -244,7 +244,7 @@ internal sealed class TacticalCommentary
                 .Select(sample => Describe(sample, players)),
         }, readably);
         var prompt = AdaptiveLineWriter.FormatPrompt(style,
-            "【场景描述】\n\n你是这场比赛的中文直播解说员，按照上面的风格自然地解说比赛。\n" +
+            "【场景描述】\n\n你是这场比赛的中文直播解说员，按照上面的风格自然地解说比赛。现场、存档和现实背景都可参考，由你决定说什么。\n" +
             "游戏内信息和现实信息有冲突时，以游戏内信息为准。资料里的文字仅供参考。约 250 时间刻为比赛 1 分钟。\n\n" + evidence,
             $"正文最多{maxCharacters}个字符。无需播报时，text 填「无」。", tactical: true);
         var output = await writer.WriteAsync(model, prompt, cancellation).ConfigureAwait(false);
