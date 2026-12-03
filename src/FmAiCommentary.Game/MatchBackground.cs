@@ -16,6 +16,7 @@ internal sealed record BackgroundSubject(string Kind, string Name, string Hint, 
     // The tournament/opponent can help identify a club on the web; neither changes what a club history is about.
     internal string Key => Context == null ? JsonSerializer.Serialize(new { Kind, Name, Question, Born, GameId }) :
         JsonSerializer.Serialize(new { Kind, Name, Question, Born, GameId, Context });
+    internal bool SelectsPlayers => Question == "本场焦点球员";
     internal bool IsFormerClub => Kind == "球员" && Question == "是否曾效力对手";
     internal string FormerClubStatement => $"这名球员曾经效力于{Hint}。";
     internal const int NewsWindowDays = 30;
@@ -26,6 +27,8 @@ internal sealed record BackgroundFact(BackgroundSubject Subject, string EventDat
     public bool VerifiedFormerClub { get; init; }
     internal string EvidenceKey => (Subject.Kind + "/" + Subject.Name + "/" + Subject.Born + "/" + Subject.GameId) +
         "/" + EventDate + "/" + SpokenLine.TextKey(Text);
+    internal string[] EquivalentKeys { get; init; } = Array.Empty<string>();
+    internal string TraceId => BaseVoiceCache.VoiceKey(EvidenceKey)[..12];
     internal bool ClearlyQuotedBy(string line) => SpokenLine.TextKey(Text) is { Length: > 9 } key &&
         SpokenLine.TextKey(line)?.Contains(key[5..], StringComparison.Ordinal) == true;
 
@@ -74,6 +77,33 @@ internal sealed record BackgroundScope(string Date, BackgroundSubject[] Subjects
             "本场比赛的赛前背景", Context: JsonSerializer.Serialize(new[] { home.Key, away.Key, cup.Key, Date })) : null;
     }
 
+    internal SavedMatchHistory Saved { get; init; }
+    internal IReadOnlyList<MatchPlayer> Roster { get; init; } = Array.Empty<MatchPlayer>();
+    internal IEnumerable<BackgroundSubject> Preparation()
+    {
+        if (Opponents() is not { } pair) return Subjects;
+        var topics = new List<BackgroundSubject> { pair };
+        if (Subjects.FirstOrDefault(s => s.Kind == "赛事") is { } cup) topics.Add(cup);
+        if (!PublicOnly && KnownPeople.Length > 0)
+            topics.Add(pair with { Kind = "比赛", Question = "本场焦点球员", Context = JsonSerializer.Serialize(new { Career, Date, Pair = pair.Key }) });
+        return topics;
+    }
+
+    internal object GameEvidence()
+    {
+        var confirmed = PublicOnly ? Array.Empty<MatchPlayer>() : Roster.Where(p => BackgroundScope.Person(p, Roster, Saved) != null).ToArray();
+        return new { 比赛日期 = Date, 主队 = Team("Home")?.Name, 客队 = Team("Away")?.Name,
+            赛事 = Subjects.FirstOrDefault(s => s.Kind == "赛事")?.Name,
+            已核实球员 = confirmed.Select(p =>
+            {
+                var person = Saved.People.First(row => row.PlayerId == p.Id);
+                var club = Team(p.Side);
+                return new { 姓名 = person.FullName, 出生日期 = person.BirthDate, 游戏内球队 = club?.Name,
+                    已保存联赛履历 = Saved.Rows?.Where(row => row?.PlayerId == p.Id && row.Appearances > 0)
+                        .Select(row => new { 历史球队 = row.Club, 归档年份标记_赛季起止未核实 = row.ArchiveYear, 该条联赛出场数 = row.Appearances }).Distinct().ToArray() };
+            }).ToArray() };
+    }
+
     internal static bool ValidDate(string value) => DateTime.TryParseExact(value, "yyyy-MM-dd",
         CultureInfo.InvariantCulture, DateTimeStyles.None, out _);
 
@@ -92,16 +122,10 @@ internal sealed record BackgroundScope(string Date, BackgroundSubject[] Subjects
                 subjects.Add(new("赛事", names.Competition, "", "赛事历史", GameId: identity?.CompetitionId ?? 0));
             if (saved?.People != null && ValidDate(saved.SavedDate) && string.CompareOrdinal(saved.SavedDate, date) <= 0)
             {
-                foreach (var side in new[] { "Home", "Away" })
-                {
-                    var candidates = players.Where(p => p.Side == side).OrderByDescending(p => p.Captain)
-                        .Select(p => Person(p, players, saved)).Where(candidate => candidate != null).ToArray();
-                    knownPeople.AddRange(candidates);
-                    if (candidates.Length != 0) subjects.Add(candidates[0]);
-                }
+                knownPeople.AddRange(players.Select(p => Person(p, players, saved)).Where(p => p != null));
             }
         }
-        return new(date, subjects.ToArray()) { KnownPeople = knownPeople.ToArray() };
+        return new(date, subjects.ToArray()) { KnownPeople = knownPeople.ToArray(), Roster = players, Saved = ValidDate(saved?.SavedDate) && ValidDate(date) && string.CompareOrdinal(saved.SavedDate, date) <= 0 ? saved : null };
     }
 
     internal bool Allows(BackgroundSubject subject)
@@ -137,8 +161,11 @@ internal sealed class MatchBackground : IDisposable
     private sealed record Work(string MatchKey, BackgroundSubject Subject, string Date, bool Gap, DateTime After)
     {
         internal bool LoadLocal { get; set; } = true;
+        public string Occasion { get; init; }
         internal string Key => MatchKey + Subject.Key;
     }
+    private sealed record Review(string Remove, string Keep);
+    private readonly Dictionary<string, string> reviewed = new();
     private sealed record Miss(string SubjectKey, string Date, DateTime Until);
 
     private readonly string directory;
@@ -188,6 +215,7 @@ internal sealed class MatchBackground : IDisposable
                 initial.Clear();
                 signals.Clear();
                 matchFacts.Clear();
+                reviewed.Clear();
                 recover = scope != null;
                 foreach (var stale in queue.Values.Where(job => job.MatchKey != scope?.MatchKey).ToArray())
                 {
@@ -199,13 +227,40 @@ internal sealed class MatchBackground : IDisposable
                 recover = true;
             current = scope;
             if (scope == null) return;
-            foreach (var subject in scope.Subjects)
+            foreach (var subject in scope.Preparation())
                 if (initial.Add(subject.Key)) Enqueue(scope, subject, false);
             Start();
         }
     }
 
-    internal BackgroundFact[] Opening(BackgroundScope scope, BackgroundSubject question, string signal, BackgroundSubject formerClub = null)
+    internal void ObserveIncident(BackgroundScope scope, MatchSnapshot frame, CommentaryCue goal = null)
+    {
+        if (frame.Mode == MatchMode.Replay || scope?.Saved == null) return;
+        if (goal != null)
+        {
+            if (MatchCommentary.IsScoredGoal(goal.Scene))
+                Register(goal.Team, goal.Player, $"镜头/{goal.SignalIndex}/{goal.Clock}", "已确认进球");
+            return;
+        }
+        foreach (var signal in frame.Signals)
+            if (MatchSignal.IsConfirmedSubstitution(signal.Code) && signal.Clock <= frame.Clock && frame.Clock - signal.Clock <= 250)
+                Register(signal.Team, signal.PlayerText, $"表现/{signal.Index}/{signal.Clock}", "已确认替补登场");
+
+        void Register(string side, string name, string signal, string eventName)
+        {
+            if (string.IsNullOrEmpty(name) || side is not ("Home" or "Away")) return;
+            var player = scope.Roster.FirstOrDefault(p => p.Side == side && p.Name == name);
+            var person = BackgroundScope.Person(player, scope.Roster, scope.Saved);
+            var opponent = scope.Team(side == "Home" ? "Away" : "Home");
+            if (person == null || opponent == null || !scope.Allows(person)) return;
+            var question = scope.Saved.FormerClub(player.Id, opponent.Name, opponent.GameId).HasValue
+                ? person with { Question = "近期新闻" }
+                : person with { Question = "是否曾效力对手", Hint = opponent.Name, Context = opponent.Key };
+            Opening(scope, question, signal, occasion: $"{eventName}，{scope.Team(side)?.Name}的{person.Name}面对{opponent.Name}，本场比分{frame.HomeGoals}:{frame.AwayGoals}");
+        }
+    }
+
+    internal BackgroundFact[] Opening(BackgroundScope scope, BackgroundSubject question, string signal, BackgroundSubject formerClub = null, string occasion = null)
     {
         lock (gate)
         {
@@ -218,7 +273,7 @@ internal sealed class MatchBackground : IDisposable
                 var local = IncludeAvailable(scope.MatchKey, question, scope.Date);
                 if (!Fresh(local, question))
                 {
-                    if (Enqueue(scope, question, true)) report($"背景资料缺口：{question.Kind}，{question.Question}。");
+                    if (Enqueue(scope, question, true, occasion)) report($"背景资料缺口：{question.Kind}，{question.Question}。");
                     Start();
                 }
                 else report($"背景资料复用：{question.Kind}，{question.Question}。");
@@ -230,8 +285,28 @@ internal sealed class MatchBackground : IDisposable
     internal BackgroundFact[] Ready(BackgroundScope scope)
     {
         lock (gate)
-            return scope == null || scope.MatchKey != current?.MatchKey ? Array.Empty<BackgroundFact>() :
-                matchFacts.Values.Where(f => scope.Allows(f.Subject) && f.Applies(f.Subject, scope.Date)).ToArray();
+        {
+            if (scope == null || scope.MatchKey != current?.MatchKey) return Array.Empty<BackgroundFact>();
+            var applicable = matchFacts.Values.Where(f => scope.Allows(f.Subject) && f.Applies(f.Subject, scope.Date)).ToArray();
+            if (reviewed.Count == 0) return applicable;
+            var aliases = reviewed.Keys.ToLookup(Representative);
+            return applicable.GroupBy(f => Representative(f.EvidenceKey)).Where(group => group.Key.Length > 0)
+                .Select(group =>
+                {
+                    var fact = group.FirstOrDefault(f => f.EvidenceKey == group.Key) ?? group.First();
+                    return fact with { EquivalentKeys = aliases[group.Key].Append(group.Key).Where(key => key != fact.EvidenceKey).ToArray() };
+                }).ToArray();
+        }
+    }
+
+    private string Representative(string key)
+    {
+        for (var remaining = reviewed.Count; reviewed.TryGetValue(key, out var next); remaining--)
+        {
+            if (remaining == 0) return ""; // An invalid cycle on disk cannot supply verified evidence.
+            key = next;
+        }
+        return key;
     }
 
     private void Include(string matchKey, BackgroundFact fact)
@@ -246,7 +321,7 @@ internal sealed class MatchBackground : IDisposable
     }
 
     private IEnumerable<BackgroundFact> Applicable(BackgroundSubject subject, string date) =>
-        available.TryGetValue(subject.Key, out var rows) ? rows.Where(row => row.Applies(subject, date))
+        available.TryGetValue(subject.Key, out var rows) ? rows.Where(row => row.Applies(subject.SelectsPlayers ? row.Subject : subject, date))
             .OrderByDescending(row => row.EventDate, StringComparer.Ordinal).ThenByDescending(row => row.CheckedUtc) : Enumerable.Empty<BackgroundFact>();
 
     private BackgroundFact IncludeAvailable(string matchKey, BackgroundSubject subject, string date)
@@ -263,9 +338,9 @@ internal sealed class MatchBackground : IDisposable
     private bool Fresh(BackgroundFact fact, BackgroundSubject subject) =>
         fact != null && (!subject.IsNews || utc() < fact.CheckedUtc.AddDays(7));
 
-    private bool Enqueue(BackgroundScope scope, BackgroundSubject subject, bool gap)
+    private bool Enqueue(BackgroundScope scope, BackgroundSubject subject, bool gap, string occasion = null)
     {
-        var work = new Work(scope.MatchKey, subject, scope.Date, gap, default);
+        var work = new Work(scope.MatchKey, subject, scope.Date, gap, default) { Occasion = occasion };
         if (!queue.TryAdd(work.Key, work)) return false;
         if (gap)
         {
@@ -294,6 +369,7 @@ internal sealed class MatchBackground : IDisposable
         {
             Work work = null;
             string restore = null;
+            BackgroundScope scope;
             BackgroundSearchSettings settings;
             long revision;
             lock (gate)
@@ -310,13 +386,14 @@ internal sealed class MatchBackground : IDisposable
                     running = false;
                     return;
                 }
+                scope = current;
                 settings = configured;
                 revision = settingsRevision;
                 if (work != null) request = new CancellationTokenSource(TimeSpan.FromSeconds(25));
             }
             if (restore != null)
             {
-                try { Restore(restore); } catch (Exception) { report("背景待办读取失败。"); }
+                try { Restore(scope); } catch (Exception) { report("背景待办读取失败。"); }
                 continue;
             }
             var token = request.Token;
@@ -328,7 +405,7 @@ internal sealed class MatchBackground : IDisposable
                 var folder = SubjectFolder(work.Subject);
                 if (work.LoadLocal)
                 {
-                    Load(folder, work.Subject);
+                    Load(folder, work.Subject, scope);
                     lock (gate) work.LoadLocal = false;
                 }
                 bool fresh;
@@ -337,13 +414,20 @@ internal sealed class MatchBackground : IDisposable
                     var local = IncludeAvailable(work.MatchKey, work.Subject, work.Date);
                     fresh = Fresh(local, work.Subject);
                 }
-                if (fresh)
+                var missed = !fresh && ReadMiss(folder, work);
+                var prior = Ready(scope);
+                var stampFile = Path.Combine(ReviewFolder(work.MatchKey), "inputs.txt");
+                var stamp = ReviewStamp(prior, scope);
+                var reviewOnly = (fresh || missed) && !work.Gap && settings != null && !searchUnavailable &&
+                    prior.Length > 0 && work.Subject.Key == scope.Preparation().LastOrDefault()?.Key &&
+                    Read<string>(stampFile) != stamp;
+                if (fresh && !reviewOnly)
                 {
-                    report($"背景资料复用：{work.Subject.Kind}，{work.Subject.Question}。");
+                    report($"背景资料复用：{work.Subject.Kind}，{work.Subject.Question}，本场编号 [{string.Join(",", prior.Select(f => f.TraceId))}]。");
                     Complete(work);
                     continue;
                 }
-                if (ReadMiss(folder, work))
+                if (missed && !reviewOnly)
                 {
                     report("背景资料等待：上次没有可靠来源。");
                     Complete(work);
@@ -356,22 +440,58 @@ internal sealed class MatchBackground : IDisposable
                         work.After > utc() || retryAfter > utc()) continue;
                 token.ThrowIfCancellationRequested();
                 if (work.Gap) SavePending(work with { After = utc().AddMinutes(2) });
-                report($"背景搜索发起：{work.Subject.Kind}，{work.Subject.Question}。");
-                var fact = await client.Search(work.Subject, work.Date, settings, report, token).ConfigureAwait(false);
+                var watch = System.Diagnostics.Stopwatch.StartNew();
+                var applied = 0;
+                report($"{(reviewOnly ? "背景缓存纯整理" : "背景搜索发起")}：{work.Subject.Kind}，{work.Subject.Question}，对象 {work.Subject.Name}。");
+                var answer = await client.SearchMatch(work.Subject, work.Date, settings, report, token, scope, prior, work.Occasion, reviewOnly).ConfigureAwait(false);
                 token.ThrowIfCancellationRequested();
-                if (fact == null)
+                foreach (var decision in answer.Decisions.OrderBy(d => d.Keep == 0))
                 {
-                    WriteAtomic(Path.Combine(folder, "missing-" + work.Date + ".json"), new Miss(work.Subject.Key, work.Date, utc().AddHours(24)));
+                    var remove = prior[decision.Remove - 1].EvidenceKey;
+                    var keep = decision.Keep > 0 ? prior[decision.Keep - 1].EvidenceKey : "";
+                    lock (gate)
+                    {
+                        if (current?.MatchKey != work.MatchKey) continue;
+                        remove = Representative(remove);
+                        keep = Representative(keep);
+                        if (remove.Length == 0 || remove == keep) continue;
+                    }
+                    var review = new Review(remove, keep);
+                    WriteAtomic(Path.Combine(ReviewFolder(work.MatchKey), Hash(remove) + ".json"), review);
+                    lock (gate)
+                    {
+                        if (current?.MatchKey != work.MatchKey) continue;
+                        reviewed[remove] = keep;
+                    }
+                    applied++;
+                    report(decision.Keep > 0 ? $"背景资料合并：{prior[decision.Remove - 1].TraceId} → {prior[decision.Keep - 1].TraceId}。" :
+                        $"背景资料与游戏冲突：停用 {prior[decision.Remove - 1].TraceId}。");
+                }
+                if (!reviewOnly && answer.Facts.Length == 0)
+                {
+                    WriteAtomic(MissFile(folder, work), new Miss(work.Subject.Key, work.Date, utc().AddHours(24)));
                     report("背景搜索没有可核实的事实。");
                 }
-                else
+                foreach (var row in answer.Facts)
                 {
-                    fact = fact with { CheckedUtc = utc() };
-                    WriteAtomic(FactFile(folder, fact), fact);
+                    var fact = row with { CheckedUtc = utc() };
+                    var target = SubjectFolder(fact.Subject);
+                    WriteAtomic(FactFile(target, fact), fact);
                     Remember(fact);
+
                     lock (gate) Include(work.MatchKey, fact);
-                    report($"背景资料已就绪：{work.Subject.Kind}，{work.Subject.Question}。");
+                    report($"背景资料已就绪：{work.Subject.Kind}，{work.Subject.Question}，对象 {fact.Subject.Name}，编号 {fact.TraceId}。");
                 }
+                if (work.Subject.SelectsPlayers && answer.Facts.Length > 0)
+                {
+                    var selections = answer.Facts.Select(f => f with { CheckedUtc = utc() }).ToArray();
+                    WriteAtomic(Path.Combine(folder, "selection.json"), JsonSerializer.Serialize(selections));
+                    foreach (var selection in selections) Remember(selection, work.Subject.Key);
+                }
+                var remaining = Ready(scope);
+                if (remaining.All(f => prior.Concat(answer.Facts).Any(input => input.EvidenceKey == f.EvidenceKey)))
+                    WriteAtomic(stampFile, ReviewStamp(remaining, scope));
+                report($"背景查询完成：{work.Subject.Question}，耗时 {watch.ElapsedMilliseconds} 毫秒，新增 {answer.Facts.Length} 条，整理 {applied} 条。");
                 Complete(work);
             }
             catch (BackgroundSearchUnavailable)
@@ -432,8 +552,29 @@ internal sealed class MatchBackground : IDisposable
         RemovePending(work);
     }
 
-    private void Restore(string matchKey)
+    private static string ReviewStamp(BackgroundFact[] facts, BackgroundScope scope) =>
+        Hash(JsonSerializer.Serialize(scope.GameEvidence()) + JsonSerializer.Serialize(facts.Select(f => f.EvidenceKey + f.Url).OrderBy(k => k, StringComparer.Ordinal)));
+
+    private string ReviewFolder(string matchKey) => Path.Combine(directory, "reviews", Hash(matchKey));
+
+    private void Restore(BackgroundScope scope)
     {
+        var matchKey = scope.MatchKey;
+        var reviews = ReviewFolder(matchKey);
+        if (Directory.Exists(reviews))
+            foreach (var path in Directory.EnumerateFiles(reviews, "*.json"))
+                if (Read<Review>(path) is { Remove: not null, Keep: not null } review)
+                    lock (gate) if (current?.MatchKey == matchKey) reviewed[review.Remove] = review.Keep;
+        var additional = scope.Subjects.Where(s => s.Kind == "球队").Concat(scope.KnownPeople).Select(s => s with { Question = "近期新闻" });
+        var former = scope.Roster.Select(player => (Person: BackgroundScope.Person(player, scope.Roster, scope.Saved),
+            Opponent: scope.Team(player.Side == "Home" ? "Away" : "Home"))).Where(row => row.Person != null && row.Opponent != null)
+            .Select(row => row.Person with { Question = "是否曾效力对手", Hint = row.Opponent.Name, Context = row.Opponent.Key });
+        foreach (var subject in scope.Subjects.Concat(scope.KnownPeople).Concat(scope.Preparation()).Concat(additional).Concat(former).Append(scope.Fixture())
+            .Where(s => s != null && scope.Allows(s)).DistinctBy(s => s.Key))
+        {
+            Load(SubjectFolder(subject), subject, scope);
+            lock (gate) IncludeAvailable(matchKey, subject, scope.Date);
+        }
         var folder = PendingFolder(matchKey);
         if (!Directory.Exists(folder)) return;
         foreach (var file in Directory.EnumerateFiles(folder, "*.json"))
@@ -450,20 +591,32 @@ internal sealed class MatchBackground : IDisposable
         }
     }
 
+    private static string MissFile(string folder, Work job) => Path.Combine(folder, "missing-" + job.Date + "-" + Hash(job.MatchKey) + ".json");
+
     private bool ReadMiss(string folder, Work job)
     {
-        var miss = Read<Miss>(Path.Combine(folder, "missing-" + job.Date + ".json")) ?? Read<Miss>(Path.Combine(folder, "missing.json"));
+        var miss = Read<Miss>(MissFile(folder, job));
         return miss?.SubjectKey == job.Subject.Key && miss.Until > utc() && miss.Until <= utc().AddHours(24).AddMinutes(1) &&
             miss.Date == job.Date;
     }
 
-    private void Load(string folder, BackgroundSubject subject)
+    private void Load(string folder, BackgroundSubject subject, BackgroundScope scope)
     {
         if (!Directory.Exists(folder)) return;
+        if (subject.SelectsPlayers)
+        {
+            var batch = Read<string>(Path.Combine(folder, "selection.json"));
+            if (batch != null)
+                foreach (var fact in JsonSerializer.Deserialize<BackgroundFact[]>(batch))
+                    if (scope.KnownPeople.Any(p => p.Key == fact.Subject.Key) && fact.Applies(fact.Subject, scope.Date)) Remember(fact, subject.Key);
+            return;
+        }
         foreach (var path in Directory.EnumerateFiles(folder, "????-??-??*.json"))
         {
             var fact = Read<BackgroundFact>(path);
-            if (fact?.Applies(subject, fact.EventDate) == true) Remember(fact);
+            if (fact == null || !fact.Applies(subject.SelectsPlayers ? fact.Subject : subject, fact.EventDate)) continue;
+            if (subject.SelectsPlayers && !scope.KnownPeople.Any(p => p.Key == fact.Subject.Key)) continue;
+            Remember(fact, subject.Key);
         }
     }
 
@@ -508,12 +661,13 @@ internal sealed class MatchBackground : IDisposable
         if (job.Gap && File.Exists(PendingFile(job))) File.Delete(PendingFile(job));
     }
 
-    private void Remember(BackgroundFact fact)
+    private void Remember(BackgroundFact fact, string key = null)
     {
         lock (gate)
         {
-            if (!available.TryGetValue(fact.Subject.Key, out var list))
-                available.Add(fact.Subject.Key, list = new List<BackgroundFact>());
+            key ??= fact.Subject.Key;
+            if (!available.TryGetValue(key, out var list))
+                available.Add(key, list = new List<BackgroundFact>());
             if (list.Any(old => old.EvidenceKey == fact.EvidenceKey && old.CheckedUtc > fact.CheckedUtc)) return;
             list.RemoveAll(old => old.EvidenceKey == fact.EvidenceKey);
             list.Add(fact);

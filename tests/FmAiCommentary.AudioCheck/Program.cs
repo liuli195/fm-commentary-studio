@@ -899,6 +899,19 @@ var reasonToReplace = match.Observe(review, 0, false, _ => true).Next;
 match.MarkPlaybackStarted(reasonToReplace, 0);
 var videoConfirmed = new MatchSnapshot(116, 1, 0, MatchMode.Highlights,
     new[] { new MatchSignal(32, 116, "EventVarResultRefIsGoal") });
+var namedReview = new MatchSnapshot(review.Clock, review.HomeGoals, review.AwayGoals, review.Mode, review.Signals.Select(s => s.Code == "EventGoalScored" ? new MatchSignal(s.Index, s.Clock, s.Code, team: "Home", playerText: "前锋") : s).ToArray());
+var confirmedResearch = 0;
+var reviewedMatch = new MatchCommentary(reportConfirmedGoal: (_, _) => confirmedResearch++);
+reviewedMatch.Observe(new MatchSnapshot(85, 0, 0, MatchMode.Highlights, Array.Empty<MatchSignal>()), -1, false, _ => false);
+reviewedMatch.Observe(namedReview, 0, false, _ => false);
+reviewedMatch.Observe(overturned, 1, false, _ => false);
+if (confirmedResearch != 0) throw new InvalidDataException("An overturned goal requested research.");
+reviewedMatch.Reset();
+reviewedMatch.Observe(new MatchSnapshot(85, 0, 0, MatchMode.Highlights, Array.Empty<MatchSignal>()), -1, false, _ => false);
+reviewedMatch.Observe(namedReview, 0, false, _ => false);
+reviewedMatch.Observe(videoConfirmed, 1, false, _ => false);
+reviewedMatch.Observe(videoConfirmed, 2, false, _ => false);
+if (confirmedResearch != 1) throw new InvalidDataException("A verified VAR goal without a recording did not register exactly once.");
 if (match.Observe(videoConfirmed, 1, true, _ => true).Next?.Scene != CommentaryScene.VarGoalConfirmed ||
     match.Observe(videoConfirmed, 1.5, false, _ => true).Next != null)
     throw new InvalidDataException("Video confirmation did not replace its queued review or generated a duplicate goal.");

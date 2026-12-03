@@ -249,7 +249,8 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
                 tacticalPreparation.OfferWhole();
                 tactics.ObserveTrend(cue);
                 Record(playbackTimeline.Note(cue, cue.QueuedAt, DateTimeOffset.UtcNow, "入队", "组 走势"));
-            }, reportHighlightQueued: tacticalPreparation.OfferHighlight);
+            }, reportHighlightQueued: tacticalPreparation.OfferHighlight,
+            reportConfirmedGoal: (cue, frame) => background.ObserveIncident(backgroundScope, frame, cue));
         configPath = Path.Combine(directory, "config.json");
         LoadConfiguration();
         var audioRoot = Path.Combine(directory, "audio");
@@ -1175,6 +1176,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
             total,
             atLineup ? ReadWeather() : "",
             needLeagueFixture ? ReadLeagueFixture() : null) { FastForwarding = fastForwarding, Identity = ReadMatchIdentity(matchController), AtFullTime = atFullTime, AggregatePending = aggregateScore.HasValue && !total.HasValue };
+        background.ObserveIncident(backgroundScope, snapshot);
         if (tactics.Observe(snapshot))
         {
             DiscardUnplayedAnalysis();
@@ -1430,12 +1432,12 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
                     var saved = savedHistory.Ready(file);
                     var scope = CreateBackgroundScope(file, saved);
                     var reality = tactics.BackgroundAtOpening(background, scope, snapshot, topic?.Cue, phase, roster, saved);
-                    Record($"智能解说写词资料：比赛时刻 {snapshot.Clock}，本场现实资料 {reality.Length} 条。");
+                    Record($"智能解说写词资料：比赛时刻 {snapshot.Clock}，本场现实资料 {reality.Length} 条，编号 [{string.Join(",", reality.Select(f => f.TraceId))}]。");
                     var draft = await tactics.WriteAsync(adaptiveWriter, writer, snapshot, phase, fixtureText, roster,
                         token, configuration.CommentaryStyle, topic, configuration.TacticalAnalysisMaxCharacters,
                         matchDate.Date, saved, reality, scope).ConfigureAwait(false);
                     modelLog.Enqueue(draft == null ? $"智能解说写词结果：比赛时刻 {snapshot.Clock}，未形成可播台词。" :
-                        $"智能解说写词结果：比赛时刻 {snapshot.Clock}，台词引用现实资料 {draft.QuotedBackground.Length} 条。");
+                        $"智能解说写词结果：比赛时刻 {snapshot.Clock}，台词 {draft.Id}，引用现实资料 {draft.QuotedBackground.Length} 条，编号 [{string.Join(",", draft.QuotedBackground.Select(f => f.TraceId))}]。");
                     return draft;
                 }))
             nextPoll = Math.Min(nextPoll, now + 0.05f);
@@ -1908,7 +1910,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
         }
         tactics.MarkSpoken(audio.Line);
         foreach (var fact in audio.Line.QuotedBackground)
-            Record($"背景资料实播：{fact.Subject.Kind}，{fact.Subject.Question}，{fact.Url}");
+            Record($"背景资料实播：{fact.Subject.Kind}，{fact.Subject.Question}，台词 {audio.Line.Id}，资料 {fact.TraceId}");
         repetition.Played("live/tactics", audio.Line.Id, audio.Line.Speech);
         CommitStartedPlayback(audio.Cue, audio.Line.Speech, now, true);
         Record(FormattableString.Invariant($"流式开播：{audio.Line.Id}，{audio.Cue.Clock}，入队后 {now - audio.Cue.QueuedAt:F3} 秒，首段有声 {audio.FirstSoundMs:F0} 毫秒，请求 {audio.Dispatched?.RequestId}"));
@@ -2805,8 +2807,9 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
             if (!MatchSignal.ShouldRead(mode, code, matchEvent.TimeSlice, boundaryGoal))
                 continue;
             var display = MatchSignal.NeedsDisplayText(code) ? ReadDisplayText(matchEvent, MatchSignal.NeedsSaveDescription(code)) : "";
-            var team = terminalOnly && !boundaryGoal && !MatchSignal.IsShootoutEvent(code) ? "" : matchEvent.Team.ToString();
-            var playerText = terminalOnly ? null : ReadPlayerName(frame, index, matchEvent, code, team, isGoal, display);
+            var namedIncident = mode != MatchMode.Replay && (MatchSignal.IsConfirmedSubstitution(code) || isGoal);
+            var team = terminalOnly && !boundaryGoal && !MatchSignal.IsShootoutEvent(code) && !namedIncident ? "" : matchEvent.Team.ToString();
+            var playerText = terminalOnly && !namedIncident ? null : ReadPlayerName(frame, index, matchEvent, code, team, isGoal, display);
             signals.Add(new MatchSignal(index, matchEvent.TimeSlice, code, display, team,
                 playerText: playerText,
                 nativePenaltyContext: !terminalOnly && eventId.TakePenalty(),

@@ -133,7 +133,7 @@ internal readonly struct MatchSignal
         "EventGoalieSpillsBall" or "EventGoalieSpillsBallWet" or "EventGoalieDropsBall" or "EventBlockShot" or "EventBlockShotHeader";
 
     internal static bool ShouldRead(MatchMode mode, string code, int clock, bool boundaryGoal) =>
-        mode == MatchMode.Highlights || mode == MatchMode.Idle && IsOpeningKickoff(code, clock) ||
+        mode == MatchMode.Highlights || mode == MatchMode.Idle && (IsOpeningKickoff(code, clock) || IsConfirmedSubstitution(code)) ||
         IsFinalResult(code) || IsShootoutEvent(code) || boundaryGoal || IsGoalVerdictOrReview(code) ||
         IsHalftimeResult(code) || code == "EventHalfTimeExtraTime";
 
@@ -340,6 +340,7 @@ internal sealed class MatchCommentary
     private readonly Action<CommentaryCue, string> reportSkip;
     private readonly Action<CommentaryCue> reportTrendQueued;
     private readonly Action<CommentaryCue, MatchSnapshot, string> reportHighlightQueued;
+    private readonly Action<CommentaryCue, MatchSnapshot> reportConfirmedGoal;
     private readonly Action<CommentaryCue> reportMissing;
     private readonly Action<CommentaryCue, bool> reportDedicatedMissing;
     private readonly GoalScoreContext goalContext = new();
@@ -475,11 +476,12 @@ internal sealed class MatchCommentary
 
     internal MatchCommentary(Action<CommentaryCue, string> reportSkip = null,
         Action<CommentaryCue> reportMissing = null, Action<CommentaryCue, bool> reportDedicatedMissing = null,
-        Action<CommentaryCue> reportTrendQueued = null, Action<CommentaryCue, MatchSnapshot, string> reportHighlightQueued = null)
+        Action<CommentaryCue> reportTrendQueued = null, Action<CommentaryCue, MatchSnapshot, string> reportHighlightQueued = null, Action<CommentaryCue, MatchSnapshot> reportConfirmedGoal = null)
     {
         this.reportSkip = reportSkip;
         this.reportTrendQueued = reportTrendQueued;
         this.reportHighlightQueued = reportHighlightQueued;
+        this.reportConfirmedGoal = reportConfirmedGoal;
         this.reportMissing = reportMissing;
         this.reportDedicatedMissing = reportDedicatedMissing;
     }
@@ -2149,6 +2151,7 @@ internal sealed class MatchCommentary
             Team = goal.Team,
             Player = goal.PlayerText,
         };
+        if (frame.Mode != MatchMode.Replay && recentGoalTeamKnown) reportConfirmedGoal?.Invoke(recentGoal, frame);
         var confirmedByReview = videoConfirmedGoal is { } confirmed && confirmed.ScoreTotal == scoreTotal &&
             Math.Abs((long)confirmed.Clock - goal.Clock) <= 60;
         unmatchedGoalShot = null;

@@ -106,6 +106,106 @@ internal static class BackgroundPreparationCheck
             highlight: (topic, ""), matchDate: "2026-10-10", saved: saved, real: facts);
     }
 
+    private static async Task CheckRosterSearch(string root)
+    {
+        var players = new[] { new MatchPlayer(1, "Home", "队长") { KnownRealPlayer = true, Captain = true },
+            new MatchPlayer(2, "Home", "前锋") { KnownRealPlayer = true }, new MatchPlayer(3, "Away", "门将") { KnownRealPlayer = true } };
+        var saved = new SavedMatchHistory("2026-10-08", new[] { new SavedLeagueAppearance(2, 10, "北城", 8) },
+            new[] { new SavedPersonIdentity(1,"Captain One","1990-01-01"), new(2,"Star Player","1998-01-02"), new(3,"Other Star","1999-02-03") });
+        var scope = BackgroundScope.For(new("南岸", "北城", "示例杯"), "2026-10-10", players, saved);
+        var questions = new ConcurrentQueue<string>();
+        using var http = new HttpClient(new TestHttpHandler(async req =>
+        {
+            using var json = JsonDocument.Parse(await req.Content.ReadAsStringAsync());
+            using var q = ReadQuery(json.RootElement);
+            var name = q.RootElement.GetProperty("名称").GetString();
+            var topic = q.RootElement.GetProperty("问题").GetString();
+            questions.Enqueue(topic);
+            if (topic != "本场焦点球员") return Cited(name, statement: name + "曾举办决赛。");
+            var context = q.RootElement.GetProperty("本场游戏资料").GetRawText();
+            if (!new[] { "Captain One", "Star Player", "Other Star", "1998-01-02" }.All(n => context.Contains(n)) ||
+                !q.RootElement.TryGetProperty("本场已有资料", out var existing) || existing.GetArrayLength() == 0)
+                throw new InvalidDataException("The real search request lost roster or existing sources.");
+            using var a = Cited("Star Player","1998-01-02",statement: "前锋在杯赛决赛梅开二度。",eventDate: "2025-01-12");
+            using var b = Cited("Other Star","1999-02-03",statement: "门将在决赛扑出点球。",eventDate: "2025-01-13");
+            var response = System.Text.Json.Nodes.JsonNode.Parse(await a.Content.ReadAsStringAsync());
+            var second = System.Text.Json.Nodes.JsonNode.Parse(await b.Content.ReadAsStringAsync());
+            response["output"].AsArray().Add(second["output"][1].DeepClone());
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(response.ToJsonString()) };
+        }));
+        var logs = new ConcurrentQueue<string>();
+        using var research = new MatchBackground(Path.Combine(root, "roster-search"), new BackgroundSearchClient(http), logs.Enqueue);
+        research.Prepare(scope, new("model", "", "https://example.invalid/v1/responses", ModelChoice.Responses));
+        await Until(() => research.Ready(scope).Count(f => f.Subject.Name is "Star Player" or "Other Star") == 2, "The model never received the full verified squads to choose a non-captain for this fixture.");
+        var change = new MatchSnapshot(1000, 0, 0, MatchMode.Highlights, new[] {
+            new MatchSignal(5, 1000, "EventSubstitution", "换上门将", team: "Away", playerText: "门将") });
+        research.ObserveIncident(scope, change);
+        research.ObserveIncident(scope, change);
+        await Until(() => questions.Count(q => q == "是否曾效力对手") == 1, "A confirmed substitution without a writing opportunity never registered its background question.");
+        if (questions.Any(q => q is "球队历史" or "本场比赛的赛前背景") || !questions.Contains("双方交锋往事") || questions.Count(q => q == "本场焦点球员") != 1)
+            throw new InvalidDataException("The pre-match queue still substitutes generic team or captain lookups for the fixture.");
+    }
+
+    private static async Task CheckCachedReview(string root)
+    {
+        var cache = Path.Combine(root, "cached-review");
+        var scope = BackgroundScope.For(new("南岸", "北城", "示例杯"), "2026-10-10", Array.Empty<MatchPlayer>(), null) with { Career = "first" };
+        foreach (var subject in new[] {scope.Opponents(), scope.Subjects.Last(), scope.Team("Home")})
+        {
+            var folder = Path.Combine(cache, BaseVoiceCache.VoiceKey(subject.Key).ToUpperInvariant());
+            Directory.CreateDirectory(folder);
+            var text = subject.Question switch { "双方交锋往事" => "南岸五比二击败北城。", "赛事历史" => "示例杯决赛中南岸以五比二获胜。", _ => "与当前游戏不符的资料。" };
+            File.WriteAllText(Path.Combine(folder, "2025-01-12.json"), JsonSerializer.Serialize(new BackgroundFact(subject,
+                "2025-01-12", text, "官网", "https://example.org/" + subject.Kind, DateTime.UtcNow)));
+        }
+        var calls = 0;
+        using var http = new HttpClient(new TestHttpHandler(async req =>
+        {
+            Interlocked.Increment(ref calls);
+            using var json = JsonDocument.Parse(await req.Content.ReadAsStringAsync());
+            if (json.RootElement.TryGetProperty("tools", out _)) throw new InvalidDataException("Reviewing cached sources must not search again.");
+            using var q = JsonDocument.Parse(json.RootElement.GetProperty("input")[0].GetProperty("content")[0].GetProperty("text").GetString());
+            var rows = q.RootElement.GetProperty("本场已有资料").EnumerateArray().ToArray();
+            int Index(string text) => rows.Single(r => r.GetProperty("事实").GetString().StartsWith(text)).GetProperty("编号").GetInt32();
+            var response = calls switch
+            {
+                1 => $"合并 | {Index("南岸")} | {Index("示例杯")}\n忽略 | {Index("与当前")}",
+                2 => $"忽略 | {Index("与当前")}\n合并 | {Index("南岸")} | {Index("示例杯")}\n合并 | {Index("示例杯")} | {Index("与当前")}",
+                _ => $"合并 | {Index("南岸")} | {Index("示例杯")}\n合并 | {Index("与当前")} | {Index("示例杯")}",
+            };
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(new {
+                status = "completed", output = new[] { new { type = "message", role = "assistant", status = "completed",
+                    content = new[] { new { type = "output_text", text = response } } } } })) };
+        }));
+        var settings = new BackgroundSearchSettings("model", "", "https://example.invalid/v1/responses", ModelChoice.Responses);
+        using (var first = new MatchBackground(cache, new BackgroundSearchClient(http), _ => {}))
+        {
+            first.Prepare(scope, settings);
+            await Until(() => calls == 1 && first.Ready(scope) is [{ Subject.Kind: "赛事" }],
+                "Cached duplicate and conflicting records were never reviewed for the current fixture.");
+        }
+        using var restart = new MatchBackground(cache, new BackgroundSearchClient(http), _ => {});
+        restart.Prepare(scope, settings);
+        await Until(() => restart.Ready(scope) is [{ Subject.Kind: "赛事" }], "The cached representative was lost on restart.");
+        var other = scope with { Career = "other" };
+        restart.Prepare(other, null);
+        await Until(() => restart.Ready(other).Length == 3, "Contextual review changed another career's public sources.");
+        if (calls != 1) throw new InvalidDataException("An unchanged reviewed set incurred another request.");
+        restart.Prepare(other, settings);
+        await Until(() => calls == 2 && restart.Ready(other).Length == 0,
+            "A conflict reported before chained merges left a duplicate in the writer inputs.");
+        var third = scope with { Career = "third" };
+        restart.Prepare(third, settings);
+        await Until(() => calls == 3 && restart.Ready(third) is [{ EquivalentKeys.Length: 2 }], "Three sources were not merged.");
+        var representative = restart.Ready(third).Single();
+        var sourceFile = Path.Combine(cache, BaseVoiceCache.VoiceKey(representative.Subject.Key).ToUpperInvariant(), "2025-01-12.json");
+        File.Delete(sourceFile);
+        using var offline = new MatchBackground(cache, new BackgroundSearchClient(http), _ => {});
+        offline.Prepare(third, null);
+        await Until(() => offline.Ready(third) is [{ EquivalentKeys.Length: 2 }], "Missing representative released two duplicates or lost its spoken identity.");
+        if (!offline.Ready(third)[0].EquivalentKeys.Contains(representative.EvidenceKey)) throw new InvalidDataException("Fallback lost the already spoken representative.");
+    }
+
     private static async Task CheckNewsAge()
     {
         var history = new BackgroundSubject("球队", "老城", "", "球队历史");
@@ -168,9 +268,9 @@ internal static class BackgroundPreparationCheck
         if (await new TextModelClient(http, (i, o) => usage = (i, o)).WriteAsync(second.SelectedTextModel, "比赛情况") != "同址写词" ||
             usage != (7, 4)) throw new InvalidDataException("The selected Responses writer lost its text or usage.");
         research.Prepare(scope, second.BackgroundSearch);
-        await Until(() => research.Ready(scope).Length == 3, "Search did not use the literal writing endpoint.");
+        await Until(() => research.Ready(scope).Length == 2, "Search did not use the literal writing endpoint.");
         research.Prepare(scope, legacy.BackgroundSearch);
-        if (calls.Count != 5 || calls.Count(x => x == second.SelectedTextModel.Endpoint) != 4 || research.Ready(scope).Length != 3)
+        if (calls.Count != 4 || calls.Count(x => x == second.SelectedTextModel.Endpoint) != 3 || research.Ready(scope).Length != 2)
             throw new InvalidDataException("Legacy fallback or shared model requests used an unexpected address.");
     }
 
@@ -244,7 +344,7 @@ internal static class BackgroundPreparationCheck
         File.WriteAllText(corrupted, "{truncated");
         using var reloaded = new MatchBackground(directory, new BackgroundSearchClient(previous), _ => { });
         reloaded.Prepare(scope, null);
-        await Until(() => reloaded.Ready(scope).Length == 2, "Corrupt data hid a healthy cached fact.");
+        await Until(() => reloaded.Ready(scope).Length == 1, "Corrupt data hid a healthy cached fact.");
     }
 
     private static async Task CheckIdentityAndLateResult(string directory)
@@ -257,7 +357,7 @@ internal static class BackgroundPreparationCheck
         var people = new[] { new SavedPersonIdentity(10, "Hai Lin", "1990-01-02"), new SavedPersonIdentity(11, "Generated Person", "2007-12-01") };
         var saved = new SavedMatchHistory("2026-10-08", Array.Empty<SavedLeagueAppearance>(), people);
         var scope = BackgroundScope.For(new("球队甲", "球队乙", null), "2026-10-10", players, saved);
-        var person = scope.Subjects.Single(x => x.Kind == "球员");
+        var person = scope.KnownPeople.Single();
         if (person.Name != "Hai Lin" || scope.Subjects.Any(x => x.Name == "Generated Person") ||
             BackgroundScope.For(new("球队甲", "球队乙", null), null, players, saved).Subjects.Length != 0 ||
             BackgroundScope.For(null, scope.Date, players, saved).Subjects.Length != 0 ||
@@ -278,13 +378,13 @@ internal static class BackgroundPreparationCheck
         using var research = new MatchBackground(Path.Combine(directory, "late"), new BackgroundSearchClient(service), logs.Enqueue);
         research.Prepare(direct, new("model", "credential", "https://example.invalid/v1/responses", ModelChoice.Responses));
         var body = await sent.Task.WaitAsync(TimeSpan.FromSeconds(2));
-        if (body.Contains(person.Born) || body.Contains("credential") || body.Contains("Generated Person"))
+        if (!body.Contains(person.Born) || body.Contains("credential") || body.Contains("Generated Person"))
             throw new InvalidDataException("Private local matching data leaked into the web request.");
         var other = BackgroundScope.For(new("另一队", "另一对手", null), scope.Date, Array.Empty<MatchPlayer>(), null);
         research.Prepare(other, new("model", "credential", "https://example.invalid/v1/responses", ModelChoice.Responses));
         waiting.SetResult(Cited(person.Name, person.Born));
         await Until(() => logs.Any(x => x.Contains("已就绪")), "A verified late public source was not preserved.");
-        await Until(() => research.Ready(other).Length == 2, "The next fixture did not receive its own two clubs.");
+        await Until(() => research.Ready(other).Length == 1, "The next fixture did not receive its own pair history.");
         if (research.Ready(other).Any(f => f.Subject.Name == person.Name) || research.Ready(direct).Length != 0)
             throw new InvalidDataException("A late result from an inactive fixture crossed into the new match.");
 
@@ -395,7 +495,7 @@ internal static class BackgroundPreparationCheck
             new[] { new SavedPersonIdentity(4, "Young Forward", "2000-01-02") });
         var scope = BackgroundScope.For(new("甲队", "乙队", "测试杯"), "2026-10-10", Array.Empty<MatchPlayer>(), null);
         research.Prepare(scope, new("model", "key", "https://example.invalid/v1/responses", ModelChoice.Responses));
-        await Until(() => research.Ready(scope).Length == 3, "Fixture prefetch did not finish.");
+        await Until(() => research.Ready(scope).Length == 2, "Fixture prefetch did not finish.");
         var preparation = new TacticalPreparation();
         var match = new MatchCommentary(reportHighlightQueued: preparation.OfferHighlight);
         var frame = new MatchSnapshot(1000, 0, 0, MatchMode.Highlights,
@@ -428,7 +528,7 @@ internal static class BackgroundPreparationCheck
             using var args = JsonDocument.Parse(body);
             using var query = BackgroundPreparationCheck.ReadQuery(args.RootElement);
             var subject = query.RootElement.GetProperty("名称").GetString();
-            if (subject == "示例海港")
+            if (query.RootElement.GetProperty("问题").GetString() == "双方交锋往事")
                 return await waiting.Task;
             return Cited(subject);
         }));
@@ -457,29 +557,31 @@ internal static class BackgroundPreparationCheck
             var body = await sent.Task;
             using var payload = JsonDocument.Parse(body);
             using var firstQuery = ReadQuery(payload.RootElement);
-            if (firstQuery.RootElement.GetProperty("名称").GetString() != "示例海港") throw new InvalidDataException("The first club question changed.");
+            if (firstQuery.RootElement.GetProperty("问题").GetString() != "双方交锋往事") throw new InvalidDataException("First lookup must be about the two opponents.");
             if (payload.RootElement.GetProperty("tools")[0].GetProperty("type").GetString() != "web_search" ||
                 research.Ready(scope).Length != 0)
                 throw new InvalidDataException("The original writer must keep working while the first real search request is pending.");
             await WriterGets(research.Ready(scope), false);
             if (calls != 1) throw new InvalidDataException("Only one search can be running.");
-            waiting.SetResult(Cited("示例海港"));
-            await Until(() => research.Ready(scope).Length == 3, "Three dated, cited initial results never became available.");
+            waiting.SetResult(Cited(scope.Opponents().Name));
+            await Until(() => research.Ready(scope).Length == 2, "Two dated, cited initial results never became available.");
             await WriterGets(research.Ready(scope), true);
             research.Prepare(scope, shared);
-            if (logs.Count(x => x.Contains("背景搜索用量：网页查询 1 次，输入 18 词元，输出 12 词元")) != 3)
+            if (logs.Count(x => x.Contains("背景搜索用量：网页查询 1 次，输入 18 词元，输出 12 词元")) != 2)
                 throw new InvalidDataException("Search usage must be recorded separately for each successful dispatch.");
-            if (calls != 3 || research.Ready(scope).Any(f => f.Url != "https://example.org/archive" || f.EventDate != "1998-10-10"))
+            if (calls != 2 || research.Ready(scope).Any(f => f.Url != "https://example.org/archive" || f.EventDate != "1998-10-10"))
                 throw new InvalidDataException("Stable public sources should be kept without another dispatch.");
             using var offline = new MatchBackground(directory, new BackgroundSearchClient(http), _ => { });
             offline.Prepare(scope, null);
-            await Until(() => offline.Ready(scope).Length == 3, "Disabled search must reuse the verified cache on restart.");
-            if (calls != 3) throw new InvalidDataException("Disabled search sent a request.");
-            var another = BackgroundScope.For(new("新对手", "示例海港", "另一杯赛"), "2026-11-10", Array.Empty<MatchPlayer>(), null);
+            await Until(() => offline.Ready(scope).Length == 2, "Disabled search must reuse the verified cache on restart.");
+            if (calls != 2) throw new InvalidDataException("Disabled search sent a request.");
+            var another = BackgroundScope.For(new("示例山城", "示例海港", "另一杯赛"), "2026-11-10", Array.Empty<MatchPlayer>(), null);
             offline.Prepare(another, null);
-            await Until(() => offline.Ready(another).Length == 1, "A club history must survive a different opponent, competition and side.");
+            await Until(() => offline.Ready(another).Length == 1, "A confirmed pair history must survive a different competition and swapped sides.");
             var earlier = another with { Date = "1998-10-09" };
             if (offline.Ready(earlier).Length != 0) throw new InvalidDataException("A future event leaked into an older career date.");
+            await CheckCachedReview(directory);
+            await CheckRosterSearch(directory);
             await CheckNewsAge();
             await CheckSharedModelSwitch(directory, scope);
             await CheckFailures(directory, scope, http);

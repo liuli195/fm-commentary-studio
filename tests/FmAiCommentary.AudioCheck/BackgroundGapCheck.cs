@@ -45,7 +45,7 @@ internal static class BackgroundGapCheck
             var seen = new ConcurrentQueue<string>();
             using var shared = new MatchBackground(Path.Combine(root, "same-match-fact"), new BackgroundSearchClient(sharedSource), seen.Enqueue);
             shared.Prepare(scope, enabled);
-            await BackgroundPreparationCheck.Until(() => seen.Count(entry => entry.Contains("已就绪")) == 3, "Shared history was never checked for all three subjects.");
+            await BackgroundPreparationCheck.Until(() => seen.Count(entry => entry.Contains("已就绪")) == 2, "Shared history was never checked for all three subjects.");
             Check(shared.Ready(scope).Length == 1, "The same dated story under the clubs and cup must occupy only one entry.");
             commonStory = "南岸夺得示例杯首冠。";
             var clubAndCup = scope with { Subjects = scope.Subjects.Where(s => s.Name != "北城").ToArray() };
@@ -59,9 +59,11 @@ internal static class BackgroundGapCheck
             var separateLog = new ConcurrentQueue<string>();
             using var separate = new MatchBackground(Path.Combine(root, "separate-club-facts"), new BackgroundSearchClient(sharedSource), separateLog.Enqueue);
             separate.Prepare(twoTeams, enabled);
-            await BackgroundPreparationCheck.Until(() => separateLog.Count(entry => entry.Contains("已就绪")) == 2, "Both club histories were not queried.");
-            Check(separate.Ready(twoTeams).Length == 2, "Two unrelated clubs opening different stadiums on the same day lost one verified fact.");
-            await BackgroundPlaybackCheck.SameWordsDifferentClubs(separate.Ready(twoTeams));
+            foreach (var team in twoTeams.Subjects) separate.Opening(twoTeams, team, "home-ground");
+            await BackgroundPreparationCheck.Until(() => separateLog.Count(entry => entry.Contains("已就绪")) == 3, "Both club histories were not queried.");
+            var groundFacts = separate.Ready(twoTeams).Where(f => f.Subject.Question == "球队历史").ToArray();
+            Check(groundFacts.Length == 2, "Two unrelated clubs opening different stadiums on the same day lost one verified fact.");
+            await BackgroundPlaybackCheck.SameWordsDifferentClubs(groundFacts);
         }
         var time = DateTime.UtcNow.AddDays(-20);
         var calls = new ConcurrentQueue<string>();
@@ -80,23 +82,23 @@ internal static class BackgroundGapCheck
             calls.Enqueue(question);
             if (waitForGap && question == "近期新闻") return await hold.Task;
             if (fail && question == "近期新闻") return new HttpResponseMessage(HttpStatusCode.ServiceUnavailable);
-            return BackgroundPreparationCheck.Cited(name, eventDate: question == "近期新闻" ? "2026-10-01" : "1998-10-10", statement: question == "近期新闻" ? newsStory : name + "在本场之前赢得比赛。", includeSource: !noSource || question != "本场比赛的赛前背景");
+            return BackgroundPreparationCheck.Cited(name, eventDate: question == "近期新闻" ? "2026-10-01" : "1998-10-10", statement: question == "近期新闻" ? newsStory : name + "在本场之前赢得比赛。", includeSource: !noSource || question != "近期新闻" || name != "北城");
         }));
         string directory = Path.Combine(root, "gap-queue");
         using var b = new MatchBackground(directory, new BackgroundSearchClient(http), log.Enqueue, () => time);
         b.Prepare(scope, enabled);
-        await BackgroundPreparationCheck.Until(() => b.Ready(scope).Length == 3, "Seed topics missing.");
+        await BackgroundPreparationCheck.Until(() => b.Ready(scope).Length == 2, "Seed topics missing.");
         int Count(string q) => calls.Count(s => s == q);
         void Ask(string signal, BackgroundSubject subject) => b.Opening(scope, subject, signal);
         waitForGap = true;
         Ask("team/1", news);
         await BackgroundPreparationCheck.Until(() => Count("近期新闻") == 1, "A new team subject was never dispatched.");
         Ask("team/1", news);
-        var pair = scope.Opponents();
+        var pair = scope.Team("Home");
         Ask("pair/2", pair);
         Ask("pair/3", pair);
         b.Prepare(scope, enabled);
-        Check(Count("双方交锋往事") == 0, "Another subject ran simultaneously with a pending web request.");
+        Check(Count(pair.Question) == 0, "Another subject ran simultaneously with a pending web request.");
         await BackgroundPreparationCheck.Until(() => Directory.EnumerateFiles(directory, "*.json", SearchOption.AllDirectories)
             .Count(f => f.Contains(Path.DirectorySeparatorChar + "pending" + Path.DirectorySeparatorChar)) >= 2,
             "The second paid gap was not saved while the first was still blocked.");
@@ -106,9 +108,9 @@ internal static class BackgroundGapCheck
         Check(b.Ready(nextCareer).Length == 0, "A future source from the old career was selected in the new one.");
         waitForGap = false;
         b.Prepare(scope, enabled);
-        await BackgroundPreparationCheck.Until(() => Count("双方交锋往事") == 1 &&
+        await BackgroundPreparationCheck.Until(() => Count(pair.Question) == 1 &&
             log.Any(x => x.Contains("已就绪：球队，近期新闻")), "Two held subjects did not resume under the restored settings.");
-        Check(Count("双方交锋往事") == 1 && Count("近期新闻") <= 2, "Repeated eligible topics produced duplicate requests.");
+        Check(Count(pair.Question) == 1 && Count("近期新闻") <= 2, "Repeated eligible topics produced duplicate requests.");
         var before = Count("近期新闻");
         time = time.AddDays(7).AddSeconds(-1);
         Ask("team/4", news);
@@ -139,7 +141,8 @@ internal static class BackgroundGapCheck
             await BackgroundPreparationCheck.Until(() => reload.Ready(scope).Count(f => f.Subject.IsNews) == 2,
                 "Restart lost one of two different verified facts for the same club, topic and day.");
         }
-        var fixture = scope.Fixture();
+        var fixture = scope.Team("Away") with { Question = "近期新闻" };
+        var priorNews = Count(fixture.Question);
         noSource = true;
         Ask("phase/half", fixture);
         await BackgroundPreparationCheck.Until(() => log.Any(x => x.Contains("没有可核实")), "A missing fixture source was not recorded.");
@@ -147,13 +150,13 @@ internal static class BackgroundGapCheck
         restart.Prepare(scope, enabled);
         restart.Opening(scope, fixture, "phase/half");
         await BackgroundPreparationCheck.Until(() => log.Any(x => x.Contains("上次没有可靠来源")), "Missing-result cooldown was lost on restart.");
-        Check(Count(fixture.Question) == 1, "A reopened match repeated a missing search during its waiting period.");
+        Check(Count(fixture.Question) == priorNews + 1, "A reopened match repeated a missing search during its waiting period.");
         time = time.AddHours(24);
         restart.Prepare(scope, enabled);
-        Check(Count(fixture.Question) == 1, "An expired missing result refreshed without a new topic.");
+        Check(Count(fixture.Question) == priorNews + 1, "An expired missing result refreshed without a new topic.");
         noSource = false;
         restart.Opening(scope, fixture, "phase/full");
-        await BackgroundPreparationCheck.Until(() => log.Any(x => x.Contains("已就绪：比赛")), "A new topic failed to reuse its gap after 24 hours.");
+        await BackgroundPreparationCheck.Until(() => Count(fixture.Question) == priorNews + 2, "A new topic failed to reuse its gap after 24 hours.");
         var absentDir = Path.Combine(root, "missing-cutoff");
         // A pair of clubs has the same key at two dates; the absence of a story at the first date says nothing about the second.
         using var emptyHttp = new HttpClient(new TestHttpHandler(_ =>
@@ -193,7 +196,7 @@ internal static class BackgroundGapCheck
         using (var off = new MatchBackground(anonymousDir, new BackgroundSearchClient(http), log.Enqueue, () => time))
         {
             off.Prepare(first, null);
-            off.Opening(first, first.Opponents(), "pair");
+            off.Opening(first, first.Team("Home"), "pair");
             await BackgroundPreparationCheck.Until(() => Directory.Exists(anonymousDir) &&
                 Directory.EnumerateFiles(anonymousDir, "*.json", SearchOption.AllDirectories).Any(), "Missing public pending file.");
         }
@@ -205,7 +208,7 @@ internal static class BackgroundGapCheck
         Check(first.MatchKey != Unknown("run-c", knownFixture with { MatchId = 999 }).MatchKey &&
             Unknown("run-d", null).MatchKey != Unknown("run-e", null).MatchKey, "Unconfirmed fixtures shared pending work.");
         var swapped = BackgroundScope.For(new("北城", "南岸", "示例杯"), scope.Date, Array.Empty<MatchPlayer>(), null);
-        Check(swapped.Opponents().Key == pair.Key && swapped.Fixture().Key != fixture.Key &&
-            (scope with { Date = "2026-10-11" }).Fixture().Key != fixture.Key, "Pair and fixture identities were conflated.");
+        Check(swapped.Opponents().Key == scope.Opponents().Key && swapped.Fixture().Key != scope.Fixture().Key &&
+            (scope with { Date = "2026-10-11" }).Fixture().Key != scope.Fixture().Key, "Pair and fixture identities were conflated.");
     }
 }

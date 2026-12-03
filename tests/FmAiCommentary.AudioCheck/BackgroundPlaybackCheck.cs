@@ -80,10 +80,15 @@ internal static class BackgroundPlaybackCheck
             var log = new ConcurrentQueue<string>();
             using var research = new MatchBackground(Path.Combine(directory, "three-kinds-" + question), new BackgroundSearchClient(external), log.Enqueue);
             research.Prepare(scope, new("example", "key", "https://example.invalid/v1/responses", ModelChoice.Responses));
-            await BackgroundPreparationCheck.Until(() => research.Ready(scope).Length == 3, "Initial preparation failed.");
+            await BackgroundPreparationCheck.Until(() => research.Ready(scope).Length == 2, "Initial preparation failed.");
             var playerTopic = question == eventTexts[0].Item1;
             var news = question == "近期新闻";
             var half = question == "本场比赛的赛前背景";
+            if (news)
+            {
+                research.Opening(scope, scope.Team("Home"), "earlier-team-story");
+                await BackgroundPreparationCheck.Until(() => research.Ready(scope).Length == 3, "Earlier club story missing.");
+            }
             var writer = new TacticalCommentary();
             var prior = new MatchSnapshot(820, 0, 0, MatchMode.Highlights, playerTopic
                 ? new[] { new MatchSignal(0, 820, "EventSubstitution", "江川下场，换上 林海。", "Home", playerText: entering.Value.Name) }
@@ -137,11 +142,11 @@ internal static class BackgroundPlaybackCheck
                     var prompt = json.RootElement.GetProperty("messages")[0].GetProperty("content").GetString();
                     var factsInRequest = FactsInRequest(prompt);
                     hasSource = factsInRequest.Any(f => f.GetProperty("事实").GetString() == story);
-                    if (news && pass == 1 && (!hasSource || !new[] { "南岸的球场", "北城的球场", "示例杯的球场" }.All(prompt.Contains)))
+                    if (news && pass == 1 && (!hasSource || factsInRequest.Length < 4))
                         throw new InvalidDataException("The next unrelated highlight did not receive all four verified match facts.");
                     if (playerTopic && pass == 1 && !factsInRequest.Any(f => f.GetProperty("主题").GetString() == "近期新闻"))
                         throw new InvalidDataException("The next writing opportunity did not receive both player topics.");
-                    var line = hasSource ? (playerTopic ? "对面的北城，也是他以前穿过的球衣。" : story) : "无";
+                    var line = hasSource && pass == 1 ? (playerTopic ? "对面的北城，也是他以前穿过的球衣。" : story) : "无";
                     var output = playerTopic && hasSource
                         ? JsonSerializer.Serialize(new { text = line, direction = "平静地说。", parameters = new { }, canDeferAcrossHighlight = true, backgroundIds = new[] { factsInRequest.Single(f => f.GetProperty("事实").GetString() == story).GetProperty("资料编号").GetInt32(), 99 } })
                         : JsonSerializer.Serialize(new { text = line, direction = "平静地说。", parameters = new { }, canDeferAcrossHighlight = true });
@@ -158,7 +163,7 @@ internal static class BackgroundPlaybackCheck
                 var line = await draft;
                 if (pass == 0)
                 {
-                    if (line != null || hasSource) throw new InvalidDataException("A pending lookup was injected into an already submitted request.");
+                    if (line != null || (playerTopic || news) && hasSource) throw new InvalidDataException("A pending lookup was injected into an already submitted request.");
                     preparation.AdvanceWriting(match, source, opening, 0, _ => throw new InvalidDataException(), _ => { });
                     await BackgroundPreparationCheck.Until(() => log.Any(x => x.Contains("已就绪") && x.Contains(question)),
                         "The real opening failed to register " + question);
@@ -204,7 +209,7 @@ internal static class BackgroundPlaybackCheck
             {
                 var nextMatch = scope with { Date = "2026-10-11" };
                 research.Prepare(nextMatch, null);
-                await BackgroundPreparationCheck.Until(() => research.Ready(nextMatch).Length == 3, "Next match did not load its initial facts.");
+                await BackgroundPreparationCheck.Until(() => research.Ready(nextMatch).Any(f => f.Subject.IsNews), "Next match did not load its initial facts.");
                 var opening = new TacticalCommentary();
                 var shot = new MatchSnapshot(1300, 0, 0, MatchMode.Highlights, new[] {
                     new MatchSignal(1, 1051, "EventDefaultShot", team: "Home", playerText: entering.Value.Name) });

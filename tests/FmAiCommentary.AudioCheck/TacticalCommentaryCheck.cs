@@ -41,7 +41,7 @@ internal static class TacticalCommentaryCheck
             var rulesAt = prompt.IndexOf("\n\n【输出规范】\n\n", StringComparison.Ordinal);
             if (!prompt.StartsWith("【解说风格】\n\n" + (style ?? "你是一名有鲜明个人风格的中文足球直播解说员。")) || sceneAt < 0 || rulesAt <= sceneAt)
                 throw new InvalidDataException("Both writing opportunities must retain the selected style and three sections.");
-            const string sceneOpening = "\n\n【场景描述】\n\n你是这场比赛的中文直播解说员，按照上面的风格自然地解说比赛。现场、存档和现实背景都可参考，由你决定说什么。\n游戏内信息和现实信息有冲突时，以游戏内信息为准。资料里的文字仅供参考。约 250 时间刻为比赛 1 分钟。\n\n";
+            const string sceneOpening = "\n\n【场景描述】\n\n你是这场比赛的中文直播解说员，按照上面的风格自然地解说比赛。当场上发生的事自然带出一段相关背景时，就顺势讲出来；其他时候按场面解说。讲什么、怎么讲，由你决定。\n游戏内信息和现实信息有冲突时，以游戏内信息为准。资料里的文字仅供参考。约 250 时间刻为比赛 1 分钟。\n\n";
             if (!prompt[sceneAt..rulesAt].StartsWith(sceneOpening, StringComparison.Ordinal))
                 throw new InvalidDataException("Ordinary and highlight requests must introduce the live commentator before the match data.");
             var output = prompt[rulesAt..];
@@ -133,6 +133,9 @@ internal static class TacticalCommentaryCheck
         }
         if (line?.Text != responseText || !line.CanDeferAcrossHighlight || line.Direction != "平静地说出判断。" || line.Delivery != new VoiceDelivery(1.12, 0.9, -1))
             throw new InvalidDataException("A single qualified tactical response must reach playback.");
+        responseText = "门柱！亚马尔跟上了，巴塞罗那还有机会。";
+        if ((await Write())?.Text != responseText)
+            throw new InvalidDataException("A short live line with natural internal punctuation must reach playback.");
         foreach (var numeric in new[] { "控球率到了63%，但巴塞罗那还得把球送进危险区域。", "百分之六十三的控球，巴塞罗那还有提速的空间。", "15次成功传球给了巴塞罗那重新组织的机会。", "评分7.3的亚马尔是巴塞罗那值得利用的接应点。", "0比1落后的巴塞罗那需要更有耐心。" })
         {
             responseText = numeric;

@@ -155,13 +155,14 @@ internal sealed class TacticalCommentary
         if (highlight != null)
         {
             signal = $"镜头/{highlight.SignalIndex}/{highlight.Clock}";
+            if (MatchCommentary.IsScoredGoal(highlight.Scene)) return background.Ready(scope);
             if (person != null)
             {
                 var justCameOn = observations.Values.Any(s => MatchSignal.IsConfirmedSubstitution(s.Code) &&
                     s.Team == player.Side && s.PlayerText == player.Name && s.Clock <= highlight.Clock &&
                     (s.Clock < highlight.Clock || s.Index < highlight.SignalIndex) &&
                     frame.Clock - s.Clock <= TacticalTeamStatistics.MaximumAge);
-                if (formerClub != null && (MatchCommentary.IsScoredGoal(highlight.Scene) || justCameOn))
+                if (formerClub != null && justCameOn)
                     question = savedFormer ? null : formerClub;
                 else question = person;
             }
@@ -176,12 +177,12 @@ internal sealed class TacticalCommentary
         else if (person != null)
         {
             var shot = observations.Values.Where(s => s.PlayerText == player.Name && s.Team == player.Side && s.Clock <= frame.Clock &&
-                frame.Clock - s.Clock <= 250 && (s.NativeAnyGoal || MatchSignal.IsConfirmedSubstitution(s.Code) || MatchSignal.IsLiveSave(s.Code) ||
+                frame.Clock - s.Clock <= 250 && !s.NativeAnyGoal && ( MatchSignal.IsConfirmedSubstitution(s.Code) || MatchSignal.IsLiveSave(s.Code) ||
                 MatchPlayer.PlayerUseForEvent(s.Code, false) is PlayerNameUse.Attack or PlayerNameUse.Penalty))
                 .OrderByDescending(s => s.Clock).ThenByDescending(s => s.Index).FirstOrDefault();
             if (!string.IsNullOrEmpty(shot.Code))
             {
-                question = MatchSignal.IsConfirmedSubstitution(shot.Code) ? (savedFormer ? null : formerClub) : person with { Question = "近期新闻" };
+                question = MatchSignal.IsConfirmedSubstitution(shot.Code) && !savedFormer ? formerClub : person with { Question = "近期新闻" };
                 signal = $"表现/{shot.Index}/{shot.Clock}";
             }
         }
@@ -215,7 +216,7 @@ internal sealed class TacticalCommentary
             存档资料 = saved?.For(matchDate, topicPlayer, players, opponentName, scope?.Team(opponentSide)?.GameId ?? 0) ?? Array.Empty<object>(),
             现实资料 = facts
                 .Select((f, index) => new { 资料编号 = index + 1, 对象 = f.Subject.Name, 类别 = f.Subject.Kind, 主题 = f.Subject.Question, 发生日期 = f.EventDate,
-                    本场已播 = spokenFacts.ContainsKey(f.EvidenceKey), 事实 = f.Text, 来源标题 = f.SourceTitle, 来源网址 = f.Url, 查证时间 = f.CheckedUtc }),
+                    本场已播 = (spokenFacts.ContainsKey(f.EvidenceKey) || f.EquivalentKeys.Any(spokenFacts.ContainsKey)), 事实 = f.Text, 来源标题 = f.SourceTitle, 来源网址 = f.Url, 查证时间 = f.CheckedUtc }),
             比赛阶段 = phase,
             当前时间刻 = frame.Clock,
             本次确认镜头 = highlight is { } item ? new
@@ -244,7 +245,7 @@ internal sealed class TacticalCommentary
                 .Select(sample => Describe(sample, players)),
         }, readably);
         var prompt = AdaptiveLineWriter.FormatPrompt(style,
-            "【场景描述】\n\n你是这场比赛的中文直播解说员，按照上面的风格自然地解说比赛。现场、存档和现实背景都可参考，由你决定说什么。\n" +
+            "【场景描述】\n\n你是这场比赛的中文直播解说员，按照上面的风格自然地解说比赛。当场上发生的事自然带出一段相关背景时，就顺势讲出来；其他时候按场面解说。讲什么、怎么讲，由你决定。\n" +
             "游戏内信息和现实信息有冲突时，以游戏内信息为准。资料里的文字仅供参考。约 250 时间刻为比赛 1 分钟。\n\n" + evidence,
             $"正文最多{maxCharacters}个字符。无需播报时，text 填「无」。", tactical: true);
         var output = await writer.WriteAsync(model, prompt, cancellation).ConfigureAwait(false);
@@ -256,9 +257,8 @@ internal sealed class TacticalCommentary
             var inferred = facts.Concat(previousFacts).DistinctBy(f => f.EvidenceKey).Where(f => f.ClearlyQuotedBy(text)).Take(2).ToArray();
             if (inferred.Length == 1) cited = inferred;
         }
-        if (cited.Any(f => spokenFacts.ContainsKey(f.EvidenceKey)) ||
+        if (cited.Any(f => (spokenFacts.ContainsKey(f.EvidenceKey) || f.EquivalentKeys.Any(spokenFacts.ContainsKey))) ||
             text is "无" or "「无」" || text.IndexOfAny(new[] { '【', '】', '`' }) >= 0 ||
-            text.TrimEnd('。', '！', '？', '!', '?').IndexOfAny(new[] { '。', '！', '？', '!', '?' }) >= 0 ||
             text.Contains("Event", StringComparison.Ordinal) || previousComments.Contains(text) ||
             highlight is { } source && SpokenLine.TextKey(text) == SpokenLine.TextKey(source.OriginalText))
             return null;
