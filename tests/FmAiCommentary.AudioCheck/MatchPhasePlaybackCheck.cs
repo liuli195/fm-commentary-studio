@@ -170,6 +170,16 @@ internal static class MatchPhasePlaybackCheck
         Check(finalLeg?.Aggregate == (3, 2) && Step(finalLeg, 51).Next?.Scene == CommentaryScene.AggregateFullTime,
             "The fresh aggregate scoreboard after a final goal must close the second leg.");
         match.Reset();
+        var cached = new AggregateReading((1, 0), (2, 2));
+        Step(secondLeg, 51);
+        var finalGoal = new MatchSnapshot(23090, 2, 0, MatchMode.Highlights, Array.Empty<MatchSignal>(), "Cup Knockout",
+            aggregate: cached.For((2, 0))) { Identity = (41, 2027, 10) };
+        Step(finalGoal, 52);
+        var updated = match.ClosingAfterViewChange(true, 41, 41, (23100, 2, 0), (3, 2));
+        Check(cached.For((1, 0)) == (2, 2) && finalGoal.Aggregate == null && !cached.AgreesWith(new((2, 0), (2, 2))) &&
+            cached.AgreesWith(new((2, 0), (3, 2))) && updated?.Aggregate == (3, 2) && Step(updated, 53).Next?.Scene == CommentaryScene.AggregateFullTime,
+            "A cached 2-2 aggregate from a 1-0 frame blocked the official 3-2 result after the final 2-0 goal.");
+        match.Reset();
         Step(FinalFrame(41, false, MatchMode.Highlights, 29000), 52);
         var oldWhistle = new MatchSignal(1900, 22600, "EventFinalWhistle");
         var oldReplay = new MatchSnapshot(22600, 3, 2, MatchMode.Replay, new[] { oldWhistle }, "Cup Final")

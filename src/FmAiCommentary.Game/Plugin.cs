@@ -185,7 +185,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
     private float nextRosterScan;
     private float nextTrophyScan;
     private MatchCutscenePlaybackComponent trophyCutscene;
-    private (int Home, int Away)? aggregateScore;
+    private AggregateReading? aggregateScore;
     private (MatchPlaybackMode Mode, float Speed)? reportedPlayback;
     private (int Home, int Away)? reportedScore;
     private int lastLiveClock;
@@ -1079,11 +1079,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
         var frame = matchView.m_currentMatchFrame;
         if (frame == null)
         {
-            if (matchController != null && matchController.Pointer == playbackController &&
-                matchId > 0 && matchId == voiceLock.MatchId && ReadFinalScore() is { } finalScore &&
-                commentary.ClosingAfterViewChange(ReadGameState() == GameState.Match, voiceLock.MatchId, matchId, finalScore,
-                    aggregateScore.HasValue && !commentary.HasFinished ? ReadAggregateScore(now, ReadCompetition(), requireCurrent: true) : null,
-                    ReadTrophyCutscene(now)) is { } closing)
+            if (ClosingWithoutFrame(matchId, matchController, now) is { } closing)
             {
                 ObservePlayback(closing, now, keepTacticalTiming: false);
                 return;
@@ -1105,7 +1101,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
             {
                 var competition = ReadCompetition();
                 ObservePlayback(new MatchSnapshot(0, 0, 0, MatchMode.Idle, Array.Empty<MatchSignal>(), competition, true,
-                    aggregate: ReadAggregateScore(now, competition), weather: ReadWeather()), now);
+                    aggregate: ReadAggregateScore(now, competition, (0, 0)), weather: ReadWeather()), now);
             }
             else if (!IsOpeningIntroductionPlaying() && !KeepClosingAcrossViewChange(matchId, matchController) &&
                 !TryPlayClosingAfterViewChange(now, matchId, matchController))
@@ -1171,12 +1167,14 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
         var matchCompetition = ReadCompetition();
         var atFullTime = frame.CurrentTimeSlice >= 22500 && mode != MatchMode.Replay && AtFullTime();
         var needLeagueFixture = atFullTime && !commentary.HasFinished || frame.CurrentTimeSlice <= 60 || signals.Any(signal => MatchSignal.IsFinalResult(signal.Code));
+        var leg = (frame.HomeGoals, frame.AwayGoals);
+        var total = mode == MatchMode.Replay ? aggregateScore?.For(leg) : ReadAggregateScore(now, matchCompetition, leg);
         var snapshot = new MatchSnapshot(frame.CurrentTimeSlice, frame.HomeGoals, frame.AwayGoals, mode, signals, matchCompetition,
             atLineup,
             frame.CurrentTimeSlice >= 22000 && ReadTrophyCutscene(now),
-            mode == MatchMode.Replay ? aggregateScore : ReadAggregateScore(now, matchCompetition),
+            total,
             atLineup ? ReadWeather() : "",
-            needLeagueFixture ? ReadLeagueFixture() : null) { FastForwarding = fastForwarding, Identity = ReadMatchIdentity(matchController), AtFullTime = atFullTime };
+            needLeagueFixture ? ReadLeagueFixture() : null) { FastForwarding = fastForwarding, Identity = ReadMatchIdentity(matchController), AtFullTime = atFullTime && (!aggregateScore.HasValue || total.HasValue) };
         if (tactics.Observe(snapshot))
         {
             DiscardUnplayedAnalysis();
@@ -1280,6 +1278,21 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
         var scene = playbackTimeline.Current?.Scene;
         return speaker != null && speaker.isPlaying && IsSameClosingView(observedFixture, controller) &&
             MatchCommentary.KeepClosing(scene, ReadGameState() is null or GameState.Match, voiceLock.MatchId, observedFixture);
+    }
+
+    [HideFromIl2Cpp]
+    private MatchSnapshot ClosingWithoutFrame(long matchId, MatchPlaybackController controller, float now)
+    {
+        if (controller == null || controller.Pointer != playbackController || matchId <= 0 || matchId != voiceLock.MatchId ||
+            ReadGameState() != GameState.Match || ReadFinalScore() is not { } score) return null;
+        var leg = (score.Home, score.Away);
+        (int Home, int Away)? total = null;
+        if (aggregateScore is { } known)
+        {
+            total = known.For(leg) ?? ReadAggregateScore(now, ReadCompetition(), leg, requireCurrent: true);
+            if (!total.HasValue) return null;
+        }
+        return commentary.ClosingAfterViewChange(true, matchId, matchId, score, total, ReadTrophyCutscene(now));
     }
 
     [HideFromIl2Cpp]
@@ -1626,12 +1639,12 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
     }
 
     [HideFromIl2Cpp]
-    private (int Home, int Away)? ReadAggregateScore(float now, string competition, bool requireCurrent = false)
+    private (int Home, int Away)? ReadAggregateScore(float now, string competition, (int Home, int Away) leg, bool requireCurrent = false)
     {
         if (!requireCurrent && (now < nextAggregateScan || (lastLiveClock > 60 && !aggregateScore.HasValue &&
             !competition.Contains("Cup", StringComparison.OrdinalIgnoreCase) && !competition.Contains("Knockout", StringComparison.OrdinalIgnoreCase) &&
             !competition.Contains("Europa", StringComparison.OrdinalIgnoreCase) && !competition.Contains("Champions", StringComparison.OrdinalIgnoreCase))))
-            return aggregateScore;
+            return aggregateScore?.For(leg);
         nextAggregateScan = now + 1f;
         try
         {
@@ -1644,8 +1657,10 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
                 FindAggregateScores(document.rootVisualElement, false, ref home, ref away);
                 if (home.HasValue && away.HasValue)
                 {
-                    aggregateScore = (home.Value, away.Value);
-                    return aggregateScore;
+                    var next = new AggregateReading(leg, (home.Value, away.Value));
+                    if (home < leg.Home || away < leg.Away || aggregateScore is { } previous && !previous.AgreesWith(next)) continue;
+                    aggregateScore = next;
+                    return next.Total;
                 }
             }
         }
@@ -1653,7 +1668,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
         {
             nextAggregateScan = now + 5f;
         }
-        return requireCurrent ? null : aggregateScore;
+        return requireCurrent ? null : aggregateScore?.For(leg);
     }
 
     [HideFromIl2Cpp]

@@ -2,6 +2,14 @@ using System;
 
 namespace FmAiCommentary;
 
+internal readonly record struct AggregateReading((int Home, int Away) Leg, (int Home, int Away) Total)
+{
+    internal (int Home, int Away)? For((int Home, int Away) leg) => leg == Leg ? Total : null;
+
+    internal bool AgreesWith(AggregateReading next) =>
+        Total.Home - Leg.Home == next.Total.Home - next.Leg.Home && Total.Away - Leg.Away == next.Total.Away - next.Leg.Away;
+}
+
 internal static class AggregateCommentary
 {
     internal static readonly string[] StatePositions =
