@@ -44,7 +44,7 @@ internal static class BackgroundGapCheck
         using var http = new HttpClient(new TestHttpHandler(async request =>
         {
             using var body = JsonDocument.Parse(await request.Content.ReadAsStringAsync());
-            using var query = JsonDocument.Parse(body.RootElement.GetProperty("input").GetString());
+            using var query = BackgroundPreparationCheck.ReadQuery(body.RootElement);
             var name = query.RootElement.GetProperty("名称").GetString();
             var question = query.RootElement.GetProperty("问题").GetString();
             calls.Enqueue(question);

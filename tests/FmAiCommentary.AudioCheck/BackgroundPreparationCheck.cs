@@ -12,6 +12,19 @@ namespace FmAiCommentary;
 
 internal static class BackgroundPreparationCheck
 {
+    internal static JsonDocument ReadQuery(JsonElement request)
+    {
+        var input = request.GetProperty("input");
+        if (input.ValueKind != JsonValueKind.Array || input.GetArrayLength() != 1 ||
+            input[0].GetProperty("role").GetString() != "user")
+            throw new InvalidDataException("Search input must be a list with one user message.");
+        var content = input[0].GetProperty("content");
+        if (content.ValueKind != JsonValueKind.Array || content.GetArrayLength() != 1 ||
+            content[0].GetProperty("type").GetString() != "input_text")
+            throw new InvalidDataException("The user's search question must be sent as input_text.");
+        return JsonDocument.Parse(content[0].GetProperty("text").GetString());
+    }
+
     internal static async Task Until(Func<bool> condition, string failed)
     {
         for (var i = 0; i < 120 && !condition(); i++) await Task.Delay(15);
@@ -34,6 +47,34 @@ internal static class BackgroundPreparationCheck
                 } }
             }
         })) };
+    }
+
+    private static async Task CheckStreamedSearch(BackgroundSubject subject, string date)
+    {
+        using var cited = Cited(subject.Name);
+        using var fixture = JsonDocument.Parse(await cited.Content.ReadAsStringAsync());
+        var full = fixture.RootElement;
+        static string Frame(object item) => "data: " + JsonSerializer.Serialize(item) + "\n\n";
+        var done = string.Concat(full.GetProperty("output").EnumerateArray().Select((item, index) =>
+            Frame(new { type = "response.output_item.done", output_index = index, item })));
+        var completed = Frame(new { type = "response.completed", response = full });
+        var empty = Frame(new { type = "response.completed", response = new { status = "completed", output = Array.Empty<object>() } });
+        foreach (var (wire, kind, success) in new[] {
+            (": keepalive\n\n" + completed, "application/json", true),
+            (done + empty, "text/event-stream", true),
+            (done, "text/event-stream", false) })
+        {
+            using var http = new HttpClient(new TestHttpHandler(_ => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                { Content = new StringContent(wire, System.Text.Encoding.UTF8, kind) })));
+            try
+            {
+                var fact = await new BackgroundSearchClient(http).Search(subject, date,
+                    new("model", "", "http://localhost/v1/chat/completions"), _ => { }, default);
+                if (!success || fact?.Url != "https://example.org/archive")
+                    throw new InvalidDataException("Streamed evidence or terminal status was lost.");
+            }
+            catch (JsonException) when (!success) { }
+        }
     }
 
     private static async Task WriterGets(BackgroundFact[] facts, bool expected)
@@ -84,7 +125,7 @@ internal static class BackgroundPreparationCheck
                 return new HttpResponseMessage(HttpStatusCode.NotFound);
             if (url == "http://localhost:8555/v1/responses" && model == "second-model" && auth == null)
             {
-                using var query = JsonDocument.Parse(body.RootElement.GetProperty("input").GetString());
+                using var query = BackgroundPreparationCheck.ReadQuery(body.RootElement);
                 return Cited(query.RootElement.GetProperty("名称").GetString());
             }
             throw new InvalidDataException("Unexpected model, credential or destination.");
@@ -229,7 +270,7 @@ internal static class BackgroundPreparationCheck
         using var http = new HttpClient(new TestHttpHandler(async req =>
         {
             using var body = JsonDocument.Parse(await req.Content.ReadAsStringAsync());
-            using var query = JsonDocument.Parse(body.RootElement.GetProperty("input").GetString());
+            using var query = BackgroundPreparationCheck.ReadQuery(body.RootElement);
             var name = query.RootElement.GetProperty("名称").GetString();
             calls.Enqueue(name);
             return Cited(name, name == "Young Forward" ? "2000-01-02" : "-");
@@ -271,7 +312,7 @@ internal static class BackgroundPreparationCheck
             Interlocked.Increment(ref calls);
             sent.TrySetResult(body);
             using var args = JsonDocument.Parse(body);
-            using var query = JsonDocument.Parse(args.RootElement.GetProperty("input").GetString());
+            using var query = BackgroundPreparationCheck.ReadQuery(args.RootElement);
             var subject = query.RootElement.GetProperty("名称").GetString();
             if (subject == "示例海港")
                 return await waiting.Task;
@@ -295,11 +336,14 @@ internal static class BackgroundPreparationCheck
                 throw new InvalidDataException("An old configuration must keep paid searches disabled.");
             var fixture = new FixtureDisplayNames("示例海港", "示例山城", "示例杯");
             var scope = BackgroundScope.For(fixture, "2026-10-10", Array.Empty<MatchPlayer>(), null);
+            await CheckStreamedSearch(scope.Subjects[0], scope.Date);
             research.Prepare(scope, shared);
             if (await Task.WhenAny(sent.Task, Task.Delay(2000)) != sent.Task)
                 throw new InvalidDataException("Confirmed teams failed to start the first background web search.");
             var body = await sent.Task;
             using var payload = JsonDocument.Parse(body);
+            using var firstQuery = ReadQuery(payload.RootElement);
+            if (firstQuery.RootElement.GetProperty("名称").GetString() != "示例海港") throw new InvalidDataException("The first club question changed.");
             if (payload.RootElement.GetProperty("tools")[0].GetProperty("type").GetString() != "web_search" ||
                 research.Ready(scope).Length != 0)
                 throw new InvalidDataException("The original writer must keep working while the first real search request is pending.");

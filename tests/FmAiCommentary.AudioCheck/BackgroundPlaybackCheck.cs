@@ -35,7 +35,7 @@ internal static class BackgroundPlaybackCheck
         using var external = new HttpClient(new TestHttpHandler(async req =>
         {
             using var body = JsonDocument.Parse(await req.Content.ReadAsStringAsync());
-            using var q = JsonDocument.Parse(body.RootElement.GetProperty("input").GetString());
+            using var q = BackgroundPreparationCheck.ReadQuery(body.RootElement);
             var name = q.RootElement.GetProperty("名称").GetString();
             var question = q.RootElement.GetProperty("问题").GetString();
             var story = eventTexts.FirstOrDefault(x => x.Item1 == question).Item2 ?? "球场在开幕日正式启用。";
