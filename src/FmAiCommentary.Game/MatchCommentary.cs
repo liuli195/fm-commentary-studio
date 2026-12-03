@@ -837,10 +837,16 @@ internal sealed class MatchCommentary
         }
         if (pendingAggregateWhistle is not { } pending) return frame.Signals;
         if (frame.Mode == MatchMode.Replay) return frame.Signals.Where(s => !MatchSignal.IsFinalResult(s.Code)).ToArray();
-        pendingAggregateWhistle = null;
         if (frame.Aggregate == null || frame.Signals.Any(s => MatchSignal.IsFinalResult(s.Code)))
             return frame.Signals;
         return frame.Signals.Append(pending.Whistle).ToArray();
+    }
+
+    private bool ClaimSignal(MatchSignal signal)
+    {
+        if (!seen.Add((signal.Index, signal.Clock, signal.Code))) return false;
+        if (pendingAggregateWhistle.HasValue && MatchSignal.IsFinalResult(signal.Code)) pendingAggregateWhistle = null;
+        return true;
     }
 
     internal CommentaryDecision Observe(MatchSnapshot frame, double now, bool playing, Func<CommentaryCue, bool> hasRecording,
@@ -1018,7 +1024,7 @@ internal sealed class MatchCommentary
                     continue;
                 if (!(MatchSignal.IsFinalResult(signal.Code) || MatchSignal.IsShootoutEvent(signal.Code) ||
                       signal.Code == "EventHalfTimeExtraTime") ||
-                    !seen.Add((signal.Index, signal.Clock, signal.Code)))
+                    !ClaimSignal(signal))
                     continue;
                 if (!HandleShootout(signal, frame, now, hasRecording) && !shootout.Started &&
                     !HandleExtraTime(signal, frame, now, hasRecording) && MatchSignal.IsFinalResult(signal.Code))
@@ -1063,7 +1069,7 @@ internal sealed class MatchCommentary
         foreach (var signal in signals.OrderBy(signal => signal.Clock)
                      .ThenBy(signal => IsFreeKickAward(signal.Code) ? 1 : 0))
         {
-            if (!seen.Add((signal.Index, signal.Clock, signal.Code)))
+            if (!ClaimSignal(signal))
                 continue;
             if (cornerDeliveryClock.HasValue && (!IsCornerActive(signal.Clock) ||
                 MatchSignal.IsKickoff(signal.Code) || IsFoul(signal.Code) ||
