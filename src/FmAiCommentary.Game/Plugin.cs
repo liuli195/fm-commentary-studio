@@ -1364,7 +1364,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
                         tacticalInput = input;
                     }
                     return tactics.WriteAsync(adaptiveWriter, writer, snapshot, phase, fixtureText, roster,
-                        token, configuration.CommentaryStyle, topic);
+                        token, configuration.CommentaryStyle, topic, configuration.TacticalAnalysisMaxCharacters);
                 }))
             nextPoll = Math.Min(nextPoll, now + 0.05f);
     }
@@ -1373,6 +1373,11 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
     private LiveSpeechAudio PrepareTacticalSpeech(CommentaryCue cue, ModelChoice voice, float now)
     {
         var line = cue.LiveLine;
+        if (line.Text.Length > configuration.TacticalAnalysisMaxCharacters)
+        {
+            Record("战术正文超过当前配置上限，跳过配音。");
+            return null;
+        }
         if (!CanUseLiveSentence(line) || !tacticalPreparation.CanDispatch(line.Speech) ||
             recentCommentary.WouldRepeat(line.Speech, now))
             return null;

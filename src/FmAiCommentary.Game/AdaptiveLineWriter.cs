@@ -134,7 +134,8 @@ internal static class AdaptiveLineWriter
     internal static BaseVoiceLine Parse(CommentaryScene scene, string position, string output) =>
         Parse(scene, position, output, out _);
 
-    internal static BaseVoiceLine Parse(CommentaryScene scene, string position, string output, out bool canDeferAcrossHighlight)
+    internal static BaseVoiceLine Parse(CommentaryScene scene, string position, string output, out bool canDeferAcrossHighlight,
+        int textLimit = TextLimit)
     {
         try
         {
@@ -145,9 +146,9 @@ internal static class AdaptiveLineWriter
                 root.TryGetProperty("canDeferAcrossHighlight", out var permission))
             {
                 canDeferAcrossHighlight = permission.ValueKind == JsonValueKind.True;
-                return ParseLine(scene, position, root, fieldCount: 4);
+                return ParseLine(scene, position, root, fieldCount: 4, textLimit: textLimit);
             }
-            return ParseLine(scene, position, root, fieldCount: 3);
+            return ParseLine(scene, position, root, fieldCount: 3, textLimit: textLimit);
         }
         catch (JsonException)
         {
@@ -155,7 +156,7 @@ internal static class AdaptiveLineWriter
         }
     }
 
-    private static BaseVoiceLine ParseLine(CommentaryScene scene, string position, JsonElement root, int fieldCount)
+    private static BaseVoiceLine ParseLine(CommentaryScene scene, string position, JsonElement root, int fieldCount, int textLimit = TextLimit)
     {
         if (root.ValueKind != JsonValueKind.Object || !UniqueFields(root, fieldCount) ||
             !root.TryGetProperty("text", out var statement) || statement.ValueKind != JsonValueKind.String ||
@@ -167,7 +168,7 @@ internal static class AdaptiveLineWriter
         if (text.StartsWith("{球员}", StringComparison.Ordinal))
             text = text["{球员}".Length..].TrimStart();
         var direction = cue.GetString().Trim();
-        if (!SingleLine(text, TextLimit) || !SingleLine(direction, DirectionLimit))
+        if (!SingleLine(text, textLimit) || !SingleLine(direction, DirectionLimit))
             throw InvalidResult();
         var delivery = new VoiceDelivery();
         foreach (var field in parameters.EnumerateObject())

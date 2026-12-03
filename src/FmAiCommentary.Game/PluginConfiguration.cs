@@ -39,9 +39,11 @@ internal sealed class PluginConfiguration
     internal const double DefaultRoutineInterval = 18;
     internal const double DefaultStateOfPlayInterval = 25;
     internal const double DefaultTacticalAnalysisInterval = 25;
+    internal const int DefaultTacticalAnalysisMaxCharacters = 50;
     internal double RoutineCommentaryIntervalSeconds { get; }
     internal double StateOfPlayIntervalSeconds { get; }
     internal double TacticalAnalysisIntervalSeconds { get; }
+    internal int TacticalAnalysisMaxCharacters { get; }
     private static readonly JsonSerializerOptions Formatting = new() { WriteIndented = true };
     internal bool Enabled { get; }
     internal bool CaptureLiveSpeech { get; }
@@ -66,6 +68,9 @@ internal sealed class PluginConfiguration
         RoutineCommentaryIntervalSeconds = ReadInterval(root, "routineCommentaryIntervalSeconds", DefaultRoutineInterval);
         StateOfPlayIntervalSeconds = ReadInterval(root, "stateOfPlayIntervalSeconds", DefaultStateOfPlayInterval);
         TacticalAnalysisIntervalSeconds = ReadInterval(root, "tacticalAnalysisIntervalSeconds", DefaultTacticalAnalysisInterval);
+        TacticalAnalysisMaxCharacters = root["tacticalAnalysisMaxCharacters"] is JsonValue tacticalLength &&
+            tacticalLength.TryGetValue<int>(out var characters) && characters > 0
+            ? characters : DefaultTacticalAnalysisMaxCharacters;
         CaptureLiveSpeech = root["captureLiveSpeech"]?.GetValue<bool>() ?? false;
         MatchStreamingBudgetYuan = root.ContainsKey("matchStreamingBudgetYuan")
             ? root["matchStreamingBudgetYuan"]?.GetValue<decimal>() ?? throw new InvalidDataException("单场配音预算须为数字。")

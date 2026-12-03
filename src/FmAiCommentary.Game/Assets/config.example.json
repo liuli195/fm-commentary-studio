@@ -4,6 +4,7 @@
   "routineCommentaryIntervalSeconds": 18,
   "stateOfPlayIntervalSeconds": 25,
   "tacticalAnalysisIntervalSeconds": 25,
+  "tacticalAnalysisMaxCharacters": 50,
   "commentaryStyle": "",
   "voiceLibraryCapacityMb": 256,
   "sentencePlaysPerMatch": 2,
