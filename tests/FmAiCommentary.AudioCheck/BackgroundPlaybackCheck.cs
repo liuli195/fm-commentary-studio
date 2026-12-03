@@ -51,22 +51,34 @@ internal static class BackgroundPlaybackCheck
             var playerTopic = question == eventTexts[0].Item1;
             var half = question == eventTexts[2].Item1;
             var writer = new TacticalCommentary();
-            var prior = new MatchSnapshot(1000, 0, 0, MatchMode.Highlights, Array.Empty<MatchSignal>());
+            var prior = new MatchSnapshot(820, 0, 0, MatchMode.Highlights, playerTopic
+                ? new[] { new MatchSignal(0, 820, "EventSubstitution", "江川下场，换上 林海。", "Home", playerText: entering.Value.Name) }
+                : Array.Empty<MatchSignal>());
             MatchSnapshot Source(int index) => half
                 ? new MatchSnapshot(index == 1 ? 11500 : 23000, 0, 0, MatchMode.Idle, Array.Empty<MatchSignal>())
                 : new MatchSnapshot(1000 * index + 1, 0, 0, MatchMode.Highlights,
-                    new[] { new MatchSignal(index, 1000 * index + 1, playerTopic && index == 1 ? "EventSubstitution" : "EventShotHitsPost",
-                        team: "Home", playerText: playerTopic ? entering.Value.Name : null) });
+                    playerTopic ? new[] {
+                        new MatchSignal(index * 2, 1000 * index, "EventDefaultShot", team: "Home", playerText: entering.Value.Name),
+                        new MatchSignal(index * 2 + 1, 1000 * index + 1, "EventShotHitsPost", team: "Home") }
+                    : new[] { new MatchSignal(index, 1000 * index + 1, "EventShotHitsPost", team: "Home") });
             var preparation = new TacticalPreparation();
             var match = new MatchCommentary(reportHighlightQueued: preparation.OfferHighlight);
             var budget = new MatchStreamingBudget(0.10m);
             for (var pass = 0; pass < 2; pass++)
             {
-                var source = Source(pass + 1);
+                // The second shot is outside the substitution window. Only the first shot should register the old-club question.
+                var source = Source(playerTopic && pass == 1 ? 3 : pass + 1);
                 var opening = 31d + pass * 31;
                 CommentaryCue Select(MatchSnapshot frame, double now) => preparation.Observe(match, frame, now, false,
                     _ => false, _ => true, true, true, out _).Next;
-                if (pass == 0) Select(prior, 0);
+                if (pass == 0)
+                {
+                    writer.Observe(prior);
+                    Select(prior, 0);
+                    if (playerTopic && preparation.TryStartWriting(match, prior, 30, 0,
+                        (_, _) => throw new InvalidDataException("The substitution created an extra writing opportunity.")))
+                        throw new InvalidDataException("A substitution alone opened a new slot.");
+                }
                 if (half)
                 {
                     Select(new MatchSnapshot(source.Clock, 0, 0, MatchMode.Highlights, new[]
@@ -76,7 +88,6 @@ internal static class BackgroundPlaybackCheck
                     preparation.OfferWhole();
                 }
                 writer.Observe(source);
-                if (playerTopic && pass == 0) preparation.OfferWhole();
                 Select(source, opening);
                 Task<LiveLine> draft = null;
                 var hasSource = false;

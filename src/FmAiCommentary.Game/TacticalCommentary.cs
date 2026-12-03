@@ -157,7 +157,11 @@ internal sealed class TacticalCommentary
             signal = $"镜头/{highlight.SignalIndex}/{highlight.Clock}";
             if (person != null)
             {
-                if (MatchCommentary.IsScoredGoal(highlight.Scene) && formerClub != null)
+                var justCameOn = observations.Values.Any(s => MatchSignal.IsConfirmedSubstitution(s.Code) &&
+                    s.Team == player.Side && s.PlayerText == player.Name && s.Clock <= highlight.Clock &&
+                    (s.Clock < highlight.Clock || s.Index < highlight.SignalIndex) &&
+                    frame.Clock - s.Clock <= TacticalTeamStatistics.MaximumAge);
+                if (formerClub != null && (MatchCommentary.IsScoredGoal(highlight.Scene) || justCameOn))
                     question = savedFormer ? null : formerClub;
                 else question = person;
             }
