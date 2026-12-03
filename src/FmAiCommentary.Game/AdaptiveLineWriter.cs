@@ -27,10 +27,13 @@ internal static class AdaptiveLineWriter
         "交付可以在同类镜头里复用的解说。把【场景描述】中给出的关键动作和有辨识度的细节写进正文；如果交代了动作先后，就按这个顺序写。只使用对应场景给出的事实。\n\n" +
         "有旧台词时换一个表达角度，避免只改一两个字。同一场景需要多条时，每条须独立可播，几条之间也要明显不同。只确认进球、未提供比分时，省去比分播报。";
 
+    private const string ParameterField =
+        "parameters：配音参数对象。可填写 speed（语速，0.5 至 2）、volume（音量，0.5 至 2）或 pitch（音高，-12 至 12 的整数）。使用默认设置时返回空对象 {}。";
+
     private static readonly string DeliveryFields =
         "text：实际播出的中文台词，按该任务的篇幅和名称要求填写。\n" +
         $"direction：给配音模型的情绪指令，最多 {DirectionLimit} 个字符。用一两句话描述场上处境和整段想要的听感，不逐字指定重读或停顿，不指定人名、音色或配音服务。\n" +
-        "parameters：配音参数对象。可填写 speed（语速，0.5 至 2）、volume（音量，0.5 至 2）或 pitch（音高，-12 至 12 的整数）。使用默认设置时返回空对象 {}。";
+        ParameterField;
 
     internal static async Task<BaseVoiceLine> WriteAsync(TextModelClient client, ModelChoice profile, CommentaryScene scene,
         string position, CancellationToken cancellation, IReadOnlyList<string> existingStatements = null, string style = null)
@@ -99,11 +102,16 @@ internal static class AdaptiveLineWriter
             ? "只返回一个 JSON 对象，包含 text、direction、parameters 三项。对象外不加说明或代码框。"
             : "只返回一个 JSON 数组。每条包含 taskId、text、direction、parameters 四项。数组外不加说明或代码框。\n\n" +
               "taskId：原样返回任务标题中的编号字符串。同一任务需要多条时使用同一个编号。";
+        var fields = DeliveryFields;
         if (tactical)
-            shape = "只返回一个 JSON 对象，包含 text、direction、parameters 和 canDeferAcrossHighlight；引用所给现实资料时可加 backgroundIds（实际引用的资料编号数组，改写也要标明）。对象外不加说明或代码框。\n\n" +
-                "canDeferAcrossHighlight：这句原话在同比分同阶段再过一个精彩镜头后仍然合适，才填 true。依赖此刻的次数、占比、球权、人员或当前这次攻防的判断填 false。不确定填 false。";
+        {
+            shape = "只返回一个 JSON 对象，包含 text、direction、parameters 和 canDeferAcrossHighlight。对象外不加说明或代码框。";
+            fields = $"text：实际播出的中文台词。\ndirection：给配音模型的情绪指令，最多 {DirectionLimit} 个字符。\n" + ParameterField +
+                "\ncanDeferAcrossHighlight：在比分和阶段不变时，再过一个精彩镜头仍可播出这句原话，填 true；否则或不确定时填 false。" +
+                "\nbackgroundIds：可选数组，填写实际引用的现实资料编号，改写也要标明。";
+        }
         var selectedStyle = string.IsNullOrWhiteSpace(style) ? Style : style;
-        return $"【解说风格】\n\n{selectedStyle}\n\n{scenes}\n\n【输出规范】\n\n{output}\n\n{shape}\n\n{DeliveryFields}";
+        return $"【解说风格】\n\n{selectedStyle}\n\n{scenes}\n\n【输出规范】\n\n{output}\n\n{shape}\n\n{fields}";
     }
 
     private static BaseVoiceLine ReadDraft(AdaptiveWritingTask task, JsonElement item, int fieldCount)

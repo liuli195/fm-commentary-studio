@@ -108,7 +108,7 @@ internal static class TacticalFollowUpCheck
             using var json = System.Text.Json.JsonDocument.Parse(await request.Content.ReadAsStringAsync());
             var prompt = json.RootElement.GetProperty("messages")[0].GetProperty("content").GetString();
             Check(prompt.Contains("海港") == expectSaved && prompt.Contains("2027-02-02") == expectSaved &&
-                prompt.Contains("2027-02-03") && prompt.Contains("普通触球") &&
+                prompt.Contains("2027-02-03") &&
                 prompt.Contains("游戏内信息和现实信息有冲突时，以游戏内信息为准。"), "Only a relevant topic receives dated history.");
             var reply = System.Text.Json.JsonSerializer.Serialize(new { text = expectSaved ? text : "无", direction = "平静地说。", parameters = new { }, canDeferAcrossHighlight = true });
             return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(System.Text.Json.JsonSerializer.Serialize(
