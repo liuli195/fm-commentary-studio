@@ -19,8 +19,7 @@ internal static class MatchPhasePlaybackCheck
         var match = new MatchCommentary();
         var preparation = new TacticalPreparation();
         CommentaryDecision Step(MatchSnapshot frame, double now, bool playing = false) =>
-            preparation.Observe(match, frame, now, playing, _ => true, null,
-                highlightReady: false, keepTiming: !frame.FastForwarding, allowTactics: true, out _);
+            preparation.Observe(match, frame, now, playing, _ => true, _ => true, keepTiming: !frame.FastForwarding, allowTactics: true, out _);
         void StartIntroduction()
         {
             match.Reset();

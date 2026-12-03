@@ -36,7 +36,7 @@ internal static class TacticalCommentaryCheck
             var rulesAt = prompt.IndexOf("\n\n【输出规范】", StringComparison.Ordinal);
             if (!prompt.StartsWith("【解说风格】\n\n测试解说风格\n\n【场景描述】") || sceneAt < 0 || rulesAt <= sceneAt)
                 throw new InvalidDataException("Tactics must share the configured style and the three prompt sections.");
-            const string sceneOpening = "【场景描述】\n\n战术解说：在比赛空档，像和观众聊球一样自然地说一句。综合本场截至现在的全部资料，自己决定聊什么、怎么看、怎么说。\n\n";
+            const string sceneOpening = "【场景描述】\n\n战术解说：像和观众聊球一样自然地说一句。综合本场截至现在的全部资料，自己决定聊什么、怎么看、怎么说。\n\n";
             if (!prompt[sceneAt..rulesAt].StartsWith(sceneOpening, StringComparison.Ordinal))
                 throw new InvalidDataException("The tactical scene must open with the agreed wording, followed by match data.");
             using var matchData = System.Text.Json.JsonDocument.Parse(prompt[(sceneAt + sceneOpening.Length)..rulesAt]);

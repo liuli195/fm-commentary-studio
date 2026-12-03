@@ -11,186 +11,114 @@ internal static class TacticalFollowUpCheck
 {
     internal static async Task Run(ModelChoice voice, string response)
     {
-        void Check(bool condition, string message)
+        static void Check(bool condition, string message)
         {
             if (!condition)
                 throw new InvalidOperationException(message);
         }
 
-        MatchSnapshot Frame(int clock, int index = 0, string code = null, bool fast = false) =>
-            new(clock, 0, 0, MatchMode.Highlights, code == null ? Array.Empty<MatchSignal>() :
-                new[] { new MatchSignal(index, clock, code) }) { FastForwarding = fast };
+        static MatchSnapshot Frame(int clock, int index = 0, string code = null, int home = 0,
+            MatchMode mode = MatchMode.Highlights, bool fast = false) =>
+            new MatchSnapshot(clock, home, 0, mode, code == null ? Array.Empty<MatchSignal>() :
+                new[] { new MatchSignal(index, clock, code, team: "Home") }) { FastForwarding = fast };
 
-        foreach (var scenario in new[] { "ready", "late", "new highlight", "unresolved shot", "fade", "fast", "early", "missing" })
-        {
-            var preparation = new TacticalPreparation();
-            var match = new MatchCommentary(reportHighlightQueued: preparation.OfferHighlight);
-            var shot = Frame(1000, 1, "EventShotHitsPost");
-            var original = preparation.Observe(match, shot, 30, false, _ => scenario != "missing", null,
-                false, true, true, out _).Next;
-            if (scenario == "missing")
-            {
-                Check(original == null && preparation.Original == null, "A missing original must never trigger preparation.");
-                continue;
-            }
-
-            Check(original?.Scene == CommentaryScene.Woodwork && ReferenceEquals(original, preparation.Original),
-                "Only the original selected result can own its follow-up.");
-            if (scenario == "early")
-            {
-                match.MarkPlaybackStarted(new CommentaryCue(CommentaryScene.TacticalAnalysis, "tactics", 900, 10), 10);
-                Check(!match.TacticalIntervalElapsed(34.99) && match.TacticalIntervalElapsed(35),
-                    "The estimated end must use the same interval as actual opening.");
-            }
-            match.MarkPlaybackStarted(original, 30);
-            preparation.BeginOriginal(original, "射门击中立柱。", 34);
-            Check(preparation.CanPrepareHighlight(match, original, 30) == (scenario != "early") &&
-                !preparation.CanPrepareHighlight(match, original, 33.9),
-                "Preparation must wait for an available slot with enough time before the original ends.");
-            var waiting = new CommentaryCue(CommentaryScene.TacticalAnalysis, "highlight-tactics", original.Clock, 31)
-                { AnalysisOriginal = original };
-            preparation.FinishOriginal(original, scenario != "fade");
-
-            var next = scenario switch
-            {
-                "new highlight" => Frame(1200, 2, "EventShotHitsBar"),
-                "unresolved shot" => new MatchSnapshot(1200, 0, 0, MatchMode.Highlights, new[]
-                {
-                    new MatchSignal(2, 1199, "EventDefaultShot"),
-                    new MatchSignal(3, 1200, "EventPassShortLeft"),
-                }),
-                "fast" => Frame(1200, fast: true),
-                _ => Frame(1200, 2, "EventPassShortLeft"),
-            };
-            var result = preparation.Observe(match, next, 34, false, cue => cue.Scene != CommentaryScene.Shot, waiting,
-                scenario != "late", scenario != "fast", false, out var open);
-            Check(open == (scenario == "ready"), $"Unexpected decision for the {scenario} follow-up.");
-            if (scenario == "ready")
-            {
-                Check(result.Next == null, "An ordinary queued line must yield to a ready follow-up.");
-                match.MarkPlaybackStarted(waiting, 34);
-                Check(!match.TacticalIntervalElapsed(58.99) && match.TacticalIntervalElapsed(59),
-                    "A highlight analysis must start the same clock used by whole-match analysis.");
-            }
-            if (scenario == "new highlight")
-            {
-                Check(result.Next?.Source == "EventShotHitsBar" && ReferenceEquals(result.Next, preparation.Original),
-                    "New highlights take over without losing their own follow-up opportunity.");
-            }
-            if (scenario == "unresolved shot")
-                Check(result.Next?.Source == "EventPassShortLeft",
-                    $"Rejecting a follow-up must release ordinary playback in the same frame: {result.Next?.Scene}.");
-            preparation.Observe(match, Frame(1220), 34.1, false, _ => true, waiting, true, true, false, out open);
-            Check(!open, "A follow-up may only open at its original playback ending.");
-        }
-
-        var deferred = new TacticalPreparation();
-        var deferredMatch = new MatchCommentary(reportHighlightQueued: deferred.OfferHighlight);
-        deferredMatch.Observe(Frame(1100, 1, "EventIllegalGoalScored"), 0, false, _ => true);
-        deferredMatch.Observe(Frame(1101, 2, "EventGoalDisallowed"), 1, false, _ => true);
-        var verdict = deferredMatch.Observe(Frame(1101), 6.5, false, _ => true).Next;
-        Check(verdict?.Scene == CommentaryScene.DisallowedGoal && verdict.SignalIndex == 2 &&
-            ReferenceEquals(verdict, deferred.Original), "A delayed confirmed verdict must retain its source identity.");
-
-        var order = new TacticalPreparation();
-        var cue = new CommentaryCue(CommentaryScene.Woodwork, "EventShotHitsPost", 1000, 30) { SignalIndex = 10 };
-        order.OfferWhole();
-        order.OfferHighlight(cue);
-        Check(order.CanPrepareWhole && !order.HighlightComesFirst,
-            "Early whole-match preparation must keep its place without replacing an in-flight write.");
-        order.ConsumeWhole();
-        Check(order.HighlightComesFirst, "The next still-relevant candidate may take over.");
-        order.OfferWhole();
-        Check(order.HighlightComesFirst && !order.WholeComesFirst, "Late whole-match preparation must not take over.");
-        var replacement = new CommentaryCue(CommentaryScene.Woodwork, "EventShotHitsBar", 1000, 30.5) { SignalIndex = 10 };
-        order.OfferHighlight(replacement);
-        Check(ReferenceEquals(order.Original, replacement) && order.HighlightComesFirst,
-            "Replacing an unplayed original must preserve the same event's place.");
-        order.BeginOriginal(replacement, "射门击中横梁。", 35);
-        order.ForgetHighlight();
-        order.OfferHighlight(cue);
-        Check(order.Original == null && order.WholeComesFirst, "Duplicate reports must not reopen the analysis opportunity.");
-        var failedOriginal = new CommentaryCue(CommentaryScene.Woodwork, "EventShotHitsPost", 1350, 40) { SignalIndex = 12 };
-        order.ConsumeWhole();
-        order.OfferHighlight(failedOriginal);
-        order.OfferWhole();
-        order.FinishOriginal(failedOriginal, false);
-        Check(order.CanPrepareWhole, "A failed original must immediately release the opportunity to the next eligible event.");
-
-        var line = new SpokenLine("射门受到压迫。");
-        var budget = new MatchStreamingBudget(0.15m);
-        Check(order.ReserveSpeech(line, budget, 100) &&
-            !order.ReserveSpeech(new SpokenLine("射门受到压迫！"), budget, 100) && budget.Used == 100,
-            "An already paid line must not charge again across the two kinds.");
-        Check(order.ReserveSpeech(new SpokenLine("主队找到了空间。"), budget, 900) && budget.Used == 1000 &&
-            !order.ReserveSpeech(new SpokenLine("后卫位置很深。"), budget, 1), "Both kinds must share the same match cap.");
-        order.Reset();
-        Check(order.CanDispatch(line), "A new match entry must use a fresh charge history.");
-        var flow = new TacticalPreparation();
-        flow.OfferWhole();
-        var fixtureMatch = new MatchCommentary(reportHighlightQueued: flow.OfferHighlight);
-        var originalCue = fixtureMatch.Observe(Frame(1000, 1, "EventShotHitsPost"), 30, false, _ => true).Next;
-        fixtureMatch.MarkPlaybackStarted(originalCue, 30);
-        flow.BeginOriginal(originalCue, "射门击中立柱。", 34);
-        var modelReply = new TaskCompletionSource<LiveLine>();
-        var writes = 0;
-        CancellationToken departedMatch = default;
-        Check(flow.TryStartWriting(token =>
-        {
-            departedMatch = token;
-            writes++;
-            return modelReply.Task;
-        }), "The earliest whole-match request must get the preparation slot.");
-        flow.ConsumeWhole();
-        Check(!flow.TryStartWriting(_ => { writes++; return modelReply.Task; }, originalCue) &&
-            !flow.TryStartSpeech(() => throw new InvalidOperationException("Speech started while writing.")) &&
-            !flow.CanPrepareWhole && !flow.CanPrepareHighlight(fixtureMatch, originalCue, 31) && writes == 1,
-            "A slow writer must prevent a second write or synthesis, regardless of the new event type.");
-        modelReply.SetResult(null);
-        Check(flow.DiscardUnusableWholeWriting() == modelReply.Task && departedMatch.IsCancellationRequested && flow.Writing == null,
-            "A completed empty analysis must release the position while the original is playing.");
-        var fakeLine = new LiveLine("tactics/sample", "防线退得太深。", "", default, new SpokenLine("防线退得太深。"));
-        Check(flow.CanPrepareHighlight(fixtureMatch, originalCue, 31) &&
-            flow.TryStartWriting(_ => { writes++; return Task.FromResult(fakeLine); }, originalCue),
-            "A legitimate later highlight can take the released position before its deadline.");
-        var written = await flow.Writing;
-        flow.CancelWriting(keepHighlight: true);
-
-        using var handler = new LocalSpeech(response);
+        var preparation = new TacticalPreparation();
+        var match = new MatchCommentary(reportHighlightQueued: preparation.OfferHighlight);
+        match.SetPlaybackIntervals(0, 0, 25);
+        using var handler = new LocalSpeech();
         using var http = new HttpClient(handler);
         var speech = new DoubaoSpeechClient(http);
-        var fixtureBudget = new MatchStreamingBudget(0.15m);
-        var analysisCue = new CommentaryCue(CommentaryScene.TacticalAnalysis, "highlight-tactics", originalCue.Clock, 31)
-            { AnalysisOriginal = originalCue, LiveLine = written };
-        Check(!flow.CanSendHighlight(fixtureMatch, originalCue, 31, false) &&
-            flow.CanSendHighlight(fixtureMatch, originalCue, 31, true), "A fading original must not permit paid synthesis.");
-        Check(flow.TryStartSpeech(() => new LiveSpeechAudio(speech, voice, analysisCue, written,
-            allowDispatch: characters => flow.ReserveSpeech(written.Speech, fixtureBudget, characters))),
-            "The prepared candidate must use the existing speech path.");
-        Check(!flow.TryStartWriting(_ => { writes++; return Task.FromResult(fakeLine); }) && writes == 2,
-            "The reserved synthesis must keep competing writers out until playback is decided.");
-        using var prepared = flow.Speech;
-        await prepared.Response;
-        flow.FinishOriginal(originalCue, true);
-        flow.Observe(fixtureMatch, Frame(1100), 34, false, _ => true, analysisCue, prepared.Ready, true, false,
-            out var speak);
-        Check(speak && handler.Calls == 1 && prepared.Dispatched?.RequestId == handler.RequestId &&
-            fixtureBudget.Used == prepared.Dispatched?.Characters,
-            "Playback readiness and the actual charge must refer to one simulated request.");
-        flow.DetachSpeech();
-        Console.WriteLine("Tactical follow-up: original identity, event order, opening deadline, frequency, replay protection and dispatch deduplication verified.");
+        const string text = "刚才那脚打中立柱，起脚前已经甩开了盯防。";
+        var line = new LiveLine("tactics/sample", text, "", default, new SpokenLine(text), true);
+        var budget = new MatchStreamingBudget(DoubaoSpeechClient.EstimateBillableCharacters(text) * MatchStreamingBudget.YuanPerCharacter);
+
+        CommentaryCue Select(MatchSnapshot frame, double now, bool playing = false, bool recordings = true, bool timing = true) =>
+            preparation.Observe(match, frame, now, playing, _ => recordings, _ => true,
+                timing, budget.CanRequest, out _).Next;
+
+        LiveSpeechAudio Send(CommentaryCue cue) => new(speech, voice, cue, cue.LiveLine,
+            allowDispatch: characters => preparation.ReserveSpeech(cue.LiveLine.Speech, budget, characters),
+            requestedAt: cue.QueuedAt);
+
+        var source = Frame(1000, 1, "EventShotHitsPost");
+        Check(Select(source, 30, recordings: false) == null, "A missing fixed recording should remain silent.");
+        var written = new TaskCompletionSource<LiveLine>();
+        var writes = 0;
+        Check(preparation.TryStartWriting(match, source, 30, 0, (topic, _) =>
+        {
+            Check(topic?.Cue.Source == "EventShotHitsPost" && topic.Value.Cue.SignalIndex == 1,
+                "A confirmed highlight can offer facts without a fixed recording.");
+            writes++;
+            return written.Task;
+        }), "A confirmed highlight should enter the unified preparation path.");
+
+        var throwIn = Select(Frame(1080, 2, "EventRestartThrowIn"), 34);
+        Check(throwIn?.Scene == CommentaryScene.ThrowInAwarded, "Writing must not block ordinary playback.");
+        match.MarkPlaybackStarted(throwIn, 34);
+        written.SetResult(line);
+        preparation.AdvanceWriting(match, Frame(1080), 34, 0, Send, _ => throw new InvalidOperationException());
+        using var paid = preparation.Speech;
+        Check(paid != null && !paid.Ready && handler.Calls == 1 && !budget.CanRequest,
+            "One request can consume the full budget while its audio is still waiting.");
+
+        var nextOrdinary = Select(Frame(1100, 3, "EventRestartThrowIn"), 37);
+        Check(nextOrdinary?.Scene == CommentaryScene.ThrowInAwarded,
+            "Waiting for tactical sound must not hold an otherwise playable throw-in.");
+        match.MarkPlaybackStarted(nextOrdinary, 37);
+        handler.Complete(response);
+        await paid.Response.WaitAsync(TimeSpan.FromSeconds(3));
+        Check(Select(Frame(1101), 37.5, playing: true) == null, "A ready tactic must not interrupt an ordinary line.");
+
+        var anotherHighlight = Select(Frame(1110, 4, "EventShotHitsBar"), 38);
+        Check(anotherHighlight?.Scene == CommentaryScene.Woodwork, "A newly eligible highlight keeps its priority.");
+        match.MarkPlaybackStarted(anotherHighlight, 38);
+        Check(Select(Frame(1120, 5, "EventRestartThrowIn"), 40, timing: false)?.Scene == CommentaryScene.ThrowInAwarded,
+            "When timing prevents tactical playback, ordinary playback retains its existing rules.");
+        var selected = Select(Frame(1140, 6, "EventRestartThrowIn"), 41);
+        Check(ReferenceEquals(selected, paid.Cue) && Select(Frame(1140), 41, playing: true) == null &&
+            paid.Dispatched?.RequestId == handler.RequestId && handler.Calls == 1,
+            "Pick the ready paid tactic before ordinary playback after the original scene, even with no remaining budget.");
+        match.MarkPlaybackStarted(selected, 41);
+        preparation.DetachSpeech();
+        Check(Select(Frame(1140), 41.3)?.Scene == CommentaryScene.ThrowInAwarded,
+            "The unselected ordinary cue remains available to the same queue.");
+        Check(!match.TacticalIntervalElapsed(65.99) && match.TacticalIntervalElapsed(66),
+            "The actual tactical opening starts the unchanged interval.");
+        Check(!preparation.ReserveSpeech(line.Speech, budget, 1), "A paid sentence must not be charged again.");
+
+        var invalidated = new TacticalPreparation();
+        var invalidatedMatch = new MatchCommentary(reportHighlightQueued: invalidated.OfferHighlight);
+        invalidated.OfferWhole();
+        var stale = new TaskCompletionSource<LiveLine>();
+        Check(invalidated.TryStartWriting(invalidatedMatch, Frame(1400), 70, 0, (topic, _) =>
+        {
+            Check(topic == null, "Whole-match evidence uses the same preparation entrance.");
+            writes++;
+            return stale.Task;
+        }), "Whole-match writing must still work.");
+        stale.SetResult(line);
+        invalidated.AdvanceWriting(invalidatedMatch, Frame(1410, home: 1), 71, 0,
+            _ => throw new InvalidOperationException("A changed score cannot request speech for a stale draft."), _ => { });
+        Check(invalidated.Speech == null && writes == 2 && handler.Calls == 1,
+            "Stale replies must not charge or prevent later legitimate work.");
+
+        Console.WriteLine("Tactical playback: shared topic preparation, normal queue priority, real opening interval and paid speech verified.");
     }
 
-    private sealed class LocalSpeech(string response) : HttpMessageHandler
+    private sealed class LocalSpeech : HttpMessageHandler
     {
+        private readonly TaskCompletionSource<HttpResponseMessage> response = new();
         internal int Calls { get; private set; }
         internal Guid RequestId { get; private set; }
+
+        internal void Complete(string json) =>
+            response.SetResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(json) });
 
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             Calls++;
             RequestId = Guid.Parse(request.Headers.GetValues("X-Request-Id").Single());
-            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(response) });
+            return response.Task;
         }
     }
 }

@@ -375,7 +375,7 @@ internal static class EventRepeatCheck
         var preparation = new TacticalPreparation();
         CommentaryDecision Observe(int clock, double now, bool playing, params MatchSignal[] signals) =>
             preparation.Observe(match, new MatchSnapshot(clock, 0, 0, MatchMode.Highlights, signals),
-                now, playing, _ => true, null, highlightReady: false, keepTiming: true, allowTactics: true, out _);
+                now, playing, _ => true, _ => true, keepTiming: true, allowTactics: true, out _);
 
         foreach (var together in new[] { true, false })
         {

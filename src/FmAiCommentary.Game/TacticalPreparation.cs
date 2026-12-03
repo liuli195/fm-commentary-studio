@@ -10,74 +10,43 @@ internal sealed class TacticalPreparation
     private long order;
     private long? wholeOrder;
     private long highlightOrder;
+    private (CommentaryCue Cue, string Phase, int Home, int Away, string Text)? highlight;
     private readonly HashSet<(int Clock, int Index)> seen = new();
     private readonly HashSet<string> dispatched = new(StringComparer.Ordinal);
-
-    internal CommentaryCue Original { get; private set; }
-    internal string OriginalText { get; private set; }
-    internal double? ExpectedEnd { get; private set; }
-    private bool originalEnded;
     private CancellationTokenSource writingCancellation;
-    internal Task<LiveLine> Writing { get; private set; }
-    internal CommentaryCue WritingHighlight { get; private set; }
-    internal LiveSpeechAudio Speech { get; private set; }
+    private Task<LiveLine> writing;
+    private (string Phase, int Home, int Away, int Clock, long HighlightRevision, int? StatisticsRevision) writingContext;
 
-    internal bool WholeComesFirst => wholeOrder.HasValue && (Original == null || wholeOrder < highlightOrder);
-    internal bool HighlightComesFirst => Original != null && !WholeComesFirst;
+    internal bool IsWriting => writing != null;
+    internal LiveSpeechAudio Speech { get; private set; }
 
     internal void OfferWhole() => wholeOrder ??= ++order;
     internal void ConsumeWhole() => wholeOrder = null;
 
-    internal void OfferHighlight(CommentaryCue cue)
+    internal void OfferHighlight(CommentaryCue cue, MatchSnapshot frame, string phase)
     {
         var key = HighlightIdentity(cue);
         if (seen.Contains(key))
             return;
-        if (Original != null && HighlightIdentity(Original) == key)
-        {
-            Original = cue;
-            return;
-        }
-        ForgetHighlight();
-        Original = cue;
-        highlightOrder = ++order;
+        if (highlight is not { } previous || HighlightIdentity(previous.Cue) != key)
+            highlightOrder = ++order;
+        highlight = (cue, phase, frame.HomeGoals, frame.AwayGoals, null);
     }
 
-    internal void BeginOriginal(CommentaryCue cue, string text, double expectedEnd)
+    internal void RememberHighlightText(CommentaryCue cue, string text)
     {
-        if (!ReferenceEquals(Original, cue))
-            return;
-        seen.Add(HighlightIdentity(cue));
-        OriginalText = text;
-        ExpectedEnd = expectedEnd;
+        if (highlight is { } topic && ReferenceEquals(topic.Cue, cue))
+            highlight = (topic.Cue, topic.Phase, topic.Home, topic.Away, text);
     }
 
-    internal bool FinishOriginal(CommentaryCue cue, bool completed)
-    {
-        if (cue == null || !ReferenceEquals(Original, cue))
-            return false;
-        if (!completed)
-        {
-            ForgetHighlight();
-            return false;
-        }
-        originalEnded = true;
-        return true;
-    }
-
-    internal void ForgetHighlight()
-    {
-        Original = null;
-        OriginalText = null;
-        ExpectedEnd = null;
-        originalEnded = false;
-    }
+    internal void ForgetHighlight() => highlight = null;
 
     private static (int Clock, int Index) HighlightIdentity(CommentaryCue cue) =>
         cue.ShotAttempt is { } shot ? (shot.Clock, shot.Index) : (cue.Clock, cue.SignalIndex);
 
     internal void Reset()
     {
+        CancelWriting();
         order = 0;
         wholeOrder = null;
         ForgetHighlight();
@@ -85,47 +54,76 @@ internal sealed class TacticalPreparation
         dispatched.Clear();
     }
 
-        internal bool TryStartWriting(Func<CancellationToken, Task<LiveLine>> write, CommentaryCue highlight = null)
+    internal bool TryStartWriting(MatchCommentary match, MatchSnapshot frame, double now, int statisticsRevision,
+        Func<(CommentaryCue Cue, string OriginalText)?, CancellationToken, Task<LiveLine>> write)
     {
-        if (Writing != null || Speech != null ||
-            (highlight == null ? !WholeComesFirst : !HighlightComesFirst || !ReferenceEquals(highlight, Original)))
+        if (IsWriting || Speech != null || !match.CanQueueTactical(now) || match.TacticalPhase(frame) is not { } phase)
             return false;
+
+        if (highlight is { } pending && (pending.Home != frame.HomeGoals ||
+            pending.Away != frame.AwayGoals || pending.Phase != phase ||
+            frame.Clock < pending.Cue.Clock || frame.Clock - pending.Cue.Clock > TacticalTeamStatistics.MaximumAge))
+            ForgetHighlight();
+
+        (CommentaryCue Cue, string OriginalText)? topic = null;
+        if (highlight is { } selected && (!wholeOrder.HasValue || highlightOrder < wholeOrder))
+        {
+            topic = (selected.Cue, selected.Text);
+            seen.Add(HighlightIdentity(selected.Cue));
+            ForgetHighlight();
+        }
+        else if (wholeOrder.HasValue)
+            ConsumeWhole();
+        else
+            return false;
+
+        writingContext = (phase, frame.HomeGoals, frame.AwayGoals, topic?.Cue.Clock ?? frame.Clock,
+            match.TacticalHighlightRevision, statisticsRevision);
         writingCancellation = new CancellationTokenSource();
-        WritingHighlight = highlight;
-        Writing = write(writingCancellation.Token);
+        writing = write(topic, writingCancellation.Token);
         return true;
     }
 
-    internal Task<LiveLine> DiscardUnusableWholeWriting()
+    internal void AdvanceWriting(MatchCommentary match, MatchSnapshot frame, double now, int statisticsRevision,
+        Func<CommentaryCue, LiveSpeechAudio> prepare, Action<Exception> reportError)
     {
-        if (WritingHighlight != null || Writing is not { IsCompleted: true } completed ||
-            completed.IsCompletedSuccessfully && completed.Result != null)
-            return null;
-        CancelWriting(keepHighlight: true);
-        return completed;
+        if (writing == null)
+            return;
+        if (writingContext.Phase != match.TacticalContentPhase(frame) ||
+            writingContext.Home != frame.HomeGoals || writingContext.Away != frame.AwayGoals)
+        {
+            CancelWriting();
+            return;
+        }
+        if (!writing.IsCompleted)
+            return;
+        if (writing.IsFaulted)
+            reportError(writing.Exception.GetBaseException());
+        var line = writing.IsCompletedSuccessfully ? writing.Result : null;
+        CancelWriting();
+        if (line == null)
+            return;
+
+        var cue = new CommentaryCue(CommentaryScene.TacticalAnalysis, "tactics", writingContext.Clock, now)
+        {
+            LiveLine = line,
+            TacticalContext = writingContext,
+        };
+        if (match.TacticalContentApplies(cue, frame, statisticsRevision) &&
+            !match.TacticalLineObsolete(cue, now))
+            Speech = prepare(cue);
     }
 
-    internal void CancelWriting(bool keepHighlight)
+    internal void CancelWriting()
     {
-        if (!keepHighlight && WritingHighlight != null && ReferenceEquals(WritingHighlight, Original))
-            ForgetHighlight();
-        if (Writing is { IsCompleted: false } pending)
+        if (writing is { IsCompleted: false } pending)
             _ = pending.ContinueWith(task => _ = task.Exception, TaskContinuationOptions.OnlyOnFaulted);
         else
-            _ = Writing?.Exception;
+            _ = writing?.Exception;
         writingCancellation?.Cancel();
         writingCancellation?.Dispose();
         writingCancellation = null;
-        Writing = null;
-        WritingHighlight = null;
-    }
-
-    internal bool TryStartSpeech(Func<LiveSpeechAudio> prepare)
-    {
-        if (Writing != null || Speech != null)
-            return false;
-        Speech = prepare();
-        return true;
+        writing = null;
     }
 
     internal LiveSpeechAudio DetachSpeech()
@@ -135,20 +133,8 @@ internal sealed class TacticalPreparation
         return speech;
     }
 
-    internal bool CanPrepareWhole => WholeComesFirst && Writing == null && Speech == null;
-
-    internal bool CanPrepareHighlight(MatchCommentary match, CommentaryCue current, double now) =>
-        HighlightComesFirst && Writing == null && Speech == null && ReferenceEquals(Original, current) && ExpectedEnd is double end &&
-        HasTimeForSpeech(end - now) && match.TacticalIntervalElapsed(end) && !match.HasTacticalHighlight(now);
-
-    internal bool CanSendHighlight(MatchCommentary match, CommentaryCue original, double now, bool originalCanFinish) =>
-        originalCanFinish && ReferenceEquals(Original, original) && ExpectedEnd is double end &&
-        HasTimeForSpeech(end - now) && match.TacticalIntervalElapsed(end) && !match.HasTacticalHighlight(now);
-
-    private static bool HasTimeForSpeech(double remaining) =>
-        remaining >= (double)LiveSpeechAudio.StartupBufferSamples / DoubaoSpeechClient.SampleRate;
-
     internal bool CanDispatch(SpokenLine line) => !dispatched.Contains(SpokenLine.TextKey(line.Full));
+
     internal bool ReserveSpeech(SpokenLine line, MatchStreamingBudget budget, int characters)
     {
         var key = SpokenLine.TextKey(line.Full);
@@ -159,23 +145,14 @@ internal sealed class TacticalPreparation
     }
 
     internal CommentaryDecision Observe(MatchCommentary match, MatchSnapshot snapshot, double now, bool playing,
-        Func<CommentaryCue, bool> hasRecording, CommentaryCue waiting, bool highlightReady, bool keepTiming,
-        bool allowTactics, out bool openHighlight)
+        Func<CommentaryCue, bool> hasRecording, Predicate<LiveLine> permitted, bool keepTiming,
+        bool allowTactics, out LiveSpeechReadiness? readiness)
     {
-        var highlight = waiting?.AnalysisOriginal != null;
-        var finishedOriginal = originalEnded ? Original : null;
-        var atEnd = finishedOriginal != null;
-        originalEnded = false;
-        var attempt = highlight && atEnd && highlightReady && keepTiming && !playing &&
-            !snapshot.FastForwarding && snapshot.Mode != MatchMode.Replay &&
-            ReferenceEquals(waiting.AnalysisOriginal, Original) && match.TacticalIntervalElapsed(now);
-        var reservation = !playing && keepTiming && (!highlight || attempt) ? waiting : null;
-        var result = match.Observe(snapshot, now, playing, hasRecording, reservation, allowTactics);
-        openHighlight = attempt && ReferenceEquals(waiting.AnalysisOriginal, Original) &&
-            !match.HasTacticalHighlight(now) && result.Next == null &&
-            !result.StopCurrent && !result.FadeCurrent;
-        if (atEnd && ReferenceEquals(finishedOriginal, Original))
-            ForgetHighlight();
-        return result;
+        readiness = Speech is { Started: false } waiting
+            ? LiveSpeechTransition.Inspect(waiting, now, permitted,
+                keepTiming && !playing && !snapshot.FastForwarding && snapshot.Mode != MatchMode.Replay)
+            : null;
+        return match.Observe(snapshot, now, playing, hasRecording,
+            readiness == LiveSpeechReadiness.Ready ? Speech.Cue : null, allowTactics);
     }
 }

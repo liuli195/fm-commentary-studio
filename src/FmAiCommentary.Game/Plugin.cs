@@ -121,12 +121,10 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
     private AudioClip.PCMReaderCallback livePcmReader;
     private readonly TacticalCommentary tactics = new();
     private (string Phase, int Home, int Away, int Observations, int StatisticsRevision)? tacticalInput;
-    private (int Clock, long HighlightRevision, int? StatisticsRevision) tacticalWritingOrigin;
     private readonly TacticalTeamStatisticsReader tacticalStatisticsReader = new();
     private float nextTacticalStatisticsRead;
     private bool tacticalOpportunity;
     private readonly TacticalPreparation tacticalPreparation = new();
-    private (string Phase, int Home, int Away, int Clock, int StatisticsRevision)? tacticalHighlightContext;
     private IntPtr playbackController;
     private MatchStreamingBudget tacticalBudget;
     [HideFromIl2Cpp]
@@ -360,8 +358,6 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
             if (speaker != null && !speaker.isPlaying && liveSpeech?.Started != true)
             {
                 recentCommentary.MarkEnded(now);
-                if (tacticalPreparation.FinishOriginal(playbackTimeline.Current, fadeStarted < 0f))
-                    nextPoll = Math.Min(nextPoll, now);
                 var ended = playbackTimeline.End(now, DateTimeOffset.UtcNow, fadeStarted < 0f ? "播完" : "淡出");
                 if (ended != null)
                     Record(ended);
@@ -1197,7 +1193,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
     [HideFromIl2Cpp]
     private void ResetTacticalMatch()
     {
-        CancelTacticalRequest();
+        tacticalPreparation.CancelWriting();
         tacticalInput = null;
         tacticalStatisticsReader.Reset();
         tacticalBudget = null;
@@ -1280,9 +1276,9 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
         var playing = speaker != null && speaker.isPlaying;
         var waiting = liveSpeech is { Started: false } ? liveSpeech : null;
         var decision = tacticalPreparation.Observe(commentary, snapshot, now, playing,
-            cue => voiceLock.ForCue(cue, requestedVoiceSignature).HasRecording(cue), waiting?.Cue,
-            waiting?.Ready == true, keepTacticalTiming, tacticalBudget?.CanRequest == true && liveSpeech == null,
-            out var openHighlight);
+            cue => voiceLock.ForCue(cue, requestedVoiceSignature).HasRecording(cue),
+            line => CanUseLiveSentence(line) && !recentCommentary.WouldRepeat(line.Speech, now),
+            keepTacticalTiming, tacticalBudget?.CanRequest == true, out var readiness);
         if (commentary.WaitingForGoalDetails(now))
             nextPoll = Math.Min(nextPoll, now + 0.05f);
         if (liveSpeech is { Started: true })
@@ -1292,28 +1288,24 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
             else if (decision.Next == null)
                 AdvanceLiveSpeech(now);
         }
-        else if (waiting?.Cue.AnalysisOriginal is { } original)
-        {
-            if (openHighlight)
-                AdvanceLiveSpeech(now);
-            else if (!ReferenceEquals(tacticalPreparation.Original, original) ||
-                commentary.HasTacticalHighlight(now) ||
-                waiting.Response.IsFaulted || waiting.Response.IsCanceled)
-            {
-                if (ReferenceEquals(tacticalPreparation.Original, original))
-                    tacticalPreparation.ForgetHighlight();
-                EndLiveSpeech("错过精彩镜头接话");
-            }
-        }
         else if (waiting != null)
         {
-            if (!commentary.TacticalContentApplies(waiting.Cue, snapshot, statisticsRevision) ||
-                commentary.TacticalLineObsolete(waiting.Cue, now, decision.Next, playing ? playbackTimeline.Current : null))
+            if (commentary.TacticalLineObsolete(waiting.Cue, now, decision.Next))
                 EndLiveSpeech("战术数据已过时");
-            else
-                AdvanceLiveSpeech(now, keepTacticalTiming && !playing && decision.Next == null &&
-                    !decision.StopCurrent && !decision.FadeCurrent &&
-                    commentary.CanStartPreparedTactical(waiting.Cue, now));
+            else if (readiness is LiveSpeechReadiness.Unavailable or LiveSpeechReadiness.Expired or LiveSpeechReadiness.Repeated)
+                EndLiveSpeech(LiveSpeechRejection(readiness.Value));
+            else if (ReferenceEquals(decision.Next, waiting.Cue))
+            {
+                AdvanceLiveSpeech(now);
+                UpdateTactics(snapshot, now, keepTacticalTiming);
+                return;
+            }
+            else if (!waiting.Deferred && (decision.Next != null || playing || !keepTacticalTiming ||
+                !commentary.CanStartPreparedTactical(waiting.Cue, now)))
+            {
+                waiting.Deferred = true;
+                Record(playbackTimeline.Note(waiting.Cue, now, DateTimeOffset.UtcNow, "延后", "等待可开口"));
+            }
         }
         if (decision.StopCurrent && speaker != null && speaker.isPlaying && liveSpeech is not { Started: true })
         {
@@ -1326,52 +1318,28 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
         {
             var activeRecordings = voiceLock.ForCue(next, requestedVoiceSignature);
             ObserveRepetitionVoice();
-            var tacticalCue = next.Scene == CommentaryScene.TacticalAnalysis;
-            if (tacticalCue && liveSpeech == null && next.LiveLine is { } line && ReadTacticalVoice() is { } streamVoice)
-            {
-                if (!commentary.TacticalContentApplies(next, snapshot, statisticsRevision))
-                    commentary.MarkPlaybackFailed(playing);
-                else if (!keepTacticalTiming)
-                {
-                    commentary.DeferPlayback(next, now);
-                    commentary.MarkPlaybackFailed(playing);
-                }
-                else if (recentCommentary.WouldRepeat(line.Speech, now))
-                {
-                    Record($"相邻同句已拦截：{next.Scene}，{next.Source}，{next.Clock}，跳过流式，无替代");
-                    commentary.MarkPlaybackFailed(speaker != null && speaker.isPlaying);
-                }
-                else if (!TryPrepareTacticalSpeech(next, streamVoice, now))
-                    commentary.MarkPlaybackFailed(speaker != null && speaker.isPlaying);
-            }
-            else if (tacticalCue || !Play(next, activeRecordings, now, snapshot.Mode))
-            {
-                if (!commentary.HasPendingPlayback(next))
-                    tacticalPreparation.FinishOriginal(next, false);
+            if (!Play(next, activeRecordings, now, snapshot.Mode))
                 commentary.MarkPlaybackFailed(speaker != null && speaker.isPlaying);
-            }
         }
-        UpdateTactics(snapshot, now, keepTacticalTiming, decision.Next == null);
-
+        UpdateTactics(snapshot, now, keepTacticalTiming);
     }
 
     [HideFromIl2Cpp]
-    private void UpdateTactics(MatchSnapshot snapshot, float now, bool keepTiming, bool noSelectedCue)
+    private void UpdateTactics(MatchSnapshot snapshot, float now, bool keepTiming)
     {
-        var phase = commentary.TacticalPhase(snapshot);
         var voice = ReadTacticalVoice();
         if (tacticalBudget?.CanRequest != true || voice == null)
         {
-            CancelTacticalRequest();
+            tacticalPreparation.CancelWriting();
             return;
         }
         if (!keepTiming || snapshot.Mode == MatchMode.Replay)
         {
             tacticalPreparation.ForgetHighlight();
-            if (tacticalPreparation.WritingHighlight != null)
-                CancelTacticalRequest();
             return;
         }
+
+        var phase = commentary.TacticalPhase(snapshot);
         var input = (Phase: phase, Home: snapshot.HomeGoals, Away: snapshot.AwayGoals, Observations: tactics.ObservationCount,
             StatisticsRevision: tactics.CurrentStatisticsRevision(snapshot));
         var newWhole = phase != null && (input.Observations > 0 || input.StatisticsRevision > 0) && tacticalInput != input &&
@@ -1381,138 +1349,53 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
             tacticalPreparation.OfferWhole();
         else if (phase != null && !tacticalOpportunity)
             tacticalPreparation.ConsumeWhole();
-        if (tacticalPreparation.WritingHighlight == null && tacticalPreparation.Writing != null && (tacticalInput is not { } previous || previous.Phase != phase ||
-            previous.Home != input.Home || previous.Away != input.Away))
-            CancelTacticalRequest();
-        var rejected = tacticalPreparation.DiscardUnusableWholeWriting();
-        if (rejected?.IsFaulted == true)
-            Record(rejected.Exception?.GetBaseException() is TextModelRejection rejection
-                ? $"战术写词失败。{rejection.Message}" : "战术写词失败，继续比赛解说。");
-        if (TryUpdateHighlightAnalysis(snapshot, now, voice) || phase == null)
-            return;
-        if (!noSelectedCue || liveSpeech != null || (speaker != null && speaker.isPlaying) ||
-            !commentary.CanQueueTactical(now))
-            return;
-        if (tacticalPreparation.Writing is { IsCompleted: true } ready)
+
+        tacticalPreparation.AdvanceWriting(commentary, snapshot, now, input.StatisticsRevision,
+            cue => PrepareTacticalSpeech(cue, voice, now),
+            error => Record(error is TextModelRejection rejection
+                ? $"战术写词失败。{rejection.Message}" : "战术写词失败，继续比赛解说。"));
+        if (configuration.SelectedTextModel is { } writer &&
+            tacticalPreparation.TryStartWriting(commentary, snapshot, now, input.StatisticsRevision,
+                (topic, token) =>
+                {
+                    if (topic is { } item)
+                        Record($"战术写词：精彩镜头，事件 {item.Cue.SignalIndex}，比赛时刻 {item.Cue.Clock}");
+                    return tactics.WriteAsync(adaptiveWriter, writer, snapshot, phase, fixtureText, roster,
+                        token, configuration.CommentaryStyle, topic);
+                }))
         {
-            CancelTacticalRequest();
-            if (ready.IsCompletedSuccessfully && ready.Result is { } line)
-                commentary.QueueTactical(line, snapshot, phase, queuedAt: now, writingOrigin: tacticalWritingOrigin);
-            return;
-        }
-        if (newWhole && tacticalPreparation.CanPrepareWhole && configuration.SelectedTextModel is { } writer &&
-            tacticalPreparation.TryStartWriting(token => tactics.WriteAsync(adaptiveWriter, writer, snapshot, phase,
-                fixtureText, roster, token, configuration.CommentaryStyle)))
-        {
-            tacticalPreparation.ConsumeWhole();
             tacticalOpportunity = false;
             tacticalInput = input;
-            tacticalWritingOrigin = (snapshot.Clock, commentary.TacticalHighlightRevision, input.StatisticsRevision);
-        }
-    }
-
-    [HideFromIl2Cpp]
-    private bool TryUpdateHighlightAnalysis(MatchSnapshot snapshot, float now, ModelChoice voice)
-    {
-        var original = tacticalPreparation.Original;
-        var endsAt = tacticalPreparation.ExpectedEnd;
-        if (original != null && ReferenceEquals(liveSpeech?.Cue.AnalysisOriginal, original))
-            return true;
-        if (original == null || snapshot.Mode == MatchMode.Replay ||
-            !endsAt.HasValue && MatchCommentary.HasExpired(original, now) ||
-            endsAt.HasValue && (now >= endsAt.Value || !commentary.TacticalIntervalElapsed(endsAt.Value) ||
-                commentary.HasTacticalHighlight(now)))
-        {
-            tacticalPreparation.ForgetHighlight();
-            if (tacticalPreparation.WritingHighlight != null)
-                CancelTacticalRequest();
-            return false;
-        }
-        if (tacticalPreparation.WritingHighlight != null)
-        {
-            var phase = commentary.TacticalContentPhase(snapshot);
-            if (!ReferenceEquals(tacticalPreparation.WritingHighlight, original) || tacticalHighlightContext is not { } context ||
-                context.Phase != phase || context.Home != snapshot.HomeGoals || context.Away != snapshot.AwayGoals)
-            {
-                CancelTacticalRequest();
-                return false;
-            }
-            if (!tacticalPreparation.Writing.IsCompleted)
-                return true;
-
-            var ready = tacticalPreparation.Writing;
-            CancelTacticalRequest(keepHighlight: true);
-            var line = ready.IsCompletedSuccessfully ? ready.Result : null;
-            var cue = new CommentaryCue(CommentaryScene.TacticalAnalysis, "highlight-tactics", original.Clock, now)
-            {
-                LiveLine = line,
-                AnalysisOriginal = original,
-                TacticalContext = (phase, context.Home, context.Away, context.Clock,
-                    commentary.TacticalHighlightRevision, context.StatisticsRevision),
-            };
-            var originalCanFinish = ReferenceEquals(playbackTimeline.Current, original) &&
-                speaker != null && speaker.isPlaying && fadeStarted < 0f;
-            if (line != null && tacticalPreparation.CanSendHighlight(commentary, original, now, originalCanFinish) &&
-                commentary.TacticalContentApplies(cue, snapshot, tactics.CurrentStatisticsRevision(snapshot)) &&
-                TryPrepareTacticalSpeech(cue, voice, now))
-                return true;
-
-            tacticalPreparation.ForgetHighlight();
-            return false;
-        }
-        var occupied = tacticalPreparation.Writing != null || liveSpeech != null || commentary.HasQueuedTacticalAnalysis;
-        if (occupied || !tacticalPreparation.HighlightComesFirst)
-            return false;
-
-        if (tacticalPreparation.CanPrepareHighlight(commentary, playbackTimeline.Current, now) &&
-            speaker != null && speaker.isPlaying && fadeStarted < 0f &&
-            configuration.SelectedTextModel is { } writer)
-        {
-            var phase = commentary.TacticalContentPhase(snapshot);
-            tacticalHighlightContext = (phase, snapshot.HomeGoals, snapshot.AwayGoals, snapshot.Clock,
-                tactics.CurrentStatisticsRevision(snapshot));
-            tacticalPreparation.TryStartWriting(token => tactics.WriteAsync(adaptiveWriter, writer, snapshot, phase,
-                fixtureText, roster, token, configuration.CommentaryStyle, (original, tacticalPreparation.OriginalText)), original);
             nextPoll = Math.Min(nextPoll, now + 0.05f);
-            Record($"战术写词：精彩镜头，事件 {original.SignalIndex}，比赛时刻 {original.Clock}");
         }
-        return true;
     }
 
     [HideFromIl2Cpp]
-    private bool TryPrepareTacticalSpeech(CommentaryCue cue, ModelChoice voice, float now)
+    private LiveSpeechAudio PrepareTacticalSpeech(CommentaryCue cue, ModelChoice voice, float now)
     {
         var line = cue.LiveLine;
         if (!CanUseLiveSentence(line) || !tacticalPreparation.CanDispatch(line.Speech) ||
             recentCommentary.WouldRepeat(line.Speech, now))
-            return false;
+            return null;
 
         var capture = configuration?.CaptureLiveSpeech == true && tacticalTraceCount < 4;
         var budget = tacticalBudget;
-        if (!tacticalPreparation.TryStartSpeech(() => new LiveSpeechAudio(speech, voice, cue, line, capture,
-                characters => ReserveTacticalSpeech(budget, line.Speech, characters), requestedAt: now)))
-            return false;
+        var audio = new LiveSpeechAudio(speech, voice, cue, line, capture,
+            characters => ReserveTacticalSpeech(budget, line.Speech, characters), requestedAt: now);
         nextPoll = Math.Min(nextPoll, now + 0.05f);
-        if (liveSpeech.Dispatched is { } usage)
+        if (audio.Dispatched is { } usage)
             Record(playbackTimeline.Note(cue, now, DateTimeOffset.UtcNow, "配音已发出",
                 $"请求 {usage.RequestId}，{line.Id}，{usage.Characters} 估算计费字符"));
         Record($"流式请求：{line.Id}，{cue.Source}，{cue.Clock}");
         Record(playbackTimeline.Note(cue, now, DateTimeOffset.UtcNow, "请求", "等待声音"));
-        return true;
-    }
-
-    [HideFromIl2Cpp]
-    private void CancelTacticalRequest(bool keepHighlight = false)
-    {
-        tacticalPreparation.CancelWriting(keepHighlight);
-        tacticalHighlightContext = null;
+        return audio;
     }
 
     [HideFromIl2Cpp]
     private void DiscardUnplayedAnalysis(bool keepPreparedAudio = false)
     {
-        tacticalOpportunity |= tacticalPreparation.Writing != null;
-        CancelTacticalRequest();
+        tacticalOpportunity |= tacticalPreparation.IsWriting;
+        tacticalPreparation.CancelWriting();
         commentary.DiscardTacticalAnalysis();
         if (!keepPreparedAudio && liveSpeech is { Started: false })
             EndLiveSpeech("战术数据已更新");
@@ -1861,7 +1744,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
     }
 
     [HideFromIl2Cpp]
-    private void AdvanceLiveSpeech(float now, bool canStart = true)
+    private void AdvanceLiveSpeech(float now)
     {
         var audio = liveSpeech;
         if (audio.Started)
@@ -1873,20 +1756,12 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
             return;
         }
 
-        var wasDeferred = audio.Deferred;
-        var readiness = LiveSpeechTransition.Inspect(audio, now, line => !recentCommentary.WouldRepeat(line.Speech, now), canStart);
-        if (readiness == LiveSpeechReadiness.Deferred && !wasDeferred)
-            Record(playbackTimeline.Note(audio.Cue, now, DateTimeOffset.UtcNow, "延后", "等待下一个有效空档"));
+        var readiness = LiveSpeechTransition.Inspect(audio, now, line => !recentCommentary.WouldRepeat(line.Speech, now));
         if (readiness is LiveSpeechReadiness.Waiting or LiveSpeechReadiness.Deferred)
             return;
         if (readiness != LiveSpeechReadiness.Ready)
         {
-            SkipLiveSpeech(readiness switch
-            {
-                LiveSpeechReadiness.Expired => "待播已过期",
-                LiveSpeechReadiness.Repeated => "相邻同句已拦截",
-                _ => "未开播，跳过本句战术解说",
-            });
+            SkipLiveSpeech(LiveSpeechRejection(readiness));
             return;
         }
         if (!CanUseLiveSentence(audio.Line))
@@ -1899,6 +1774,14 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
         Record(playbackTimeline.Note(audio.Cue, now, DateTimeOffset.UtcNow, "声音就绪", audio.Line.Id));
         StartReadyLiveSpeech(audio, now);
     }
+
+    [HideFromIl2Cpp]
+    private static string LiveSpeechRejection(LiveSpeechReadiness readiness) => readiness switch
+    {
+        LiveSpeechReadiness.Expired => "待播已过期",
+        LiveSpeechReadiness.Repeated => "相邻同句已拦截",
+        _ => "未开播，跳过本句战术解说",
+    };
 
     [HideFromIl2Cpp]
     private void StartReadyLiveSpeech(LiveSpeechAudio audio, float now)
@@ -1944,8 +1827,6 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
         if (liveSpeech == null)
             return;
         var audio = tacticalPreparation.DetachSpeech();
-        if (!audio.Started && audio.Cue.AnalysisOriginal is { } original && ReferenceEquals(tacticalPreparation.Original, original))
-            tacticalPreparation.ForgetHighlight();
         var playerPosition = audio.Started && speaker != null ? speaker.timeSamples : 0;
         if (audio.Started)
             reason = audio.EndReason(playerPosition, reason);
@@ -2069,8 +1950,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
             if (recordRepetition)
                 repetition.Played(selection, selection.Scene ?? cue.Scene);
             CommitStartedPlayback(cue, selection.Speech, now, recordRepetition, selection);
-            tacticalPreparation.BeginOriginal(cue, recording.Text,
-                now + (double)decoded.Samples.Length / decoded.Channels / decoded.SampleRate);
+            tacticalPreparation.RememberHighlightText(cue, recording.Text);
             Record($"已开播：{name}，{cue.Scene}，{cue.Source}，{cue.Clock}");
             if (selection.Scene is { } recordingScene && recordingScene != cue.Scene)
                 Record($"实播录音用途：{recordingScene}，{selection.Position}，{cue.Clock}");
@@ -2111,7 +1991,6 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
     [HideFromIl2Cpp]
     private void StopPlayback(float now, string outcome = "中断")
     {
-        tacticalPreparation.FinishOriginal(playbackTimeline.Current, false);
         var ended = playbackTimeline.End(now, DateTimeOffset.UtcNow, outcome);
         if (ended != null)
             Record(ended);
@@ -2838,7 +2717,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
             }
         }
         RetryHistoryWrites();
-        CancelTacticalRequest();
+        tacticalPreparation.CancelWriting();
         EndLiveSpeech("退出插件");
         if (playingClip != null)
             StopPlayback(Time.unscaledTime, "退出插件");
