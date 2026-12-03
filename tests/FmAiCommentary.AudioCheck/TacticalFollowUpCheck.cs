@@ -118,10 +118,12 @@ internal static class TacticalFollowUpCheck
         var denied = new MatchSnapshot(1511, 0, 0, MatchMode.Highlights, new[]
         {
             new MatchSignal(21, 1504, "EventVarResultFoulNotInTheBox"),
-            new MatchSignal(22, 1510, "EventRestartFreeKick"),
+            new MatchSignal(22, 1510, "EventRestartFreekick"),
             new MatchSignal(23, 1511, "EventVarResultRefIsPenalty"),
         });
-        review.Observe(reviewMatch, denied, 74, false, _ => true, _ => true, true, true, out _);
+        var nextPenalty = review.Observe(reviewMatch, denied, 74, false, _ => true, _ => true, true, true, out _).Next;
+        Check(nextPenalty?.SignalIndex == 23 && nextPenalty.Scene == CommentaryScene.VarPenaltyConfirmed,
+            "The next confirmed penalty must stay eligible while the old decision is invalidated.");
         pendingPenalty.SetResult(line);
         review.AdvanceWriting(reviewMatch, denied, 74, 0,
             _ => throw new InvalidOperationException("A reversed penalty cannot request speech."), _ => { });
