@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -87,7 +88,8 @@ internal sealed class TacticalPreparation
     }
 
     internal void AdvanceWriting(MatchCommentary match, MatchSnapshot frame, double now, int statisticsRevision,
-        Func<CommentaryCue, LiveSpeechAudio> prepare, Action<Exception> reportError)
+        Func<CommentaryCue, LiveSpeechAudio> prepare, Action<Exception> reportError,
+        int maxCharacters = PluginConfiguration.DefaultTacticalAnalysisMaxCharacters)
     {
         if (writing == null)
             return;
@@ -108,6 +110,11 @@ internal sealed class TacticalPreparation
         CancelWriting();
         if (line == null)
             return;
+        if (line.Text.Length > maxCharacters)
+        {
+            reportError(new InvalidDataException("战术正文超过当前配置上限，跳过配音。"));
+            return;
+        }
 
         var cue = new CommentaryCue(CommentaryScene.TacticalAnalysis, "tactics", writingContext.Clock, now)
         {

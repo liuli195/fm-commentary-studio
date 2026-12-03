@@ -1351,7 +1351,8 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
         tacticalPreparation.AdvanceWriting(commentary, snapshot, now, input.StatisticsRevision,
             cue => PrepareTacticalSpeech(cue, voice, now),
             error => Record(error is TextModelRejection rejection
-                ? $"战术写词失败。{rejection.Message}" : "战术写词失败，继续比赛解说。"));
+                ? $"战术写词失败。{rejection.Message}" : "战术写词失败，继续比赛解说。"),
+            maxCharacters: configuration.TacticalAnalysisMaxCharacters);
         if (configuration.SelectedTextModel is { } writer &&
             tacticalPreparation.TryStartWriting(commentary, snapshot, now, input.StatisticsRevision,
                 (topic, token) =>
@@ -1373,11 +1374,6 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
     private LiveSpeechAudio PrepareTacticalSpeech(CommentaryCue cue, ModelChoice voice, float now)
     {
         var line = cue.LiveLine;
-        if (line.Text.Length > configuration.TacticalAnalysisMaxCharacters)
-        {
-            Record("战术正文超过当前配置上限，跳过配音。");
-            return null;
-        }
         if (!CanUseLiveSentence(line) || !tacticalPreparation.CanDispatch(line.Speech) ||
             recentCommentary.WouldRepeat(line.Speech, now))
             return null;

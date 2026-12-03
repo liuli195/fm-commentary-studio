@@ -408,19 +408,28 @@ internal static class TacticalCommentaryCheck
             if (fixedLine.Text.Length != 90)
                 throw new InvalidDataException("Fixed recordings must retain their original limit.");
 
-            foreach (var (configuration, expectedLimit) in new[] { (legacy, 50), (configured, 91), (shorter, 12) })
+            foreach (var (configuration, expectedLimit, sendLimit) in new[]
             {
-                foreach (var length in new[] { expectedLimit, expectedLimit + 1 })
+                (legacy, 50, 50), (configured, 91, 91),
+                (shorter, 12, 12), (configured, 91, 12),
+            })
+            {
+                var preparation = new TacticalPreparation();
+                var match = new MatchCommentary();
+                var frame = new MatchSnapshot(1500, 0, 0, MatchMode.Highlights, Array.Empty<MatchSignal>());
+                match.Observe(frame, 1, false, _ => true);
+                foreach (var length in new[] { sendLimit + 1, sendLimit })
                 {
                     var text = new string('球', length - 1) + "。";
+                    var responseText = new TaskCompletionSource<string>();
                     using var textHttp = new HttpClient(new TestHttpHandler(async request =>
                     {
                         using var json = System.Text.Json.JsonDocument.Parse(await request.Content.ReadAsStringAsync());
                         var prompt = json.RootElement.GetProperty("messages")[0].GetProperty("content").GetString();
                         if (!prompt.Contains($"最多{expectedLimit}个字符", StringComparison.Ordinal))
-                            throw new InvalidDataException("The tactical request must carry the loaded character limit.");
+                            throw new InvalidOperationException("The tactical request must carry the loaded character limit.");
                         var jsonReply = System.Text.Json.JsonSerializer.Serialize(
-                            new { choices = new[] { new { message = new { content = Reply(text) } } } });
+                            new { choices = new[] { new { message = new { content = Reply(await responseText.Task) } } } });
                         return new HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = new StringContent(jsonReply) };
                     }));
 
@@ -434,30 +443,31 @@ internal static class TacticalCommentaryCheck
                         return new HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = new StringContent(speechResponse) };
                     }));
 
-                    var preparation = new TacticalPreparation();
-                    var match = new MatchCommentary();
-                    var frame = new MatchSnapshot(1500, 0, 0, MatchMode.Highlights, Array.Empty<MatchSignal>());
-                    match.Observe(frame, 1, false, _ => true);
                     preparation.OfferWhole();
                     Task<LiveLine> draft = null;
                     if (!preparation.TryStartWriting(match, frame, 1, 0, (_, token) =>
                         draft = new TacticalCommentary().WriteAsync(new TextModelClient(textHttp), model, frame,
                             "上半场", null, Array.Empty<MatchPlayer>(), token, maxCharacters: configuration.TacticalAnalysisMaxCharacters)))
                         throw new InvalidDataException("The tactical request did not reach the writer.");
+                    File.WriteAllText(path, $@"{{""tacticalAnalysisMaxCharacters"":{sendLimit}}}");
+                    var reloaded = PluginConfiguration.Load(path);
+                    responseText.SetResult(text);
                     try { await draft; }
                     catch (InvalidDataException) when (length > expectedLimit) { }
+                    var budget = new MatchStreamingBudget(0.15m);
                     preparation.AdvanceWriting(match, frame, 1.1, 0,
-                        cue => new LiveSpeechAudio(new DoubaoSpeechClient(speechHttp), voice, cue, cue.LiveLine),
+                        cue => new LiveSpeechAudio(new DoubaoSpeechClient(speechHttp), voice, cue, cue.LiveLine,
+                            allowDispatch: budget.TryReserve),
                         error =>
                         {
-                            if (length <= expectedLimit || error is not InvalidDataException)
+                            if (length <= sendLimit || error is not InvalidDataException)
                                 throw new InvalidDataException("Unexpected tactical rejection.", error);
-                        });
+                        }, maxCharacters: reloaded.TacticalAnalysisMaxCharacters);
                     using var audio = preparation.DetachSpeech();
                     if (audio != null)
                         await audio.Response;
-                    if (speechRequests != (length == expectedLimit ? 1 : 0))
-                        throw new InvalidDataException("The tactical limit must decide whether the full sentence reaches speech.");
+                    if (speechRequests != (length == sendLimit ? 1 : 0) || (length > sendLimit && budget.Used != 0))
+                        throw new InvalidDataException("The tactical limit must decide whether the full sentence reaches speech and uses budget.");
                 }
             }
         }
