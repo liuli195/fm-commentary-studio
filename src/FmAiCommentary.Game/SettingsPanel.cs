@@ -38,6 +38,8 @@ public sealed partial class MatchPlaybackProbe
     private bool configFileError;
     private string openChoiceList;
     private VisualElement settingsBody;
+    private Label settingsTitle;
+    private VisualElement settingsTabs, settingsFooter;
     private ScrollView settingsScroll;
     private float settingsScrollHeight;
     private bool narrowPanel;
@@ -85,11 +87,21 @@ public sealed partial class MatchPlaybackProbe
         settingsPanel.style.width = width;
         var narrow = width < 720;
         var paired = width >= 880;
-        if (narrowPanel != narrow || pairedServiceFields != paired)
+        var narrowChanged = narrowPanel != narrow;
+        if (narrowChanged || pairedServiceFields != paired)
         {
             narrowPanel = narrow;
             pairedServiceFields = paired;
-            if (panelOpen) RenderSettings();
+            if (panelOpen && (narrowChanged || settingsTab == SettingsTab.Services))
+            {
+                if (settingsTab == SettingsTab.Usage && showMatchUsage)
+                {
+                    SizeSettingsChrome();
+                    SizeMatchColumns();
+                    if (matchHistory != null) ShowMatchDetails();
+                }
+                else RenderSettings();
+            }
         }
         if (!panelOpen || settingsScroll == null) return;
         // Measure the content inside the viewport. The title, tabs and save row stay outside its scroll range.
@@ -153,6 +165,8 @@ public sealed partial class MatchPlaybackProbe
         Array.Clear(connectionButtons, 0, connectionButtons.Length);
         settingsPanel = null;
         settingsScroll = null;
+        settingsTitle = null;
+        settingsTabs = settingsFooter = null;
         settingsHost = null;
         settingsDraft = null;
         panelOpen = false;
@@ -164,22 +178,19 @@ public sealed partial class MatchPlaybackProbe
         Array.Clear(connectionLabels, 0, connectionLabels.Length);
         Array.Clear(connectionButtons, 0, connectionButtons.Length);
         settingsPanel.Clear();
-        var inset = narrowPanel ? 16 : 32;
+        settingsFooter = null;
         var heading = SettingsBar(settingsPanel);
-        heading.style.paddingLeft = heading.style.paddingRight = inset;
         heading.style.paddingTop = heading.style.paddingBottom = 10;
         heading.style.alignItems = Align.Center;
         heading.style.borderBottomWidth = 1;
         heading.style.borderBottomColor = SettingsRule;
-        var titleLabel = SettingsLabel("比赛解说设置", 40);
-        titleLabel.style.fontSize = narrowPanel ? 24 : 28;
-        titleLabel.style.unityFontStyleAndWeight = FontStyle.Bold;
-        heading.Add(titleLabel);
+        settingsTitle = SettingsLabel("比赛解说设置", 40);
+        settingsTitle.style.unityFontStyleAndWeight = FontStyle.Bold;
+        heading.Add(settingsTitle);
         var close = AddSettingsButton(heading, "关闭", CloseSettingsPanel);
         ClearButtonSurface(close);
-        var tabs = SettingsBar(settingsPanel);
+        var tabs = settingsTabs = SettingsBar(settingsPanel);
         tabs.style.justifyContent = Justify.FlexStart;
-        tabs.style.paddingLeft = tabs.style.paddingRight = inset;
         tabs.style.borderBottomColor = SettingsRule;
         tabs.style.borderBottomWidth = 1;
         foreach (var (tab, title) in new[] { (SettingsTab.Services, "服务设置"), (SettingsTab.Style, "解说风格"), (SettingsTab.Usage, "用量统计") })
@@ -188,7 +199,6 @@ public sealed partial class MatchPlaybackProbe
             var button = AddSettingsButton(tabs, title, () => { settingsTab = tab; openChoiceList = null; RenderSettings(); });
             ClearButtonSurface(button);
             button.style.minHeight = 42;
-            button.style.marginRight = narrowPanel ? 10 : 24;
             button.style.marginBottom = 0;
             button.style.borderBottomWidth = 2;
             button.style.borderBottomColor = selected ? SettingsAccent : Color.clear;
@@ -203,8 +213,6 @@ public sealed partial class MatchPlaybackProbe
         settingsBody = settingsScroll.contentContainer;
         settingsBody.style.flexGrow = 0;
         settingsBody.style.flexShrink = 0;
-        settingsBody.style.paddingLeft = settingsBody.style.paddingRight = inset;
-        settingsBody.style.paddingTop = settingsBody.style.paddingBottom = narrowPanel ? 14 : 24;
         if (settingsTab == SettingsTab.Usage) RenderUsage();
         else if (!configFileError && settingsDraft != null)
         {
@@ -221,12 +229,31 @@ public sealed partial class MatchPlaybackProbe
                 });
             }
         }
-        if (settingsTab == SettingsTab.Usage && string.IsNullOrEmpty(configMessage)) return;
-        var footer = SettingsBar(settingsPanel);
+        if (settingsTab != SettingsTab.Usage || !string.IsNullOrEmpty(configMessage))
+            RenderSettingsFooter();
+        SizeSettingsChrome();
+    }
+
+    private void SizeSettingsChrome()
+    {
+        var inset = narrowPanel ? 16 : 32;
+        var heading = settingsTitle.parent;
+        heading.style.paddingLeft = heading.style.paddingRight = inset;
+        settingsTitle.style.fontSize = narrowPanel ? 24 : 28;
+        settingsTabs.style.paddingLeft = settingsTabs.style.paddingRight = inset;
+        for (var i = 0; i < settingsTabs.childCount; i++)
+            settingsTabs.ElementAt(i).style.marginRight = narrowPanel ? 10 : 24;
+        settingsBody.style.paddingLeft = settingsBody.style.paddingRight = inset;
+        settingsBody.style.paddingTop = settingsBody.style.paddingBottom = narrowPanel ? 14 : 24;
+        if (settingsFooter != null) settingsFooter.style.paddingLeft = settingsFooter.style.paddingRight = inset;
+    }
+
+    private void RenderSettingsFooter()
+    {
+        var footer = settingsFooter = SettingsBar(settingsPanel);
         footer.style.alignItems = Align.Center;
         footer.style.borderTopWidth = 1;
         footer.style.borderTopColor = SettingsRule;
-        footer.style.paddingLeft = footer.style.paddingRight = inset;
         footer.style.paddingTop = footer.style.paddingBottom = 8;
         var settingsSaveStatus = SettingsLabel(configMessage, 36);
         settingsSaveStatus.style.whiteSpace = WhiteSpace.Normal;
@@ -345,23 +372,13 @@ public sealed partial class MatchPlaybackProbe
         usageWarning = SettingsLabel("正在读取场次…", 34);
         settingsBody.Add(usageWarning);
         var columns = new VisualElement();
-        columns.style.flexDirection = narrowPanel ? FlexDirection.Column : FlexDirection.Row;
         columns.style.marginTop = 12;
         columns.style.display = matchHistory?.Matches.Length > 0 ? DisplayStyle.Flex : DisplayStyle.None;
         settingsBody.Add(columns);
         matchList = new ScrollView();
-        matchList.style.height = narrowPanel ? 190 : 360;
-        if (!narrowPanel)
-        {
-            matchList.style.width = Length.Percent(29);
-            matchList.style.paddingRight = 12;
-            matchList.style.borderRightWidth = 1;
-            matchList.style.borderRightColor = SettingsRule;
-        }
         columns.Add(matchList);
         matchDetails = SettingsColumn(columns);
-        if (narrowPanel) matchDetails.style.paddingTop = 16;
-        else matchDetails.style.paddingLeft = 20;
+        SizeMatchColumns();
         visibleMatches = 0;
         selectedMatchButton = null;
         if (matchHistory != null)
@@ -370,6 +387,19 @@ public sealed partial class MatchPlaybackProbe
             ShowMatchDetails();
         }
         RequestUsage();
+    }
+
+    private void SizeMatchColumns()
+    {
+        matchList.parent.style.flexDirection = narrowPanel ? FlexDirection.Column : FlexDirection.Row;
+        matchList.style.height = narrowPanel ? 190 : 360;
+        matchList.style.width = narrowPanel ? new StyleLength(StyleKeyword.Auto) : new StyleLength(Length.Percent(29));
+        matchList.style.paddingRight = narrowPanel ? 0 : 12;
+        matchList.style.borderRightWidth = narrowPanel ? 0 : 1;
+        matchList.style.borderRightColor = SettingsRule;
+        matchDetails.style.flexBasis = narrowPanel ? new StyleLength(StyleKeyword.Auto) : new StyleLength(0f);
+        matchDetails.style.paddingTop = narrowPanel ? 16 : 0;
+        matchDetails.style.paddingLeft = narrowPanel ? 0 : 20;
     }
 
     private void RefreshMatchUsage()
