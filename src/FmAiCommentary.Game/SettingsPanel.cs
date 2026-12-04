@@ -43,7 +43,7 @@ public sealed partial class MatchPlaybackProbe
     private ScrollView settingsScroll;
     private float settingsScrollHeight;
     private bool narrowPanel;
-    private bool pairedServiceFields;
+    private bool mediumPanel;
     private const int SingleLineInputHeight = 44;
     private static readonly Color SettingsRule = new(0.19f, 0.24f, 0.25f);
     private static readonly Color SettingsAccent = new(0.76f, 0.91f, 0.56f);
@@ -92,16 +92,20 @@ public sealed partial class MatchPlaybackProbe
     {
         var hostBounds = settingsHost.rootVisualElement.worldBound;
         var hostWidth = hostBounds.width;
-        var width = Math.Min(hostWidth * 0.94f, 990f);
+        var width = Math.Clamp(hostWidth - (hostWidth <= 700 ? 22 : 56), 0, 990);
+        var top = Math.Min(hostBounds.height * 0.10f, hostWidth <= 700 ? 63 : 86);
+        var maxHeight = Math.Max(0, hostBounds.height - top - 16);
+        settingsPanel.style.top = top;
+        settingsPanel.style.maxHeight = maxHeight;
         settingsPanel.style.left = (hostWidth - width) / 2;
         settingsPanel.style.width = width;
-        var narrow = width < 720;
-        var paired = width >= 880;
+        var narrow = hostWidth <= 620;
+        var medium = hostWidth <= 780;
         var narrowChanged = narrowPanel != narrow;
-        if (narrowChanged || pairedServiceFields != paired)
+        if (narrowChanged || mediumPanel != medium)
         {
             narrowPanel = narrow;
-            pairedServiceFields = paired;
+            mediumPanel = medium;
             if (panelOpen && (narrowChanged || settingsTab == SettingsTab.Services))
             {
                 if (settingsTab == SettingsTab.Usage && showMatchUsage)
@@ -112,10 +116,11 @@ public sealed partial class MatchPlaybackProbe
                 }
                 else RenderSettings();
             }
+            else if (panelOpen) SizeSettingsChrome();
         }
         if (!panelOpen || settingsScroll == null) return;
         // Measure the content inside the viewport. The title, tabs and save row stay outside its scroll range.
-        var available = hostBounds.height * 0.90f - 2;
+        var available = maxHeight - 2;
         for (var i = 0; i < settingsPanel.childCount; i++)
         {
             var child = settingsPanel.ElementAt(i);
@@ -148,8 +153,6 @@ public sealed partial class MatchPlaybackProbe
         settingsPanel = new VisualElement();
         settingsPanel.style.position = Position.Absolute;
         SizeSettingsPanel();
-        settingsPanel.style.top = Length.Percent(5);
-        settingsPanel.style.maxHeight = Length.Percent(90);
         settingsPanel.style.backgroundColor = new Color(0.095f, 0.12f, 0.13f);
         settingsPanel.style.borderLeftWidth = settingsPanel.style.borderRightWidth =
             settingsPanel.style.borderTopWidth = settingsPanel.style.borderBottomWidth = 1;
@@ -191,15 +194,20 @@ public sealed partial class MatchPlaybackProbe
         settingsPanel.Clear();
         settingsFooter = null;
         var heading = SettingsBar(settingsPanel);
-        heading.style.paddingTop = heading.style.paddingBottom = 10;
         heading.style.alignItems = Align.Center;
         heading.style.borderBottomWidth = 1;
         heading.style.borderBottomColor = SettingsRule;
-        settingsTitle = SettingsLabel("比赛解说设置", 40);
+        settingsTitle = SettingsLabel("比赛解说设置", 48);
         settingsTitle.style.unityFontStyleAndWeight = FontStyle.Bold;
         heading.Add(settingsTitle);
-        var close = AddSettingsButton(heading, "关闭", CloseSettingsPanel);
+        var close = AddSettingsButton(heading, "×", CloseSettingsPanel);
+        close.tooltip = "关闭";
         ClearThemeFrame(close);
+        close.style.color = SettingsMuted;
+        close.style.fontSize = 24;
+        close.style.paddingLeft = close.style.paddingRight = 8;
+        close.style.paddingTop = close.style.paddingBottom = 0;
+        close.style.marginLeft = close.style.marginRight = close.style.marginTop = close.style.marginBottom = 0;
         var tabs = settingsTabs = SettingsBar(settingsPanel);
         tabs.style.justifyContent = Justify.FlexStart;
         tabs.style.borderBottomColor = SettingsRule;
@@ -209,8 +217,12 @@ public sealed partial class MatchPlaybackProbe
             var selected = tab == settingsTab;
             var button = AddSettingsButton(tabs, title, () => { settingsTab = tab; openChoiceList = null; RenderSettings(); });
             ClearThemeFrame(button);
-            button.style.minHeight = 42;
-            button.style.marginBottom = 0;
+            button.style.height = button.style.minHeight = 53.25f;
+            button.style.paddingTop = 13;
+            button.style.paddingBottom = 15;
+            button.style.paddingLeft = button.style.paddingRight = 0;
+            button.style.marginTop = button.style.marginLeft = button.style.marginBottom = 0;
+            button.style.unityFontStyleAndWeight = FontStyle.Bold;
             button.style.borderBottomWidth = 2;
             button.style.borderBottomColor = selected ? SettingsAccent : Color.clear;
             button.style.color = selected ? SettingsAccent : SettingsMuted;
@@ -232,12 +244,11 @@ public sealed partial class MatchPlaybackProbe
             if (settingsTab == SettingsTab.Services) RenderServices();
             else if (settingsTab == SettingsTab.Style)
             {
-                AddSettingsHint(settingsBody, "保存后用于新写的解说词。");
-                AddSettingsInput(settingsBody, settingsDraft, "commentaryStyle", "解说风格", multiline: true);
+                AddSettingsInput(settingsBody, settingsDraft, "commentaryStyle", "保存后用于新写的解说词。", multiline: true);
                 var actions = SettingsBar(settingsBody);
                 actions.style.alignItems = Align.Center;
                 actions.style.flexWrap = Wrap.Wrap;
-                actions.style.marginTop = 8;
+                actions.style.marginTop = 17;
                 AddSecondaryButton(actions, "恢复默认风格", () =>
                 {
                     settingsDraft["commentaryStyle"] = PluginConfiguration.DefaultStyle;
@@ -254,15 +265,21 @@ public sealed partial class MatchPlaybackProbe
 
     private void SizeSettingsChrome()
     {
-        var inset = narrowPanel ? 16 : 32;
+        var inset = narrowPanel ? 18 : mediumPanel ? 24 : 40;
         var heading = settingsTitle.parent;
         heading.style.paddingLeft = heading.style.paddingRight = inset;
-        settingsTitle.style.fontSize = narrowPanel ? 24 : 28;
+        heading.style.paddingTop = narrowPanel ? 18 : 28;
+        heading.style.paddingBottom = narrowPanel ? 14 : 20;
+        settingsTitle.style.fontSize = narrowPanel ? 24 : 31;
+        settingsTitle.style.height = narrowPanel ? 37 : 48;
+        settingsTitle.style.unityTextAlign = TextAnchor.MiddleLeft;
         settingsTabs.style.paddingLeft = settingsTabs.style.paddingRight = inset;
         for (var i = 0; i < settingsTabs.childCount; i++)
-            settingsTabs.ElementAt(i).style.marginRight = narrowPanel ? 10 : 24;
+            settingsTabs.ElementAt(i).style.marginRight = i == settingsTabs.childCount - 1 ? 0 : narrowPanel ? 18 : mediumPanel ? 23 : 32;
         settingsBody.style.paddingLeft = settingsBody.style.paddingRight = inset;
-        settingsBody.style.paddingTop = settingsBody.style.paddingBottom = narrowPanel ? 14 : 24;
+        settingsBody.style.paddingTop = narrowPanel ? 24 : 38;
+        settingsBody.style.paddingBottom = narrowPanel ? 26 : 40;
+        settingsBody.style.minHeight = 315;
         if (settingsFooter != null) settingsFooter.style.paddingLeft = settingsFooter.style.paddingRight = inset;
     }
 
@@ -272,7 +289,8 @@ public sealed partial class MatchPlaybackProbe
         footer.style.alignItems = Align.Center;
         footer.style.borderTopWidth = 1;
         footer.style.borderTopColor = SettingsRule;
-        footer.style.paddingTop = footer.style.paddingBottom = 8;
+        footer.style.paddingTop = footer.style.paddingBottom = 16;
+        footer.style.minHeight = 68;
         var settingsSaveStatus = SettingsLabel(configMessage, 36);
         settingsSaveStatus.style.whiteSpace = WhiteSpace.Normal;
         settingsSaveStatus.style.flexGrow = 1;
@@ -284,8 +302,14 @@ public sealed partial class MatchPlaybackProbe
             save.style.backgroundImage = StyleKeyword.None;
             save.style.backgroundColor = SettingsAccent;
             save.style.color = new Color(0.10f, 0.16f, 0.10f);
-            save.style.marginRight = save.style.marginBottom = 0;
-            save.style.paddingLeft = save.style.paddingRight = 16;
+            SettingsOutline(save, Color.clear, 7);
+            save.style.borderLeftWidth = save.style.borderRightWidth = save.style.borderTopWidth = save.style.borderBottomWidth = 0;
+            save.style.marginLeft = 10;
+            save.style.marginTop = save.style.marginRight = save.style.marginBottom = 0;
+            save.style.paddingLeft = save.style.paddingRight = 18;
+            save.style.paddingTop = save.style.paddingBottom = 9;
+            save.style.height = save.style.minHeight = 41.25f;
+            save.style.unityFontStyleAndWeight = FontStyle.Bold;
         }
     }
 
@@ -730,39 +754,40 @@ public sealed partial class MatchPlaybackProbe
         serviceColumns.style.flexDirection = narrowPanel ? FlexDirection.Column : FlexDirection.Row;
         settingsBody.Add(serviceColumns);
         var writingSection = SettingsColumn(serviceColumns);
-        var voiceSection = SettingsColumn(serviceColumns);
+        var voiceSlot = SettingsColumn(serviceColumns);
+        writingSection.style.paddingBottom = voiceSlot.style.paddingBottom = 0;
+        var voiceSection = new VisualElement();
+        voiceSlot.Add(voiceSection);
         if (narrowPanel)
         {
+            voiceSlot.style.marginTop = 25;
             voiceSection.style.borderTopWidth = 1;
             voiceSection.style.borderTopColor = SettingsRule;
-            voiceSection.style.paddingTop = 12;
+            voiceSection.style.paddingTop = 22;
         }
         else
         {
-            writingSection.style.paddingRight = 20;
+            var gap = mediumPanel ? 22 : 40;
+            voiceSlot.style.marginLeft = gap;
             voiceSection.style.borderLeftWidth = 1;
             voiceSection.style.borderLeftColor = SettingsRule;
-            voiceSection.style.paddingLeft = 20;
+            voiceSection.style.paddingLeft = gap;
+            voiceSection.style.flexGrow = 1;
         }
         var writer = RenderModelChoice(writingSection, "解说模型", "textModels", "activeTextModel", ModelChoices.Text);
         AddSettingsInput(writingSection, writer, "endpoint", "服务地址");
-        var modelField = writingSection;
-        var formatField = writingSection;
-        if (pairedServiceFields)
-        {
-            var pair = SettingsBar(writingSection);
-            modelField = SettingsColumn(pair);
-            formatField = SettingsColumn(pair);
-            modelField.style.flexBasis = formatField.style.flexBasis = 0;
-            modelField.style.marginRight = 10;
-            modelField.style.paddingBottom = formatField.style.paddingBottom = 0;
-        }
+        var pair = SettingsBar(writingSection);
+        var modelField = SettingsColumn(pair);
+        var formatField = SettingsColumn(pair);
+        modelField.style.flexBasis = formatField.style.flexBasis = 0;
+        modelField.style.marginRight = 16;
+        modelField.style.paddingBottom = formatField.style.paddingBottom = 0;
         AddSettingsInput(modelField, writer, "model", "模型名称");
         var formats = new[] { (ModelChoice.Responses, "OpenAI（响应接口）"), (ModelChoice.ChatCompletions, "OpenAI（聊天接口）"),
             (ModelChoice.AnthropicMessages, "Anthropic（消息接口）") };
         var format = writer["apiType"].GetValue<string>().Trim();
-        formatField.Add(SettingsLabel("接口类型", 22));
-        var formatLabel = SettingsLabel(formats.First(item => item.Item1 == format).Item2, 32);
+        AddFieldLabel(formatField, "接口类型");
+        var formatLabel = SettingsLabel(formats.First(item => item.Item1 == format).Item2, 23);
         Button formatButton = null;
         formatButton = AddSettingsButton(formatField, "", () =>
         {
@@ -797,9 +822,10 @@ public sealed partial class MatchPlaybackProbe
         formatButton.style.flexDirection = FlexDirection.Row;
         formatButton.style.alignItems = Align.Center;
         formatButton.style.justifyContent = Justify.SpaceBetween;
-        formatButton.style.paddingLeft = formatButton.style.paddingRight = 8;
+        formatButton.style.paddingLeft = formatButton.style.paddingRight = 11;
         formatButton.style.paddingTop = formatButton.style.paddingBottom = 0;
-        formatButton.style.marginRight = 0;
+        formatButton.style.marginLeft = formatButton.style.marginTop = formatButton.style.marginRight = 0;
+        formatButton.style.marginBottom = narrowPanel ? 15 : 20;
         formatButton.style.flexGrow = formatButton.style.flexShrink = 0;
         formatButton.style.height = formatButton.style.minHeight = formatButton.style.maxHeight = SingleLineInputHeight;
         formatLabel.style.minWidth = 0;
@@ -820,7 +846,6 @@ public sealed partial class MatchPlaybackProbe
         AddSettingsInput(writingSection, writer, "apiKey", "访问密钥（如需）", password: true);
         AddConnectionRow(writingSection, ModelChoices.Text, writer);
         var voice = RenderModelChoice(voiceSection, "配音模型", "voiceProfiles", "activeVoiceProfile", ModelChoices.Voice);
-        voiceSection.Add(SettingsLabel("豆包语音合成模型 3.0", 24));
         AddSettingsInput(voiceSection, voice, "voice", "音色编号");
         AddSettingsInput(voiceSection, voice, "apiKey", "配音密钥", password: true);
         AddConnectionRow(voiceSection, ModelChoices.Voice, voice);
@@ -831,10 +856,23 @@ public sealed partial class MatchPlaybackProbe
     {
         var rows = settingsDraft[listKey].AsArray().Select(item => item.AsObject()).ToArray();
         var selected = rows.Single(row => row["id"].GetValue<string>() == settingsDraft[activeKey].GetValue<string>());
-        var heading = SettingsLabel(title, 32);
-        heading.style.fontSize = 19;
+        var titleRow = SettingsBar(parent);
+        titleRow.style.justifyContent = Justify.FlexStart;
+        titleRow.style.alignItems = Align.FlexStart;
+        titleRow.style.flexWrap = Wrap.Wrap;
+        titleRow.style.minHeight = 32;
+        titleRow.style.marginBottom = narrowPanel ? 15 : 20;
+        var heading = SettingsLabel(title, 31);
+        heading.style.fontSize = 20;
         heading.style.unityFontStyleAndWeight = FontStyle.Bold;
-        parent.Add(heading);
+        heading.style.unityTextAlign = TextAnchor.MiddleLeft;
+        titleRow.Add(heading);
+        if (kind == ModelChoices.Voice)
+        {
+            heading.style.marginRight = 12;
+            var product = AddSettingsHint(titleRow, "豆包语音合成模型 3.0");
+            product.style.marginTop = 8;
+        }
         if (rows.Length > 1)
         {
             string Name(JsonObject row)
@@ -877,22 +915,27 @@ public sealed partial class MatchPlaybackProbe
     [HideFromIl2Cpp]
     private void AddSettingsInput(VisualElement parent, JsonObject row, string key, string label, bool password = false, bool multiline = false)
     {
-        parent.Add(SettingsLabel(label, 22));
+        AddFieldLabel(parent, label);
         var input = new TextField { multiline = multiline, isPasswordField = password, value = row[key].GetValue<string>() };
         if (multiline) input.maxLength = 2000;
-        input.style.height = multiline ? 210 : SingleLineInputHeight;
-        input.style.fontSize = 16;
+        input.style.height = input.style.minHeight = multiline ? 232 : SingleLineInputHeight;
+        input.style.flexShrink = 0;
+        input.style.fontSize = 15;
+        input.style.paddingLeft = input.style.paddingRight = input.style.paddingTop = input.style.paddingBottom = 0;
+        input.style.marginLeft = input.style.marginRight = input.style.marginTop = 0;
         if (multiline) input.style.whiteSpace = WhiteSpace.Normal;
-        input.style.marginBottom = 9;
+        input.style.marginBottom = multiline ? 0 : narrowPanel ? 15 : 20;
         var editor = input.textInput;
         var text = editor.textElement;
+        editor.style.marginLeft = editor.style.marginRight = editor.style.marginTop = editor.style.marginBottom = 0;
+        editor.style.paddingLeft = editor.style.paddingRight = 11;
+        editor.style.paddingTop = editor.style.paddingBottom = 9;
+        text.style.paddingLeft = text.style.paddingRight = text.style.paddingTop = text.style.paddingBottom = 0;
+        text.style.marginLeft = text.style.marginRight = text.style.marginTop = text.style.marginBottom = 0;
+        text.style.fontSize = 15;
         if (!multiline)
         {
-            input.style.flexShrink = 0;
-            editor.style.paddingTop = editor.style.paddingBottom = 0;
-            text.style.paddingTop = text.style.paddingBottom = 0;
-            text.style.minHeight = 28;
-            text.style.fontSize = 16;
+            text.style.minHeight = 23.25f;
             text.style.unityTextAlign = TextAnchor.MiddleLeft;
         }
         ClearThemeFrame(input);
@@ -903,6 +946,20 @@ public sealed partial class MatchPlaybackProbe
         text.cursorColor = Color.white;
         parent.Add(input);
         settingsInputs.Add((input, row, key));
+    }
+
+    [HideFromIl2Cpp]
+    private void AddFieldLabel(VisualElement parent, string title)
+    {
+        var label = SettingsLabel(title, 22);
+        label.style.height = 21.7f;
+        label.style.marginLeft = label.style.marginRight = label.style.marginTop = 0;
+        label.style.marginBottom = 7;
+        label.style.paddingLeft = label.style.paddingRight = label.style.paddingTop = label.style.paddingBottom = 0;
+        label.style.fontSize = 14;
+        label.style.color = (Color)new Color32(216, 226, 223, 255);
+        label.style.unityTextAlign = TextAnchor.MiddleLeft;
+        parent.Add(label);
     }
 
     private void ReadSettingsInputs()
@@ -981,6 +1038,7 @@ public sealed partial class MatchPlaybackProbe
             TrickleDown.NoTrickleDown);
         button.style.width = StyleKeyword.Auto;
         button.style.flexShrink = button.style.flexGrow = 0;
+        button.style.height = button.style.minHeight = 39.25f;
         button.style.paddingTop = button.style.paddingBottom = 7;
         button.style.paddingLeft = button.style.paddingRight = 12;
         button.style.marginLeft = button.style.marginTop = button.style.marginBottom = 0;
@@ -1090,11 +1148,11 @@ public sealed partial class MatchPlaybackProbe
     private static void StyleSettingsField(VisualElement owner, VisualElement surface)
     {
         ClearThemeFrame(surface);
-        SettingsOutline(surface, SettingsRule, 6);
-        surface.style.backgroundColor = new Color(0.07f, 0.09f, 0.10f);
+        SettingsOutline(surface, new Color32(57, 69, 73, 255), 7);
+        surface.style.backgroundColor = (Color)new Color32(17, 23, 25, 255);
         owner.RegisterCallback<FocusInEvent>((Action<FocusInEvent>)(e => SetFieldBorder(e.currentTarget.TryCast<VisualElement>(), SettingsAccent)),
             TrickleDown.NoTrickleDown);
-        owner.RegisterCallback<FocusOutEvent>((Action<FocusOutEvent>)(e => SetFieldBorder(e.currentTarget.TryCast<VisualElement>(), SettingsRule)),
+        owner.RegisterCallback<FocusOutEvent>((Action<FocusOutEvent>)(e => SetFieldBorder(e.currentTarget.TryCast<VisualElement>(), new Color32(57, 69, 73, 255))),
             TrickleDown.NoTrickleDown);
     }
 
