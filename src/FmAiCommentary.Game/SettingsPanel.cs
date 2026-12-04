@@ -72,7 +72,7 @@ public sealed partial class MatchPlaybackProbe
         {
             if (keyboard?.escapeKey.wasPressedThisFrame == true)
             {
-                CloseProtocolMenu();
+                CloseProtocolMenu(giveFocusBack: true);
                 return;
             }
             if (protocolMenu.contentContainer.panel == null) protocolMenu = null;
@@ -201,7 +201,7 @@ public sealed partial class MatchPlaybackProbe
         settingsTitle.style.unityFontStyleAndWeight = FontStyle.Bold;
         heading.Add(settingsTitle);
         var close = AddSettingsButton(heading, "关闭", CloseSettingsPanel);
-        ClearButtonSurface(close);
+        ClearThemeFrame(close);
         var tabs = settingsTabs = SettingsBar(settingsPanel);
         tabs.style.justifyContent = Justify.FlexStart;
         tabs.style.borderBottomColor = SettingsRule;
@@ -210,7 +210,7 @@ public sealed partial class MatchPlaybackProbe
         {
             var selected = tab == settingsTab;
             var button = AddSettingsButton(tabs, title, () => { settingsTab = tab; openChoiceList = null; RenderSettings(); });
-            ClearButtonSurface(button);
+            ClearThemeFrame(button);
             button.style.minHeight = 42;
             button.style.marginBottom = 0;
             button.style.borderBottomWidth = 2;
@@ -365,10 +365,7 @@ public sealed partial class MatchPlaybackProbe
         var note = MatchDetailText(foot, "场均用量 = 总用量 ÷ 比赛场数。词元是解说模型计量文字的单位。");
         note.style.fontSize = 13;
         note.style.color = SettingsMuted;
-        var numbers = AddSettingsButton(foot, fullUsage ? "按万、亿显示" : "显示完整数字", () => { fullUsage = !fullUsage; RenderSettings(); });
-        ClearButtonSurface(numbers);
-        numbers.style.fontSize = 13;
-        numbers.style.color = SettingsAccent;
+        AddUsageNumberToggle(foot, RenderSettings);
         usageWarning = SettingsLabel("", 44);
         usageWarning.style.display = DisplayStyle.None;
         usageWarning.style.whiteSpace = WhiteSpace.Normal;
@@ -435,14 +432,15 @@ public sealed partial class MatchPlaybackProbe
         settingsBody.Add(columns);
         matchList = new ScrollView();
         var scroller = matchList.verticalScroller;
+        var slider = scroller.slider;
+        foreach (var part in new VisualElement[] { matchList.m_ContentAndVerticalScrollContainer, matchList.contentViewport,
+            scroller, slider, slider.visualInput, slider.dragContainer, slider.trackElement, slider.dragBorderElement, slider.dragElement })
+            ClearThemeFrame(part);
         scroller.style.width = scroller.style.minWidth = 9;
         scroller.style.backgroundColor = new Color(0.08f, 0.10f, 0.11f);
         scroller.lowButton.style.display = scroller.highButton.style.display = DisplayStyle.None;
-        var slider = scroller.slider;
         slider.style.minWidth = 0;
-        slider.trackElement.style.backgroundImage = StyleKeyword.None;
         slider.trackElement.style.backgroundColor = new Color(0.08f, 0.10f, 0.11f);
-        slider.dragElement.style.backgroundImage = StyleKeyword.None;
         slider.dragElement.style.backgroundColor = new Color(0.39f, 0.44f, 0.44f);
         slider.dragElement.style.width = slider.dragElement.style.minWidth = 7;
         SettingsOutline(slider.dragElement, Color.clear, 3);
@@ -552,7 +550,7 @@ public sealed partial class MatchPlaybackProbe
     [HideFromIl2Cpp]
     private static void StyleMatchButton(Button button, bool selected)
     {
-        ClearButtonSurface(button);
+        ClearThemeFrame(button);
         SettingsOutline(button, selected ? new Color(0.26f, 0.33f, 0.27f) : Color.clear, 7);
         button.style.backgroundColor = selected ? new Color(0.16f, 0.23f, 0.18f) : Color.clear;
         button.SetEnabled(!selected);
@@ -562,9 +560,15 @@ public sealed partial class MatchPlaybackProbe
     {
         matchDetails.Clear();
         if (matchHistory.Find(selectedUsageMatch) is not { } match) return;
-        var date = MatchDetailText(matchDetails, match.Start.ToString("yyyy-MM-dd HH:mm"));
+        var meta = SettingsBar(matchDetails);
+        meta.style.flexWrap = Wrap.Wrap;
+        meta.style.alignItems = Align.Center;
+        var date = MatchDetailText(meta, match.Start.ToString("yyyy-MM-dd HH:mm"));
         date.style.color = SettingsMuted;
         date.style.fontSize = 13;
+        if (match.Models.Any(row => row.Kind != "voice" &&
+            (row.Input >= 10000 && row.MissingInput < row.Requests || row.Output >= 10000 && row.MissingOutput < row.Requests)))
+            AddUsageNumberToggle(meta, ShowMatchDetails);
         var score = SettingsBar(matchDetails);
         score.style.justifyContent = Justify.FlexStart;
         score.style.alignItems = Align.Center;
@@ -619,10 +623,35 @@ public sealed partial class MatchPlaybackProbe
                 MatchDetailText(amounts, row.Amount(row.Voice, row.MissingVoice) + " 估算计费字符").style.unityTextAlign = TextAnchor.MiddleRight;
             else
             {
-                MatchDetailText(amounts, "输入 " + row.Amount(row.Input, row.MissingInput) + " 词元").style.unityTextAlign = TextAnchor.MiddleRight;
-                MatchDetailText(amounts, "输出 " + row.Amount(row.Output, row.MissingOutput) + " 词元").style.unityTextAlign = TextAnchor.MiddleRight;
+                AddMatchTokens(amounts, "输入", row, row.Input, row.MissingInput);
+                AddMatchTokens(amounts, "输出", row, row.Output, row.MissingOutput);
             }
         }
+    }
+
+    [HideFromIl2Cpp]
+    private void AddMatchTokens(VisualElement parent, string kind, MatchModelUsage row, long known, long missing)
+    {
+        var exact = row.Amount(known, missing);
+        var shown = exact;
+        if (!fullUsage && known >= 10000 && missing < row.Requests)
+            shown = UsageTotals.Display(known) + (missing == 0 ? "" : $"（另有 {missing} 笔未记录）");
+        var label = MatchDetailText(parent, $"{kind} {shown} 词元");
+        label.style.unityTextAlign = TextAnchor.MiddleRight;
+        if (shown != exact) label.tooltip = $"{kind} {exact} 词元";
+    }
+
+    [HideFromIl2Cpp]
+    private void AddUsageNumberToggle(VisualElement parent, Action refresh)
+    {
+        var numbers = AddSettingsButton(parent, fullUsage ? "按万、亿显示" : "显示完整数字", () =>
+        {
+            fullUsage = !fullUsage;
+            refresh();
+        });
+        ClearThemeFrame(numbers);
+        numbers.style.fontSize = 13;
+        numbers.style.color = SettingsAccent;
     }
 
     [HideFromIl2Cpp]
@@ -710,28 +739,41 @@ public sealed partial class MatchPlaybackProbe
                 item.style.backgroundColor = selected ? new Color(0.15f, 0.21f, 0.17f) : new Color(0.09f, 0.12f, 0.13f);
                 StyleProtocolText(item, selected ? SettingsAccent : Color.white);
             }
-            menu.m_OuterContainer.style.backgroundImage = StyleKeyword.None;
+            var scroll = menu.m_ScrollView;
+            scroll.horizontalScrollerVisibility = scroll.verticalScrollerVisibility = ScrollerVisibility.Hidden;
+            foreach (var part in new VisualElement[] { menu.m_OuterContainer, scroll, scroll.m_ContentAndVerticalScrollContainer,
+                scroll.contentViewport, scroll.contentContainer })
+                ClearThemeFrame(part);
             menu.m_OuterContainer.style.backgroundColor = new Color(0.09f, 0.12f, 0.13f);
             SettingsOutline(menu.m_OuterContainer, SettingsRule, 6);
             menu.contentContainer.style.backgroundColor = menu.m_OuterContainer.style.backgroundColor;
             protocolMenu = menu;
             menu.DropDown(formatButton.worldBound, formatButton, true);
         });
-        ClearButtonSurface(formatButton);
+        ClearThemeFrame(formatButton);
         SettingsOutline(formatButton, SettingsRule, 6);
         formatButton.style.backgroundColor = new Color(0.07f, 0.09f, 0.10f);
         formatButton.style.flexDirection = FlexDirection.Row;
         formatButton.style.alignItems = Align.Center;
         formatButton.style.justifyContent = Justify.SpaceBetween;
         formatButton.style.paddingLeft = formatButton.style.paddingRight = 8;
+        formatButton.style.paddingTop = formatButton.style.paddingBottom = 0;
         formatButton.style.marginRight = 0;
-        formatButton.style.minHeight = SingleLineInputHeight;
+        formatButton.style.flexGrow = formatButton.style.flexShrink = 0;
+        formatButton.style.height = formatButton.style.minHeight = formatButton.style.maxHeight = SingleLineInputHeight;
         formatLabel.style.minWidth = 0;
         formatLabel.style.flexShrink = 1;
         formatLabel.style.unityTextAlign = TextAnchor.MiddleLeft;
         formatLabel.pickingMode = PickingMode.Ignore;
         formatButton.Add(formatLabel);
-        var arrow = SettingsLabel("▾", 28);
+        var arrow = new VisualElement();
+        arrow.style.width = arrow.style.height = 7;
+        arrow.style.flexShrink = 0;
+        arrow.style.marginLeft = 5;
+        arrow.style.marginBottom = 3;
+        arrow.style.borderBottomWidth = arrow.style.borderRightWidth = 2;
+        arrow.style.borderBottomColor = arrow.style.borderRightColor = SettingsMuted;
+        arrow.style.rotate = new Rotate(Angle.Degrees(45f));
         arrow.pickingMode = PickingMode.Ignore;
         formatButton.Add(arrow);
         AddSettingsInput(writingSection, writer, "apiKey", "访问密钥（如需）", password: true);
@@ -778,9 +820,9 @@ public sealed partial class MatchPlaybackProbe
         RenderSettings();
     }
 
-    private void CloseProtocolMenu()
+    private void CloseProtocolMenu(bool giveFocusBack = false)
     {
-        if (protocolMenu?.contentContainer.panel != null) protocolMenu.Hide(false);
+        if (protocolMenu?.contentContainer.panel != null) protocolMenu.Hide(giveFocusBack);
         protocolMenu = null;
     }
 
@@ -918,12 +960,13 @@ public sealed partial class MatchPlaybackProbe
     }
 
     [HideFromIl2Cpp]
-    private static void ClearButtonSurface(Button button)
+    private static void ClearThemeFrame(VisualElement element)
     {
-        button.style.backgroundImage = StyleKeyword.None;
-        button.style.backgroundColor = Color.clear;
-        button.style.borderLeftWidth = button.style.borderRightWidth =
-            button.style.borderTopWidth = button.style.borderBottomWidth = 0;
+        if (element == null) return;
+        var style = element.style;
+        style.backgroundImage = StyleKeyword.None;
+        style.backgroundColor = Color.clear;
+        style.borderLeftWidth = style.borderRightWidth = style.borderTopWidth = style.borderBottomWidth = 0;
     }
 
     [HideFromIl2Cpp]
@@ -939,7 +982,7 @@ public sealed partial class MatchPlaybackProbe
     private void AddUsageChoice(VisualElement parent, string title, Action action, bool selected, bool segment = false)
     {
         var button = AddSettingsButton(parent, title, action);
-        ClearButtonSurface(button);
+        ClearThemeFrame(button);
         SettingsOutline(button, selected && !segment ? new Color(0.24f, 0.33f, 0.26f) : Color.clear, segment ? 4 : 6);
         button.style.color = selected ? SettingsAccent : SettingsMuted;
         button.style.backgroundColor = selected ? new Color(0.15f, 0.20f, 0.17f) : Color.clear;
