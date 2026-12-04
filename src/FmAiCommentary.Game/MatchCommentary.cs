@@ -1140,7 +1140,10 @@ internal sealed class MatchCommentary
                 continue;
             }
             if (signal.Code == "EventTeamHadBetterOfHalfWinning" && signal.Clock is >= 11250 and < 12000)
+            {
                 lastHalfTransitionClock ??= signal.Clock;
+                continue;
+            }
             if (IsFoul(signal.Code) || MatchSignal.IsKickoff(signal.Code) ||
                 signal.Code == "EventRestartPenalty" || IsFreeKickAward(signal.Code))
                 lastPenaltyIncidentBreak = Math.Max(lastPenaltyIncidentBreak ?? signal.Clock, signal.Clock);
@@ -1323,7 +1326,7 @@ internal sealed class MatchCommentary
                     continue;
                 openingClaimed = true;
             }
-            (int Index, int Clock)? shotAttempt = lastShotIndex is int shotIndex && WithinWindow(signal.Clock, lastShotClock, 8)
+            (int Index, int Clock)? shotAttempt = lastShotIndex is int shotIndex && WithinWindow(signal.Clock, lastShotClock, 9)
                 ? (shotIndex, lastShotClock.Value) : null;
             if ((scene is CommentaryScene.PenaltySave or CommentaryScene.PenaltyMissWoodwork || MatchSignal.IsPenaltyMiss(signal.Code)) &&
                 lastPenaltyAttempt is { } penalty && signal.Index > penalty.Index && WithinWindow(signal.Clock, penalty.Clock, 24))
@@ -1461,6 +1464,8 @@ internal sealed class MatchCommentary
         DiscardPending(cue => PlaybackRepeatReason(cue, now) != null, "同类事件已有播报");
         DiscardPending(cue => RoutineIntervalReason(cue, now, "开播前"));
         var fastForwarding = tacticalFrame is { FastForwarding: true };
+        DiscardPending(cue => IsHalftimeScene(cue.Scene) && (cue.QueuedAt < now || fastForwarding && playing),
+            "错过中场播报时机");
         var kickoffAfterIntroduction = !playing && introductionPlayed &&
             pending.Any(cue => cue.Scene == CommentaryScene.Kickoff);
         if (followUpOriginal != null && tacticalFrame is { } frameForFollowUp &&
@@ -1477,7 +1482,7 @@ internal sealed class MatchCommentary
                 !TacticalContentApplies(cue, readyFrame) || TacticalLineObsolete(cue, now)))
                 continue;
             var candidate = cue.Scene;
-            if (fastForwarding && candidate != CommentaryScene.Kickoff && !IsFullTime(candidate) ||
+            if (fastForwarding && candidate != CommentaryScene.Kickoff && !IsFullTime(candidate) && !IsHalftimeScene(candidate) ||
                 cue.QueuedAt + cue.PlaybackDelay > now ||
                 IsAddedTime(candidate) && (goalUnderReview || penaltyUnderReview) ||
                 WaitingForGoalDetails(now) && Priority(candidate) < 95 ||
@@ -3619,7 +3624,9 @@ internal sealed class MatchCommentary
 
     private void QueueHalftime(MatchSnapshot frame, MatchSignal signal, double now, Func<CommentaryCue, bool> hasRecording)
     {
-        if (signal.Code == "EventHalfTimeWhistle" && !halftimeWhistleSeen && !secondHalfKickoffClock.HasValue)
+        if (secondHalfKickoffClock.HasValue)
+            return;
+        if (signal.Code == "EventHalfTimeWhistle" && !halftimeWhistleSeen)
         {
             lastHalfTransitionClock = signal.Clock;
             halftimeWhistleSeen = true;

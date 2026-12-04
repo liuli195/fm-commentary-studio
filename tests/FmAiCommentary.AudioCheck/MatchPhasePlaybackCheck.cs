@@ -102,6 +102,41 @@ internal static class MatchPhasePlaybackCheck
         Check(Step(Frame(1000, MatchMode.Idle, new MatchSignal(0, 5, "EventStartMatch")), 1).Next == null,
             "An old start signal must not announce kickoff on a late first read.");
 
+        var control = new MatchSignal(928, 11522, "EventTeamHadBetterOfHalfWinning");
+        var nextHalf = new MatchSignal(929, 11608, "EventKickOff");
+        match.Reset();
+        Step(Frame(11542, MatchMode.Idle), 20);
+        Check(Step(new MatchSnapshot(11603, 0, 1, MatchMode.Highlights, new[] { control }), 21).Next == null,
+            "A first-half control report arriving on the second-half view must not start a fixed summary.");
+        Check(Step(new MatchSnapshot(11608, 0, 1, MatchMode.Highlights, new[] { nextHalf }), 21.814).Next?.Scene ==
+            CommentaryScene.SecondHalfRestartOneGoal, "The unspoken control report must still identify the second-half kickoff.");
+
+        var interval = Frame(11542, MatchMode.Idle, new MatchSignal(828, 11522, "EventDismalHalf"));
+        var levelRestart = Frame(11608, MatchMode.Highlights, new MatchSignal(829, 11608, "EventKickOff"));
+        match.Reset();
+        var intervalLine = Step(interval, 30).Next;
+        Check(intervalLine?.Scene == CommentaryScene.HalfTimeScoreless && intervalLine.Source == "EventDismalHalf",
+            "The confirmed halftime report must start immediately during fast-forward when the player is free.");
+        if (intervalLine != null)
+            match.MarkPlaybackStarted(intervalLine, 30);
+        var duringInterval = Step(Frame(11543, MatchMode.Idle), 31, playing: true);
+        Check(duringInterval.Next == null && !duringInterval.FadeCurrent && !duringInterval.StopCurrent,
+            "Fast-forward must let the confirmed halftime line finish.");
+        Check(Step(levelRestart, 39).Next?.Scene == CommentaryScene.SecondHalfRestartLevel,
+            "The later kickoff must use the usual second-half scene.");
+
+        match.Reset();
+        match.MarkPlaybackStarted(new CommentaryCue(CommentaryScene.TippedSave, "test", 11515, 29), 29);
+        var occupied = Step(interval, 30, playing: true);
+        Check(occupied.Next == null && !occupied.FadeCurrent && !occupied.StopCurrent,
+            "A confirmed halftime report during fast-forward must leave a current recording alone.");
+        Check(Step(interval, 30.5).Next == null,
+            "A missed halftime opening must not play on the next automatic-advance read.");
+        Check(Step(levelRestart, 31).Next?.Scene == CommentaryScene.SecondHalfRestartLevel,
+            "A missed halftime report must keep the kickoff and discard the stale summary.");
+        Check(Step(Frame(11609, MatchMode.Highlights, new MatchSignal(830, 11523, "EventHalfTimeWhistle")), 32).Next == null,
+            "An interval confirmation first seen after the kickoff must not open a late halftime line.");
+
         match.Reset();
         var closing = Frame(23147, MatchMode.Idle, new MatchSignal(1854, 23147, "EventFullTimePlayerDominating"));
         var result = Step(closing, 1).Next;
