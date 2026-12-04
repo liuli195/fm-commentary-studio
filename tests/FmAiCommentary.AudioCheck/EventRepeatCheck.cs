@@ -436,11 +436,13 @@ internal static class EventRepeatCheck
         preparation.TryStartWriting(match,
             new MatchSnapshot(10128, 0, 0, MatchMode.Highlights, Array.Empty<MatchSignal>()), 10, 0, CountWriting);
         var heldAfterParry = Observe(10133, 10.75, true, new MatchSignal(805, 10133, "EventGoalkeeperHeld", team: "Away"));
+        var heldAgain = Observe(10133, 10.8, true, new MatchSignal(806, 10133, "EventGoodSaveHeld", team: "Away"));
         if (heldAfterParry.Next != null || heldAfterParry.StopCurrent || heldAfterParry.FadeCurrent ||
+            heldAgain.Next != null || heldAgain.StopCurrent || heldAgain.FadeCurrent ||
             !preparation.HasFollowUp || writes != 1)
             failures.Add("The same shot's ninth-slice hold must not cut the spoken parry or restart its follow-up.");
-        if (Observe(10143, 12, false, new MatchSignal(806, 10134, "EventDefaultShot"),
-                new MatchSignal(807, 10143, "EventGoalkeeperHeld")).Next?.Scene != CommentaryScene.HeldSave)
+        if (Observe(10143, 12, false, new MatchSignal(807, 10134, "EventDefaultShot"),
+                new MatchSignal(808, 10143, "EventGoalkeeperHeld")).Next?.Scene != CommentaryScene.HeldSave)
             failures.Add("A genuinely new shot must get a separate result at the same boundary.");
 
         preparation.Reset();

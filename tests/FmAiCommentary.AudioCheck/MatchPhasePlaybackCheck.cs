@@ -135,7 +135,7 @@ internal static class MatchPhasePlaybackCheck
             "A second report of the same interval must not revive a missed halftime opening.");
         Check(Step(levelRestart, 31).Next?.Scene == CommentaryScene.SecondHalfRestartLevel,
             "A missed halftime report must keep the kickoff and discard the stale summary.");
-        Check(Step(Frame(11609, MatchMode.Highlights, new MatchSignal(830, 11523, "EventHalfTimeWhistle")), 32).Next == null,
+        Check(Step(Frame(11609, MatchMode.Highlights, new MatchSignal(831, 11523, "EventHalfTimeWhistle")), 32).Next == null,
             "An interval confirmation first seen after the kickoff must not open a late halftime line.");
 
         match.Reset();
