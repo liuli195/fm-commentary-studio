@@ -404,7 +404,12 @@ internal static class TacticalFollowUpCheck
             single.MarkPlaybackStarted(original, 20);
             flow.RememberHighlightText(original, "打中横梁。");
             var writingResult = new TaskCompletionSource<LiveLine>();
-            Check(flow.TryStartWriting(single, originalFrame, 20, 0, (_, _) => writingResult.Task),
+            Func<string> explainCancellation = null;
+            Check(flow.TryStartWriting(single, originalFrame, 20, 0, (_, _, reason, _) =>
+            {
+                explainCancellation = reason;
+                return writingResult.Task;
+            }),
                 "Prepare the just-started fixed result.");
             flow.EndOriginal(original, 25, natural: true);
             if (writerFaulted)
@@ -420,6 +425,8 @@ internal static class TacticalFollowUpCheck
                 }).Next;
             Check(recovered?.Scene == CommentaryScene.ThrowInAwarded && budgetChecked == shouldCheckBudget,
                 "A failed or unusable draft releases the slot immediately, and an expired draft cannot touch the budget.");
+            if (checkedAt > 26)
+                Check(explainCancellation() == "请求取消（超过接话窗口）", "The expired request keeps the actual cancellation reason.");
         }
 
         Console.WriteLine("Tactical playback: shared topic preparation, bounded highlight follow-up, real opening interval and paid speech verified.");

@@ -346,7 +346,8 @@ internal static class BackgroundPreparationCheck
             throw new InvalidDataException("Existing chat writing configuration stopped working.");
         var second = PluginConfiguration.Select(path, ModelChoices.Text, "second");
         (int?, int?) usage = default;
-        if (await new TextModelClient(http, (_, _, _) => () => (i, o) => usage = (i, o)).WriteAsync(second.SelectedTextModel, "比赛情况") != "同址写词" ||
+        if (await new TextModelClient(http, (_, _, _) => new(Guid.NewGuid(), () => (i, o, _) => usage = (i, o), _ => { }))
+            .WriteAsync(second.SelectedTextModel, "比赛情况") != "同址写词" ||
             usage != (7, 4)) throw new InvalidDataException("The selected Responses writer lost its text or usage.");
         research.Prepare(scope, second.BackgroundSearch);
         await Until(() => research.Ready(scope).Length == 2, "Search did not use the literal writing endpoint.");
@@ -650,7 +651,7 @@ internal static class BackgroundPreparationCheck
             await Until(() => research.Ready(scope).Length == 2, "Two dated, cited initial results never became available.");
             await WriterGets(research.Ready(scope), true);
             research.Prepare(scope, shared);
-            if (logs.Count(x => x.Contains("背景搜索用量：网页查询 1 次，输入 18 词元，输出 12 词元")) != 2)
+            if (logs.Count(x => x.Contains("背景搜索用量：网页查询 1 次")) != 2)
                 throw new InvalidDataException("Search usage must be recorded separately for each successful dispatch.");
             if (calls != 2 || research.Ready(scope).Any(f => f.Url != "https://example.org/archive" || f.EventDate != "1998-10-10"))
                 throw new InvalidDataException("Stable public sources should be kept without another dispatch.");

@@ -126,7 +126,7 @@ internal static class BackgroundGapCheck
         newsStory = "南岸在同一天宣布新球场正式启用。";
         time = time.AddMinutes(2);
         b.Prepare(scope, enabled);
-        await BackgroundPreparationCheck.Until(() => log.Count(x => x.Contains("已就绪：球队，近期新闻")) == 2,
+        await BackgroundPreparationCheck.Until(() => log.Count(x => x.StartsWith("背景查询完成：近期新闻", StringComparison.Ordinal)) == 2,
             "A transient failure never released its queued work.");
         time = time.AddDays(7);
         Ask("team/6", news);

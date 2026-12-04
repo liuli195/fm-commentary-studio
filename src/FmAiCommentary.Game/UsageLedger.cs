@@ -10,8 +10,15 @@ using System.Threading.Tasks;
 namespace FmAiCommentary;
 
 internal sealed record UsageTotals(DateTime Start, DateTime End, long Matches = 0, long Input = 0, long Output = 0,
-    long Voice = 0, long UnknownInput = 0, long UnknownOutput = 0, string Warning = "", bool Readable = true, long UnknownVoice = 0)
+    long Voice = 0, long UnknownInput = 0, long UnknownOutput = 0, string Warning = "", bool Readable = true, long UnknownVoice = 0,
+    IReadOnlyDictionary<string, long> MissingTextReasons = null)
 {
+    internal string MissingTextNote() => FormatMissingTextNote(MissingTextReasons);
+
+    internal static string FormatMissingTextNote(IReadOnlyDictionary<string, long> reasons) => reasons is not { Count: > 0 } ? "" :
+        "写词缺少用量的原因：" + string.Join("，", reasons.OrderByDescending(pair => pair.Value)
+            .ThenBy(pair => pair.Key, StringComparer.Ordinal).Select(pair => $"{pair.Key} {pair.Value:N0} 笔")) + "。";
+
     internal static string Display(decimal value, int digits = 2)
     {
         // At this boundary rounding to two decimal places in 万 first reaches one 亿.
@@ -55,7 +62,8 @@ internal sealed record MatchModelUsage(string Kind, string Model, long Requests,
         known.ToString("N0") + (missing == 0 ? "" : $"（另有 {missing} 笔未记录）");
 }
 
-internal sealed record MatchUsage(Guid Id, DateTime Start, string Home, string Away, string Score, MatchModelUsage[] Models)
+internal sealed record MatchUsage(Guid Id, DateTime Start, string Home, string Away, string Score, MatchModelUsage[] Models,
+    IReadOnlyDictionary<string, long> MissingTextReasons = null)
 {
     internal string ListTitle => Start.ToString("yyyy-MM-dd HH:mm") + "\n" + Opponents;
     internal string Opponents => (Home ?? "未记录") + " 对 " + (Away ?? "未记录");
@@ -66,28 +74,36 @@ internal sealed record MatchUsageHistory(MatchUsage[] Matches, string Warning, b
     internal MatchUsage Find(Guid? selected) => selected.HasValue ? Array.Find(Matches, m => m.Id == selected.Value) : null;
 }
 
-internal delegate Action<int?, int?> RecordTextDispatch();
+internal delegate void RecordTextCompletion(int? input, int? output, string reason = null);
+internal sealed record TextReceipt(int Status, string RequestId, string ResponseId = null, bool? Stored = null,
+    int? Input = null, int? Output = null);
+internal sealed record RecordTextDispatch(Guid Id, Func<RecordTextCompletion> Sent, Action<TextReceipt> Receipt);
 
 // Append dispatch and completion in the dispatch day's journal. Only the serial worker touches disk.
 internal sealed class UsageLedger
 {
     private sealed record Entry(Guid Id, DateTime Time, Guid? Match, string Kind, int? Input, int? Output, int? Voice,
-        string Model = null, string Home = null, string Away = null, int? HomeScore = null, int? AwayScore = null);
+        string Model = null, string Home = null, string Away = null, int? HomeScore = null, int? AwayScore = null,
+        string UsageReason = null, TextReceipt Receipt = null);
     private readonly object gate = new();
     private readonly string directory;
     private readonly Func<DateTime> clock;
+    private readonly Action<string> reportTextUsage;
     private readonly Queue<Entry> unsaved = new();
     private sealed record JournalDay(long Size, DateTime Written, UsageTotals Total, Entry[] Entries);
     private readonly Dictionary<string, JournalDay> daysRead = new();
     private Task tail = Task.CompletedTask;
+    private int pendingTextCount;
+    private TaskCompletionSource pendingTextFinished;
     private Guid? match;
     private int revision;
     internal int Revision => Volatile.Read(ref revision);
 
-    internal UsageLedger(string directory, Func<DateTime> clock = null)
+    internal UsageLedger(string directory, Func<DateTime> clock = null, Action<string> reportTextUsage = null)
     {
         this.directory = directory;
         this.clock = clock ?? (() => DateTime.Now);
+        this.reportTextUsage = reportTextUsage;
     }
 
     private enum LoadBoundary { None, Failed, OutsideAfterFailure, Confirmed }
@@ -226,19 +242,52 @@ internal sealed class UsageLedger
     }
 
     internal RecordTextDispatch BeginText(bool explicitMatch, string model = null, Guid? matchId = null)
+        => BeginTextRequest(explicitMatch, model, matchId, "写词用量");
+
+    internal RecordTextDispatch BeginBackgroundSearch(bool explicitMatch, string model, Guid? matchId)
+        => BeginTextRequest(explicitMatch, model, matchId, "背景搜索词元用量");
+
+    private RecordTextDispatch BeginTextRequest(bool explicitMatch, string model, Guid? matchId, string logLabel)
     {
         Entry entry;
         lock (gate) entry = new(Guid.NewGuid(), clock(), explicitMatch ? matchId : RequestMatch, "textSent", null, null, null, model);
-        return () =>
+        return new(entry.Id, () =>
         {
-            Add(entry);
-            int completed = 0;
-            return (input, output) =>
+            lock (gate)
             {
-                if (Interlocked.Exchange(ref completed, 1) == 0 && (input.HasValue || output.HasValue))
-                    Add(entry with { Kind = "textUsage", Input = input, Output = output });
+                if (pendingTextCount++ == 0)
+                    pendingTextFinished = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                Add(entry);
+            }
+            int completed = 0;
+            return (input, output, reason) =>
+            {
+                if (Interlocked.Exchange(ref completed, 1) != 0) return;
+                try
+                {
+                    var missingReason = input.HasValue && output.HasValue ? null : reason ?? "服务未返回完整用量";
+                    Add(entry with { Kind = "textUsage", Input = input, Output = output, UsageReason = missingReason });
+                    var status = missingReason == null ? "" : $"，原因：{missingReason}";
+                    var match = entry.Match.HasValue ? $"，场次 {entry.Match}" : "";
+                    reportTextUsage?.Invoke($"{logLabel}：请求 {entry.Id}，发出时间 {entry.Time:O}{match}，输入 {input?.ToString() ?? "未知"} 词元，输出 {output?.ToString() ?? "未知"} 词元{status}。");
+                }
+                finally
+                {
+                    lock (gate)
+                        if (--pendingTextCount == 0)
+                        {
+                            pendingTextFinished.TrySetResult();
+                            pendingTextFinished = null;
+                        }
+                }
             };
-        };
+        }, receipt =>
+        {
+            Add(entry with { Kind = "textReceipt", Receipt = receipt });
+            reportTextUsage?.Invoke($"{logLabel}：请求 {entry.Id}，收到服务回包，状态 {receipt.Status}" +
+                (receipt.RequestId == null ? "" : $"，服务请求号 {receipt.RequestId}") +
+                (receipt.ResponseId == null ? "" : $"，服务结果号 {receipt.ResponseId}") + "。");
+        });
     }
 
     internal Action BeginSpeech(SpeechRequestUsage usage)
@@ -287,6 +336,23 @@ internal sealed class UsageLedger
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return false; }
     }
 
+    internal async Task<(bool Saved, int Pending)> FlushOnExitAsync(TimeSpan completionWait)
+    {
+        Task pending;
+        lock (gate) pending = pendingTextFinished?.Task;
+        if (pending != null)
+            await Task.WhenAny(pending, Task.Delay(completionWait)).ConfigureAwait(false);
+
+        Task<bool> save;
+        int remaining;
+        lock (gate)
+        {
+            remaining = pendingTextCount;
+            save = FlushAsync();
+        }
+        return (await save.ConfigureAwait(false), remaining);
+    }
+
     internal Task<bool> FlushAsync()
     {
         lock (gate)
@@ -311,7 +377,8 @@ internal sealed class UsageLedger
     private UsageTotals Read(int days, DateTime today)
     {
         var start = days == 0 ? DateTime.MinValue : today.AddDays(1 - days);
-        var total = new UsageTotals(days == 0 ? today : start, today);
+        var reasons = new Dictionary<string, long>();
+        var total = new UsageTotals(days == 0 ? today : start, today, MissingTextReasons: reasons);
         var saved = SavePending();
         try
         {
@@ -321,6 +388,8 @@ internal sealed class UsageLedger
                 if (!DateTime.TryParseExact(Path.GetFileNameWithoutExtension(file), "yyyy-MM-dd", CultureInfo.InvariantCulture,
                     DateTimeStyles.None, out var date) || date < start || date > today) continue;
                 var counts = ReadDay(file, date).Total;
+                foreach (var (reason, count) in counts.MissingTextReasons)
+                    reasons[reason] = reasons.GetValueOrDefault(reason) + count;
                 total = total with { Start = date < total.Start ? date : total.Start,
                     Matches = total.Matches + counts.Matches, Input = total.Input + counts.Input,
                     Output = total.Output + counts.Output, Voice = total.Voice + counts.Voice,
@@ -361,12 +430,17 @@ internal sealed class UsageLedger
                     break;
             }
         }
-        var total = new UsageTotals(date, date, matches, input, output, voice, unknownInput, unknownOutput, warning, UnknownVoice: unknownVoice);
+        var total = new UsageTotals(date, date, matches, input, output, voice, unknownInput, unknownOutput, warning,
+            UnknownVoice: unknownVoice, MissingTextReasons: MissingTextReasons(entries));
         return daysRead[file] = new(info.Length, info.LastWriteTimeUtc, total,
             entries.Where(e => e.Match.HasValue || e.Kind == "match").ToArray());
     }
 
     private const string DamageWarning = "部分记录受损，下方为可读取的用量。";
+
+    private static Dictionary<string, long> MissingTextReasons(IEnumerable<Entry> entries) => entries
+        .Where(e => e.Kind == "text" && (!e.Input.HasValue || !e.Output.HasValue))
+        .GroupBy(e => e.UsageReason ?? "旧记录未注明原因").ToDictionary(reason => reason.Key, reason => reason.LongCount());
 
     private static IEnumerable<Entry> ReadEntries(string file, DateTime date, Action damaged)
     {
@@ -378,13 +452,14 @@ internal sealed class UsageLedger
             try { entry = JsonSerializer.Deserialize<Entry>(line); }
             catch (JsonException) { entry = null; }
             if (entry == null || entry.Id == Guid.Empty || entry.Time.Date != date || entry.Input < 0 || entry.Output < 0 ||
-                entry.Kind is not ("text" or "textSent" or "textUsage" or "match" or "voice" or "details") || entry.Voice < 0 ||
+                entry.Receipt?.Input < 0 || entry.Receipt?.Output < 0 ||
+                entry.Kind is not ("text" or "textSent" or "textReceipt" or "textUsage" or "match" or "voice" or "details") || entry.Voice < 0 ||
                 entry.Kind == "details" && (entry.Match == null || entry.HomeScore < 0 || entry.AwayScore < 0))
             {
                 damaged();
                 continue;
             }
-            if (entry.Kind == "textUsage")
+            if (entry.Kind is "textUsage" or "textReceipt")
             {
                 if (!seen.TryGetValue(entry.Id, out var sent) || sent.Time != entry.Time || sent.Match != entry.Match ||
                     sent.Model != entry.Model || sent.Kind is not ("text" or "textSent"))
@@ -392,12 +467,21 @@ internal sealed class UsageLedger
                     damaged();
                     continue;
                 }
-                if (sent.Kind == "textSent") seen[entry.Id] = sent with { Kind = "text", Input = entry.Input, Output = entry.Output };
+                if (entry.Kind == "textReceipt")
+                    seen[entry.Id] = sent with { Receipt = entry.Receipt, Input = entry.Receipt?.Input ?? sent.Input,
+                        Output = entry.Receipt?.Output ?? sent.Output };
+                else if (sent.Kind == "textSent")
+                    seen[entry.Id] = sent with { Kind = "text", Input = entry.Input ?? sent.Input, Output = entry.Output ?? sent.Output,
+                        UsageReason = entry.UsageReason };
             }
             else seen.TryAdd(entry.Id, entry);
         }
         foreach (var entry in seen.Values)
-            yield return entry.Kind == "textSent" ? entry with { Kind = "text" } : entry;
+            yield return entry.Kind == "textSent" ? entry with
+            {
+                Kind = "text",
+                UsageReason = entry.Receipt == null ? "没有结束记录（旧账或仍在等待）" : "已收到服务回包，用量仍待核对"
+            } : entry;
     }
 
     internal Task<MatchUsageHistory> ReadMatchesAsync()
@@ -450,7 +534,8 @@ internal sealed class UsageLedger
                     g.LongCount(e => !e.Input.HasValue), g.LongCount(e => !e.Output.HasValue), g.LongCount(e => !e.Voice.HasValue)))
                 .ToArray();
             matches.Add(new(group.Key, opening.Time, details.LastOrDefault(e => e.Home != null)?.Home,
-                details.LastOrDefault(e => e.Away != null)?.Away, score == null ? "未记录" : $"{score.HomeScore} 比 {score.AwayScore}", models));
+                details.LastOrDefault(e => e.Away != null)?.Away, score == null ? "未记录" : $"{score.HomeScore} 比 {score.AwayScore}",
+                models, MissingTextReasons(group)));
         }
         return new(matches.OrderByDescending(m => m.Start).ThenBy(m => m.Id).ToArray(), warning, retry);
     }

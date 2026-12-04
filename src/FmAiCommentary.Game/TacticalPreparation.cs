@@ -13,7 +13,14 @@ internal sealed class TacticalPreparation
     private readonly HashSet<(int Clock, int Index)> seen = new();
     private (CommentaryCue Original, double Seconds, double? EndsAt)? followUp;
     private readonly HashSet<string> dispatched = new(StringComparer.Ordinal);
-    private CancellationTokenSource writingCancellation;
+    private sealed class WritingRequest
+    {
+        internal readonly CancellationTokenSource Stop = new();
+        internal string Reason;
+        internal bool FinishSentRequest;
+    }
+
+    private WritingRequest writingRequest;
     private Task<LiveLine> writing;
     private CommentaryCue writingTopic;
     private (string Phase, int Home, int Away, int Clock, long HighlightRevision, int? StatisticsRevision) writingContext;
@@ -62,7 +69,8 @@ internal sealed class TacticalPreparation
             if (reason != null)
                 ReportFollowUp?.Invoke($"精彩接话取消：{state.Original.Source}，{state.Original.Clock}，{reason}");
             if (ReferenceEquals(state.Original, writingTopic))
-                CancelWriting();
+                CancelWriting(reason, finishSentRequest: reason is "原播报未自然结束" or "原播报结束时声音未就绪" or
+                    "没有适用的播放时机" or "超过接话窗口" or "重点播报接管");
         }
         followUp = null;
     }
@@ -72,7 +80,7 @@ internal sealed class TacticalPreparation
 
     internal void Reset()
     {
-        CancelWriting();
+        CancelWriting("本场解说已重置");
         ConsumeWhole();
         CancelFollowUp();
         ForgetHighlight();
@@ -82,6 +90,11 @@ internal sealed class TacticalPreparation
 
     internal bool TryStartWriting(MatchCommentary match, MatchSnapshot frame, double now, int statisticsRevision,
         Func<(CommentaryCue Cue, string OriginalText)?, CancellationToken, Task<LiveLine>> write,
+        double followUpSeconds = PluginConfiguration.DefaultHighlightFollowUpWindow) =>
+        TryStartWriting(match, frame, now, statisticsRevision, (topic, token, _, _) => write(topic, token), followUpSeconds);
+
+    internal bool TryStartWriting(MatchCommentary match, MatchSnapshot frame, double now, int statisticsRevision,
+        Func<(CommentaryCue Cue, string OriginalText)?, CancellationToken, Func<string>, Func<bool>, Task<LiveLine>> write,
         double followUpSeconds = PluginConfiguration.DefaultHighlightFollowUpWindow)
     {
         var whole = wholeOffered;
@@ -113,8 +126,8 @@ internal sealed class TacticalPreparation
         writingContext = (phase, frame.HomeGoals, frame.AwayGoals, topic?.Cue.Clock ?? frame.Clock,
             match.TacticalHighlightRevision, statisticsRevision);
         writingTopic = topic?.Cue;
-        writingCancellation = new CancellationTokenSource();
-        writing = write(topic, writingCancellation.Token);
+        var request = writingRequest = new WritingRequest();
+        writing = write(topic, request.Stop.Token, () => Volatile.Read(ref request.Reason), () => request.FinishSentRequest);
         return true;
     }
 
@@ -129,7 +142,7 @@ internal sealed class TacticalPreparation
             !match.TacticalTopicApplies(writingTopic))
         {
             CancelFollowUp("比赛资料已过时");
-            CancelWriting();
+            CancelWriting("比赛资料已过时");
             return;
         }
         if (!writing.IsCompleted)
@@ -164,15 +177,20 @@ internal sealed class TacticalPreparation
             CancelFollowUp("台词不可配音或资料已过时");
     }
 
-    internal void CancelWriting()
+    internal void CancelWriting(string reason = null, bool finishSentRequest = false)
     {
         if (writing is { IsCompleted: false } pending)
             _ = pending.ContinueWith(task => _ = task.Exception, TaskContinuationOptions.OnlyOnFaulted);
         else
             _ = writing?.Exception;
-        writingCancellation?.Cancel();
-        writingCancellation?.Dispose();
-        writingCancellation = null;
+        if (writingRequest is { } request)
+        {
+            if (reason != null) Volatile.Write(ref request.Reason, $"请求取消（{reason}）");
+            request.FinishSentRequest = finishSentRequest;
+            request.Stop.Cancel();
+            request.Stop.Dispose();
+            writingRequest = null;
+        }
         writing = null;
         writingTopic = null;
     }

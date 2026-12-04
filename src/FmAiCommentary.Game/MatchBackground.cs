@@ -395,6 +395,8 @@ internal sealed class MatchBackground : IDisposable
             string restore = null;
             BackgroundScope scope;
             BackgroundSearchSettings settings;
+            CancellationTokenSource stopRequest = null;
+            CancellationTokenSource timedRequest = null;
             long revision;
             lock (gate)
             {
@@ -413,14 +415,19 @@ internal sealed class MatchBackground : IDisposable
                 scope = current;
                 settings = configured;
                 revision = settingsRevision;
-                if (work != null) request = new CancellationTokenSource(TimeSpan.FromSeconds(25));
+                if (work != null)
+                {
+                    request = stopRequest = new CancellationTokenSource();
+                    timedRequest = CancellationTokenSource.CreateLinkedTokenSource(stopRequest.Token);
+                    timedRequest.CancelAfter(TimeSpan.FromSeconds(25));
+                }
             }
             if (restore != null)
             {
                 try { Restore(scope); } catch (Exception) { report("背景待办读取失败。"); }
                 continue;
             }
-            var token = request.Token;
+            var token = timedRequest.Token;
             Task registration;
             lock (gate) registrations.Remove(work.Key, out registration);
             if (registration != null) await registration.ConfigureAwait(false);
@@ -473,7 +480,8 @@ internal sealed class MatchBackground : IDisposable
                 var watch = System.Diagnostics.Stopwatch.StartNew();
                 var applied = 0;
                 report($"{(reviewOnly ? "背景缓存纯整理" : "背景搜索发起")}：{work.Subject.Kind}，{work.Subject.Question}，对象 {work.Subject.Name}。");
-                var answer = await client.SearchMatch(work.Subject, work.Date, settings, report, token, scope, prior, work.Occasion, reviewOnly).ConfigureAwait(false);
+                var answer = await client.SearchMatch(work.Subject, work.Date, settings, report, token, scope, prior,
+                    work.Occasion, reviewOnly, () => stopRequest.IsCancellationRequested ? "背景搜索取消" : "背景搜索等待超时").ConfigureAwait(false);
                 token.ThrowIfCancellationRequested();
                 foreach (var decision in answer.Decisions.OrderBy(d => d.Keep == 0))
                 {
@@ -521,8 +529,8 @@ internal sealed class MatchBackground : IDisposable
                 var remaining = Ready(scope);
                 if (remaining.All(f => prior.Concat(answer.Facts).Any(input => input.EvidenceKey == f.EvidenceKey)))
                     WriteAtomic(stampFile, ReviewStamp(remaining, scope));
-                report($"背景查询完成：{work.Subject.Question}，耗时 {watch.ElapsedMilliseconds} 毫秒，新增 {answer.Facts.Length} 条，整理 {applied} 条。");
                 Complete(work);
+                report($"背景查询完成：{work.Subject.Question}，耗时 {watch.ElapsedMilliseconds} 毫秒，新增 {answer.Facts.Length} 条，整理 {applied} 条。");
             }
             catch (BackgroundSearchUnavailable)
             {
@@ -556,7 +564,8 @@ internal sealed class MatchBackground : IDisposable
             {
                 lock (gate)
                 {
-                    request.Dispose();
+                    timedRequest.Dispose();
+                    stopRequest.Dispose();
                     request = null;
                 }
             }
