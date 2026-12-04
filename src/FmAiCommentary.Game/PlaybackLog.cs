@@ -272,8 +272,8 @@ internal sealed class PlaybackLog
                 if (retainedMatches.Contains(id.Value)) fixtures[id.Value] = record;
             }
         }
-        return new[] { Rollover, startup, version, latestFixture }.Concat(fixtures.Values)
-            .Where(item => item != null).Distinct(StringComparer.Ordinal).ToArray();
+        return new[] { Rollover, startup, version }.Concat(fixtures.Values.Where(item => item != latestFixture))
+            .Append(latestFixture).Where(item => item != null).ToArray();
     }
 
     private static int ByteCount(string line) => Encoding.UTF8.GetByteCount(line) + Environment.NewLine.Length;

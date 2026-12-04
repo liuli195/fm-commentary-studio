@@ -112,10 +112,13 @@ internal static class PlaybackLogExportCheck
             var quietFile = Path.Combine(root, "quiet.log");
             var quiet = new PlaybackLog(quietFile, _ => { }, maxBytes: 1024);
             quiet.Enqueue($"比赛资料：场次 {firstMatch}，海港对阵青岛");
+            quiet.Enqueue($"比赛资料：场次 {secondMatch}，北京对阵天津");
+            for (var i = 0; i < 4; i++) quiet.Enqueue($"换场前后台任务 {i}，{new string('赛', 15)}");
+            quiet.Enqueue($"比赛事件：场次 {firstMatch}，上一场结束记录迟到");
             for (var i = 0; i < 40; i++) quiet.Enqueue($"背景任务 {i}，{new string('赛', 15)}");
-            quiet.Enqueue($"比赛事件：场次 {firstMatch}，比赛恢复");
+            quiet.Enqueue($"比赛事件：场次 {secondMatch}，比赛恢复");
             var quietExport = File.ReadAllText(await quiet.ExportAsync(chosen));
-            Check(quietExport.Contains("较早日志已按容量上限淘汰") && quietExport.Contains("海港对阵青岛") &&
+            Check(quietExport.Contains("较早日志已按容量上限淘汰") && quietExport.Contains("北京对阵天津") &&
                 quietExport.Contains("比赛恢复"), "Background-only rotation must keep context for the currently observed match.");
 
             await CheckOverload(root, chosen);
