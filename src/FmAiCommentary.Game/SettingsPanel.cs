@@ -44,6 +44,7 @@ public sealed partial class MatchPlaybackProbe
     private float settingsScrollHeight;
     private bool narrowPanel;
     private bool mediumPanel;
+    private bool compactMatchList;
     private const int SingleLineInputHeight = 44;
     private static readonly Color SettingsRule = new(0.19f, 0.24f, 0.25f);
     private static readonly Color SettingsAccent = new(0.76f, 0.91f, 0.56f);
@@ -102,6 +103,8 @@ public sealed partial class MatchPlaybackProbe
         var narrow = hostWidth <= 620;
         var medium = hostWidth <= 780;
         var narrowChanged = narrowPanel != narrow;
+        var matchWidthChanged = compactMatchList != (hostWidth <= 760);
+        compactMatchList = hostWidth <= 760;
         if (narrowChanged || mediumPanel != medium)
         {
             narrowPanel = narrow;
@@ -118,6 +121,8 @@ public sealed partial class MatchPlaybackProbe
             }
             else if (panelOpen) SizeSettingsChrome();
         }
+        if (panelOpen && matchWidthChanged && !narrowChanged && settingsTab == SettingsTab.Usage && showMatchUsage)
+            SizeMatchColumns();
         if (!panelOpen || settingsScroll == null) return;
         // Measure the content inside the viewport. The title, tabs and save row stay outside its scroll range.
         var available = maxHeight - 2;
@@ -198,6 +203,7 @@ public sealed partial class MatchPlaybackProbe
         heading.style.borderBottomWidth = 1;
         heading.style.borderBottomColor = SettingsRule;
         settingsTitle = SettingsLabel("比赛解说设置", 48);
+        ClearLabelSpacing(settingsTitle);
         settingsTitle.style.unityFontStyleAndWeight = FontStyle.Bold;
         heading.Add(settingsTitle);
         var close = AddSettingsButton(heading, "×", CloseSettingsPanel);
@@ -218,6 +224,9 @@ public sealed partial class MatchPlaybackProbe
             var button = AddSettingsButton(tabs, title, () => { settingsTab = tab; openChoiceList = null; RenderSettings(); });
             ClearThemeFrame(button);
             button.style.height = button.style.minHeight = 53.25f;
+            button.style.width = 60;
+            button.style.flexShrink = 0;
+            button.style.unityTextAlign = TextAnchor.MiddleCenter;
             button.style.paddingTop = 13;
             button.style.paddingBottom = 15;
             button.style.paddingLeft = button.style.paddingRight = 0;
@@ -249,7 +258,7 @@ public sealed partial class MatchPlaybackProbe
                 actions.style.alignItems = Align.Center;
                 actions.style.flexWrap = Wrap.Wrap;
                 actions.style.marginTop = 17;
-                AddSecondaryButton(actions, "恢复默认风格", () =>
+                AddSecondaryButton(actions, "恢复默认风格", 116, () =>
                 {
                     settingsDraft["commentaryStyle"] = PluginConfiguration.DefaultStyle;
                     configMessage = "已恢复默认文字，保存后生效。";
@@ -299,6 +308,8 @@ public sealed partial class MatchPlaybackProbe
         if (settingsTab != SettingsTab.Usage && settingsDraft != null && !configFileError)
         {
             var save = AddSettingsButton(footer, "保存设置", SaveSettings);
+            save.style.width = 96;
+            save.style.flexShrink = 0;
             save.style.backgroundImage = StyleKeyword.None;
             save.style.backgroundColor = SettingsAccent;
             save.style.color = new Color(0.10f, 0.16f, 0.10f);
@@ -317,7 +328,7 @@ public sealed partial class MatchPlaybackProbe
     {
         var views = SettingsBar(settingsBody);
         views.style.justifyContent = Justify.FlexStart;
-        views.style.marginBottom = 16;
+        views.style.marginBottom = 25;
         AddUsageChoice(views, "时间汇总", () => { showMatchUsage = false; RenderSettings(); }, !showMatchUsage);
         AddUsageChoice(views, "场次明细", () => { showMatchUsage = true; RenderSettings(); }, showMatchUsage);
         if (showMatchUsage)
@@ -328,47 +339,61 @@ public sealed partial class MatchPlaybackProbe
         var toolbar = SettingsBar(settingsBody);
         toolbar.style.flexWrap = Wrap.Wrap;
         toolbar.style.alignItems = Align.Center;
-        toolbar.style.marginBottom = 14;
+        toolbar.style.justifyContent = narrowPanel ? Justify.FlexStart : Justify.SpaceBetween;
+        toolbar.style.marginTop = -12;
+        toolbar.style.marginBottom = 20;
         usagePeriod = MatchDetailText(toolbar, "正在读取用量…");
         usagePeriod.style.color = SettingsMuted;
-        usagePeriod.style.flexGrow = 1;
-        usagePeriod.style.marginRight = 10;
+        usagePeriod.style.fontSize = 13;
+        usagePeriod.style.minHeight = 20.15f;
+        usagePeriod.style.marginRight = 12;
+        usagePeriod.style.marginTop = 12;
         var filters = SettingsBar(toolbar);
+        filters.style.marginTop = 12;
         filters.style.backgroundColor = new Color(0.07f, 0.09f, 0.10f);
         SettingsOutline(filters, SettingsRule, 7);
         filters.style.paddingLeft = filters.style.paddingRight = filters.style.paddingTop = filters.style.paddingBottom = 4;
         foreach (var (days, label) in new[] { (7, "最近 7 天"), (30, "最近 30 天"), (0, "全部") })
             AddUsageChoice(filters, label, () => { usageDays = days; RenderSettings(); }, usageDays == days, segment: true);
 
-        static void Cell(VisualElement row, Label label, bool numeric)
+        static void Cell(VisualElement row, Label label, int column)
         {
-            label.style.flexGrow = 1;
-            label.style.flexBasis = 0;
+            // The reference table uses these same proportions at 908, 654 and 440 pixels.
+            label.style.width = Length.Percent(column == 0 ? 31f : column == 1 ? 36.8f : 32.2f);
             label.style.height = StyleKeyword.Auto;
             label.style.minWidth = 0;
-            label.style.paddingLeft = label.style.paddingRight = 4;
-            label.style.unityTextAlign = numeric ? TextAnchor.MiddleRight : TextAnchor.MiddleLeft;
+            label.style.marginLeft = label.style.marginRight = label.style.marginTop = label.style.marginBottom = 0;
+            label.style.paddingLeft = label.style.paddingRight = 7;
+            label.style.paddingTop = label.style.paddingBottom = 0;
+            label.style.unityTextAlign = column == 0 ? TextAnchor.MiddleLeft : TextAnchor.MiddleRight;
             label.style.whiteSpace = WhiteSpace.Normal;
             row.Add(label);
         }
         var header = SettingsBar(settingsBody);
-        header.style.minHeight = 38;
-        foreach (var title in new[] { "项目", "总用量", "场均用量" })
+        header.style.minHeight = 53.1f;
+        header.style.paddingTop = header.style.paddingBottom = 17;
+        var titles = new[] { "项目", "总用量", "场均用量" };
+        for (var i = 0; i < titles.Length; i++)
         {
-            var label = SettingsLabel(title, 30);
+            var label = SettingsLabel(titles[i], 19);
             label.style.color = SettingsMuted;
-            label.style.fontSize = 13;
-            Cell(header, label, title != "项目");
+            label.style.fontSize = 12;
+            label.style.unityFontStyleAndWeight = FontStyle.Bold;
+            Cell(header, label, i);
         }
         var names = new[] { "解说模型 · 输入", "解说模型 · 输出", "配音模型" };
         for (int rowIndex = 0; rowIndex < names.Length; rowIndex++)
         {
             var row = SettingsBar(settingsBody);
-            row.style.minHeight = 60;
-            row.style.paddingTop = row.style.paddingBottom = 6;
+            row.style.minHeight = 62.9f;
+            row.style.paddingTop = row.style.paddingBottom = 17;
             row.style.borderTopWidth = 1;
             row.style.borderTopColor = SettingsRule;
-            Cell(row, SettingsLabel(names[rowIndex], 48), false);
+            var name = SettingsLabel(names[rowIndex], 20);
+            name.style.fontSize = 12;
+            name.style.color = SettingsMuted;
+            name.style.unityFontStyleAndWeight = FontStyle.Bold;
+            Cell(row, name, 0);
             for (int i = 0; i < 2; i++)
             {
                 var label = SettingsLabel("…", 48);
@@ -376,11 +401,12 @@ public sealed partial class MatchPlaybackProbe
                 label.enableRichText = true;
                 if (i == 0)
                 {
-                    label.style.fontSize = narrowPanel ? 17 : 20;
+                    label.style.fontSize = 18;
                     label.style.unityFontStyleAndWeight = FontStyle.Bold;
                     label.style.color = SettingsAccent;
                 }
-                Cell(row, label, true);
+                else label.style.fontSize = 14;
+                Cell(row, label, i + 1);
             }
         }
         var foot = SettingsBar(settingsBody);
@@ -388,7 +414,7 @@ public sealed partial class MatchPlaybackProbe
         foot.style.alignItems = Align.Center;
         foot.style.borderTopWidth = 1;
         foot.style.borderTopColor = SettingsRule;
-        foot.style.paddingTop = 10;
+        foot.style.paddingTop = 18;
         var note = MatchDetailText(foot, "场均用量 = 总用量 ÷ 比赛场数。词元是解说模型计量文字的单位。");
         note.style.fontSize = 13;
         note.style.color = SettingsMuted;
@@ -452,7 +478,6 @@ public sealed partial class MatchPlaybackProbe
         usageWarning = SettingsLabel("正在读取场次…", 34);
         settingsBody.Add(usageWarning);
         var columns = new VisualElement();
-        columns.style.marginTop = 12;
         columns.style.display = matchHistory?.Matches.Length > 0 ? DisplayStyle.Flex : DisplayStyle.None;
         settingsBody.Add(columns);
         matchList = new ScrollView();
@@ -485,14 +510,18 @@ public sealed partial class MatchPlaybackProbe
     private void SizeMatchColumns()
     {
         matchList.parent.style.flexDirection = narrowPanel ? FlexDirection.Column : FlexDirection.Row;
-        matchList.style.height = narrowPanel ? 165 : 440;
-        matchList.style.width = narrowPanel ? new StyleLength(StyleKeyword.Auto) : new StyleLength(Length.Percent(29));
-        matchList.style.paddingRight = narrowPanel ? 0 : 18;
+        // At narrow widths the 165-pixel viewport sits above 14 pixels of padding and a divider.
+        matchList.style.height = narrowPanel ? 180 : 460;
+        matchList.style.width = narrowPanel ? new StyleLength(StyleKeyword.Auto) : new StyleLength(compactMatchList ? 210f : 254f);
+        matchList.style.paddingRight = narrowPanel ? 0 : compactMatchList ? 12 : 22;
+        matchList.style.paddingBottom = narrowPanel ? 14 : 0;
+        matchList.style.borderBottomWidth = narrowPanel ? 1 : 0;
+        matchList.style.borderBottomColor = SettingsRule;
         matchList.style.borderRightWidth = narrowPanel ? 0 : 1;
         matchList.style.borderRightColor = SettingsRule;
         matchDetails.style.flexBasis = narrowPanel ? new StyleLength(StyleKeyword.Auto) : new StyleLength(0f);
-        matchDetails.style.paddingTop = narrowPanel ? 16 : 0;
-        matchDetails.style.paddingLeft = narrowPanel ? 0 : 28;
+        matchDetails.style.marginTop = narrowPanel ? 18 : 0;
+        matchDetails.style.marginLeft = narrowPanel ? 0 : compactMatchList ? 18 : 32;
     }
 
     private void RefreshMatchUsage()
@@ -749,7 +778,17 @@ public sealed partial class MatchPlaybackProbe
     {
         if (configuration.SelectedTextModel is not { Model.Length: > 0, Endpoint.Length: > 0 } ||
             configuration.SelectedVoice is not { Voice.Length: > 0, ApiKey.Length: > 0 })
-            settingsBody.Add(SettingsLabel("填写解说模型和配音模型的资料，保存后即可使用解说。", 30));
+        {
+            var intro = AddSettingsHint(settingsBody, "填写解说模型和配音模型的资料，保存后即可使用解说。");
+            intro.style.minHeight = 38.15f;
+            intro.style.paddingTop = intro.style.paddingBottom = 9;
+            intro.style.paddingLeft = intro.style.paddingRight = 12;
+            intro.style.marginBottom = 14;
+            intro.style.backgroundColor = (Color)new Color32(41, 50, 40, 255);
+            intro.style.color = (Color)new Color32(223, 239, 218, 255);
+            intro.style.borderLeftWidth = 2;
+            intro.style.borderLeftColor = SettingsAccent;
+        }
         var serviceColumns = new VisualElement();
         serviceColumns.style.flexDirection = narrowPanel ? FlexDirection.Column : FlexDirection.Row;
         settingsBody.Add(serviceColumns);
@@ -828,6 +867,8 @@ public sealed partial class MatchPlaybackProbe
         formatButton.style.marginBottom = narrowPanel ? 15 : 20;
         formatButton.style.flexGrow = formatButton.style.flexShrink = 0;
         formatButton.style.height = formatButton.style.minHeight = formatButton.style.maxHeight = SingleLineInputHeight;
+        ClearLabelSpacing(formatLabel);
+        formatLabel.style.height = 23.25f;
         formatLabel.style.minWidth = 0;
         formatLabel.style.flexShrink = 1;
         formatLabel.style.unityTextAlign = TextAnchor.MiddleLeft;
@@ -871,6 +912,8 @@ public sealed partial class MatchPlaybackProbe
         {
             heading.style.marginRight = 12;
             var product = AddSettingsHint(titleRow, "豆包语音合成模型 3.0");
+            ClearLabelSpacing(product);
+            product.style.height = product.style.minHeight = 20.15f;
             product.style.marginTop = 8;
         }
         if (rows.Length > 1)
@@ -981,7 +1024,7 @@ public sealed partial class MatchPlaybackProbe
         row.style.alignItems = Align.Center;
         var index = (int)kind;
         var test = connectionTests[index];
-        connectionButtons[index] = AddSecondaryButton(row, "测试连接", () =>
+        connectionButtons[index] = AddSecondaryButton(row, "测试连接", 86, () =>
         {
             _ = test.TestAsync(draft);
             RefreshConnections();
@@ -1025,7 +1068,7 @@ public sealed partial class MatchPlaybackProbe
     }
 
     [HideFromIl2Cpp]
-    private Button AddSecondaryButton(VisualElement row, string title, Action action)
+    private Button AddSecondaryButton(VisualElement row, string title, int width, Action action)
     {
         var button = AddSettingsButton(row, title, action);
         ClearThemeFrame(button);
@@ -1036,7 +1079,7 @@ public sealed partial class MatchPlaybackProbe
             TrickleDown.NoTrickleDown);
         button.RegisterCallback<PointerLeaveEvent>((Action<PointerLeaveEvent>)(e => SetSecondaryHover(e.currentTarget.TryCast<Button>(), false)),
             TrickleDown.NoTrickleDown);
-        button.style.width = StyleKeyword.Auto;
+        button.style.width = width;
         button.style.flexShrink = button.style.flexGrow = 0;
         button.style.height = button.style.minHeight = 39.25f;
         button.style.paddingTop = button.style.paddingBottom = 7;
@@ -1051,6 +1094,13 @@ public sealed partial class MatchPlaybackProbe
     {
         button.style.backgroundColor = hovered && button.enabledInHierarchy
             ? (Color)new Color32(41, 54, 52, 255) : Color.clear;
+    }
+
+    [HideFromIl2Cpp]
+    private static void ClearLabelSpacing(Label label)
+    {
+        label.style.marginLeft = label.style.marginRight = label.style.marginTop = label.style.marginBottom = 0;
+        label.style.paddingLeft = label.style.paddingRight = label.style.paddingTop = label.style.paddingBottom = 0;
     }
 
     [HideFromIl2Cpp]
@@ -1172,7 +1222,7 @@ public sealed partial class MatchPlaybackProbe
         SettingsOutline(button, selected && !segment ? new Color(0.24f, 0.33f, 0.26f) : Color.clear, segment ? 4 : 6);
         button.style.color = selected ? SettingsAccent : SettingsMuted;
         button.style.backgroundColor = selected ? new Color(0.15f, 0.20f, 0.17f) : Color.clear;
-        button.style.paddingLeft = button.style.paddingRight = segment ? 8 : 14;
+        button.style.paddingLeft = button.style.paddingRight = segment ? 11 : 15;
         button.style.marginTop = button.style.marginBottom = button.style.marginLeft = button.style.marginRight = 0;
         if (segment)
         {
@@ -1180,7 +1230,12 @@ public sealed partial class MatchPlaybackProbe
             button.style.height = button.style.minHeight = button.style.maxHeight = 32;
             button.style.paddingTop = button.style.paddingBottom = 0;
         }
-        else button.style.marginRight = 6;
+        else
+        {
+            if (parent.childCount > 1) button.style.marginLeft = 8;
+            button.style.height = button.style.minHeight = 41.25f;
+            button.style.paddingTop = button.style.paddingBottom = 8;
+        }
         button.style.fontSize = segment ? 13 : 15;
     }
 

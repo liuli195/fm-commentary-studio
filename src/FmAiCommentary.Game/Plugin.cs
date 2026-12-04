@@ -798,7 +798,9 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
             return;
         try
         {
-            settingsFont = Font.CreateDynamicFontFromOSFont("Microsoft YaHei", 16);
+            settingsFont = Font.CreateDynamicFontFromOSFont("Microsoft YaHei UI", 16);
+            if (settingsFont == null)
+                settingsFont = Font.CreateDynamicFontFromOSFont("Microsoft YaHei", 16);
             if (settingsFont == null)
                 settingsFont = Font.CreateDynamicFontFromOSFont("SimHei", 16);
             if (settingsFont != null)
