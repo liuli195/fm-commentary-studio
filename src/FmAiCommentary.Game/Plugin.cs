@@ -116,7 +116,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
     private MatchPlayer[] roster = Array.Empty<MatchPlayer>();
     private FixtureDisplayNames? fixtureText;
     private LiveSpeechAudio liveSpeech => tacticalPreparation.Speech;
-    private double playbackClockOffset;
+    private bool originalEndedThisFrame;
     private readonly PlaybackTimeline playbackTimeline = new();
     private int tacticalTraceCount;
     private AudioClip.PCMReaderCallback livePcmReader;
@@ -369,11 +369,13 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
             while (modelLog.TryDequeue(out var modelEntry))
                 Record(modelEntry);
             var now = Time.unscaledTime;
-            playbackClockOffset = now - Time.realtimeSinceStartupAsDouble;
+            originalEndedThisFrame = false;
             if (speaker != null && !speaker.isPlaying && liveSpeech?.Started != true)
             {
                 recentCommentary.MarkEnded(now);
-                if (tacticalPreparation.EndOriginal(playbackTimeline.Current, PlaybackClockNow(), fadeStarted < 0f))
+                originalEndedThisFrame = tacticalPreparation.EndOriginal(playbackTimeline.Current,
+                    Time.realtimeSinceStartupAsDouble, fadeStarted < 0f);
+                if (originalEndedThisFrame)
                     nextPoll = now;
                 var ended = playbackTimeline.End(now, DateTimeOffset.UtcNow, fadeStarted < 0f ? "播完" : "淡出");
                 if (ended != null)
@@ -1339,11 +1341,12 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
         var waiting = liveSpeech is { Started: false } ? liveSpeech : null;
         var wasDeferred = waiting?.Deferred == true;
         var followUpDeadline = tacticalPreparation.FollowUpDeadline;
-        var selectionTime = followUpDeadline.HasValue ? PlaybackClockNow() : now;
-        var decision = tacticalPreparation.Observe(commentary, snapshot, selectionTime, playing,
+        var immediateFollowUp = originalEndedThisFrame && tacticalPreparation.FollowUpHasNoWait;
+        var decision = tacticalPreparation.Observe(commentary, snapshot, now, playing,
             cue => voiceLock.ForCue(cue, requestedVoiceSignature).HasRecording(cue),
             line => CanUseLiveSentence(line) && !recentCommentary.WouldRepeat(line.Speech, now),
-            keepTacticalTiming, tacticalBudget?.CanRequest == true, out var readiness, CanPrepareTacticalLine);
+            keepTacticalTiming, tacticalBudget?.CanRequest == true, out var readiness, CanPrepareTacticalLine,
+            followUpNow: immediateFollowUp ? followUpDeadline : Time.realtimeSinceStartupAsDouble);
         if (commentary.WaitingForGoalDetails(now))
             nextPoll = Math.Min(nextPoll, now + 0.05f);
         if (liveSpeech is { Started: true })
@@ -1362,11 +1365,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
                 EndLiveSpeech(LiveSpeechRejection(readiness.Value));
             else if (ReferenceEquals(decision.Next, waiting.Cue))
             {
-                if (waiting.Cue.TacticalTopic != null && followUpDeadline is double deadline &&
-                    PlaybackClockNow() > deadline)
-                    SkipLiveSpeech("超过接话窗口");
-                else
-                    AdvanceLiveSpeech(now);
+                AdvanceLiveSpeech(now, waiting.Cue.TacticalTopic != null && !immediateFollowUp ? followUpDeadline : null);
                 UpdateTactics(snapshot, now, keepTacticalTiming);
                 return;
             }
@@ -1507,15 +1506,12 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
         return false;
     }
 
-    private double PlaybackClockNow() => Time.realtimeSinceStartupAsDouble + playbackClockOffset;
-
     [HideFromIl2Cpp]
     private bool CanPrepareTacticalLine(LiveLine line) =>
         line.Text.Length <= configuration.TacticalAnalysisMaxCharacters &&
         CanUseLiveSentence(line) && tacticalPreparation.CanDispatch(line.Speech) &&
         !recentCommentary.WouldRepeat(line.Speech, Time.unscaledTime) &&
-        tacticalBudget?.CanRequest == true &&
-        DoubaoSpeechClient.EstimateBillableCharacters(line.Text) <= tacticalBudget.Limit - tacticalBudget.Used;
+        tacticalBudget?.CanFit(DoubaoSpeechClient.EstimateBillableCharacters(line.Text)) == true;
 
     [HideFromIl2Cpp]
     private bool CanUseLiveSentence(LiveLine line) =>
@@ -1869,7 +1865,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
     }
 
     [HideFromIl2Cpp]
-    private void AdvanceLiveSpeech(float now)
+    private void AdvanceLiveSpeech(float now, double? followUpDeadline = null)
     {
         var audio = liveSpeech;
         if (audio.Started)
@@ -1889,7 +1885,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
 
         audio.SkipLeadingSilence();
         Record(playbackTimeline.Note(audio.Cue, now, DateTimeOffset.UtcNow, "声音就绪", audio.Line.Id));
-        StartReadyLiveSpeech(audio, now);
+        StartReadyLiveSpeech(audio, now, followUpDeadline);
     }
 
     [HideFromIl2Cpp]
@@ -1901,7 +1897,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
     };
 
     [HideFromIl2Cpp]
-    private void StartReadyLiveSpeech(LiveSpeechAudio audio, float now)
+    private void StartReadyLiveSpeech(LiveSpeechAudio audio, float now, double? followUpDeadline)
     {
         var buffer = Array.Empty<float>();
         AudioClip.PCMReaderCallback read = (Action<Il2CppStructArray<float>>)(output =>
@@ -1919,10 +1915,11 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
             return;
         }
         livePcmReader = read;
-        audio.Started = StartPlayback(clip, now);
+        audio.Started = StartPlayback(clip, now, followUpDeadline);
         if (!audio.Started)
         {
-            SkipLiveSpeech("游戏未能开播");
+            SkipLiveSpeech(followUpDeadline.HasValue && Time.realtimeSinceStartupAsDouble > followUpDeadline.Value
+                ? "超过接话窗口" : "游戏未能开播");
             return;
         }
         tactics.MarkSpoken(audio.Line);
@@ -2083,7 +2080,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
     }
 
     [HideFromIl2Cpp]
-    private bool StartPlayback(AudioClip clip, float now)
+    private bool StartPlayback(AudioClip clip, float now, double? followUpDeadline = null)
     {
         if (speaker == null)
         {
@@ -2102,6 +2099,11 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
         playingClip = clip;
         speaker.clip = clip;
         speaker.volume = 1f;
+        if (followUpDeadline is double deadline && Time.realtimeSinceStartupAsDouble > deadline)
+        {
+            StopPlayback(now);
+            return false;
+        }
         speaker.Play();
         if (speaker.isPlaying)
             return true;

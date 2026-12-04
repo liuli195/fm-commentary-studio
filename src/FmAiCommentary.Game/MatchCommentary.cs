@@ -548,7 +548,10 @@ internal sealed class MatchCommentary
     }
 
     internal bool CanContinueTactical(CommentaryCue cue, MatchSnapshot frame, bool normalTacticalTiming) =>
-        frame.FastForwarding || normalTacticalTiming && TacticalPhase(frame) != null && TacticalContentApplies(cue, frame);
+        frame.FastForwarding || normalTacticalTiming && TacticalContentApplies(cue, frame) &&
+        (cue.TacticalTopic is { } original
+            ? FollowUpApplies(original, frame) && !goalUnderReview && !penaltyUnderReview
+            : TacticalPhase(frame) != null);
 
     internal bool HasTacticalHighlight(double now) => goalUnderReview || penaltyUnderReview || WaitingForGoalDetails(now) ||
         pending.Any(other => BroadcastTier(other.Scene) == 2 && !HasExpired(other, now)) ||

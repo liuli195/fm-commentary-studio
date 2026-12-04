@@ -188,6 +188,9 @@ internal static class TacticalFollowUpCheck
         Check(!match.TacticalIntervalElapsed(65.99) && match.TacticalIntervalElapsed(66),
             "The actual tactical opening starts the unchanged interval.");
         Check(!preparation.ReserveSpeech(line.Speech, budget, 1), "A paid sentence must not be charged again.");
+        var shortBudget = new MatchStreamingBudget(MatchStreamingBudget.YuanPerCharacter * 2);
+        Check(!shortBudget.CanFit(3) && !shortBudget.CanRequest && shortBudget.Used == 0 && !shortBudget.TryReserve(1),
+            "Preflight rejection must stop an insufficient match budget without charging.");
 
         var invalidated = new TacticalPreparation();
         var invalidatedMatch = new MatchCommentary(reportHighlightQueued: invalidated.OfferHighlight);
@@ -333,17 +336,18 @@ internal static class TacticalFollowUpCheck
             follow.AdvanceWriting(selector, frame, 10.2, 0,
                 cue => new LiveSpeechAudio(followVoice, voice, cue, line), _ => throw new InvalidOperationException());
             using var audio = follow.Speech;
-            if (readyAt < 12)
+            if (readyAt <= 12)
             {
                 followHandler.Complete(response);
                 await audio.Response.WaitAsync(TimeSpan.FromSeconds(3));
-                Check(Next(Frame(1701), readyAt, playing: true) == null, "An early reply cannot interrupt the original.");
+                if (readyAt < 12)
+                    Check(Next(Frame(1701), readyAt, playing: true) == null, "An early reply cannot interrupt the original.");
             }
             Check(follow.EndOriginal(original, 12, natural: true), "The real finish starts the window.");
             if (readyAt > 12)
                 Check(Next(Frame(1702, 2, "EventRestartThrowIn"), 12) == null,
                     "Ordinary candidates arriving during the window are skipped.");
-            if (readyAt >= 12)
+            if (readyAt > 12)
             {
                 followHandler.Complete(response);
                 await audio.Response.WaitAsync(TimeSpan.FromSeconds(3));
@@ -353,7 +357,12 @@ internal static class TacticalFollowUpCheck
             var next = Next(after, Math.Max(12, readyAt));
             Check(next?.Scene == expected, $"Select exactly the eligible line at {readyAt}, window {window}. Got {next?.Scene}.");
             if (next?.Scene == CommentaryScene.TacticalAnalysis)
+            {
                 selector.MarkPlaybackStarted(next, Math.Max(12, readyAt));
+                if (readyAt == 12.99)
+                    Check(selector.CanContinueTactical(next, Frame(1703, mode: MatchMode.Idle), normalTacticalTiming: true),
+                        "A follow-up that starts during a normal pause can finish.");
+            }
             follow.DetachSpeech();
             if (!newHighlight)
                 Check(Next(Frame(1704), 14.5) == null, "Neither the follow-up nor skipped ordinary cues can be replayed.");

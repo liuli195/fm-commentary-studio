@@ -29,17 +29,27 @@ internal sealed class MatchStreamingBudget
         }
     }
 
+    internal bool CanFit(int characters)
+    {
+        lock (gate) return CheckAvailable(characters);
+    }
+
+    private bool CheckAvailable(int characters)
+    {
+        if (stopped || characters <= 0)
+            return false;
+        if (characters <= Limit - Used)
+            return true;
+        stopped = true;
+        return false;
+    }
+
     internal bool TryReserve(int characters)
     {
         lock (gate)
         {
-            if (stopped || characters <= 0)
+            if (!CheckAvailable(characters))
                 return false;
-            if (characters > Limit - Used)
-            {
-                stopped = true;
-                return false;
-            }
             Used += characters;
             return true;
         }

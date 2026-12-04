@@ -21,6 +21,7 @@ internal sealed class TacticalPreparation
     internal bool IsWriting => writing != null;
     internal bool HasFollowUp => followUp.HasValue;
     internal double? FollowUpDeadline => followUp?.EndsAt;
+    internal bool FollowUpHasNoWait => followUp is { Seconds: 0 };
     internal Action<string> ReportFollowUp { get; set; }
     internal LiveSpeechAudio Speech { get; private set; }
 
@@ -45,10 +46,12 @@ internal sealed class TacticalPreparation
     {
         if (followUp is not { } state || !ReferenceEquals(state.Original, cue))
             return false;
-        if (natural)
-            followUp = (cue, state.Seconds, now + state.Seconds);
-        else
+        if (!natural)
             CancelFollowUp("原播报未自然结束");
+        else if (state.Seconds == 0 && Speech is not { Ready: true })
+            CancelFollowUp("原播报结束时声音未就绪");
+        else
+            followUp = (cue, state.Seconds, now + state.Seconds);
         return true;
     }
 
@@ -195,8 +198,10 @@ internal sealed class TacticalPreparation
 
     internal CommentaryDecision Observe(MatchCommentary match, MatchSnapshot snapshot, double now, bool playing,
         Func<CommentaryCue, bool> hasRecording, Predicate<LiveLine> permitted, bool keepTiming,
-        bool allowTactics, out LiveSpeechReadiness? readiness, Predicate<LiveLine> canPrepare = null)
+        bool allowTactics, out LiveSpeechReadiness? readiness, Predicate<LiveLine> canPrepare = null,
+        double? followUpNow = null)
     {
+        var windowTime = followUpNow ?? now;
         var followUpSpeech = Speech is { Started: false, Cue.TacticalTopic: not null };
         readiness = Speech is { Started: false } waiting
             ? LiveSpeechTransition.Inspect(waiting, now, permitted,
@@ -214,7 +219,7 @@ internal sealed class TacticalPreparation
                 (completed.Result == null || canPrepare?.Invoke(completed.Result) == false))
                 CancelFollowUp(completed.Result == null ? "写词留白" : "台词不可配音");
             else if (active.EndsAt is double deadline &&
-                (now > deadline || now == deadline && readiness != LiveSpeechReadiness.Ready))
+                (windowTime > deadline || windowTime == deadline && readiness != LiveSpeechReadiness.Ready))
                 CancelFollowUp("超过接话窗口");
         }
         if (followUpSpeech && !followUp.HasValue)
