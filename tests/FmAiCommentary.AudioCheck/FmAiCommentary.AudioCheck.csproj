@@ -4,6 +4,7 @@
     <TargetFramework>net10.0</TargetFramework>
   </PropertyGroup>
   <ItemGroup>
+    <EmbeddedResource Include="../../src/FmAiCommentary.Game/Assets/config.example.json" LogicalName="FmAiCommentary.DefaultSettings" WithCulture="false" />
     <EmbeddedResource Include="Assets/legacy-base-lines.zh-CN.tsv" LogicalName="FmAiCommentary.Tests.LegacyBaseLines" WithCulture="false" />
     <EmbeddedResource Include="../../src/FmAiCommentary.Game/Assets/starter-positions.tsv" LogicalName="FmAiCommentary.StarterPositions" WithCulture="false" />
     <Compile Include="../../src/FmAiCommentary.Game/StarterDrafts.cs" Link="StarterDrafts.cs" />
@@ -32,11 +33,13 @@
     <Compile Include="../../src/FmAiCommentary.Game/AggregateCommentary.cs" Link="AggregateCommentary.cs" />
     <Compile Include="../../src/FmAiCommentary.Game/PluginConfiguration.cs" Link="PluginConfiguration.cs" />
     <Compile Include="../../src/FmAiCommentary.Game/RecordingCatalog.cs" Link="RecordingCatalog.cs" />
+    <Compile Include="../../src/FmAiCommentary.Game/UsageLedger.cs" Link="UsageLedger.cs" />
     <Compile Include="../../src/FmAiCommentary.Game/PlaybackLog.cs" Link="PlaybackLog.cs" />
     <Compile Include="../../src/FmAiCommentary.Game/PlaybackRepetition.cs" Link="PlaybackRepetition.cs" />
     <Compile Include="../../src/FmAiCommentary.Game/RepetitionStore.cs" Link="RepetitionStore.cs" />
     <Compile Include="../../src/FmAiCommentary.Game/MissingAudio.cs" Link="MissingAudio.cs" />
     <Compile Include="../../src/FmAiCommentary.Game/BaseVoiceCache.cs" Link="BaseVoiceCache.cs" />
+    <Compile Include="../../src/FmAiCommentary.Game/ModelConnectionTest.cs" Link="ModelConnectionTest.cs" />
     <Compile Include="../../src/FmAiCommentary.Game/TextModelClient.cs" Link="TextModelClient.cs" />
     <Compile Include="../../src/FmAiCommentary.Game/AdaptiveLineWriter.cs" Link="AdaptiveLineWriter.cs" />
     <Compile Include="../../src/FmAiCommentary.Game/AdaptiveSceneDescription.cs" Link="AdaptiveSceneDescription.cs" />

@@ -110,7 +110,7 @@ internal sealed class TacticalPreparation
         CancelWriting();
         if (line == null)
             return;
-        if (line.Text.Length > maxCharacters)
+        if (DoubaoSpeechClient.EstimateBillableCharacters(line.Text) > maxCharacters)
         {
             reportError(new InvalidDataException("智能解说正文超过当前配置上限，跳过配音。"));
             return;
@@ -156,6 +156,11 @@ internal sealed class TacticalPreparation
             return false;
         dispatched.Add(key);
         return true;
+    }
+
+    internal void ReleaseUnsentSpeech(SpokenLine line, MatchStreamingBudget budget, int characters)
+    {
+        if (dispatched.Remove(SpokenLine.TextKey(line.Full))) budget.Release(characters);
     }
 
     internal CommentaryDecision Observe(MatchCommentary match, MatchSnapshot snapshot, double now, bool playing,

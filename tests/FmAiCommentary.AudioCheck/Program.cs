@@ -13,6 +13,24 @@ using System.Threading;
 using System.Threading.Tasks;
 using FmAiCommentary;
 
+if (args.SequenceEqual(new[] { "--check-usage" }))
+{
+    await UsageCheck.Run();
+    return;
+}
+
+if (args.SequenceEqual(new[] { "--check-model-connections" }))
+{
+    await ModelConnectionCheck.Run();
+    return;
+}
+
+if (args.SequenceEqual(new[] { "--check-settings" }))
+{
+    SettingsCheck.Run();
+    return;
+}
+
 if (args.Length == 2 && args[0] == "--check-game-settings")
 {
     using var assembly = new PEReader(File.OpenRead(args[1]));
@@ -31,7 +49,10 @@ if (args.Length == 2 && args[0] == "--check-game-settings")
             metadata.GetString(declaringType.Name) == "FontDefinition")
             throw new InvalidDataException("Settings must not use the game's font comparison operators for null checks.");
     }
-    Console.WriteLine("Game settings: no native FontDefinition comparison operators in the compiled plugin.");
+    var members = metadata.MemberReferences.Select(handle => metadata.GetString(metadata.GetMemberReference(handle).Name)).ToHashSet();
+    if (!members.Contains("get_textInput") || !members.Contains("get_textElement"))
+        throw new InvalidDataException("Settings must reach the editable input surface and its displayed text for skin-independent styling.");
+    Console.WriteLine("Game settings: checked font comparisons and access to the editable input and text elements.");
     return;
 }
 
@@ -3073,6 +3094,9 @@ var lateMissReport = new MatchSnapshot(1006, 0, 0, MatchMode.Highlights, pairedM
 if (match.Observe(lateMissReport, 2, false, _ => true).Next != null)
     throw new InvalidDataException("A delayed second report replayed an already announced missed shot.");
 
+await UsageCheck.Run();
+await ModelConnectionCheck.Run();
+SettingsCheck.Run();
 var configDirectory = Directory.CreateTempSubdirectory("fm-ai-config-");
 try
 {
@@ -3082,8 +3106,8 @@ try
           "enabled": true,
           "textModels": [{"id":"a","name":"First","model":"test-a","endpoint":"https://example.invalid/v1/chat/completions","apiKey":"sample-only"},{"id":"b","name":"Second","model":"test-b","endpoint":"http://localhost/v1/chat/completions"}],
           "voiceProfiles": [
-            {"id":"voice","name":"Voice","voice":"sample","provider":"sample-provider","apiKey":"voice-sample-only"},
-            {"id":"voice-alt","name":"Other voice","voice":"sample-alt","style":"excited","provider":"sample-provider","apiKey":"other-sample-only"}
+            {"id":"voice","name":"Voice","voice":"sample","provider":"doubao-voice","apiKey":"voice-sample-only"},
+            {"id":"voice-alt","name":"Other voice","voice":"sample-alt","style":"excited","provider":"doubao-voice","apiKey":"other-sample-only"}
           ],
           "activeTextModel": "a",
           "activeVoiceProfile": "voice",
@@ -3095,7 +3119,7 @@ try
     if (!loaded.Enabled || loaded.ActiveTextModel != "a" || loaded.TextModels.Count != 2 ||
         loaded.ActiveVoiceProfile != "voice" || loaded.VoiceProfiles.Count != 2 ||
         loaded.SelectedTextModel is not { Model: "test-a", Endpoint: "https://example.invalid/v1/chat/completions", ApiKey: "sample-only" } ||
-        loaded.SelectedVoice is not { Provider: "sample-provider", Voice: "sample" } ||
+        loaded.SelectedVoice is not { Provider: "doubao-voice", Voice: "sample" } ||
         loaded.SelectedVoice.VoiceSignature.Contains(loaded.SelectedVoice.ApiKey, StringComparison.Ordinal))
         throw new InvalidDataException("The configuration did not load the existing choices.");
     using var fakeTextClient = new System.Net.Http.HttpClient(new TestHttpHandler(async request =>

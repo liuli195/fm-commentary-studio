@@ -61,10 +61,12 @@ def build_candidate(loader: Path, output: Path, materials: Path, unity_libs: Pat
             raise ValueError("整包必须关闭加载器日志窗口，并保留文件日志。")
         settings = game / "Assets/config.example.json"
         config = json.loads(settings.read_text(encoding="utf-8"))
-        if any(item["apiKey"] or item.get("voice") for item in config["voiceProfiles"]) or any(
-            item["apiKey"] or item["endpoint"] for item in config["textModels"]
-        ) or config.get("backgroundSearch") != {"enabled": False}:
+        if any(item["apiKey"] or item["voice"] or item["libraryOrigin"] for item in config["voiceProfiles"]) or any(
+            item["apiKey"] or item["endpoint"] or item["model"] for item in config["textModels"]
+        ) or config["voiceTranscriptEndpoint"] or config["starterLibraryKey"] or config["libraryStyle"]:
             raise ValueError("配置样例含配音音色、写词地址或密钥。")
+        if config.get("backgroundSearch") != {"enabled": True}:
+            raise ValueError("配置样例必须开启联网搜索。")
         project_files = {
             "BepInEx/config/BepInEx.cfg": loader_config,
             f"{PLUGIN_DIR}/FmAiCommentary.dll": compiled / "FmAiCommentary.dll",

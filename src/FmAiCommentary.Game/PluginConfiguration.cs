@@ -11,7 +11,7 @@ internal enum ModelChoices { Text, Voice }
 
 internal sealed class ModelChoice
 {
-    internal const string ChatCompletions = "chat-completions", Responses = "responses";
+    internal const string ChatCompletions = "chat-completions", Responses = "responses", AnthropicMessages = "anthropic-messages";
     internal string ApiType { get; }
     internal string Id { get; }
     internal string Name { get; }
@@ -27,13 +27,15 @@ internal sealed class ModelChoice
         ApiType = options["apiType"]?.GetValue<string>()?.Trim() ?? ChatCompletions;
         Name = name;
         Endpoint = options["endpoint"]?.GetValue<string>()?.Trim() ?? "";
+        LibraryOrigin = options["libraryOrigin"]?.GetValue<string>() ?? Endpoint;
         ApiKey = options["apiKey"]?.GetValue<string>() ?? "";
         Model = options["model"]?.GetValue<string>()?.Trim() ?? "";
         Provider = options["provider"]?.GetValue<string>()?.Trim() ?? "";
         Voice = options["voice"]?.GetValue<string>()?.Trim() ?? "";
     }
 
-    internal string VoiceSignature => JsonSerializer.Serialize(new[] { Provider, Endpoint, Model, Voice });
+    private string LibraryOrigin { get; }
+    internal string VoiceSignature => JsonSerializer.Serialize(new[] { Provider, LibraryOrigin, Model, Voice });
 }
 
 internal sealed class PluginConfiguration
@@ -42,15 +44,26 @@ internal sealed class PluginConfiguration
     internal const double DefaultRoutineInterval = 18;
     internal const double DefaultStateOfPlayInterval = 25;
     internal const double DefaultTacticalAnalysisInterval = 25;
-    internal const int DefaultTacticalAnalysisMaxCharacters = 50;
+    internal const int DefaultTacticalAnalysisMaxCharacters = 100;
     internal double RoutineCommentaryIntervalSeconds { get; }
     internal double StateOfPlayIntervalSeconds { get; }
     internal double TacticalAnalysisIntervalSeconds { get; }
     internal int TacticalAnalysisMaxCharacters { get; }
-    private static readonly JsonSerializerOptions Formatting = new() { WriteIndented = true };
+    private static readonly JsonSerializerOptions Formatting = new() { WriteIndented = true, Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
     internal bool Enabled { get; }
     internal bool CaptureLiveSpeech { get; }
-    internal decimal MatchStreamingBudgetYuan { get; }
+    internal int MatchStreamingBudgetCharacters { get; }
+    internal string LibraryStyle { get; }
+    internal string StarterLibraryKey { get; }
+    private readonly JsonObject document;
+    private static readonly JsonObject Defaults = LoadTemplate();
+    internal static string DefaultStyle => Read<string>(Defaults, "commentaryStyle");
+
+    private static JsonObject LoadTemplate()
+    {
+        using var resource = typeof(PluginConfiguration).Assembly.GetManifestResourceStream("FmAiCommentary.DefaultSettings");
+        return JsonNode.Parse(resource).AsObject();
+    }
     internal string CommentaryStyle { get; }
     internal int VoiceLibraryCapacityMb { get; }
     internal int SentencePlaysPerMatch { get; }
@@ -68,28 +81,32 @@ internal sealed class PluginConfiguration
 
     private PluginConfiguration(JsonObject root)
     {
-        Enabled = root["enabled"]?.GetValue<bool>() ?? true;
-        RoutineCommentaryIntervalSeconds = ReadInterval(root, "routineCommentaryIntervalSeconds", DefaultRoutineInterval);
-        StateOfPlayIntervalSeconds = ReadInterval(root, "stateOfPlayIntervalSeconds", DefaultStateOfPlayInterval);
-        TacticalAnalysisIntervalSeconds = ReadInterval(root, "tacticalAnalysisIntervalSeconds", DefaultTacticalAnalysisInterval);
-        TacticalAnalysisMaxCharacters = root["tacticalAnalysisMaxCharacters"] is JsonValue tacticalLength &&
-            tacticalLength.TryGetValue<int>(out var characters) && characters > 0
-            ? characters : DefaultTacticalAnalysisMaxCharacters;
-        CaptureLiveSpeech = root["captureLiveSpeech"]?.GetValue<bool>() ?? false;
-        MatchStreamingBudgetYuan = root.ContainsKey("matchStreamingBudgetYuan")
-            ? root["matchStreamingBudgetYuan"]?.GetValue<decimal>() ?? throw new InvalidDataException("单场配音预算须为数字。")
-            : 0.15m;
-        if (MatchStreamingBudgetYuan < 0 || MatchStreamingBudgetYuan > MatchStreamingBudget.MaxYuan)
-            throw new InvalidDataException("单场配音预算超出有效范围。");
-        CommentaryStyle = root["commentaryStyle"]?.GetValue<string>()?.Trim() ?? "";
+        document = root;
+        Enabled = Read<bool>(root, "enabled");
+        RoutineCommentaryIntervalSeconds = ReadInterval(root, "routineCommentaryIntervalSeconds");
+        StateOfPlayIntervalSeconds = ReadInterval(root, "stateOfPlayIntervalSeconds");
+        TacticalAnalysisIntervalSeconds = ReadInterval(root, "tacticalAnalysisIntervalSeconds");
+        TacticalAnalysisMaxCharacters = Read<int>(root, "tacticalAnalysisMaxBillableCharacters");
+        MatchStreamingBudgetCharacters = Read<int>(root, "matchStreamingBudgetCharacters");
+        if (TacticalAnalysisMaxCharacters < 0 || MatchStreamingBudgetCharacters < 0)
+            throw new InvalidDataException("单句和单场计费字符上限不能小于零。");
+        CaptureLiveSpeech = Read<bool>(root, "captureLiveSpeech");
+        CommentaryStyle = Read<string>(root, "commentaryStyle").Trim();
+        if (CommentaryStyle.Length == 0)
+            throw new InvalidDataException("请填写解说风格。");
+        LibraryStyle = Read<string>(root, "libraryStyle");
+        StarterLibraryKey = Read<string>(root, "starterLibraryKey");
+        if (StarterLibraryKey.Length > 0 && (StarterLibraryKey.Length != 64 ||
+            !StarterLibraryKey.All(Uri.IsHexDigit)))
+            throw new InvalidDataException("starterLibraryKey 不是有效的录音库编号。");
         if (CommentaryStyle.Length > 2000)
             throw new InvalidDataException("解说风格最多 2000 个字符。");
-        VoiceLibraryCapacityMb = root["voiceLibraryCapacityMb"]?.GetValue<int>() ?? DefaultVoiceLibraryCapacityMb;
-        SentencePlaysPerMatch = root["sentencePlaysPerMatch"]?.GetValue<int>() ?? 2;
-        CrossMatchWindow = root["crossMatchWindow"]?.GetValue<int>() ?? 6;
-        CrossMatchRepeatRatio = root["crossMatchRepeatRatio"]?.GetValue<double>() ?? 1;
-        CrossMatchRotationGap = root["crossMatchRotationGap"]?.GetValue<int>() ?? 1;
-        VoiceTranscriptEndpoint = root["voiceTranscriptEndpoint"]?.GetValue<string>()?.Trim() ?? "";
+        VoiceLibraryCapacityMb = Read<int>(root, "voiceLibraryCapacityMb");
+        SentencePlaysPerMatch = Read<int>(root, "sentencePlaysPerMatch");
+        CrossMatchWindow = Read<int>(root, "crossMatchWindow");
+        CrossMatchRepeatRatio = Read<double>(root, "crossMatchRepeatRatio");
+        CrossMatchRotationGap = Read<int>(root, "crossMatchRotationGap");
+        VoiceTranscriptEndpoint = Read<string>(root, "voiceTranscriptEndpoint").Trim();
         if (VoiceLibraryCapacityMb <= 0)
             throw new InvalidDataException("通用语音库容量必须大于零。");
         if (SentencePlaysPerMatch < 1)
@@ -99,49 +116,208 @@ internal sealed class PluginConfiguration
             throw new InvalidDataException("跨场观察至少两场，重复比例须大于零且不超过 1，换新间隔至少一场。");
         TextModels = ReadChoices(root["textModels"]);
         VoiceProfiles = ReadChoices(root["voiceProfiles"]);
-        ActiveTextModel = root["activeTextModel"]?.GetValue<string>() ?? "";
-        ActiveVoiceProfile = root["activeVoiceProfile"]?.GetValue<string>() ?? "";
-        if (root["backgroundSearch"] is JsonObject search && search["enabled"] is JsonValue flag &&
-            flag.TryGetValue<bool>(out var enabled) && enabled && SelectedTextModel is { } selected)
+        ActiveTextModel = Read<string>(root, "activeTextModel");
+        ActiveVoiceProfile = Read<string>(root, "activeVoiceProfile");
+        if (ActiveTextModel != "" && SelectedTextModel == null || ActiveVoiceProfile != "" && SelectedVoice == null)
+            throw new InvalidDataException("当前选择的模型编号不在清单中。");
+        if (VoiceTranscriptEndpoint != "" && !VoiceTranscriptClient.IsLocalEndpoint(VoiceTranscriptEndpoint))
+            throw new InvalidDataException("voiceTranscriptEndpoint 必须指向本机。");
+        foreach (var row in TextModels.Concat(VoiceProfiles))
+            if (row.ApiKey.Any(char.IsControl))
+                throw new InvalidDataException("模型密钥不能包含换行或控制字符。");
+        foreach (var voice in VoiceProfiles)
+            if (voice.Provider != DoubaoSpeechClient.Provider || voice.Model != DoubaoSpeechClient.Model ||
+                voice.Voice != "" && !System.Text.RegularExpressions.Regex.IsMatch(voice.Voice, @"\A[A-Za-z0-9_-]+\z"))
+                throw new InvalidDataException("请检查豆包配音模型和音色编号。");
+        foreach (var model in TextModels)
+        {
+            if (model.ApiType is not (ModelChoice.ChatCompletions or ModelChoice.Responses or ModelChoice.AnthropicMessages))
+                throw new InvalidDataException("解说模型的接口类型无效。");
+            if (model.Endpoint != "" && (!Uri.TryCreate(model.Endpoint, UriKind.Absolute, out var uri) ||
+                uri.Scheme is not ("http" or "https") || uri.Host.Length == 0))
+                throw new InvalidDataException("请填写有效的解说模型服务地址。");
+        }
+        if (root["backgroundSearch"] is not JsonObject search) throw new InvalidDataException("backgroundSearch 必须是一组设置。");
+        if (Read<bool>(search, "enabled") && SelectedTextModel is { Endpoint.Length: > 0, Model.Length: > 0 } selected)
             BackgroundSearch = new(selected.Model, selected.ApiKey, selected.Endpoint, selected.ApiType);
     }
 
-    internal static PluginConfiguration Load(string path) => new(ReadFile(path));
-
-    private static double ReadInterval(JsonObject root, string key, double fallback)
+    internal static JsonObject EditServices(PluginConfiguration config)
     {
-        if (!root.TryGetPropertyValue(key, out var node))
-            return fallback;
-        if (node is JsonValue value && value.TryGetValue<double>(out var seconds) && double.IsFinite(seconds) && seconds >= 0)
-            return seconds;
-        throw new InvalidDataException($"{key} 须为大于或等于零的秒数。");
+        var draft = config.Edit();
+        foreach (var (listKey, activeKey) in new[] { ("textModels", "activeTextModel"), ("voiceProfiles", "activeVoiceProfile") })
+        {
+            var rows = draft[listKey].AsArray();
+            if (rows.Count == 0) rows.Add(Copy(Defaults[listKey][0]));
+            if (Read<string>(draft, activeKey).Length == 0)
+                draft[activeKey] = Read<string>(rows[0].AsObject(), "id");
+        }
+        return draft;
+    }
+
+    internal JsonObject Edit() => Copy(document).AsObject();
+    private static JsonNode Copy(JsonNode value) => JsonNode.Parse(value.ToJsonString());
+
+    private static double ReadInterval(JsonObject root, string key)
+    {
+        var interval = Read<double>(root, key);
+        if (!double.IsFinite(interval) || interval < 0)
+            throw new InvalidDataException($"{key} 须为大于或等于零的秒数。");
+        return interval;
+    }
+
+    private static T Read<T>(JsonObject root, string key)
+    {
+        if (root[key] is JsonValue value && value.TryGetValue<T>(out var result))
+            return result;
+        throw new InvalidDataException($"{key} 的值无效。");
+    }
+
+    internal static PluginConfiguration Load(string path, ReadyStarterProfile ready = null)
+    {
+        var exists = File.Exists(path);
+        var root = ReadFile(path);
+        var original = root.ToJsonString();
+        var old = !root.ContainsKey("schemaVersion") || Read<int>(root, "schemaVersion") == 1;
+        if (!old && Read<int>(root, "schemaVersion") != 2)
+            throw new InvalidDataException("配置文件版本无法识别。");
+        if (old)
+        {
+            var oldStyle = root["commentaryStyle"] == null ? "" : Read<string>(root, "commentaryStyle").Trim();
+            root["libraryStyle"] = oldStyle;
+            if (oldStyle.Length == 0) root["commentaryStyle"] = DefaultStyle;
+            root["schemaVersion"] = 2;
+        }
+        ConvertLegacy(root, "matchStreamingBudgetYuan", "matchStreamingBudgetCharacters",
+            amount => decimal.Floor(amount / MatchStreamingBudget.YuanPerCharacter), false);
+        ConvertLegacy(root, "tacticalAnalysisMaxCharacters", "tacticalAnalysisMaxBillableCharacters", amount => amount * 2, true);
+        foreach (var pair in Defaults)
+            if (!root.ContainsKey(pair.Key)) root[pair.Key] = Copy(pair.Value);
+        if (root["backgroundSearch"] is not JsonObject search)
+            throw new InvalidDataException("backgroundSearch 必须是一组设置。");
+        if (!search.ContainsKey("enabled")) search["enabled"] = true;
+        Read<bool>(search, "enabled");
+        foreach (var name in new[] { "textModels", "voiceProfiles" })
+        {
+            if (root[name] is not JsonArray list) throw new InvalidDataException($"{name} 必须是列表。");
+            foreach (var item in list)
+            {
+                if (item is not JsonObject row) throw new InvalidDataException($"{name} 的模型条目无效。");
+                var id = Read<string>(row, "id");
+                if (name == "voiceProfiles" && row.ContainsKey("endpoint"))
+                {
+                    var origin = old && row["endpoint"] == null ? "" : Read<string>(row, "endpoint").Trim();
+                    if (row.ContainsKey("libraryOrigin") && Read<string>(row, "libraryOrigin") != origin)
+                        throw new InvalidDataException("配音旧库归属有冲突。");
+                    row["libraryOrigin"] = origin;
+                    row.Remove("endpoint");
+                }
+                foreach (var field in Defaults[name][0].AsObject())
+                {
+                    if (!row.ContainsKey(field.Key) || old && row[field.Key] == null)
+                        row[field.Key] = field.Key == "name" ? JsonValue.Create(id) : Copy(field.Value);
+                    Read<string>(row, field.Key);
+                }
+                if (string.IsNullOrWhiteSpace(Read<string>(row, "name"))) row["name"] = id;
+            }
+        }
+        var config = new PluginConfiguration(root);
+        if (old && config.SelectedTextModel is { } writer)
+        {
+            var folder = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(path)), "starter-drafts");
+            root["starterLibraryKey"] = StarterDrafts.ResolveKey(folder, writer, config.TextModels, config.LibraryStyle, ready);
+            config = new PluginConfiguration(root);
+        }
+        if (!exists || original != root.ToJsonString()) Write(path, root);
+        return config;
+    }
+
+    private static void ConvertLegacy(JsonObject root, string oldKey, string key, Func<decimal, decimal> convert, bool integer)
+    {
+        if (!root.ContainsKey(oldKey)) return;
+        var previous = Read<decimal>(root, oldKey);
+        if (previous < 0 || previous > int.MaxValue || integer && decimal.Truncate(previous) != previous)
+            throw new InvalidDataException($"{oldKey} 超出有效范围。");
+        var converted = convert(previous);
+        if (converted > int.MaxValue || root.ContainsKey(key) && Read<int>(root, key) != converted)
+            throw new InvalidDataException($"{oldKey} 与 {key} 冲突或超出有效范围。");
+        root[key] = (int)converted;
+        root.Remove(oldKey);
+    }
+
+    internal PluginConfiguration SaveSettings(string path, JsonObject draft, bool saveServices)
+    {
+        var next = Edit();
+        next["commentaryStyle"] = Read<string>(draft, "commentaryStyle");
+        if (saveServices)
+        {
+            var form = EditServices(this);
+            var firstSetup = ActiveTextModel == "" && ActiveVoiceProfile == "" &&
+                TextModels.All(model => model.Model == "" && model.Endpoint == "") &&
+                VoiceProfiles.All(voice => voice.Voice == "" && voice.ApiKey == "");
+            ApplyService("textModels", "activeTextModel", ModelChoices.Text);
+            ApplyService("voiceProfiles", "activeVoiceProfile", ModelChoices.Voice);
+
+            void ApplyService(string listKey, string activeKey, ModelChoices kind)
+            {
+                var selected = Read<string>(draft, activeKey);
+                var originalRows = form[listKey].AsArray().ToDictionary(row => Read<string>(row.AsObject(), "id"));
+                var changedSelection = selected != Read<string>(form, activeKey);
+                var changedRows = false;
+                foreach (var row in draft[listKey].AsArray().Select(node => node.AsObject()))
+                {
+                    var id = Read<string>(row, "id");
+                    var changed = !originalRows.TryGetValue(id, out var before) || before.ToJsonString() != row.ToJsonString();
+                    changedRows |= changed;
+                    var required = kind == ModelChoices.Text ? ("endpoint", "model") : ("voice", "apiKey");
+                    var complete = !string.IsNullOrWhiteSpace(Read<string>(row, required.Item1)) &&
+                        !string.IsNullOrWhiteSpace(Read<string>(row, required.Item2));
+                    var missingWriterKey = kind == ModelChoices.Text && Read<string>(row, "apiType").Trim() == ModelChoice.AnthropicMessages &&
+                        string.IsNullOrWhiteSpace(Read<string>(row, "apiKey"));
+                    complete &= !missingWriterKey;
+                    if (id == selected && complete && Read<string>(document, activeKey) == "") changedSelection = true;
+                    if (!complete && (changed || id == selected && (changedSelection || firstSetup)))
+                        throw new InvalidDataException(missingWriterKey ? "请填写解说模型的访问密钥。" :
+                            kind == ModelChoices.Text ? "请填写解说模型的服务地址和模型名称。" :
+                            "请填写配音模型的音色编号和配音密钥。");
+                }
+                if (!firstSetup && !changedRows && !changedSelection) return;
+                next[listKey] = Copy(draft[listKey]);
+                next[activeKey] = selected;
+            }
+        }
+        if (!File.Exists(path) || ReadFile(path).ToJsonString() != document.ToJsonString())
+            throw new InvalidDataException("配置文件已在面板外更改，请重新打开设置后再保存。");
+        return Save(path, next);
+    }
+
+    private static PluginConfiguration Save(string path, JsonObject root)
+    {
+        var updated = new PluginConfiguration(root);
+        Write(path, root);
+        return updated;
+    }
+
+    private static void Write(string path, JsonObject root)
+    {
+        var temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path)));
+            File.WriteAllText(temporary, root.ToJsonString(Formatting) + Environment.NewLine);
+            File.Move(temporary, path, overwrite: true);
+        }
+        finally
+        {
+            if (File.Exists(temporary)) File.Delete(temporary);
+        }
     }
 
     internal static PluginConfiguration Select(string path, ModelChoices kind, string id)
     {
-        var root = ReadFile(path);
-        var config = new PluginConfiguration(root);
-        var choices = kind == ModelChoices.Text ? config.TextModels : config.VoiceProfiles;
-        foreach (var choice in choices)
-        {
-            if (choice.Id != id)
-                continue;
-
-            root[kind == ModelChoices.Text ? "activeTextModel" : "activeVoiceProfile"] = id;
-            var temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
-            try
-            {
-                File.WriteAllText(temporary, root.ToJsonString(Formatting) + Environment.NewLine);
-                File.Move(temporary, path, overwrite: true);
-            }
-            finally
-            {
-                if (File.Exists(temporary))
-                    File.Delete(temporary);
-            }
-            return new PluginConfiguration(root);
-        }
-        throw new InvalidDataException("所选模型已不在配置文件中。");
+        var root = Load(path).Edit();
+        root[kind == ModelChoices.Text ? "activeTextModel" : "activeVoiceProfile"] = id;
+        return Save(path, root);
     }
 
     private static JsonObject ReadFile(string path)

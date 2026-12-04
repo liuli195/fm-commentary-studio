@@ -47,6 +47,7 @@ internal sealed record MatchBackgroundMaterials(SavedMatchFact[] Saved, Backgrou
 
 internal sealed record BackgroundScope(string Date, BackgroundSubject[] Subjects)
 {
+    internal Guid? UsageMatchId { get; init; }
     internal string Career { get; init; }
     private SaveFileVersion SavedVersion { get; init; }
     private SaveHistorySession SaveSession { get; init; }

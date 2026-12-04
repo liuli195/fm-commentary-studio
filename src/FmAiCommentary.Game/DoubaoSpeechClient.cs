@@ -12,10 +12,10 @@ using System.Threading.Tasks;
 
 namespace FmAiCommentary;
 
-internal enum SpeechPurpose { Recording, Starter, Adaptive, Streaming }
+internal enum SpeechPurpose { Recording, Starter, Adaptive, Streaming, ConnectionTest }
 
 internal readonly record struct SpeechRequestUsage(Guid RequestId, SpeechPurpose Purpose, int Characters, string Result = null,
-    string Diagnostic = null);
+    string Diagnostic = null, string Model = null, Guid? MatchId = null);
 
 internal sealed class DoubaoSpeechClient
 {
@@ -27,20 +27,24 @@ internal sealed class DoubaoSpeechClient
     private readonly HttpClient http;
     private readonly Action<SpeechRequestUsage> reportUsage;
 
-    internal DoubaoSpeechClient(HttpClient http, Action<SpeechRequestUsage> reportUsage = null)
+    private readonly Func<SpeechRequestUsage, Action> prepareUsage;
+
+    internal DoubaoSpeechClient(HttpClient http, Action<SpeechRequestUsage> reportUsage = null,
+        Func<SpeechRequestUsage, Action> prepareUsage = null)
     {
         this.http = http;
         this.reportUsage = reportUsage;
+        this.prepareUsage = prepareUsage;
     }
 
     internal Task<byte[]> SynthesizeAsync(ModelChoice profile, BaseVoiceLine line, CancellationToken cancellation,
-        SpeechPurpose purpose = SpeechPurpose.Recording) =>
-        SynthesizeAsync(profile, line.Text, cancellation, line.Direction, line.Delivery, purpose: purpose);
+        SpeechPurpose purpose = SpeechPurpose.Recording, Guid? matchId = null) =>
+        SynthesizeAsync(profile, line.Text, cancellation, line.Direction, line.Delivery, purpose: purpose, matchId: matchId);
 
     internal async Task<byte[]> SynthesizeAsync(ModelChoice profile, string text, CancellationToken cancellation,
         string direction = "", VoiceDelivery delivery = default,
         Action<byte[]> audioChunk = null, SpeechPurpose purpose = SpeechPurpose.Recording, Func<int, bool> allowDispatch = null,
-        Action<SpeechRequestUsage> onDispatch = null)
+        Action<SpeechRequestUsage> onDispatch = null, Action<int> onUndispatched = null, Guid? matchId = null)
     {
         if (profile.Provider != Provider || profile.Model != Model || !delivery.IsValid ||
             !Regex.IsMatch(profile.Voice, @"\A[A-Za-z0-9_-]+\z") || string.IsNullOrWhiteSpace(text))
@@ -79,7 +83,7 @@ internal sealed class DoubaoSpeechClient
 
         cancellation.ThrowIfCancellationRequested();
         var usage = new SpeechRequestUsage(requestId, audioChunk == null ? purpose : SpeechPurpose.Streaming,
-            EstimateBillableCharacters(text));
+            EstimateBillableCharacters(text), Model: profile.Model, MatchId: matchId);
         if (allowDispatch != null && !allowDispatch(usage.Characters))
             throw new OperationCanceledException("本场流式配音额度不足。");
         var dispatched = false;
@@ -89,9 +93,11 @@ internal sealed class DoubaoSpeechClient
         string responseLog = null;
         try
         {
+            var recordDispatch = prepareUsage?.Invoke(usage);
             var pending = http.SendAsync(request, audioChunk != null
                 ? HttpCompletionOption.ResponseHeadersRead : HttpCompletionOption.ResponseContentRead, cancellation);
             dispatched = true;
+            recordDispatch?.Invoke();
             onDispatch?.Invoke(usage);
             reportUsage?.Invoke(usage);
             using var response = await pending.ConfigureAwait(false);
@@ -140,6 +146,7 @@ internal sealed class DoubaoSpeechClient
         }
         finally
         {
+            if (!dispatched) onUndispatched?.Invoke(usage.Characters);
             if (dispatched)
             {
                 if (diagnostic == null && responseStatus.HasValue && result is not ("已收到完整音频" or "已取消"))
