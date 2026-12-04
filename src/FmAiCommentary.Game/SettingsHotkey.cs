@@ -8,7 +8,7 @@ internal sealed class SettingsHotkey
     private const uint KeyDown = 0x0100;
     private const uint WindowDestroyed = 0x0082;
     private const uint F8 = 0x77;
-    private const uint NoInputDevice = 0;
+    private const uint UnavailableInputDevice = 0;
     private const long WasDown = 1L << 30;
 
     // Keep the callback alive for as long as Windows can call it.
@@ -31,7 +31,7 @@ internal sealed class SettingsHotkey
                 Detach();
                 if (window == 0 && SetWindowSubclass(activeWindow, callback, 0, 0)) window = activeWindow;
             }
-            enabled = activeWindow != 0 && activeWindow == window;
+            if (activeWindow != 0 && activeWindow == window) enabled = true;
         }
 
         if (!enabled) pendingWindowPresses = 0;
@@ -43,11 +43,11 @@ internal sealed class SettingsHotkey
 
     private nint ReceiveMessage(nint handle, uint message, nuint key, nint flags, nuint id, nuint data)
     {
-        // Directly delivered window messages have no input device. Device-backed
-        // keyboard events still go through Unity, so a real press only toggles once.
+        // Windows reports no device type for directly sent key messages.
+        // Device-backed keyboard events still go through Unity.
         if (enabled && message == KeyDown && key == F8 && ((long)flags & WasDown) == 0 &&
             GetForegroundWindow() == handle && GetCurrentInputMessageSource(out var source) &&
-            source.DeviceType == NoInputDevice)
+            source.DeviceType == UnavailableInputDevice)
             pendingWindowPresses++;
         else if (message == WindowDestroyed)
         {
