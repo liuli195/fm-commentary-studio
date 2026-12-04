@@ -17,7 +17,7 @@ internal static class UsageCheck
             var now = new DateTime(2026, 10, 1, 23, 59, 0);
             var ledger = new UsageLedger(directory, () => now);
             ledger.ObserveMatch(42, 1200, 0, 0, MatchMode.Highlights, false);
-            var late = ledger.BeginText(false);
+            var late = ledger.BeginText(false)();
             var delayedReply = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
             using var delayedService = new HttpClient(new TestHttpHandler(_ => delayedReply.Task));
             var draft = new ModelChoice("draft", "不会被写入账本的显示名", new JsonObject {
@@ -25,6 +25,12 @@ internal static class UsageCheck
                 ["apiKey"] = "private-key"
             });
             var writing = new TextModelClient(delayedService, ledger.BeginText).WriteAsync(draft, "private-prompt");
+            if (!await ledger.FlushAsync()) throw new Exception("退出时应冲刷已发请求，不等待网络回报。");
+            var pending = await ledger.ReadMatchesAsync();
+            var reopened = await new UsageLedger(directory, () => now).ReadMatchesAsync();
+            if (pending.Matches.Single().Models.SingleOrDefault(m => m.Model == "delayed") is not { Requests: 1, MissingInput: 1 } ||
+                reopened.Matches.Single().Models.All(m => m.Model != "delayed"))
+                throw new Exception("请求已发送但尚未回报，重开账本也应看见这次调用。");
             now = new DateTime(2026, 11, 2);
             // The game can briefly show a different view during an unsuccessful load.
             ledger.ObserveExit(outsideMatch: true, loadingSave: true);
@@ -45,7 +51,7 @@ internal static class UsageCheck
             await writing;
             late(1000000, 20);
             late(1000000, 20);
-            ledger.BeginText(true)(null, 4);
+            ledger.BeginText(true)()(null, 4);
             foreach (var (status, body) in new[] {
                 (HttpStatusCode.BadRequest, """{"usage":{"input_tokens":120,"output_tokens":10}}"""),
                 (HttpStatusCode.OK, """{"choices":[{"message":{"content":"没有联网结果"}}],"usage":{"prompt_tokens":31,"completion_tokens":7}}"""),
@@ -108,10 +114,11 @@ internal static class UsageCheck
             var firstDay = File.ReadLines(Path.Combine(directory, "2026-10-01.jsonl")).Where(line => line.Length > 0)
                 .Select(line => JsonNode.Parse(line)).ToArray();
             var firstMatch = (string)firstDay[0]["Id"];
-            if (firstDay.Length != 3 || (string)firstDay[0]["Kind"] != "match" ||
-                firstDay.Skip(1).Any(row => (string)row["Kind"] != "text" || (string)row["Match"] != firstMatch) ||
+            if (firstDay.Length != 5 || (string)firstDay[0]["Kind"] != "match" ||
+                firstDay.Skip(1).Any(row => (string)row["Kind"] is not ("textSent" or "textUsage") || (string)row["Match"] != firstMatch) ||
                 firstDay.Any(row => row.ToJsonString().Contains("private-", StringComparison.Ordinal)))
                 throw new Exception("迟到请求必须保留开赛当天的时间和第一场的编号。");
+            await CheckPreMatchSearch(Path.Combine(directory, "prematch"), now);
             await CheckTeams(Path.Combine(directory, "teams"), now);
             await CheckLoadNotifications(Path.Combine(directory, "load"), now);
             await CheckConnectionRequestsAndRecovery(Path.Combine(directory, "recovery"), now);
@@ -164,17 +171,77 @@ internal static class UsageCheck
         var text = Entry(Guid.NewGuid(), "text", 4, 0);
         File.WriteAllLines(Path.Combine(directory, now.ToString("yyyy-MM-dd") + ".jsonl"), new[] {
             Entry(id, "match", null, null), text, text, Entry(Guid.NewGuid(), "text", null, 8),
-            Entry(Guid.NewGuid(), "voice", null, null), "{"
+            Entry(Guid.NewGuid(), "voice", null, null)
         });
         var history = await new UsageLedger(directory, () => now).ReadMatchesAsync();
         var match = history.Matches.Single();
         var writer = match.Models.Single(m => m.Kind == "text");
         var speech = match.Models.Single(m => m.Kind == "voice");
-        if (history.Warning == "" || writer.Model != null || writer.Requests != 2 ||
+        if (history.Warning != "" || writer.Model != null || writer.Requests != 2 ||
             writer.Amount(writer.Input, writer.MissingInput) != "4（另有 1 笔未记录）" ||
             writer.Amount(writer.Output, writer.MissingOutput) != "8" ||
             speech.Amount(speech.Voice, speech.MissingVoice) != "未记录")
-            throw new Exception("旧账应保留已知笔数与用量，并标明缺失项。");
+            throw new Exception("旧账缺少配音字符不是坏行，应保留已知笔数与用量。");
+        File.AppendAllText(Directory.GetFiles(directory).Single(), "{");
+        var damaged = await new UsageLedger(directory, () => now).ReadMatchesAsync();
+        if (damaged.Warning == "" || damaged.Retry) throw new Exception("确实的坏行应提示，但不应反复重读。");
+    }
+
+    private static async Task CheckPreMatchSearch(string directory, DateTime now)
+    {
+        var ledger = new UsageLedger(directory, () => now);
+        using var http = new HttpClient(new TestHttpHandler(_ => Task.FromResult(new HttpResponseMessage(HttpStatusCode.BadRequest) {
+            Content = new StringContent("""{"usage":{"input_tokens":7,"output_tokens":1}}""")
+        })));
+        var client = new BackgroundSearchClient(http, ledger.BeginText);
+        async Task Search(long id)
+        {
+            var scope = new BackgroundScope("2026-11-02", Array.Empty<BackgroundSubject>()) { UsageMatchId = ledger.MatchForFixture(id) };
+            try { await client.SearchMatch(new("球队", "主队", "", "队史"), scope.Date,
+                new("search", "", "https://test.invalid/responses", ModelChoice.Responses), _ => {}, default, scope, Array.Empty<BackgroundFact>()); }
+            catch (BackgroundSearchUnavailable) { }
+        }
+        ledger.ObserveTeams(50, "主队", "客队");
+        await Search(50);
+        ledger.ObserveLoadResult(true);
+        ledger.ObserveTeams(50, "甲", "乙");
+        await Search(50);
+        if ((await ledger.ReadMatchesAsync()).Matches.Length != 0) throw new Exception("赛前搜索不能提前算开场。");
+        ledger.ObserveMatch(50, 0, 0, 0, MatchMode.Highlights, true);
+        var first = (await ledger.ReadMatchesAsync()).Matches.Single();
+        if (first.Opponents != "甲 对 乙" || first.Models is not [{ Input: 7, Requests: 1 }] ||
+            (await ledger.ReadAsync(0)).Input != 14) throw new Exception("开赛后只纳入本次赛前搜索，读档前取消的搜索只进总量。");
+        ledger.ObserveMatch(50, 23000, 0, 0, MatchMode.Idle, false, true);
+        ledger.ObserveLoadResult(true);
+        ledger.ObserveTeams(50, "甲", "乙", beforeKickoff: true);
+        await Search(50);
+        now = now.AddHours(1);
+        ledger.ObserveMatch(50, 0, 0, 0, MatchMode.Highlights, true);
+        var again = (await ledger.ReadMatchesAsync()).Matches;
+        if (again.Length != 2 || again[0].Id == first.Id || again.Any(m => m.Models is not [{ Input: 7, Requests: 1 }]))
+            throw new Exception("重踢前的搜索须与上一次进场分开。");
+
+        ledger.ObserveExit(true, false);
+        ledger.ObserveTeams(51, "丙", "丁");
+        await Search(51);
+        ledger.ObserveExit(true, false);
+        ledger.ObserveTeams(51, "丙", "丁");
+        ledger.ObserveMatch(51, 500, 0, 0, MatchMode.Highlights, false);
+        if ((await ledger.ReadMatchesAsync()).Matches.Single(m => m.Home == "丙").Models.Length != 0 ||
+            (await ledger.ReadAsync(0)).Input != 28)
+            throw new Exception("取消未开赛的对阵只保留时间总量。");
+
+        using var stopped = new HttpClient(new TestHttpHandler(_ => throw new Exception()));
+        stopped.Dispose();
+        try
+        {
+            await new TextModelClient(stopped, ledger.BeginText).WriteAsync(new ModelChoice("x", "x", new JsonObject {
+                ["apiType"] = ModelChoice.ChatCompletions, ["model"] = "never", ["endpoint"] = "https://test.invalid/chat"
+            }), "不应发出");
+        }
+        catch (ObjectDisposedException) { }
+        if ((await ledger.ReadMatchesAsync()).Matches.Any(m => m.Models.Any(row => row.Model == "never")))
+            throw new Exception("发送前失败不能记调用。");
     }
 
     private static async Task CheckTeams(string directory, DateTime now)
@@ -192,11 +259,18 @@ internal static class UsageCheck
             matches.Any(m => m.Score != "未记录" || m.Models.Length != 0))
             throw new Exception("静音场需保留赛前名称，不得使用别场名单、未完赛或回放比分。");
         ledger.ObserveMatch(55, 1200, 2, 0, MatchMode.Highlights, false);
+        ledger.ObserveMatch(0, 23001, 9, 9, MatchMode.Idle, false, true);
+        ledger.ObserveMatch(99, 23001, 8, 8, MatchMode.Idle, false, true);
+        if ((await ledger.ReadMatchesAsync()).Matches is not [{ Score: "未记录" }, { Score: "未记录" }])
+            throw new Exception("未知或别场编号的终场画面不能认作本场终场。");
         ledger.ObserveTeams(55, "丙", "丁");
         ledger.ObserveMatch(55, 23001, 2, 0, MatchMode.Idle, false, true);
         ledger.ConfirmFullTime(54, 9, 9);
+        ledger.ObserveMatch(55, 1500, 1, 0, MatchMode.Replay, false);
+        // Verified by the same fixture, full-time state and an explicitly hidden replay banner after the frame disappears.
+        ledger.ConfirmFullTime(55, 3, 0);
         var finished = (await ledger.ReadMatchesAsync()).Matches;
-        if (finished.Length != 2 || finished[0].Opponents != "丙 对 丁" || finished[0].Score != "2 比 0")
+        if (finished.Length != 2 || finished[0].Opponents != "丙 对 丁" || finished[0].Score != "3 比 0")
             throw new Exception("后到的球队和终场资料应补在原场。");
     }
 
@@ -267,7 +341,7 @@ internal static class UsageCheck
 
         File.AppendAllText(Directory.GetFiles(directory).Single(), "{");
         now = now.AddDays(-8);
-        await Task.WhenAll(Enumerable.Range(0, 24).Select(i => Task.Run(() => ledger.BeginText(false)(1, 2))));
+        await Task.WhenAll(Enumerable.Range(0, 24).Select(i => Task.Run(() => ledger.BeginText(false)()(1, 2))));
         await ledger.ReadAsync(0);
         all = await new UsageLedger(directory, () => now).ReadAsync(0);
         if (all.Warning.Length == 0 || all.Input != 120000024 || all.Output != 51 || all.Voice != 2)

@@ -37,9 +37,9 @@ internal sealed class TextModelRejection : HttpRequestException
 internal sealed class TextModelClient
 {
     private readonly HttpClient http;
-    private readonly Func<bool, string, Guid?, Action<int?, int?>> beginUsage;
+    private readonly Func<bool, string, Guid?, RecordTextDispatch> beginUsage;
 
-    internal TextModelClient(HttpClient http, Func<bool, string, Guid?, Action<int?, int?>> beginUsage = null)
+    internal TextModelClient(HttpClient http, Func<bool, string, Guid?, RecordTextDispatch> beginUsage = null)
     {
         this.http = http;
         this.beginUsage = beginUsage;
@@ -85,8 +85,9 @@ internal sealed class TextModelClient
         }
         request.Content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json");
         cancellation.ThrowIfCancellationRequested();
-        var finishUsage = beginUsage?.Invoke(connectionTest || backgroundWork, choice.Model, connectionTest ? null : matchId);
+        var dispatch = beginUsage?.Invoke(connectionTest || backgroundWork, choice.Model, connectionTest ? null : matchId);
         var pending = http.SendAsync(request, cancellation);
+        var finishUsage = dispatch?.Invoke();
         (int? Input, int? Output) usage = default;
         try
         {

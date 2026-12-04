@@ -249,7 +249,7 @@ public sealed partial class MatchPlaybackProbe
                 var totals = usageRead.Result;
                 var matches = !totals.Readable ? "场数未知" : totals.Warning.Length > 0 ? $"可读记录 {totals.Matches:N0} 场" : $"共 {totals.Matches:N0} 场";
                 usagePeriod.text = $"{totals.Start:yyyy-MM-dd} 至 {totals.End:yyyy-MM-dd} · {matches}";
-                var rows = new[] { (totals.Input, totals.UnknownInput), (totals.Output, totals.UnknownOutput), (totals.Voice, 0L) };
+                var rows = new[] { (totals.Input, totals.UnknownInput), (totals.Output, totals.UnknownOutput), (totals.Voice, totals.UnknownVoice) };
                 for (int row = 0; row < rows.Length; row++)
                 {
                     var (total, unknown) = rows[row];
@@ -260,7 +260,7 @@ public sealed partial class MatchPlaybackProbe
                         Format((decimal)total / totals.Matches) + (unknown == 0 ? "" : "（已知部分）");
                 }
                 usageWarning.text = totals.Warning;
-                retryUsage = totals.Warning.Length > 0;
+                retryUsage = !totals.Readable;
             }
             else usageWarning.text = "暂时无法读取用量，将稍后重试。";
             usageRead = null;
@@ -313,7 +313,7 @@ public sealed partial class MatchPlaybackProbe
                 ShowMatchDetails();
                 usageWarning.text = result.Warning.Length > 0 ? result.Warning :
                     result.Matches.Length == 0 ? "还没有比赛记录。" : "";
-                retryUsage = result.Warning.Length > 0;
+                retryUsage = result.Retry;
             }
             else
             {

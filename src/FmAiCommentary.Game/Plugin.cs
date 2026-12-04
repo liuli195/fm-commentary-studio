@@ -227,11 +227,15 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         background = new MatchBackground(Path.Combine(directory, "background"), new BackgroundSearchClient(speechHttp, usageLedger.BeginText), modelLog.Enqueue);
         adaptiveWriter = new TextModelClient(speechHttp, (explicitMatch, model, matchId) =>
         {
-            var finish = usageLedger.BeginText(explicitMatch, model, matchId);
-            return (input, output) =>
+            var dispatch = usageLedger.BeginText(explicitMatch, model, matchId);
+            return () =>
             {
-                finish(input, output);
-                modelLog.Enqueue($"写词用量：输入 {input?.ToString() ?? "未知"} 词元，输出 {output?.ToString() ?? "未知"} 词元。");
+                var finish = dispatch();
+                return (input, output) =>
+                {
+                    finish(input, output);
+                    modelLog.Enqueue($"写词用量：输入 {input?.ToString() ?? "未知"} 词元，输出 {output?.ToString() ?? "未知"} 词元。");
+                };
             };
         });
         voiceLock = new MatchVoiceLock(recordings, baseVoiceCache.RememberLastVoice);
@@ -870,7 +874,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         var frame = matchView.m_currentMatchFrame;
         if (frame == null)
         {
-            CaptureUsageTeams(matchId, now);
+            CaptureUsageTeams(matchId, now, beforeKickoff: !AtFullTime() && ReadLineup(now));
             if (matchId > 0 && !savedCareer.Pending && ReadGameState() == GameState.Match &&
                 ReadFinalScore() is { Clock: >= 22500 } final)
                 usageLedger.ConfirmFullTime(matchId, final.Home, final.Away);
@@ -1967,33 +1971,36 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
     private long namesFixture;
     private long namesGeneration;
     private Guid? namesMatch;
+    private bool namesBeforeKickoff;
     private FixtureDisplayNames? verifiedNames;
     private float nextTeamSheetScan;
 
     [HideFromIl2Cpp]
-    private void CaptureUsageTeams(long matchId, float now)
+    private void CaptureUsageTeams(long matchId, float now, bool beforeKickoff = false)
     {
         if (matchId <= 0 || savedCareer.Pending) return;
         var owner = usageLedger.MatchForFixture(matchId);
-        if (namesFixture != matchId || namesGeneration != savedCareer.Generation || namesMatch.HasValue && namesMatch != owner)
+        if (namesFixture != matchId || namesGeneration != savedCareer.Generation || namesMatch.HasValue && namesMatch != owner ||
+            beforeKickoff && !namesBeforeKickoff)
         {
             namesFixture = matchId;
             namesGeneration = savedCareer.Generation;
             verifiedNames = null;
             nextTeamSheetScan = 0;
         }
+        namesBeforeKickoff = beforeKickoff;
         namesMatch = owner;
         if (string.IsNullOrWhiteSpace(verifiedNames?.Competition) && now >= nextTeamSheetScan)
         {
             nextTeamSheetScan = now + 1f;
             try
             {
-                if (ReadFixtureNames() is { } names) verifiedNames = names;
+                if (ReadFixtureNames(matchId) is { } names) verifiedNames = names;
             }
             catch (Exception) { /* The visible team sheet can be rebuilding. */ }
         }
         if (verifiedNames is { } sheet)
-            usageLedger.ObserveTeams(matchId, sheet.Home, sheet.Away);
+            usageLedger.ObserveTeams(matchId, sheet.Home, sheet.Away, beforeKickoff);
     }
 
     [HideFromIl2Cpp]
@@ -2027,7 +2034,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
                 nextFixtureNameScan = now + 1f;
                 var fixture = ReadFixtureId(out _);
                 var names = fixture > 0 && namesFixture == fixture && namesGeneration == savedCareer.Generation
-                    ? verifiedNames : ReadFixtureNames();
+                    ? verifiedNames : ReadFixtureNames(fixture);
                 if (names.HasValue) fixtureText = names;
             }
         }
@@ -2038,15 +2045,18 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
     }
 
     [HideFromIl2Cpp]
-    private static FixtureDisplayNames? ReadFixtureNames()
+    private FixtureDisplayNames? ReadFixtureNames(long fixtureId)
     {
+        if (fixtureId <= 0 || ReadFixtureId(out _) != fixtureId) return null;
         FixtureDisplayNames? found = null;
-        foreach (var document in Resources.FindObjectsOfTypeAll<UIDocument>())
+        // Only inspect panels owned by the active match controller. Another game document can still show an old lineup.
+        var header = matchView.m_matchHeader;
+        if (header?.panel != null && FindMatchText(header, "HomeTeamName") is { } home &&
+            FindMatchText(header, "AwayTeamName") is { } away && home != away)
+            found = new(home, away, FindMatchText(header, "CompetitionName"));
+        foreach (var root in new[] { matchView.m_matchOverviewRoot, matchView.m_backgroundRoot, matchView.m_fullscreenMatchSimulationRoot })
         {
-            if (document == null || !document.gameObject.activeInHierarchy || document.rootVisualElement is not { } root)
-                continue;
-            if (!ReadMatchNamePanels(root, ref found))
-                return null;
+            if (root?.panel != null && !ReadMatchNamePanels(root, ref found)) return null;
         }
         return found;
     }
@@ -2748,6 +2758,8 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         readingVoice = null;
         transcriptHttp?.Dispose();
         speechHttp?.Dispose();
+        if (usageLedger != null && !usageLedger.FlushAsync().GetAwaiter().GetResult())
+            Record("退出时部分用量未能保存，请检查磁盘空间和插件目录权限。");
     }
 
     private void Record(string message) => playbackLog.Write(message);

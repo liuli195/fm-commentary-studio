@@ -10,7 +10,7 @@ using System.Threading.Tasks;
 namespace FmAiCommentary;
 
 internal sealed record UsageTotals(DateTime Start, DateTime End, long Matches = 0, long Input = 0, long Output = 0,
-    long Voice = 0, long UnknownInput = 0, long UnknownOutput = 0, string Warning = "", bool Readable = true)
+    long Voice = 0, long UnknownInput = 0, long UnknownOutput = 0, string Warning = "", bool Readable = true, long UnknownVoice = 0)
 {
     internal static string Display(decimal n)
     {
@@ -33,12 +33,14 @@ internal sealed record MatchUsage(Guid Id, DateTime Start, string Home, string A
     internal string Opponents => (Home ?? "未记录") + " 对 " + (Away ?? "未记录");
 }
 
-internal sealed record MatchUsageHistory(MatchUsage[] Matches, string Warning)
+internal sealed record MatchUsageHistory(MatchUsage[] Matches, string Warning, bool Retry = false)
 {
     internal MatchUsage Find(Guid? selected) => selected.HasValue ? Array.Find(Matches, m => m.Id == selected.Value) : null;
 }
 
-// Append each completed request once, in its dispatch day's journal. Only the serial worker touches disk.
+internal delegate Action<int?, int?> RecordTextDispatch();
+
+// Append dispatch and completion in the dispatch day's journal. Only the serial worker touches disk.
 internal sealed class UsageLedger
 {
     private sealed record Entry(Guid Id, DateTime Time, Guid? Match, string Kind, int? Input, int? Output, int? Voice,
@@ -47,7 +49,8 @@ internal sealed class UsageLedger
     private readonly string directory;
     private readonly Func<DateTime> clock;
     private readonly Queue<Entry> unsaved = new();
-    private readonly Dictionary<string, (long Size, DateTime Written, UsageTotals Total)> daysRead = new();
+    private sealed record JournalDay(long Size, DateTime Written, UsageTotals Total, Entry[] Entries);
+    private readonly Dictionary<string, JournalDay> daysRead = new();
     private Task tail = Task.CompletedTask;
     private Guid? match;
     private int revision;
@@ -79,15 +82,20 @@ internal sealed class UsageLedger
 
     private (int Home, int Away)? finalScore;
     private (string Home, string Away) teamNames;
-    private (long Fixture, string Home, string Away) pendingTeams;
+    private (long Fixture, Guid Match, string Home, string Away) pendingTeams;
 
     internal void ObserveMatch(long fixtureId, int gameClock, int home, int away, MatchMode mode, bool kickoff, bool atFullTime = false)
     {
         lock (gate)
         {
             if (mode == MatchMode.Replay) { replay = true; return; }
+            if (atFullTime && (fixtureId <= 0 || match.HasValue && fixtureId != fixture)) return;
             var lineup = pendingTeams;
-            if (fixtureId > 0 && fixture > 0 && fixtureId != fixture) EndMatch();
+            if (fixtureId > 0 && fixture > 0 && fixtureId != fixture)
+            {
+                EndMatch();
+                if (lineup.Fixture == fixtureId) pendingTeams = lineup;
+            }
             if (fixtureId > 0) fixture = fixtureId;
             if (gameClock <= 0 && !kickoff) return;
             // The previous fixture can remain visible after a load. Only a fresh opening consumes that notification.
@@ -106,7 +114,7 @@ internal sealed class UsageLedger
             replay = false;
             if (!match.HasValue)
             {
-                match = Guid.NewGuid();
+                match = fixtureId > 0 && lineup.Fixture == fixtureId ? lineup.Match : Guid.NewGuid();
                 teamNames = default;
                 finalScore = null;
                 Add(new(match.Value, clock(), match, "match", null, null, null));
@@ -122,7 +130,8 @@ internal sealed class UsageLedger
     {
         lock (gate)
         {
-            if (fixtureId <= 0 || fixtureId != fixture || !RequestMatch.HasValue || replay) return;
+            // Both callers verified a live terminal result; the preceding frame may have been a replay.
+            if (fixtureId <= 0 || fixtureId != fixture || !RequestMatch.HasValue) return;
             finished = true;
             RecordFinalScore(home, away);
         }
@@ -135,14 +144,15 @@ internal sealed class UsageLedger
         Add(new(Guid.NewGuid(), clock(), match, "details", null, null, null, HomeScore: home, AwayScore: away));
     }
 
-    internal void ObserveTeams(long fixtureId, string home, string away)
+    internal void ObserveTeams(long fixtureId, string home, string away, bool beforeKickoff = false)
     {
         lock (gate)
         {
             if (fixtureId <= 0 || string.IsNullOrWhiteSpace(home) || string.IsNullOrWhiteSpace(away) || home == away) return;
-            if (fixtureId != fixture || !match.HasValue)
+            if (fixtureId != fixture || !match.HasValue || beforeKickoff && (finished || loadBoundary == LoadBoundary.Confirmed))
             {
-                pendingTeams = (fixtureId, home, away);
+                var reserved = pendingTeams.Fixture == fixtureId ? pendingTeams.Match : Guid.NewGuid();
+                pendingTeams = (fixtureId, reserved, home, away);
                 return;
             }
             if (!RequestMatch.HasValue || replay || teamNames == (home, away)) return;
@@ -179,17 +189,27 @@ internal sealed class UsageLedger
 
     internal Guid? MatchForFixture(long fixtureId)
     {
-        lock (gate) return fixtureId > 0 && fixtureId == fixture ? RequestMatch : null;
+        lock (gate)
+        {
+            if (fixtureId <= 0) return null;
+            if (fixtureId == pendingTeams.Fixture) return pendingTeams.Match;
+            return fixtureId == fixture ? RequestMatch : null;
+        }
     }
 
-    internal Action<int?, int?> BeginText(bool explicitMatch, string model = null, Guid? matchId = null)
+    internal RecordTextDispatch BeginText(bool explicitMatch, string model = null, Guid? matchId = null)
     {
         Entry entry;
-        lock (gate) entry = new(Guid.NewGuid(), clock(), explicitMatch ? matchId : RequestMatch, "text", null, null, null, model);
-        int completed = 0;
-        return (input, output) =>
+        lock (gate) entry = new(Guid.NewGuid(), clock(), explicitMatch ? matchId : RequestMatch, "textSent", null, null, null, model);
+        return () =>
         {
-            if (Interlocked.Exchange(ref completed, 1) == 0) Add(entry with { Input = input, Output = output });
+            Add(entry);
+            int completed = 0;
+            return (input, output) =>
+            {
+                if (Interlocked.Exchange(ref completed, 1) == 0 && (input.HasValue || output.HasValue))
+                    Add(entry with { Kind = "textUsage", Input = input, Output = output });
+            };
         };
     }
 
@@ -239,6 +259,16 @@ internal sealed class UsageLedger
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return false; }
     }
 
+    internal Task<bool> FlushAsync()
+    {
+        lock (gate)
+        {
+            var flush = tail.ContinueWith(_ => SavePending(), TaskScheduler.Default);
+            tail = flush;
+            return flush;
+        }
+    }
+
     internal Task<UsageTotals> ReadAsync(int days)
     {
         lock (gate)
@@ -262,17 +292,12 @@ internal sealed class UsageLedger
             {
                 if (!DateTime.TryParseExact(Path.GetFileNameWithoutExtension(file), "yyyy-MM-dd", CultureInfo.InvariantCulture,
                     DateTimeStyles.None, out var date) || date < start || date > today) continue;
-                var info = new FileInfo(file);
-                if (!daysRead.TryGetValue(file, out var day) || day.Size != info.Length || day.Written != info.LastWriteTimeUtc)
-                {
-                    day = (info.Length, info.LastWriteTimeUtc, ReadDay(file, date));
-                    daysRead[file] = day;
-                }
-                var counts = day.Total;
+                var counts = ReadDay(file, date).Total;
                 total = total with { Start = date < total.Start ? date : total.Start,
                     Matches = total.Matches + counts.Matches, Input = total.Input + counts.Input,
                     Output = total.Output + counts.Output, Voice = total.Voice + counts.Voice,
                     UnknownInput = total.UnknownInput + counts.UnknownInput, UnknownOutput = total.UnknownOutput + counts.UnknownOutput,
+                    UnknownVoice = total.UnknownVoice + counts.UnknownVoice,
                     Warning = counts.Warning.Length > 0 ? counts.Warning : total.Warning };
             }
         }
@@ -283,16 +308,23 @@ internal sealed class UsageLedger
         return saved ? total : total with { Readable = false, Warning = "部分用量尚未保存，请检查磁盘空间和插件目录权限。" };
     }
 
-    private static UsageTotals ReadDay(string file, DateTime date)
+    private JournalDay ReadDay(string file, DateTime date)
     {
-        long matches = 0, input = 0, output = 0, voice = 0, unknownInput = 0, unknownOutput = 0;
+        var info = new FileInfo(file);
+        if (daysRead.TryGetValue(file, out var cached) && cached.Size == info.Length && cached.Written == info.LastWriteTimeUtc)
+            return cached;
+        long matches = 0, input = 0, output = 0, voice = 0, unknownInput = 0, unknownOutput = 0, unknownVoice = 0;
         var warning = "";
-        foreach (var entry in ReadEntries(file, date, () => warning = DamageWarning))
+        var entries = ReadEntries(file, date, () => warning = DamageWarning).ToArray();
+        foreach (var entry in entries)
         {
             switch (entry.Kind)
             {
                 case "match": matches++; break;
-                case "voice": voice += entry.Voice ?? 0; break;
+                case "voice":
+                    if (entry.Voice.HasValue) voice += entry.Voice.Value;
+                    else unknownVoice++;
+                    break;
                 case "text":
                     if (entry.Input.HasValue) input += entry.Input.Value;
                     else unknownInput++;
@@ -301,14 +333,16 @@ internal sealed class UsageLedger
                     break;
             }
         }
-        return new(date, date, matches, input, output, voice, unknownInput, unknownOutput, warning);
+        var total = new UsageTotals(date, date, matches, input, output, voice, unknownInput, unknownOutput, warning, UnknownVoice: unknownVoice);
+        return daysRead[file] = new(info.Length, info.LastWriteTimeUtc, total,
+            entries.Where(e => e.Match.HasValue || e.Kind == "match").ToArray());
     }
 
     private const string DamageWarning = "部分记录受损，下方为可读取的用量。";
 
     private static IEnumerable<Entry> ReadEntries(string file, DateTime date, Action damaged)
     {
-        var seen = new HashSet<Guid>();
+        var seen = new Dictionary<Guid, Entry>();
         foreach (var line in File.ReadLines(file))
         {
             if (string.IsNullOrWhiteSpace(line)) continue;
@@ -316,15 +350,26 @@ internal sealed class UsageLedger
             try { entry = JsonSerializer.Deserialize<Entry>(line); }
             catch (JsonException) { entry = null; }
             if (entry == null || entry.Id == Guid.Empty || entry.Time.Date != date || entry.Input < 0 || entry.Output < 0 ||
-                entry.Kind is not ("text" or "match" or "voice" or "details") || entry.Voice < 0 ||
+                entry.Kind is not ("text" or "textSent" or "textUsage" or "match" or "voice" or "details") || entry.Voice < 0 ||
                 entry.Kind == "details" && (entry.Match == null || entry.HomeScore < 0 || entry.AwayScore < 0))
             {
                 damaged();
                 continue;
             }
-            if (entry.Kind == "voice" && !entry.Voice.HasValue) damaged();
-            if (seen.Add(entry.Id)) yield return entry;
+            if (entry.Kind == "textUsage")
+            {
+                if (!seen.TryGetValue(entry.Id, out var sent) || sent.Time != entry.Time || sent.Match != entry.Match ||
+                    sent.Model != entry.Model || sent.Kind is not ("text" or "textSent"))
+                {
+                    damaged();
+                    continue;
+                }
+                if (sent.Kind == "textSent") seen[entry.Id] = sent with { Kind = "text", Input = entry.Input, Output = entry.Output };
+            }
+            else seen.TryAdd(entry.Id, entry);
         }
+        foreach (var entry in seen.Values)
+            yield return entry.Kind == "textSent" ? entry with { Kind = "text" } : entry;
     }
 
     internal Task<MatchUsageHistory> ReadMatchesAsync()
@@ -339,7 +384,8 @@ internal sealed class UsageLedger
 
     private MatchUsageHistory ReadMatches()
     {
-        var warning = SavePending() ? "" : "部分用量尚未保存，请检查磁盘空间和插件目录权限。";
+        var retry = !SavePending();
+        var warning = !retry ? "" : "部分用量尚未保存，请检查磁盘空间和插件目录权限。";
         var entries = new List<Entry>();
         try
         {
@@ -348,11 +394,16 @@ internal sealed class UsageLedger
             {
                 if (DateTime.TryParseExact(Path.GetFileNameWithoutExtension(file), "yyyy-MM-dd", CultureInfo.InvariantCulture,
                     DateTimeStyles.None, out var date))
-                    entries.AddRange(ReadEntries(file, date, () => warning = DamageWarning));
+                {
+                    var day = ReadDay(file, date);
+                    if (!retry && day.Total.Warning.Length > 0) warning = day.Total.Warning;
+                    entries.AddRange(day.Entries);
+                }
             }
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
+            retry = true;
             warning = "用量账暂时无法完整读取，请检查插件目录权限。";
         }
         var matches = new List<MatchUsage>();
@@ -373,6 +424,6 @@ internal sealed class UsageLedger
             matches.Add(new(group.Key, opening.Time, details.LastOrDefault(e => e.Home != null)?.Home,
                 details.LastOrDefault(e => e.Away != null)?.Away, score == null ? "未记录" : $"{score.HomeScore} 比 {score.AwayScore}", models));
         }
-        return new(matches.OrderByDescending(m => m.Start).ThenBy(m => m.Id).ToArray(), warning);
+        return new(matches.OrderByDescending(m => m.Start).ThenBy(m => m.Id).ToArray(), warning, retry);
     }
 }

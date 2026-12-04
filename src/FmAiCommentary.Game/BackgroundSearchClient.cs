@@ -35,9 +35,9 @@ internal sealed record BackgroundAnswer(BackgroundFact[] Facts, (int Remove, int
 internal sealed class BackgroundSearchClient
 {
     private readonly HttpClient http;
-    private readonly Func<bool, string, Guid?, Action<int?, int?>> beginUsage;
+    private readonly Func<bool, string, Guid?, RecordTextDispatch> beginUsage;
 
-    internal BackgroundSearchClient(HttpClient http, Func<bool, string, Guid?, Action<int?, int?>> beginUsage = null)
+    internal BackgroundSearchClient(HttpClient http, Func<bool, string, Guid?, RecordTextDispatch> beginUsage = null)
     {
         this.http = http;
         this.beginUsage = beginUsage;
@@ -167,8 +167,9 @@ internal sealed class BackgroundSearchClient
     private async Task<(JsonElement, JsonElement[])> SendAsync(HttpRequestMessage request, string model, BackgroundScope scope, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        var finish = beginUsage?.Invoke(scope != null, model, scope?.UsageMatchId);
+        var dispatch = beginUsage?.Invoke(scope != null, model, scope?.UsageMatchId);
         var pending = http.SendAsync(request, token);
+        var finish = dispatch?.Invoke();
         (int? Input, int? Output) usage = default;
         try
         {

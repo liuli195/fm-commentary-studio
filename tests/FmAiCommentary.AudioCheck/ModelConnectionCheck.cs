@@ -24,7 +24,7 @@ internal static class ModelConnectionCheck
             return Reply("""{"type":"message","role":"assistant","content":[{"type":"thinking","thinking":"跳过"},{"type":"text","text":"开球！"}],"usage":{"input_tokens":8,"cache_creation_input_tokens":3,"cache_read_input_tokens":5,"output_tokens":4}}""");
         }));
         (int?, int?) usage = default;
-        var client = new TextModelClient(http, (_, _, _) => (i, o) => usage = (i, o));
+        var client = new TextModelClient(http, (_, _, _) => () => (i, o) => usage = (i, o));
         Check(await client.WriteAsync(new ModelChoice("a", "a", draft), "开球") == "开球！" && usage == (16, 4), "消息回复和缓存输入用量");
         await CheckIncompleteResponses();
         await CheckOutputLimits();
@@ -52,7 +52,7 @@ internal static class ModelConnectionCheck
             using var http = new HttpClient(new TestHttpHandler(_ => Task.FromResult(Reply("data: " + frame + "\n\n"))));
             int reports = 0;
             (int?, int?) counts = default;
-            var writer = new TextModelClient(http, (_, _, _) => (input, output) => { reports++; counts = (input, output); });
+            var writer = new TextModelClient(http, (_, _, _) => () => (input, output) => { reports++; counts = (input, output); });
             if (test)
             {
                 var connection = new ModelConnectionTest(ModelChoices.Text, writer, null);
@@ -139,7 +139,7 @@ internal static class ModelConnectionCheck
         {
             Check(connectionTest, "测试写词用量必须标为无场次");
             sent++;
-            return (input, output) =>
+            return () => (input, output) =>
             {
                 if (input == null && output == null) unknown++;
                 else if (input == 7 && output == 3) known++;
