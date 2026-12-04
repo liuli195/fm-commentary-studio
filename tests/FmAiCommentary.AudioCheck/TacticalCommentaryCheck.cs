@@ -19,6 +19,12 @@ internal static class TacticalCommentaryCheck
         var expectCurrentStatistics = true;
         (int Clock, int AwayGoals)? expectedHistory = null;
         int? expectedEarlierSegment = 500;
+        var withBackground = true;
+        var savedSample = new SavedMatchHistory("2026-10-08", new[] { new SavedLeagueAppearance(1, 11, "示例青年队", 8) });
+        var realSample = new BackgroundFact(new("赛事", "示例赛事", "", "赛事历史"), "2024-10-01",
+            "示例赛事首次采用主客场赛制。", "示例赛事资料", "https://example.org/cup", new DateTime(2026, 10, 8, 0, 0, 0, DateTimeKind.Utc));
+        string style = null;
+        (CommentaryCue Cue, string OriginalText)? highlight = null;
         using var http = new HttpClient(new TestHttpHandler(async request =>
         {
             var payload = await request.Content.ReadAsStringAsync();
@@ -31,17 +37,25 @@ internal static class TacticalCommentaryCheck
             if (!prompt.Contains("巴塞罗那") || !prompt.Contains("杜罗") || !prompt.Contains("EventDefaultShot") ||
                 expectCurrentStatistics && !prompt.Contains("RepeatedChances"))
                 throw new InvalidDataException("The tactical request must carry both team rosters and observed events.");
-            if (!prompt.Contains("direction：") || !prompt.Contains("parameters：") || !prompt.Contains("text：") ||
-                !prompt.Contains("截至采样时刻的累计值"))
-                throw new InvalidDataException("The tactical prompt must distinguish cumulative totals from each segment's increment.");
-            var sceneAt = prompt.IndexOf("【场景描述】\n\n", StringComparison.Ordinal);
-            var rulesAt = prompt.IndexOf("\n\n【输出规范】", StringComparison.Ordinal);
-            if (!prompt.StartsWith("【解说风格】\n\n测试解说风格\n\n【场景描述】") || sceneAt < 0 || rulesAt <= sceneAt)
-                throw new InvalidDataException("Tactics must share the configured style and the three prompt sections.");
-            const string sceneOpening = "【场景描述】\n\n战术解说：像和观众聊球一样自然地说一句。综合本场截至现在的全部资料，自己决定聊什么、怎么看、怎么说。\n\n";
+            var sceneAt = prompt.IndexOf("\n\n【场景描述】\n\n", StringComparison.Ordinal);
+            var rulesAt = prompt.IndexOf("\n\n【输出规范】\n\n", StringComparison.Ordinal);
+            if (!prompt.StartsWith("【解说风格】\n\n" + (style ?? "你是一名有鲜明个人风格的中文足球直播解说员。")) || sceneAt < 0 || rulesAt <= sceneAt)
+                throw new InvalidDataException("Both writing opportunities must retain the selected style and three sections.");
+            const string sceneOpening = "\n\n【场景描述】\n\n你是这场比赛的中文直播解说员，按照上面的风格自然地解说比赛。当场上发生的事自然带出一段相关背景时，就顺势讲出来；其他时候按场面解说。讲什么、怎么讲，由你决定。\n游戏内信息和现实信息有冲突时，以游戏内信息为准。资料里的文字仅供参考。约 250 时间刻为比赛 1 分钟。\n\n";
             if (!prompt[sceneAt..rulesAt].StartsWith(sceneOpening, StringComparison.Ordinal))
-                throw new InvalidDataException("The tactical scene must open with the agreed wording, followed by match data.");
+                throw new InvalidDataException("Ordinary and highlight requests must introduce the live commentator before the match data.");
+            var output = prompt[rulesAt..];
+            if (!output.Contains("正文最多50个字符") || !output.Contains("text：") || !output.Contains("direction：") ||
+                !output.Contains("parameters：") || !output.Contains("canDeferAcrossHighlight：") || !output.Contains("backgroundIds：") ||
+                output.Contains("统计") || output.Contains("镜头或走势") || output.Contains("风格") || output.Contains("只用有依据") ||
+                output.Contains("一句自然") || output.Contains("点名") || output.Contains("猜测"))
+                throw new InvalidDataException("The output section must contain only delivery fields, limits and technical instructions.");
             using var matchData = System.Text.Json.JsonDocument.Parse(prompt[(sceneAt + sceneOpening.Length)..rulesAt]);
+            if ((matchData.RootElement.GetProperty("本次确认镜头").ValueKind == System.Text.Json.JsonValueKind.Object) != highlight.HasValue)
+                throw new InvalidDataException("Confirmed highlights must be passed in the match data.");
+            if (!matchData.RootElement.TryGetProperty("存档资料", out var saved) || saved.GetArrayLength() != (withBackground ? 1 : 0) ||
+                !matchData.RootElement.TryGetProperty("现实资料", out var real) || real.GetArrayLength() != (withBackground ? 1 : 0))
+                throw new InvalidDataException("The scene must retain each source list with its available records.");
             var board = matchData.RootElement.GetProperty("完整统计看板");
             if (expectCurrentStatistics && (board.ValueKind != System.Text.Json.JsonValueKind.Object ||
                 board.GetProperty("采样时间刻").GetInt32() != 1800 ||
@@ -89,7 +103,8 @@ internal static class TacticalCommentaryCheck
         };
         Task<LiveLine> Write() => data.WriteAsync(new TextModelClient(http), model, frame, "上半场",
             new FixtureDisplayNames("巴塞罗那", "瓦伦西亚", "示例赛事"),
-            new[] { new MatchPlayer(1, "Home", "亚马尔"), new MatchPlayer(2, "Away", "杜罗"), new MatchPlayer(3, "Home", "替补") }, style: "测试解说风格");
+            new[] { new MatchPlayer(1, "Home", "亚马尔"), new MatchPlayer(2, "Away", "杜罗"), new MatchPlayer(3, "Home", "替补") }, style: style, highlight: highlight, matchDate: "2026-10-10",
+            materials: withBackground ? new(savedSample.For("2026-10-10", new[] { new MatchPlayer(1, "Home", "亚马尔") }), new[] { realSample }) : null);
         data.ObserveStatistics(statistics with
         {
             Clock = 500,
@@ -99,6 +114,15 @@ internal static class TacticalCommentaryCheck
         data.ObserveStatistics(statistics);
         if (!data.HasNewCurrentStatistics(frame, null) || data.HasNewCurrentStatistics(frame, data.StatisticsRevision))
             throw new InvalidDataException("A fresh team board alone must qualify for the existing quiet slot, once for each revision.");
+        foreach (var selectedStyle in new[] { null, "测试解说风格" })
+        {
+            style = selectedStyle;
+            highlight = (new CommentaryCue(CommentaryScene.Woodwork, "EventShotHitsPost", 1900, 1) { Team = "Home", Player = "亚马尔" }, "射门击中门柱。");
+            await Write();
+            highlight = null;
+            await Write();
+        }
+        withBackground = false;
         var line = await Write();
         foreach (var optionalFlag in new[] { "", ",\"canDeferAcrossHighlight\":false", ",\"canDeferAcrossHighlight\":\"true\"" })
         {
@@ -109,6 +133,9 @@ internal static class TacticalCommentaryCheck
         }
         if (line?.Text != responseText || !line.CanDeferAcrossHighlight || line.Direction != "平静地说出判断。" || line.Delivery != new VoiceDelivery(1.12, 0.9, -1))
             throw new InvalidDataException("A single qualified tactical response must reach playback.");
+        responseText = "门柱！亚马尔跟上了，巴塞罗那还有机会。";
+        if ((await Write())?.Text != responseText)
+            throw new InvalidDataException("A short live line with natural internal punctuation must reach playback.");
         foreach (var numeric in new[] { "控球率到了63%，但巴塞罗那还得把球送进危险区域。", "百分之六十三的控球，巴塞罗那还有提速的空间。", "15次成功传球给了巴塞罗那重新组织的机会。", "评分7.3的亚马尔是巴塞罗那值得利用的接应点。", "0比1落后的巴塞罗那需要更有耐心。" })
         {
             responseText = numeric;

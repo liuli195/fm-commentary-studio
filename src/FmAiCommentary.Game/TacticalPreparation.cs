@@ -112,7 +112,7 @@ internal sealed class TacticalPreparation
             return;
         if (line.Text.Length > maxCharacters)
         {
-            reportError(new InvalidDataException("战术正文超过当前配置上限，跳过配音。"));
+            reportError(new InvalidDataException("智能解说正文超过当前配置上限，跳过配音。"));
             return;
         }
 

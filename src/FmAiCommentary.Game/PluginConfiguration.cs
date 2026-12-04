@@ -11,6 +11,8 @@ internal enum ModelChoices { Text, Voice }
 
 internal sealed class ModelChoice
 {
+    internal const string ChatCompletions = "chat-completions", Responses = "responses";
+    internal string ApiType { get; }
     internal string Id { get; }
     internal string Name { get; }
     internal string Endpoint { get; }
@@ -22,6 +24,7 @@ internal sealed class ModelChoice
     internal ModelChoice(string id, string name, JsonObject options)
     {
         Id = id;
+        ApiType = options["apiType"]?.GetValue<string>()?.Trim() ?? ChatCompletions;
         Name = name;
         Endpoint = options["endpoint"]?.GetValue<string>()?.Trim() ?? "";
         ApiKey = options["apiKey"]?.GetValue<string>() ?? "";
@@ -54,6 +57,7 @@ internal sealed class PluginConfiguration
     internal int CrossMatchWindow { get; }
     internal double CrossMatchRepeatRatio { get; }
     internal int CrossMatchRotationGap { get; }
+    internal BackgroundSearchSettings BackgroundSearch { get; }
     internal string VoiceTranscriptEndpoint { get; }
     internal IReadOnlyList<ModelChoice> TextModels { get; }
     internal IReadOnlyList<ModelChoice> VoiceProfiles { get; }
@@ -97,6 +101,9 @@ internal sealed class PluginConfiguration
         VoiceProfiles = ReadChoices(root["voiceProfiles"]);
         ActiveTextModel = root["activeTextModel"]?.GetValue<string>() ?? "";
         ActiveVoiceProfile = root["activeVoiceProfile"]?.GetValue<string>() ?? "";
+        if (root["backgroundSearch"] is JsonObject search && search["enabled"] is JsonValue flag &&
+            flag.TryGetValue<bool>(out var enabled) && enabled && SelectedTextModel is { } selected)
+            BackgroundSearch = new(selected.Model, selected.ApiKey, selected.Endpoint, selected.ApiType);
     }
 
     internal static PluginConfiguration Load(string path) => new(ReadFile(path));

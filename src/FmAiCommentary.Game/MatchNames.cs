@@ -8,6 +8,9 @@ namespace FmAiCommentary;
 
 internal readonly record struct MatchPlayer(int Id, string Side, string Name)
 {
+    internal bool Captain { get; init; } = false;
+    internal bool KnownRealPlayer { get; init; } = false;
+
     internal static string ReadSpokenName(string displayName, string shirtName)
     {
         var display = displayName?.Trim();
@@ -70,6 +73,42 @@ internal readonly record struct MatchPlayer(int Id, string Side, string Name)
             Resolve(side, new[] { goalPlayers[1] }, roster) == null)
             return null;
         return Resolve(side, new[] { goalPlayers[0] }, roster);
+    }
+
+    internal static MatchPlayer? IncomingSubstitute(string team, IEnumerable<int> ids, IReadOnlyList<MatchPlayer> roster, string display)
+    {
+        if (string.IsNullOrWhiteSpace(display)) return null;
+        var text = FixtureDisplayNames.ReadName(display)?.Replace("\u200b", "");
+        var candidates = roster.Where(p => p.Side == team && ids.Contains(p.Id) && !string.IsNullOrWhiteSpace(p.Name) &&
+            roster.Count(other => other.Name == p.Name) == 1).Where(p =>
+        {
+            var name = Regex.Escape(p.Name);
+            return Regex.IsMatch(text ?? "", @"(?:换上|派上)\s*" + name + @"(?=[\s，。！、,!.]|$)|" +
+                name + @"\s*(?:替补登场|替补上场|上场换下)|(?<![\p{L}])" + name + @"\s+(?:comes on for|replaces)\s+",
+                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        }).Take(2).ToArray();
+        return candidates.Length == 1 ? candidates[0] : null;
+    }
+
+    internal static MatchPlayer[] IncomingSubstitutes(string team, IEnumerable<int> ids, IReadOnlyList<MatchPlayer> roster, string display)
+    {
+        var text = FixtureDisplayNames.ReadName(display)?.Replace("\u200b", "");
+        if (string.IsNullOrWhiteSpace(text) || ids == null || team is not ("Home" or "Away")) return Array.Empty<MatchPlayer>();
+        var mentioned = roster.Where(p => !string.IsNullOrWhiteSpace(p.Name) && text.Contains(p.Name, StringComparison.OrdinalIgnoreCase))
+            .Select(p => p.Name).Distinct(StringComparer.OrdinalIgnoreCase).OrderByDescending(name => name.Length).Select(Regex.Escape).ToArray();
+        if (mentioned.Length == 0) return Array.Empty<MatchPlayer>();
+        var name = "(?<incoming>" + string.Join("|", mentioned) + ")";
+        var chineseList = name + @"(?:\s*(?:、|和|与|及)\s*" + name + ")*";
+        var englishList = name + @"(?:(?:\s*,\s*(?:and\s+)?|\s+and\s+)" + name + ")*";
+        // After 换下 the first names can be outgoing. Only attribute the name immediately before the next incoming verb.
+        var chineseSubject = @"(?:(?<!换下[^，。！？；,!.;?]*)" + chineseList + "|" + name + ")";
+        var pattern = @"(?:换上|派上)\s*" + chineseList + @"(?=[\s，。！；、,!.;]|$)|" +
+            chineseSubject + @"\s*(?:替补登场|替补上场|上场换下)|(?<![\p{L}\p{N}])" + name + @"\s+(?:comes on for|replaces)\b|" +
+            @"(?:^|[.;!])\s*(?:at half[- ]time,\s*|double substitution:\s*)?" + englishList + @"\s+(?:come on for|replace)\b";
+        var incoming = Regex.Matches(text, pattern, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)
+            .SelectMany(match => match.Groups["incoming"].Captures.Select(capture => capture.Value)).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        return roster.Where(p => p.Side == team && ids.Contains(p.Id) && incoming.Contains(p.Name) &&
+            roster.Count(other => string.Equals(other.Name, p.Name, StringComparison.OrdinalIgnoreCase) || other.Id == p.Id) == 1).ToArray();
     }
 
     internal const string InterceptionEvent = "EventGoodIntercept";

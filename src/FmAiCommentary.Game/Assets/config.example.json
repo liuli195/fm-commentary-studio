@@ -11,12 +11,16 @@
   "crossMatchWindow": 6,
   "crossMatchRepeatRatio": 1.0,
   "crossMatchRotationGap": 1,
+  "backgroundSearch": {
+    "enabled": false
+  },
   "activeTextModel": "",
   "activeVoiceProfile": "",
   "textModels": [
     {
       "id": "text-primary",
       "name": "写词模型",
+      "apiType": "chat-completions",
       "endpoint": "",
       "model": "",
       "apiKey": ""
