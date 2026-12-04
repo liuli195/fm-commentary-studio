@@ -2250,8 +2250,9 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
 
     [HideFromIl2Cpp]
     private string ReadPlayerName(MatchFrame frame, int index, MatchCommentaryEvent matchEvent,
-        string code, string team, bool goal, string display)
+        string code, string team, bool goal, string display, string substitutionText, out MatchPlayer[] incoming)
     {
+        incoming = null;
         var use = MatchPlayer.PlayerUseForEvent(code, goal);
         var substitution = MatchSignal.IsConfirmedSubstitution(code);
         if (!use.HasValue && !substitution)
@@ -2273,7 +2274,11 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
                 return default;
             }
             MatchPlayer? resolved;
-            if (substitution) return MatchPlayer.IncomingSubstitute(team, ids, roster, display)?.Name;
+            if (substitution)
+            {
+                incoming = MatchPlayer.IncomingSubstitutes(team, ids, roster, substitutionText);
+                return MatchPlayer.IncomingSubstitute(team, ids, roster, display)?.Name;
+            }
             if (scorer)
             {
                 var slots = ids.ToArray();
@@ -2804,12 +2809,14 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
             var boundaryGoal = mode == MatchMode.Idle && MatchCommentary.IsBoundaryGoalSignal(code, isGoal);
             if (!MatchSignal.ShouldRead(mode, code, matchEvent.TimeSlice, boundaryGoal))
                 continue;
-            var display = MatchSignal.NeedsDisplayText(code) ? ReadDisplayText(matchEvent, MatchSignal.NeedsSaveDescription(code)) : "";
+            var (display, substitutionText) = MatchSignal.NeedsDisplayText(code)
+                ? ReadDisplayText(matchEvent, MatchSignal.NeedsSaveDescription(code), MatchSignal.IsConfirmedSubstitution(code)) : ("", "");
             var namedIncident = mode != MatchMode.Replay && (MatchSignal.IsConfirmedSubstitution(code) || isGoal);
             var team = terminalOnly && !boundaryGoal && !MatchSignal.IsShootoutEvent(code) && !namedIncident ? "" : matchEvent.Team.ToString();
-            var playerText = terminalOnly && !namedIncident ? null : ReadPlayerName(frame, index, matchEvent, code, team, isGoal, display);
+            MatchPlayer[] incoming = null;
+            var playerText = terminalOnly && !namedIncident ? null : ReadPlayerName(frame, index, matchEvent, code, team, isGoal, display, substitutionText, out incoming);
             signals.Add(new MatchSignal(index, matchEvent.TimeSlice, code, display, team,
-                playerText: playerText,
+                playerText: playerText, incomingPlayers: incoming,
                 nativePenaltyContext: !terminalOnly && eventId.TakePenalty(),
                 nativeSendingOff: !terminalOnly && eventId.IsSentOffEvent(),
                 nativeFreeKickTaken: !terminalOnly && eventId.ShotFreeKick(),
@@ -2820,28 +2827,35 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
     }
 
     [HideFromIl2Cpp]
-    private static string ReadDisplayText(MatchCommentaryEvent matchEvent, bool includePast)
+    private static (string Display, string Substitution) ReadDisplayText(MatchCommentaryEvent matchEvent, bool includePast, bool substitution)
     {
         try
         {
-            var present = JoinDisplayParts(matchEvent.TextPresent);
-            return includePast ? present + " " + JoinDisplayParts(matchEvent.TextPast) : present;
+            var (display, all) = MatchSignal.JoinDisplayParts(ReadDisplayParts(matchEvent.TextPresent, substitution));
+            if (includePast) display += " " + string.Join(" ", ReadDisplayParts(matchEvent.TextPast));
+            return (display, all);
         }
         catch (Exception)
         {
-            return "";
+            return ("", "");
         }
     }
 
     [HideFromIl2Cpp]
-    private static string JoinDisplayParts(Il2CppStringArray parts)
+    private static string[] ReadDisplayParts(Il2CppStringArray parts, bool allParts = false)
     {
-        if (parts == null)
-            return "";
-        var text = new string[Math.Min(parts.Length, 8)];
-        for (var index = 0; index < text.Length; index++)
-            text[index] = parts[index];
-        return string.Join(" ", text);
+        if (parts == null) return Array.Empty<string>();
+        var text = new string[allParts ? parts.Length : Math.Min(parts.Length, 8)];
+        var index = 0;
+        try
+        {
+            for (; index < text.Length; index++) text[index] = parts[index];
+        }
+        catch (Exception) when (index >= 8)
+        {
+            Array.Resize(ref text, 8);
+        }
+        return text;
     }
 
     private void OnDestroy()

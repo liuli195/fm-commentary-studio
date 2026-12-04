@@ -171,7 +171,7 @@ internal static class BackgroundPreparationCheck
         var writer = new TacticalCommentary();
         var model = new ModelChoice("test", "test", System.Text.Json.Nodes.JsonNode.Parse("""{"endpoint":"https://example.invalid","model":"test"}""").AsObject());
         foreach (var signal in new[] { new MatchSignal(1, 250, "EventDefaultShot", team: "Home", playerText: "前锋"),
-            new MatchSignal(2, 500, "EventGoalieCatchBall", team: "Away", playerText: "门将") })
+            new MatchSignal(2, 500, "EventGoalieCatchBall", team: "Away", playerText: "门将", incomingPlayers: new[] { players[2] }) })
         {
             var frame = new MatchSnapshot(signal.Clock, 0, 0, MatchMode.Highlights, new[] { signal });
             await writer.WriteAsync(new TextModelClient(writerHttp), model, frame, "上半场", new("南岸","北城","示例杯"), players,
@@ -180,10 +180,37 @@ internal static class BackgroundPreparationCheck
         var otherScope = scope with { Career = "另一存档" };
         if (research.ForWriting(otherScope).Saved.Length != 0) throw new InvalidDataException("A different career inherited the private snapshot.");
         var change = new MatchSnapshot(1000, 0, 0, MatchMode.Highlights, new[] {
-            new MatchSignal(5, 1000, "EventSubstitution", "换上门将", team: "Away", playerText: "门将") });
+            new MatchSignal(5, 1000, "EventSubstitution", "换上门将", team: "Away", playerText: "门将", incomingPlayers: new[] { players[2] }) });
         research.ObserveIncident(scope, change);
         research.ObserveIncident(scope, change);
         await Until(() => questions.Count(q => q == "是否曾效力对手") == 1, "A confirmed substitution without a writing opportunity never registered its background question.");
+        // The archived game supplies the event, index and clock; the roster, participants and wording are controlled.
+        const string doubleChange = "换下新星，换上队长和前锋。";
+        var participants = new[] { 1, 2, 6, 4 };
+        var incoming = MatchPlayer.IncomingSubstitutes("Home", participants, players, doubleChange);
+        var doubleSignal = new MatchSignal(889, 11609, "EventDoubleSubstitutionAtHalfTime", doubleChange, "Home", incomingPlayers: incoming);
+        var doubleFrame = new MatchSnapshot(11609, 0, 0, MatchMode.Highlights, new[] { doubleSignal });
+        var previousGaps = logs.Count(m => m.Contains("背景资料缺口"));
+        research.ObserveIncident(scope, new MatchSnapshot(11609, 0, 0, MatchMode.Replay, new[] { doubleSignal }));
+        if (logs.Count(m => m.Contains("背景资料缺口")) != previousGaps)
+            throw new InvalidDataException("Replay substitution registered live background work.");
+        var earlierRoster = new[] { new MatchPlayer(88, "Home", "队长") };
+        var oldParticipants = MatchPlayer.IncomingSubstitutes("Home", new[] { 88 }, earlierRoster, "换上队长。");
+        research.ObserveIncident(scope, new MatchSnapshot(11608, 0, 0, MatchMode.Idle,
+            new[] { new MatchSignal(888, 11608, "EventSubstitution", "换上队长。", "Home", incomingPlayers: oldParticipants) }));
+        if (logs.Count(m => m.Contains("背景资料缺口")) != previousGaps)
+            throw new InvalidDataException("A same-name player in a refreshed roster replaced the observed substitute's ID.");
+        research.ObserveIncident(scope, doubleFrame);
+        research.ObserveIncident(scope, doubleFrame);
+        if (logs.Count(m => m.Contains("背景资料缺口")) != previousGaps + 2)
+            throw new InvalidDataException("The confirmed halftime double substitution did not register both incoming players exactly once.");
+        var triple = MatchPlayer.IncomingSubstitutes("Home", participants, players, "队长、前锋和新星替补登场。");
+        if (!triple.Select(p => p.Name).OrderBy(n => n).SequenceEqual(new[] {"队长","前锋","新星"}.OrderBy(n => n)) ||
+            MatchPlayer.IncomingSubstitutes("Home", new[] {1, 6}, players, doubleChange) is not [{ Id: 1 }] ||
+            MatchPlayer.IncomingSubstitutes("Home", participants, players, "队长和前锋下场。").Length != 0 ||
+            MatchPlayer.IncomingSubstitutes("Home", new[] { 4, 5 }, players, "换上同名。").Length != 0 ||
+            !MatchSignal.ShouldRead(MatchMode.Idle, "EventTripleSubstitutionAtHalfTime", 11609, false))
+            throw new InvalidDataException("Multiple substitutions must require both clear incoming wording and a matching event participant.");
         research.Opening(scope, scope.Fixture(), "fixture");
         await Until(() => research.Ready(scope).Any(f => f.Subject.Key == scope.Fixture().Key), "The dated fixture source never became ready.");
         File.AppendAllText(savePath, "changed before next poll");

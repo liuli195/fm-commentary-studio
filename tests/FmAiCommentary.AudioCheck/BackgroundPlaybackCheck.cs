@@ -48,11 +48,37 @@ internal static class BackgroundPlaybackCheck
         var players = new[] { new MatchPlayer(42, "Home", "林海") { KnownRealPlayer = true } };
         var eventRoster = players.Append(new MatchPlayer(93, "Home", "江川")).ToArray();
         var participants = new[] { 93, 42 };
-        var entering = MatchPlayer.IncomingSubstitute("Home", participants, eventRoster, "江川下场，换上 林海。");
-        if (!MatchSignal.NeedsDisplayText("EventSubstitution") || entering?.Id != 42 ||
-            MatchPlayer.IncomingSubstitute("Home", participants, eventRoster, "林海、江川换人。") != null ||
-            MatchPlayer.IncomingSubstitute("Home", new[] { 93 }, eventRoster, "换上 林海。") != null)
+        var entering = MatchPlayer.IncomingSubstitutes("Home", participants, eventRoster, "江川下场，换上 林海。").SingleOrDefault().Name;
+        if (!MatchSignal.NeedsDisplayText("EventSubstitution") || entering != "林海" ||
+            MatchPlayer.IncomingSubstitutes("Home", participants, eventRoster, "林海、江川换人。").Length != 0 ||
+            MatchPlayer.IncomingSubstitutes("Home", new[] { 93 }, eventRoster, "换上 林海。").Length != 0)
             throw new InvalidDataException("Only the event participant explicitly named as coming on can be attributed.");
+        var english = new[] { "Alice", "Bob", "Carol", "Dave", "Eve", "Frank" }.Select((name, i) => new MatchPlayer(i + 1, "Home", name)).ToArray();
+        var englishIds = english.Select(p => p.Id).ToArray();
+        var chinese = MatchPlayer.IncomingSubstitutes("Home", participants, eventRoster, "第60分钟林海替补登场");
+        var replacements = MatchPlayer.IncomingSubstitutes("Home", englishIds, english, "Alice replaces Bob and Carol replaces Dave");
+        if (chinese is not [{ Id: 42 }] || !replacements.Select(p => p.Name).SequenceEqual(new[] { "Alice", "Carol" }))
+            throw new InvalidDataException($"Substitution clauses lost or misassigned players: Chinese [{string.Join(",", chinese)}]; English [{string.Join(",", replacements)}].");
+        var chineseRoster = new[] { "林海", "江川", "李青", "刘成" }.Select((name, i) => new MatchPlayer(101 + i, "Home", name)).ToArray();
+        var chineseIds = chineseRoster.Select(p => p.Id).ToArray();
+        var pairedIds = MatchPlayer.IncomingSubstitutes("Home", chineseIds, chineseRoster, "林海上场换下江川和李青上场换下刘成。").Select(p => p.Id).ToArray();
+        var listIds = MatchPlayer.IncomingSubstitutes("Home", englishIds, english, "Alice, Bob and Carol replace Dave, Eve and Frank.").Select(p => p.Id).ToArray();
+        var oxfordIds = MatchPlayer.IncomingSubstitutes("Home", new[] { 1, 3, 4, 5, 6 }, english,
+            "Alice, Bob, and Carol replace Dave, Eve, and Frank.").Select(p => p.Id);
+        if (!pairedIds.SequenceEqual(new[] { 101, 103 }) || !listIds.SequenceEqual(new[] { 1, 2, 3 }) || !oxfordIds.SequenceEqual(new[] { 1, 3 }))
+            throw new InvalidDataException($"Replacement subjects were wrong: Chinese [{string.Join(",", pairedIds)}]; English [{string.Join(",", listIds)}].");
+        var terminated = MatchPlayer.IncomingSubstitutes("Home", participants, eventRoster, "换上林海、随后比赛恢复。").Select(p => p.Id).ToArray();
+        var halfIds = MatchPlayer.IncomingSubstitutes("Home", englishIds, english, "At half-time, Alice and Bob replace Carol and Dave.").Select(p => p.Id).ToArray();
+        var doubleIds = MatchPlayer.IncomingSubstitutes("Home", englishIds, english, "Double substitution: Alice and Bob replace Carol and Dave.").Select(p => p.Id).ToArray();
+        var originalPlayer = MatchPlayer.IncomingSubstitute("Home", participants, eventRoster, "换上林海、江川。");
+        if (terminated is not [42] || halfIds is not [1, 2] || doubleIds is not [1, 2] || originalPlayer?.Id != 42)
+            throw new InvalidDataException($"Substitution wording regression: [{string.Join(",", terminated)}], [{string.Join(",", halfIds)}], [{string.Join(",", doubleIds)}], original single ID {originalPlayer?.Id}.");
+        var fragments = Enumerable.Repeat("比赛继续。", 8).Append("换上林海和江川。").ToArray();
+        var (originalDisplay, fullSubstitution) = MatchSignal.JoinDisplayParts(fragments);
+        if (originalDisplay != string.Join(" ", fragments.Take(8)) ||
+            MatchPlayer.IncomingSubstitute("Home", participants, eventRoster, originalDisplay) != null ||
+            MatchPlayer.IncomingSubstitutes("Home", participants, eventRoster, fullSubstitution).Length != 2)
+            throw new InvalidDataException("Only background substitution matching should receive names beyond the eighth display fragment.");
         var saved = new SavedMatchHistory("2026-10-08", Array.Empty<SavedLeagueAppearance>(),
             new[] { new SavedPersonIdentity(42, "Hai Lin", "1990-01-02") });
         var scope = BackgroundScope.For(fixture, "2026-10-10", Array.Empty<MatchPlayer>(), null) with { KnownPeople = new[] { BackgroundScope.Person(players[0], players, saved) } };
@@ -91,13 +117,13 @@ internal static class BackgroundPlaybackCheck
             }
             var writer = new TacticalCommentary();
             var prior = new MatchSnapshot(820, 0, 0, MatchMode.Highlights, playerTopic
-                ? new[] { new MatchSignal(0, 820, "EventSubstitution", "江川下场，换上 林海。", "Home", playerText: entering.Value.Name) }
+                ? new[] { new MatchSignal(0, 820, "EventSubstitution", "江川下场，换上 林海。", "Home", playerText: entering) }
                 : Array.Empty<MatchSignal>());
             MatchSnapshot Source(int index) => half
                 ? new MatchSnapshot(index == 1 ? 11500 : 23000, 0, 0, MatchMode.Idle, Array.Empty<MatchSignal>())
                 : new MatchSnapshot(1000 * index + 1, 0, 0, MatchMode.Highlights,
                     playerTopic ? new[] {
-                        new MatchSignal(index * 2, 1000 * index, "EventDefaultShot", team: "Home", playerText: entering.Value.Name),
+                        new MatchSignal(index * 2, 1000 * index, "EventDefaultShot", team: "Home", playerText: entering),
                         new MatchSignal(index * 2 + 1, 1000 * index + 1, "EventShotHitsPost", team: "Home") }
                     : new[] { new MatchSignal(index, 1000 * index + 1, "EventShotHitsPost", team: "Home") });
             var preparation = new TacticalPreparation();
@@ -110,7 +136,7 @@ internal static class BackgroundPlaybackCheck
                 if (news && pass == 0)
                 {
                     source = new MatchSnapshot(1249, 0, 0, MatchMode.Highlights, new[] {
-                        new MatchSignal(2, 1000, "EventDefaultShot", team: "Home", playerText: entering.Value.Name) });
+                        new MatchSignal(2, 1000, "EventDefaultShot", team: "Home", playerText: entering) });
                     preparation.OfferWhole();
                 }
                 var opening = 31d + pass * 31;
@@ -172,7 +198,7 @@ internal static class BackgroundPlaybackCheck
                     if (playerTopic)
                     {
                         var nextShot = new MatchSnapshot(1850, 0, 0, MatchMode.Highlights, new[] {
-                            new MatchSignal(7, 1800, "EventDefaultShot", team: "Home", playerText: entering.Value.Name) });
+                            new MatchSignal(7, 1800, "EventDefaultShot", team: "Home", playerText: entering) });
                         writer.Observe(nextShot);
                         writer.BackgroundAtOpening(research, scope, nextShot, null, "上半场", players, saved);
                         await BackgroundPreparationCheck.Until(() => research.Ready(scope).Any(f => f.Subject.IsNews),
@@ -212,7 +238,7 @@ internal static class BackgroundPlaybackCheck
                 await BackgroundPreparationCheck.Until(() => research.Ready(nextMatch).Any(f => f.Subject.IsNews), "Next match did not load its initial facts.");
                 var opening = new TacticalCommentary();
                 var shot = new MatchSnapshot(1300, 0, 0, MatchMode.Highlights, new[] {
-                    new MatchSignal(1, 1051, "EventDefaultShot", team: "Home", playerText: entering.Value.Name) });
+                    new MatchSignal(1, 1051, "EventDefaultShot", team: "Home", playerText: entering) });
                 opening.Observe(shot);
                 opening.BackgroundAtOpening(research, nextMatch, shot, null, "上半场", players, saved);
                 var next = new MatchSnapshot(2000, 0, 0, MatchMode.Highlights, Array.Empty<MatchSignal>());

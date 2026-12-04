@@ -253,12 +253,13 @@ internal sealed class MatchBackground : IDisposable
         }
         foreach (var signal in frame.Signals)
             if (MatchSignal.IsConfirmedSubstitution(signal.Code) && signal.Clock <= frame.Clock && frame.Clock - signal.Clock <= 250)
-                Register(signal.Team, signal.PlayerText, $"表现/{signal.Index}/{signal.Clock}", "已确认替补登场");
+                foreach (var player in signal.IncomingPlayers)
+                    Register(signal.Team, player.Name, $"表现/{signal.Index}/{signal.Clock}", "已确认替补登场", player.Id);
 
-        void Register(string side, string name, string signal, string eventName)
+        void Register(string side, string name, string signal, string eventName, int? id = null)
         {
             if (string.IsNullOrEmpty(name) || side is not ("Home" or "Away")) return;
-            var player = scope.Roster.FirstOrDefault(p => p.Side == side && p.Name == name);
+            var player = scope.Roster.FirstOrDefault(p => p.Side == side && p.Name == name && (id == null || p.Id == id));
             var person = BackgroundScope.Person(player, scope.Roster, scope.Saved);
             var opponent = scope.Team(side == "Home" ? "Away" : "Home");
             if (person == null || opponent == null || !scope.Allows(person)) return;
