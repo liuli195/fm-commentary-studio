@@ -378,11 +378,28 @@ internal static class TacticalFollowUpCheck
                 "The last reported event must not overwrite the selected fixed result.");
             return failedWriter.Task;
         }), "Start only the selected result's follow-up.");
-        choiceFlow.EndOriginal(winner, 25, natural: true);
-        failedWriter.SetException(new InvalidOperationException("simulated writer failure"));
-        var recovered = choiceFlow.Observe(sameRound, Frame(1830, 14, "EventRestartThrowIn"), 25.1, false,
-            cue => cue.Scene == CommentaryScene.ThrowInAwarded, _ => true, true, true, out _).Next;
-        Check(recovered != null, "A writer failure releases the slot in the same selection round.");
+        choiceFlow.Reset();
+        foreach (var writerFaulted in new[] { false, true })
+        {
+            var flow = new TacticalPreparation();
+            var single = new MatchCommentary(reportHighlightQueued: flow.OfferHighlight);
+            var originalFrame = Frame(1900, 30, "EventShotHitsBar");
+            var original = flow.Observe(single, originalFrame, 20, false, _ => true, _ => true, true, true, out _).Next;
+            single.MarkPlaybackStarted(original, 20);
+            flow.RememberHighlightText(original, "打中横梁。");
+            var writingResult = new TaskCompletionSource<LiveLine>();
+            Check(flow.TryStartWriting(single, originalFrame, 20, 0, (_, _) => writingResult.Task),
+                "Prepare the just-started fixed result.");
+            flow.EndOriginal(original, 25, natural: true);
+            if (writerFaulted)
+                writingResult.SetException(new InvalidOperationException("simulated writer failure"));
+            else
+                writingResult.SetResult(line);
+            var recovered = flow.Observe(single, Frame(1925, 31, "EventRestartThrowIn"), 25.1, false,
+                _ => true, _ => true, true, true, out _, canPrepare: _ => false).Next;
+            Check(recovered?.Scene == CommentaryScene.ThrowInAwarded,
+                "A failed or unusable draft releases the slot before ordinary selection in the same round.");
+        }
 
         Console.WriteLine("Tactical playback: shared topic preparation, bounded highlight follow-up, real opening interval and paid speech verified.");
     }

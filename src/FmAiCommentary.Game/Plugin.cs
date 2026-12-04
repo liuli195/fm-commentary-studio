@@ -1339,7 +1339,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
         var decision = tacticalPreparation.Observe(commentary, snapshot, now, playing,
             cue => voiceLock.ForCue(cue, requestedVoiceSignature).HasRecording(cue),
             line => CanUseLiveSentence(line) && !recentCommentary.WouldRepeat(line.Speech, now),
-            keepTacticalTiming, tacticalBudget?.CanRequest == true, out var readiness);
+            keepTacticalTiming, tacticalBudget?.CanRequest == true, out var readiness, CanPrepareTacticalLine);
         if (commentary.WaitingForGoalDetails(now))
             nextPoll = Math.Min(nextPoll, now + 0.05f);
         if (liveSpeech is { Started: true })
@@ -1447,8 +1447,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
     private LiveSpeechAudio PrepareTacticalSpeech(CommentaryCue cue, ModelChoice voice, float now)
     {
         var line = cue.LiveLine;
-        if (!CanUseLiveSentence(line) || !tacticalPreparation.CanDispatch(line.Speech) ||
-            recentCommentary.WouldRepeat(line.Speech, now))
+        if (!CanPrepareTacticalLine(line))
             return null;
 
         var capture = configuration?.CaptureLiveSpeech == true && tacticalTraceCount < 4;
@@ -1499,6 +1498,14 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
         Record("本场智能解说停止：剩余额度不足或本次进场已结束。");
         return false;
     }
+
+    [HideFromIl2Cpp]
+    private bool CanPrepareTacticalLine(LiveLine line) =>
+        line.Text.Length <= configuration.TacticalAnalysisMaxCharacters &&
+        CanUseLiveSentence(line) && tacticalPreparation.CanDispatch(line.Speech) &&
+        !recentCommentary.WouldRepeat(line.Speech, Time.unscaledTime) &&
+        tacticalBudget?.CanRequest == true &&
+        DoubaoSpeechClient.EstimateBillableCharacters(line.Text) <= tacticalBudget.Limit - tacticalBudget.Used;
 
     [HideFromIl2Cpp]
     private bool CanUseLiveSentence(LiveLine line) =>

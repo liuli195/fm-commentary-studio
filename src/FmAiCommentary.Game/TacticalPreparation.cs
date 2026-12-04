@@ -92,7 +92,8 @@ internal sealed class TacticalPreparation
             return false;
         }
 
-        if (highlight is { } pending && (!match.FollowUpApplies(pending.Cue, frame) || frame.Clock < pending.Cue.Clock))
+        if (highlight is { } pending && (!match.FollowUpApplies(pending.Cue, frame) ||
+            frame.Clock < pending.Cue.Clock || frame.Clock - pending.Cue.Clock > TacticalTeamStatistics.MaximumAge))
             ForgetHighlight();
 
         (CommentaryCue Cue, string OriginalText)? topic = null;
@@ -194,7 +195,7 @@ internal sealed class TacticalPreparation
 
     internal CommentaryDecision Observe(MatchCommentary match, MatchSnapshot snapshot, double now, bool playing,
         Func<CommentaryCue, bool> hasRecording, Predicate<LiveLine> permitted, bool keepTiming,
-        bool allowTactics, out LiveSpeechReadiness? readiness)
+        bool allowTactics, out LiveSpeechReadiness? readiness, Predicate<LiveLine> canPrepare = null)
     {
         var followUpSpeech = Speech is { Started: false, Cue.TacticalTopic: not null };
         readiness = Speech is { Started: false } waiting
@@ -209,8 +210,9 @@ internal sealed class TacticalPreparation
                 CancelFollowUp("声音不可用或台词重复");
             else if (writing is { IsFaulted: true } or { IsCanceled: true })
                 CancelFollowUp("写词失败或取消");
-            else if (writing is { IsCompletedSuccessfully: true, Result: null })
-                CancelFollowUp("写词留白");
+            else if (writing is { IsCompletedSuccessfully: true } completed &&
+                (completed.Result == null || canPrepare?.Invoke(completed.Result) == false))
+                CancelFollowUp(completed.Result == null ? "写词留白" : "台词不可配音");
             else if (active.EndsAt is double deadline &&
                 (now > deadline || now == deadline && readiness != LiveSpeechReadiness.Ready))
                 CancelFollowUp("超过接话窗口");
