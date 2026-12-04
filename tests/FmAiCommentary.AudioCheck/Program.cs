@@ -3697,7 +3697,6 @@ var sampleDirection = sampleDelivery.Direction;
 var expectedInstruction = "你是足球解说员，请保持激情和快速的解说风格。 " + sampleDirection;
 var speechStatus = System.Net.HttpStatusCode.OK;
 var speechResponse = completedResponse;
-int? expectedPitch = null;
 var speechUsage = new List<SpeechRequestUsage>();
 var speechHeaders = new List<Guid>();
 using (var speechClient = new System.Net.Http.HttpClient(new TestHttpHandler(async request =>
@@ -3710,7 +3709,7 @@ using (var speechClient = new System.Net.Http.HttpClient(new TestHttpHandler(asy
         body["language_code"].GetValue<string>() != "zh" ||
         body["voice_settings"]["speed"].GetValue<double>() != 1.14 ||
         body["voice_settings"]["volume"].GetValue<double>() != 1.05 ||
-        body["voice_settings"]["pitch"]?.GetValue<int>() != expectedPitch ||
+        body["voice_settings"].AsObject().ContainsKey("pitch") ||
         body["voice_settings"]["instructions"][0].GetValue<string>() != expectedInstruction ||
         body["output_format"]["format"].GetValue<string>() != "pcm" ||
         body["output_format"]["sample_rate"].GetValue<int>() != 24000 ||
@@ -3732,10 +3731,8 @@ using (var speechClient = new System.Net.Http.HttpClient(new TestHttpHandler(asy
     var speechAudio = WavePcm.Read(speechFile);
     if (speechAudio.SampleRate != 24000 || speechAudio.Channels != 1 || !speechAudio.Samples.SequenceEqual(audio.Samples))
         throw new InvalidDataException("The Doubao response did not reach the recording decoder.");
-    expectedPitch = 3;
     await speech.SynthesizeAsync(doubaoProfile, "进了！<回放>&继续", default, sampleDirection,
-        sampleDelivery.Delivery with { Pitch = expectedPitch }, purpose: SpeechPurpose.Adaptive);
-    expectedPitch = null;
+        sampleDelivery.Delivery with { Pitch = 3 }, purpose: SpeechPurpose.Adaptive);
     foreach (var (status, response, expectedFailure) in new[]
     {
         (401, "", VoiceServiceFailure.InvalidCredentials),

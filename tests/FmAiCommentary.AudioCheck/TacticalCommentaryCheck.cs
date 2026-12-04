@@ -131,7 +131,7 @@ internal static class TacticalCommentaryCheck
             if (mayWait)
                 throw new InvalidDataException("Only an explicit true can authorize playing the same sentence after a highlight.");
         }
-        if (line?.Text != responseText || !line.CanDeferAcrossHighlight || line.Direction != "平静地说出判断。" || line.Delivery != new VoiceDelivery(1.12, 0.9, -1))
+        if (line?.Text != responseText || !line.CanDeferAcrossHighlight || line.Direction != "平静地说出判断。" || line.Delivery != new VoiceDelivery(1.12, 0.9))
             throw new InvalidDataException("A single qualified tactical response must reach playback.");
         responseText = "门柱！亚马尔跟上了，巴塞罗那还有机会。";
         if ((await Write())?.Text != responseText)
@@ -330,7 +330,7 @@ internal static class TacticalCommentaryCheck
             if (body.RootElement.GetProperty("text").GetString() != "巴塞罗那可以让亚马尔更早接球。" ||
                 settings.GetProperty("instructions")[0].GetString() != BaseVoiceLine.CommentaryBackground + " 平静地说出判断。" ||
                 settings.GetProperty("speed").GetDouble() != 1.12 || settings.GetProperty("volume").GetDouble() != 0.9 ||
-                settings.GetProperty("pitch").GetInt32() != -1)
+                settings.TryGetProperty("pitch", out _))
                 throw new InvalidDataException("Tactical names and expression must reach the streaming voice request intact.");
             return new HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = new StringContent(speechResponse) };
         }));
