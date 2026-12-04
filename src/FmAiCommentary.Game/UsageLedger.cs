@@ -43,8 +43,9 @@ internal sealed class UsageLedger
     private long fixture;
     private int previousClock;
     private bool replay;
+    private bool finished;
 
-    internal void ObserveMatch(long fixtureId, int gameClock, int home, int away, MatchMode mode, bool kickoff)
+    internal void ObserveMatch(long fixtureId, int gameClock, int home, int away, MatchMode mode, bool kickoff, bool atFullTime = false)
     {
         lock (gate)
         {
@@ -52,8 +53,13 @@ internal sealed class UsageLedger
             if (fixtureId > 0 && fixture > 0 && fixtureId != fixture) EndMatch();
             if (fixtureId > 0) fixture = fixtureId;
             if (gameClock <= 0 && !kickoff) return;
-            if (kickoff && MatchCommentary.IsNewLiveOpening(gameClock, home, away, mode, previousClock, replay, false))
+            if ((kickoff || finished && gameClock > 0) &&
+                MatchCommentary.IsNewLiveOpening(gameClock, home, away, mode, previousClock, replay, finished))
+            {
                 match = null;
+                finished = false;
+            }
+            finished |= atFullTime;
             previousClock = gameClock;
             replay = false;
             if (match.HasValue) return;
@@ -62,9 +68,22 @@ internal sealed class UsageLedger
         }
     }
 
-    internal void EndMatch()
+    internal void ConfirmFullTime() { lock (gate) finished = true; }
+
+    internal void ObserveExit(bool outsideMatch, bool loadingSave)
     {
-        lock (gate) { match = null; fixture = 0; previousClock = 0; replay = false; }
+        if (outsideMatch && !loadingSave)
+            lock (gate) EndMatch();
+    }
+
+    // Called while holding gate.
+    private void EndMatch()
+    {
+        match = null;
+        fixture = 0;
+        previousClock = 0;
+        replay = false;
+        finished = false;
     }
 
     internal Action<int?, int?> BeginText(bool test)

@@ -181,7 +181,7 @@ internal sealed class BackgroundSearchClient
             }
             var result = ResponsesProtocol.ReadOutput(await response.Content.ReadAsStringAsync(token).ConfigureAwait(false),
                 response.Content.Headers.ContentType?.MediaType);
-            usage = TextModelClient.ReadUsage(result.Response, "input_tokens", "output_tokens");
+            usage = TextModelClient.ReadUsage(result.Response, ModelChoice.Responses);
             return result;
         }
         finally { finish?.Invoke(usage.Input, usage.Output); }

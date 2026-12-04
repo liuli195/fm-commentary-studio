@@ -398,7 +398,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
                 else
                 {
                     nextPoll = now + 0.25f;
-                    if (state.HasValue) usageLedger.EndMatch();
+                    usageLedger.ObserveExit(state is GameState.GameWorld or GameState.MainMenu, savedCareer.Pending);
                     if (matchViewSeen && (matchView == null || !matchView.gameObject.activeInHierarchy))
                         ResetMatchAfterExit();
                 }
@@ -816,7 +816,6 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         if (observedSaveGeneration != savedCareer.Generation)
         {
             observedSaveGeneration = savedCareer.Generation;
-            usageLedger.EndMatch();
             matchDate.Reset();
             savedHistory.Reset();
             backgroundScope = null;
@@ -911,10 +910,9 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
                 or MatchPlaybackMode.ReplaySuperSlowMo => MatchMode.Replay,
             _ => MatchMode.Idle,
         };
-        var signals = commentaryEnabled || mode != MatchMode.Replay && frame.CurrentTimeSlice is >= 0 and <= 60
-            ? ReadSignals(frame, mode) : Array.Empty<MatchSignal>();
-        usageLedger.ObserveMatch(matchId, frame.CurrentTimeSlice, frame.HomeGoals, frame.AwayGoals, mode,
-            signals.Any(s => s.Clock <= frame.CurrentTimeSlice && MatchSignal.IsOpeningKickoff(s.Code, s.Clock)));
+        var kickoff = mode != MatchMode.Replay && frame.CurrentTimeSlice is >= 0 and <= 60 && HasOpeningKickoff(frame);
+        var atFullTime = frame.CurrentTimeSlice >= 22500 && mode != MatchMode.Replay && AtFullTime();
+        usageLedger.ObserveMatch(matchId, frame.CurrentTimeSlice, frame.HomeGoals, frame.AwayGoals, mode, kickoff, atFullTime);
         if (!commentaryEnabled) return;
         var openingAfterOldMatch = commentary.IsNewLiveOpening(frame.CurrentTimeSlice, frame.HomeGoals, frame.AwayGoals, mode);
         if (voiceLock.ObserveMatch(matchId, openingAfterOldMatch))
@@ -954,12 +952,12 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
             tacticalBudget = new MatchStreamingBudget(configuration.MatchStreamingBudgetCharacters);
             Record($"本次进场流式配音额度：已用 0 / {tacticalBudget.Limit} 估算计费字符。");
         }
+        var signals = ReadSignals(frame, mode);
         foreach (var signal in signals)
             if (reportedSignals.Add((signal.Index, signal.Clock, signal.Code)))
                 Record($"已读到比赛事件：{signal.Code}，{signal.Clock}，编号 {signal.Index}");
 
         var matchCompetition = ReadCompetition();
-        var atFullTime = frame.CurrentTimeSlice >= 22500 && mode != MatchMode.Replay && AtFullTime();
         var needLeagueFixture = atFullTime && !commentary.HasFinished || frame.CurrentTimeSlice <= 60 || signals.Any(signal => MatchSignal.IsFinalResult(signal.Code));
         var leg = (frame.HomeGoals, frame.AwayGoals);
         var total = mode == MatchMode.Replay ? aggregateScore?.For(leg) : ReadAggregateScore(now, matchCompetition, leg);
@@ -989,7 +987,8 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
             }
         }
         ObservePlayback(snapshot, now, keepTacticalTiming);
-
+        if (mode != MatchMode.Replay && frame.CurrentTimeSlice >= 22500 && commentary.HasFinished)
+            usageLedger.ConfirmFullTime();
     }
 
     [HideFromIl2Cpp]
@@ -1009,11 +1008,11 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
     private void ResetMatchAfterExit()
     {
         var state = ReadGameState();
+        usageLedger.ObserveExit(state is GameState.GameWorld or GameState.MainMenu, savedCareer.Pending);
         bool? stillInMatch = state.HasValue ? state == GameState.Match : null;
         if (matchViewSeen)
             commentary.ResetAfterExit(stillInMatch, () =>
             {
-                usageLedger.EndMatch();
                 matchViewSeen = false;
                 voiceLock.ObserveMatch(0, startsAgain: true);
                 lastLiveClock = 0;
@@ -2577,6 +2576,21 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
                 ? catalog.SentenceRotations(recorded, target, share).Where(item => canRotate || pendingRotations.Contains(item.Position))
                 : Array.Empty<RepetitionPlanItem>())
             .ToArray(), cancellation);
+        return false;
+    }
+
+    [HideFromIl2Cpp]
+    private static bool HasOpeningKickoff(MatchFrame frame)
+    {
+        var events = frame.CommentaryEvents;
+        if (events == null) return false;
+        var last = Math.Min(frame.CurrentLastEventIndex, events.Count - 1);
+        for (int i = Math.Max(0, frame.CurrentFirstEventIndex); i <= last; i++)
+        {
+            var gameEvent = events[i];
+            if (gameEvent != null && gameEvent.TimeSlice <= frame.CurrentTimeSlice &&
+                MatchSignal.IsOpeningKickoff(gameEvent.CommentaryEventID.ToString(), gameEvent.TimeSlice)) return true;
+        }
         return false;
     }
 

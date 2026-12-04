@@ -16,15 +16,19 @@ internal static class UsageCheck
         {
             var now = new DateTime(2026, 10, 1, 23, 59, 0);
             var ledger = new UsageLedger(directory, () => now);
+            ledger.ObserveMatch(42, 1200, 0, 0, MatchMode.Highlights, false);
             var late = ledger.BeginText(false);
             now = new DateTime(2026, 11, 2);
-            ledger.ObserveMatch(42, 0, 0, 0, MatchMode.Idle, false);
-            ledger.ObserveMatch(42, 0, 0, 0, MatchMode.Highlights, true);
+            // The game can briefly show a different view during an unsuccessful load.
+            ledger.ObserveExit(outsideMatch: true, loadingSave: true);
+            ledger.ObserveExit(outsideMatch: false, loadingSave: false);
             ledger.ObserveMatch(42, 1200, 0, 0, MatchMode.Highlights, false);
             ledger.ObserveMatch(42, 2, 0, 0, MatchMode.Replay, false);
             ledger.ObserveMatch(42, 1200, 0, 0, MatchMode.Highlights, false);
-            ledger.EndMatch();
-            ledger.ObserveMatch(42, 1, 0, 0, MatchMode.Highlights, false);
+            ledger.ObserveMatch(42, 23000, 1, 0, MatchMode.Idle, false, atFullTime: true);
+            ledger.ObserveMatch(42, 12, 0, 0, MatchMode.Replay, true);
+            ledger.ObserveMatch(42, 0, 0, 0, MatchMode.Idle, false);
+            ledger.ObserveMatch(42, 0, 0, 0, MatchMode.Highlights, true);
             var voice = new SpeechRequestUsage(Guid.NewGuid(), SpeechPurpose.ConnectionTest, 8);
             ledger.BeginSpeech(voice)();
             ledger.BeginSpeech(voice with { Result = "完成" })();
@@ -32,20 +36,34 @@ internal static class UsageCheck
             late(1000000, 20);
             late(1000000, 20);
             ledger.BeginText(true)(null, 4);
-            using var http = new HttpClient(new TestHttpHandler(_ => Task.FromResult(
-                new HttpResponseMessage(HttpStatusCode.BadRequest) {
-                    Content = new StringContent("""{"usage":{"input_tokens":120,"output_tokens":10}}""") })));
-            var search = new BackgroundSearchClient(http, ledger.BeginText);
-            try { await search.Search(new("球队", "甲队", "", "队史"), "2026-11-02",
-                new("test", "", "https://test.invalid/responses", ModelChoice.Responses), _ => { }, default); }
-            catch (BackgroundSearchUnavailable) { }
+            foreach (var (status, body) in new[] {
+                (HttpStatusCode.BadRequest, """{"usage":{"input_tokens":120,"output_tokens":10}}"""),
+                (HttpStatusCode.OK, """{"choices":[{"message":{"content":"没有联网结果"}}],"usage":{"prompt_tokens":31,"completion_tokens":7}}"""),
+            })
+            {
+                using var http = new HttpClient(new TestHttpHandler(_ => Task.FromResult(
+                    new HttpResponseMessage(status) { Content = new StringContent(body) })));
+                var search = new BackgroundSearchClient(http, ledger.BeginText);
+                try
+                {
+                    await search.Search(new("球队", "甲队", "", "队史"), "2026-11-02",
+                        new("test", "", "https://test.invalid/responses", ModelChoice.Responses), _ => { }, default);
+                    throw new Exception("搜索不受支持时应继续使用已有资料。");
+                }
+                catch (BackgroundSearchUnavailable) { }
+            }
             var month = await ledger.ReadAsync(30);
-            if (month.Matches != 2 || month.Input != 120 || month.UnknownInput != 1 ||
-                month.Output != 14 || month.Voice != 8 || month.Start != now.Date.AddDays(-29))
+            if (month.Matches != 1 || month.Input != 151 || month.UnknownInput != 1 ||
+                month.Output != 21 || month.Voice != 8 || month.Start != now.Date.AddDays(-29))
                 throw new Exception("最近 30 天的场数、合计或未知用量有误。");
             var all = await new UsageLedger(directory, () => now).ReadAsync(0);
-            if (all.Input != 1000120 || all.Output != 34 || all.Start != new DateTime(2026, 10, 1))
+            if (all.Matches != 2 || all.Input != 1000151 || all.Output != 41 || all.Start != new DateTime(2026, 10, 1))
                 throw new Exception("重启后跨日回包或重复回调统计有误。");
+            var firstDay = File.ReadLines(Path.Combine(directory, "2026-10-01.jsonl")).Where(line => line.Length > 0)
+                .Select(line => JsonNode.Parse(line)).ToArray();
+            if (firstDay.Length != 2 || (string)firstDay[0]["Kind"] != "match" || (string)firstDay[1]["Kind"] != "text" ||
+                (string)firstDay[0]["Id"] != (string)firstDay[1]["Match"] || (int)firstDay[1]["Input"] != 1000000)
+                throw new Exception("迟到请求必须保留开赛当天的时间和第一场的编号。");
             await CheckConnectionRequestsAndRecovery(Path.Combine(directory, "recovery"), now);
 
         }

@@ -100,7 +100,7 @@ internal sealed class TextModelClient
             {
                 var (root, output) = ResponsesProtocol.ReadOutput(await response.Content.ReadAsStringAsync(cancellation).ConfigureAwait(false),
                     response.Content.Headers.ContentType?.MediaType);
-                usage = ReadUsage(root, "input_tokens", "output_tokens");
+                usage = ReadUsage(root, choice.ApiType);
                 var status = root.ValueKind == JsonValueKind.Object && root.TryGetProperty("status", out var state) ? state.GetString() : null;
                 var allowPartial = connectionTest && status == "incomplete" &&
                     root.TryGetProperty("incomplete_details", out var details) && details.ValueKind == JsonValueKind.Object &&
@@ -124,7 +124,7 @@ internal sealed class TextModelClient
             if (anthropic)
             {
                 var root = result.RootElement;
-                usage = ReadUsage(root, "input_tokens", "output_tokens", includeCache: true);
+                usage = ReadUsage(root, choice.ApiType);
                 if (root.ValueKind == JsonValueKind.Object && root.TryGetProperty("type", out var kind) && kind.GetString() == "message" &&
                     root.TryGetProperty("role", out var role) && role.GetString() == "assistant" &&
                     root.TryGetProperty("content", out var parts) && parts.ValueKind == JsonValueKind.Array)
@@ -136,7 +136,7 @@ internal sealed class TextModelClient
                 }
                 throw new InvalidDataException("写词服务没有返回可用台词。");
             }
-            usage = ReadUsage(result.RootElement, "prompt_tokens", "completion_tokens");
+            usage = ReadUsage(result.RootElement, choice.ApiType);
             if (result.RootElement.ValueKind == JsonValueKind.Object &&
                 result.RootElement.TryGetProperty("choices", out var choices) && choices.ValueKind == JsonValueKind.Array &&
                 choices.GetArrayLength() > 0 && choices[0].ValueKind == JsonValueKind.Object &&
@@ -159,13 +159,20 @@ internal sealed class TextModelClient
         {
             var (root, _) = ResponsesProtocol.ReadOutput(await response.Content.ReadAsStringAsync(cancellation).ConfigureAwait(false),
                 response.Content.Headers.ContentType?.MediaType);
-            return format == ModelChoice.ChatCompletions ? ReadUsage(root, "prompt_tokens", "completion_tokens") :
-                ReadUsage(root, "input_tokens", "output_tokens", format == ModelChoice.AnthropicMessages);
+            return ReadUsage(root, format);
         }
         catch (JsonException) { return default; }
     }
 
-    internal static (int? Input, int? Output) ReadUsage(JsonElement root, string inputField, string outputField, bool includeCache = false)
+    internal static (int? Input, int? Output) ReadUsage(JsonElement root, string format)
+    {
+        var chat = format == ModelChoice.ChatCompletions || format == ModelChoice.Responses && root.ValueKind == JsonValueKind.Object &&
+            root.TryGetProperty("choices", out var choices) && choices.ValueKind == JsonValueKind.Array;
+        return chat ? ReadUsage(root, "prompt_tokens", "completion_tokens") :
+            ReadUsage(root, "input_tokens", "output_tokens", format == ModelChoice.AnthropicMessages);
+    }
+
+    private static (int? Input, int? Output) ReadUsage(JsonElement root, string inputField, string outputField, bool includeCache = false)
     {
         if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("usage", out var usage) ||
             usage.ValueKind != JsonValueKind.Object) return default;
