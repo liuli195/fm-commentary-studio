@@ -4,6 +4,7 @@
     <TargetFramework>net10.0</TargetFramework>
   </PropertyGroup>
   <ItemGroup>
+    <EmbeddedResource Include="../../src/FmAiCommentary.Game/Assets/config.example.json" LogicalName="FmAiCommentary.DefaultSettings" WithCulture="false" />
     <EmbeddedResource Include="Assets/legacy-base-lines.zh-CN.tsv" LogicalName="FmAiCommentary.Tests.LegacyBaseLines" WithCulture="false" />
     <EmbeddedResource Include="../../src/FmAiCommentary.Game/Assets/starter-positions.tsv" LogicalName="FmAiCommentary.StarterPositions" WithCulture="false" />
     <Compile Include="../../src/FmAiCommentary.Game/StarterDrafts.cs" Link="StarterDrafts.cs" />

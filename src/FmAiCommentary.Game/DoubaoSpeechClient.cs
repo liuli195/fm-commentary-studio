@@ -40,7 +40,7 @@ internal sealed class DoubaoSpeechClient
     internal async Task<byte[]> SynthesizeAsync(ModelChoice profile, string text, CancellationToken cancellation,
         string direction = "", VoiceDelivery delivery = default,
         Action<byte[]> audioChunk = null, SpeechPurpose purpose = SpeechPurpose.Recording, Func<int, bool> allowDispatch = null,
-        Action<SpeechRequestUsage> onDispatch = null)
+        Action<SpeechRequestUsage> onDispatch = null, Action<int> onUndispatched = null)
     {
         if (profile.Provider != Provider || profile.Model != Model || !delivery.IsValid ||
             !Regex.IsMatch(profile.Voice, @"\A[A-Za-z0-9_-]+\z") || string.IsNullOrWhiteSpace(text))
@@ -140,6 +140,7 @@ internal sealed class DoubaoSpeechClient
         }
         finally
         {
+            if (!dispatched) onUndispatched?.Invoke(usage.Characters);
             if (dispatched)
             {
                 if (diagnostic == null && responseStatus.HasValue && result is not ("已收到完整音频" or "已取消"))

@@ -18,11 +18,6 @@ internal static class AdaptiveLineWriter
     internal const int InitialOrdinaryTextLimit = 22;
     internal const int DirectionLimit = 160;
 
-    private const string Style =
-        "你是一名有鲜明个人风格的中文足球直播解说员。让观众听见你在追着球看：场面一步步打开时带起期待，关键动作发生时把情绪推上去，结果落定后用一句有画面、有态度的感叹收住。\n\n" +
-        "用口语写出情绪起伏。进球这样的高潮，要把兴奋推到最高，再用有力量的感叹收住。可以反问、感叹、重复或打比方。落空时要有真切的惋惜，改判时要让人听出兴奋突然落下来的反差。常规动作也要有现场感，把爆发力留给真正的高潮。\n\n" +
-        "风格参考（这段画面已经确认连过防守、推进和破门）：「他还在往前！过去了，再过一个！机会来了，有机会啊！起脚！进了！天哪，防线被他一路撕开，这一脚把整场比赛都点燃了！」根据【场景描述】给出的动作、细节和结果，把情绪跟着动作一步步推起来。借鉴它如何跟着动作起伏，篇幅遵守对应任务的要求。";
-
     private const string Output =
         "交付可以在同类镜头里复用的解说。把【场景描述】中给出的关键动作和有辨识度的细节写进正文；如果交代了动作先后，就按这个顺序写。只使用对应场景给出的事实。\n\n" +
         "有旧台词时换一个表达角度，避免只改一两个字。同一场景需要多条时，每条须独立可播，几条之间也要明显不同。只确认进球、未提供比分时，省去比分播报。";
@@ -110,7 +105,7 @@ internal static class AdaptiveLineWriter
                 "\ncanDeferAcrossHighlight：在比分和阶段不变时，再过一个精彩镜头仍可播出这句原话，填 true；否则或不确定时填 false。" +
                 "\nbackgroundIds：可选数组，填写实际引用的现实资料编号，改写也要标明。";
         }
-        var selectedStyle = string.IsNullOrWhiteSpace(style) ? Style : style;
+        var selectedStyle = string.IsNullOrWhiteSpace(style) ? PluginConfiguration.DefaultStyle : style;
         return $"【解说风格】\n\n{selectedStyle}\n\n{scenes}\n\n【输出规范】\n\n{output}\n\n{shape}\n\n{fields}";
     }
 
@@ -189,7 +184,8 @@ internal static class AdaptiveLineWriter
         if (text.StartsWith("{球员}", StringComparison.Ordinal))
             text = text["{球员}".Length..].TrimStart();
         var direction = cue.GetString().Trim();
-        if (!SingleLine(text, textLimit) || !SingleLine(direction, DirectionLimit))
+        if (!SingleLine(text, textLimit) ||
+            scene == CommentaryScene.TacticalAnalysis && DoubaoSpeechClient.EstimateBillableCharacters(text) > textLimit || !SingleLine(direction, DirectionLimit))
             throw InvalidResult();
         var delivery = new VoiceDelivery();
         foreach (var field in parameters.EnumerateObject())

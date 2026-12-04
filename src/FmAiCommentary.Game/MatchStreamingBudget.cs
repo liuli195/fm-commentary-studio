@@ -3,7 +3,6 @@ namespace FmAiCommentary;
 internal sealed class MatchStreamingBudget
 {
     internal const decimal YuanPerCharacter = 1.50m / 10000;
-    internal const decimal MaxYuan = int.MaxValue * YuanPerCharacter;
 
     private readonly object gate = new();
     private bool stopped;
@@ -14,18 +13,27 @@ internal sealed class MatchStreamingBudget
         get { lock (gate) return !stopped && Used < Limit; }
     }
 
-    internal MatchStreamingBudget(decimal yuan) => SetLimit(yuan);
+    internal MatchStreamingBudget(decimal yuan) => SetLimit((int)decimal.Floor(yuan / YuanPerCharacter));
+    internal MatchStreamingBudget(int characters) => SetLimit(characters);
 
-    internal void SetLimit(decimal yuan)
+    internal void SetLimit(int limit)
     {
         lock (gate)
         {
-            var limit = (int)decimal.Floor(yuan / YuanPerCharacter);
             if (Limit != limit)
             {
                 Limit = limit;
                 stopped = Used >= Limit;
             }
+        }
+    }
+
+    internal void Release(int characters)
+    {
+        lock (gate)
+        {
+            Used -= characters;
+            stopped = Used >= Limit;
         }
     }
 
