@@ -464,6 +464,14 @@ public sealed partial class MatchPlaybackProbe
         input.style.fontSize = 16;
         if (multiline) input.style.whiteSpace = WhiteSpace.Normal;
         input.style.marginBottom = 9;
+        var editor = input.textInput;
+        var text = editor.textElement;
+        var background = new Color(0.14f, 0.18f, 0.18f);
+        editor.style.backgroundImage = StyleKeyword.None;
+        editor.style.backgroundColor = background;
+        text.style.backgroundColor = background;
+        text.style.color = Color.white;
+        text.cursorColor = Color.white;
         parent.Add(input);
         settingsInputs.Add((input, row, key));
     }

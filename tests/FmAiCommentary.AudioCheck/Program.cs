@@ -49,7 +49,10 @@ if (args.Length == 2 && args[0] == "--check-game-settings")
             metadata.GetString(declaringType.Name) == "FontDefinition")
             throw new InvalidDataException("Settings must not use the game's font comparison operators for null checks.");
     }
-    Console.WriteLine("Game settings: no native FontDefinition comparison operators in the compiled plugin.");
+    var members = metadata.MemberReferences.Select(handle => metadata.GetString(metadata.GetMemberReference(handle).Name)).ToHashSet();
+    if (!members.Contains("get_textInput") || !members.Contains("get_textElement"))
+        throw new InvalidDataException("Settings must reach the editable input surface and its displayed text for skin-independent styling.");
+    Console.WriteLine("Game settings: checked font comparisons and access to the editable input and text elements.");
     return;
 }
 
