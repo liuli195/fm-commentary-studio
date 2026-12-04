@@ -38,8 +38,13 @@ public sealed partial class MatchPlaybackProbe
     private bool configFileError;
     private string openChoiceList;
     private VisualElement settingsBody;
-    private VisualElement serviceColumns;
+    private ScrollView settingsScroll;
+    private float settingsScrollHeight;
     private bool narrowPanel;
+    private bool pairedServiceFields;
+    private static readonly Color SettingsRule = new(0.19f, 0.24f, 0.25f);
+    private static readonly Color SettingsAccent = new(0.76f, 0.91f, 0.56f);
+    private static readonly Color SettingsMuted = new(0.71f, 0.76f, 0.76f);
     private readonly List<(TextField Input, JsonObject Row, string Key)> settingsInputs = new();
     private readonly ModelConnectionTest[] connectionTests = new ModelConnectionTest[2];
     private readonly Button[] connectionButtons = new Button[2];
@@ -73,13 +78,33 @@ public sealed partial class MatchPlaybackProbe
 
     private void SizeSettingsPanel()
     {
-        var hostWidth = settingsHost.rootVisualElement.worldBound.width;
+        var hostBounds = settingsHost.rootVisualElement.worldBound;
+        var hostWidth = hostBounds.width;
         var width = Math.Min(hostWidth * 0.94f, 990f);
         settingsPanel.style.left = (hostWidth - width) / 2;
         settingsPanel.style.width = width;
-        if (narrowPanel == (width < 620)) return;
-        narrowPanel = width < 620;
-        if (serviceColumns != null || settingsTab == SettingsTab.Usage && showMatchUsage) RenderSettings();
+        var narrow = width < 720;
+        var paired = width >= 880;
+        if (narrowPanel != narrow || pairedServiceFields != paired)
+        {
+            narrowPanel = narrow;
+            pairedServiceFields = paired;
+            if (panelOpen) RenderSettings();
+        }
+        if (!panelOpen || settingsScroll == null) return;
+        // Measure the content inside the viewport. The title, tabs and save row stay outside its scroll range.
+        var available = hostBounds.height * 0.90f - 2;
+        for (var i = 0; i < settingsPanel.childCount; i++)
+        {
+            var child = settingsPanel.ElementAt(i);
+            if (child.Pointer != settingsScroll.Pointer) available -= child.layout.height;
+        }
+        var contentHeight = settingsBody.layout.height;
+        if (!float.IsFinite(available) || !float.IsFinite(contentHeight) || contentHeight <= 0) return;
+        var height = Math.Min(contentHeight, Math.Max(0, available));
+        if (Math.Abs(height - settingsScrollHeight) < 0.5f) return;
+        settingsScroll.style.height = height;
+        settingsScrollHeight = height;
     }
 
     private bool OpenSettingsPanel()
@@ -102,11 +127,16 @@ public sealed partial class MatchPlaybackProbe
         settingsPanel = new VisualElement();
         settingsPanel.style.position = Position.Absolute;
         SizeSettingsPanel();
-        settingsPanel.style.top = Length.Percent(6);
-        settingsPanel.style.height = Length.Percent(86);
-        settingsPanel.style.paddingLeft = settingsPanel.style.paddingRight = 24;
-        settingsPanel.style.paddingTop = settingsPanel.style.paddingBottom = 12;
-        settingsPanel.style.backgroundColor = new Color(0.09f, 0.12f, 0.12f);
+        settingsPanel.style.top = Length.Percent(5);
+        settingsPanel.style.maxHeight = Length.Percent(90);
+        settingsPanel.style.backgroundColor = new Color(0.095f, 0.12f, 0.13f);
+        settingsPanel.style.borderLeftWidth = settingsPanel.style.borderRightWidth =
+            settingsPanel.style.borderTopWidth = settingsPanel.style.borderBottomWidth = 1;
+        settingsPanel.style.borderLeftColor = settingsPanel.style.borderRightColor =
+            settingsPanel.style.borderTopColor = settingsPanel.style.borderBottomColor = SettingsRule;
+        settingsPanel.style.borderTopLeftRadius = settingsPanel.style.borderTopRightRadius =
+            settingsPanel.style.borderBottomLeftRadius = settingsPanel.style.borderBottomRightRadius = 14;
+        settingsPanel.style.overflow = Overflow.Hidden;
         if (settingsFontDefinition is not null) settingsPanel.style.unityFontDefinition = settingsFontDefinition;
         settingsHost.rootVisualElement.Add(settingsPanel);
         RenderSettings();
@@ -119,10 +149,10 @@ public sealed partial class MatchPlaybackProbe
             settingsPanel.RemoveFromHierarchy();
         foreach (var test in connectionTests) test?.Reset();
         settingsInputs.Clear();
-        serviceColumns = null;
         Array.Clear(connectionLabels, 0, connectionLabels.Length);
         Array.Clear(connectionButtons, 0, connectionButtons.Length);
         settingsPanel = null;
+        settingsScroll = null;
         settingsHost = null;
         settingsDraft = null;
         panelOpen = false;
@@ -130,26 +160,51 @@ public sealed partial class MatchPlaybackProbe
 
     private void RenderSettings()
     {
-        serviceColumns = null;
         settingsInputs.Clear();
         Array.Clear(connectionLabels, 0, connectionLabels.Length);
         Array.Clear(connectionButtons, 0, connectionButtons.Length);
         settingsPanel.Clear();
+        var inset = narrowPanel ? 16 : 32;
         var heading = SettingsBar(settingsPanel);
-        var titleLabel = SettingsLabel("比赛解说设置", 44);
-        titleLabel.style.fontSize = 25;
+        heading.style.paddingLeft = heading.style.paddingRight = inset;
+        heading.style.paddingTop = heading.style.paddingBottom = 10;
+        heading.style.alignItems = Align.Center;
+        heading.style.borderBottomWidth = 1;
+        heading.style.borderBottomColor = SettingsRule;
+        var titleLabel = SettingsLabel("比赛解说设置", 40);
+        titleLabel.style.fontSize = narrowPanel ? 24 : 28;
+        titleLabel.style.unityFontStyleAndWeight = FontStyle.Bold;
         heading.Add(titleLabel);
-        AddSettingsButton(heading, "关闭", CloseSettingsPanel);
+        var close = AddSettingsButton(heading, "关闭", CloseSettingsPanel);
+        ClearButtonSurface(close);
         var tabs = SettingsBar(settingsPanel);
         tabs.style.justifyContent = Justify.FlexStart;
-        tabs.style.marginBottom = 12;
+        tabs.style.paddingLeft = tabs.style.paddingRight = inset;
+        tabs.style.borderBottomColor = SettingsRule;
+        tabs.style.borderBottomWidth = 1;
         foreach (var (tab, title) in new[] { (SettingsTab.Services, "服务设置"), (SettingsTab.Style, "解说风格"), (SettingsTab.Usage, "用量统计") })
-            AddSettingsButton(tabs, title, () => { settingsTab = tab; openChoiceList = null; RenderSettings(); }, tab == settingsTab);
-        var scroll = new ScrollView();
-        scroll.style.flexGrow = 1;
-        scroll.style.flexShrink = 1;
-        settingsPanel.Add(scroll);
-        settingsBody = scroll.contentContainer;
+        {
+            var selected = tab == settingsTab;
+            var button = AddSettingsButton(tabs, title, () => { settingsTab = tab; openChoiceList = null; RenderSettings(); });
+            ClearButtonSurface(button);
+            button.style.minHeight = 42;
+            button.style.marginRight = narrowPanel ? 10 : 24;
+            button.style.marginBottom = 0;
+            button.style.borderBottomWidth = 2;
+            button.style.borderBottomColor = selected ? SettingsAccent : Color.clear;
+            button.style.color = selected ? SettingsAccent : SettingsMuted;
+        }
+        settingsScroll = new ScrollView();
+        settingsScrollHeight = -1;
+        settingsScroll.style.flexGrow = 0;
+        settingsScroll.style.flexShrink = 1;
+        settingsScroll.style.minHeight = 0;
+        settingsPanel.Add(settingsScroll);
+        settingsBody = settingsScroll.contentContainer;
+        settingsBody.style.flexGrow = 0;
+        settingsBody.style.flexShrink = 0;
+        settingsBody.style.paddingLeft = settingsBody.style.paddingRight = inset;
+        settingsBody.style.paddingTop = settingsBody.style.paddingBottom = narrowPanel ? 14 : 24;
         if (settingsTab == SettingsTab.Usage) RenderUsage();
         else if (!configFileError && settingsDraft != null)
         {
@@ -166,13 +221,27 @@ public sealed partial class MatchPlaybackProbe
                 });
             }
         }
+        if (settingsTab == SettingsTab.Usage && string.IsNullOrEmpty(configMessage)) return;
         var footer = SettingsBar(settingsPanel);
-        var settingsSaveStatus = SettingsLabel(configMessage, 44);
+        footer.style.alignItems = Align.Center;
+        footer.style.borderTopWidth = 1;
+        footer.style.borderTopColor = SettingsRule;
+        footer.style.paddingLeft = footer.style.paddingRight = inset;
+        footer.style.paddingTop = footer.style.paddingBottom = 8;
+        var settingsSaveStatus = SettingsLabel(configMessage, 36);
         settingsSaveStatus.style.whiteSpace = WhiteSpace.Normal;
         settingsSaveStatus.style.flexGrow = 1;
+        settingsSaveStatus.style.minWidth = 0;
         footer.Add(settingsSaveStatus);
         if (settingsTab != SettingsTab.Usage && settingsDraft != null && !configFileError)
-            AddSettingsButton(footer, "保存设置", SaveSettings, true);
+        {
+            var save = AddSettingsButton(footer, "保存设置", SaveSettings);
+            save.style.backgroundImage = StyleKeyword.None;
+            save.style.backgroundColor = SettingsAccent;
+            save.style.color = new Color(0.10f, 0.16f, 0.10f);
+            save.style.marginRight = save.style.marginBottom = 0;
+            save.style.paddingLeft = save.style.paddingRight = 16;
+        }
     }
 
     private void RenderUsage()
@@ -277,12 +346,22 @@ public sealed partial class MatchPlaybackProbe
         settingsBody.Add(usageWarning);
         var columns = new VisualElement();
         columns.style.flexDirection = narrowPanel ? FlexDirection.Column : FlexDirection.Row;
+        columns.style.marginTop = 12;
+        columns.style.display = matchHistory?.Matches.Length > 0 ? DisplayStyle.Flex : DisplayStyle.None;
         settingsBody.Add(columns);
         matchList = new ScrollView();
         matchList.style.height = narrowPanel ? 190 : 360;
-        if (!narrowPanel) matchList.style.width = Length.Percent(36);
+        if (!narrowPanel)
+        {
+            matchList.style.width = Length.Percent(29);
+            matchList.style.paddingRight = 12;
+            matchList.style.borderRightWidth = 1;
+            matchList.style.borderRightColor = SettingsRule;
+        }
         columns.Add(matchList);
         matchDetails = SettingsColumn(columns);
+        if (narrowPanel) matchDetails.style.paddingTop = 16;
+        else matchDetails.style.paddingLeft = 20;
         visibleMatches = 0;
         selectedMatchButton = null;
         if (matchHistory != null)
@@ -302,6 +381,7 @@ public sealed partial class MatchPlaybackProbe
                 var result = matchRead.Result;
                 var old = matchHistory;
                 matchHistory = result;
+                matchList.parent.style.display = result.Matches.Length > 0 ? DisplayStyle.Flex : DisplayStyle.None;
                 if (old == null || old.Matches.Length != result.Matches.Length ||
                     !old.Matches.Select(m => (m.Id, m.ListTitle)).SequenceEqual(result.Matches.Select(m => (m.Id, m.ListTitle))))
                 {
@@ -321,6 +401,7 @@ public sealed partial class MatchPlaybackProbe
                 usageWarning.text = "暂时无法读取场次，将稍后重试。";
                 retryUsage = true;
             }
+            usageWarning.style.display = string.IsNullOrEmpty(usageWarning.text) ? DisplayStyle.None : DisplayStyle.Flex;
             matchRead = null;
         }
         var bar = matchList.verticalScroller;
@@ -340,50 +421,104 @@ public sealed partial class MatchPlaybackProbe
             Button button = null;
             button = AddSettingsButton(matchList.contentContainer, match.ListTitle, () =>
             {
-                selectedMatchButton?.SetEnabled(true);
+                if (selectedMatchButton != null) StyleMatchButton(selectedMatchButton, false);
                 selectedUsageMatch = match.Id;
                 selectedMatchButton = button;
-                button.SetEnabled(false);
+                StyleMatchButton(button, true);
                 ShowMatchDetails();
             });
             button.style.whiteSpace = WhiteSpace.Normal;
             button.style.minHeight = 52;
+            button.style.unityTextAlign = TextAnchor.MiddleLeft;
+            StyleMatchButton(button, match.Id == selectedUsageMatch);
             if (match.Id == selectedUsageMatch)
-            {
                 selectedMatchButton = button;
-                button.SetEnabled(false);
-            }
         }
+    }
+
+    [HideFromIl2Cpp]
+    private static void StyleMatchButton(Button button, bool selected)
+    {
+        ClearButtonSurface(button);
+        button.style.backgroundColor = selected ? new Color(0.16f, 0.23f, 0.18f) : Color.clear;
+        button.SetEnabled(!selected);
     }
 
     private void ShowMatchDetails()
     {
         matchDetails.Clear();
         if (matchHistory.Find(selectedUsageMatch) is not { } match) return;
-        void Line(string text)
+        MatchDetailText(matchDetails, match.Start.ToString("yyyy-MM-dd HH:mm")).style.color = SettingsMuted;
+        var score = SettingsBar(matchDetails);
+        score.style.justifyContent = Justify.FlexStart;
+        score.style.alignItems = Align.Center;
+        score.style.flexWrap = Wrap.Wrap;
+        score.style.paddingTop = 8;
+        score.style.paddingBottom = 14;
+        score.style.borderBottomWidth = 1;
+        score.style.borderBottomColor = SettingsRule;
+        var home = MatchDetailText(score, match.Home ?? "未记录");
+        var result = MatchDetailText(score, match.Score == "未记录" ? "终场比分未记录" : match.Score);
+        var away = MatchDetailText(score, match.Away ?? "未记录");
+        home.style.fontSize = away.style.fontSize = 20;
+        home.style.unityFontStyleAndWeight = away.style.unityFontStyleAndWeight = FontStyle.Bold;
+        result.style.marginLeft = result.style.marginRight = 12;
+        result.style.fontSize = match.Score == "未记录" ? 16 : 26;
+        result.style.color = SettingsAccent;
+        result.style.unityFontStyleAndWeight = FontStyle.Bold;
+        if (match.Models.Length == 0)
         {
-            var label = SettingsLabel(text, 28);
-            label.style.height = StyleKeyword.Auto;
-            label.style.minHeight = 28;
-            label.style.whiteSpace = WhiteSpace.Normal;
-            matchDetails.Add(label);
+            MatchDetailText(matchDetails, matchHistory.Warning.Length == 0 ? "这场比赛没有模型调用记录。" : "模型用量未记录。");
+            return;
         }
-        Line(match.ListTitle);
-        Line("终场比分  " + match.Score);
+        if (!narrowPanel)
+        {
+            var header = SettingsBar(matchDetails);
+            header.style.paddingTop = header.style.paddingBottom = 6;
+            MatchTableCell(header, "本场使用的模型", 4).style.color = SettingsMuted;
+            MatchTableCell(header, "请求次数", 2).style.color = SettingsMuted;
+            MatchTableCell(header, "本场用量", 5).style.color = SettingsMuted;
+        }
         foreach (var row in match.Models)
         {
+            var line = SettingsBar(matchDetails);
+            line.style.flexDirection = narrowPanel ? FlexDirection.Column : FlexDirection.Row;
+            line.style.alignItems = narrowPanel ? Align.Stretch : Align.Center;
+            line.style.paddingTop = line.style.paddingBottom = 7;
+            line.style.borderTopWidth = 1;
+            line.style.borderTopColor = SettingsRule;
             var voice = row.Kind == "voice";
-            Line((voice ? "配音模型  " : "解说模型  ") + (row.Model ?? "未记录"));
-            Line($"请求 {row.Requests:N0} 次");
-            if (voice) Line("估算计费字符  " + row.Amount(row.Voice, row.MissingVoice));
-            else
-            {
-                Line("输入词元  " + row.Amount(row.Input, row.MissingInput));
-                Line("输出词元  " + row.Amount(row.Output, row.MissingOutput));
-            }
+            MatchTableCell(line, (voice ? "配音模型" : "解说模型") + "\n" + (row.Model ?? "未记录"), 4);
+            MatchTableCell(line, (narrowPanel ? "请求 " : "") + $"{row.Requests:N0} 次", 2);
+            var amount = voice ? "估算计费字符  " + row.Amount(row.Voice, row.MissingVoice) :
+                "输入词元  " + row.Amount(row.Input, row.MissingInput) + "\n输出词元  " + row.Amount(row.Output, row.MissingOutput);
+            MatchTableCell(line, amount, 5);
         }
-        if (match.Models.Length == 0)
-            Line(matchHistory.Warning.Length == 0 ? "这场比赛没有模型调用记录。" : "模型用量未记录。");
+    }
+
+    [HideFromIl2Cpp]
+    private Label MatchDetailText(VisualElement parent, string value)
+    {
+        var label = SettingsLabel(value, 24);
+        label.style.height = StyleKeyword.Auto;
+        label.style.minHeight = 24;
+        label.style.minWidth = 0;
+        label.style.whiteSpace = WhiteSpace.Normal;
+        parent.Add(label);
+        return label;
+    }
+
+    [HideFromIl2Cpp]
+    private Label MatchTableCell(VisualElement parent, string value, int weight)
+    {
+        var label = MatchDetailText(parent, value);
+        if (!narrowPanel)
+        {
+            label.style.flexBasis = 0;
+            label.style.flexGrow = weight;
+            label.style.paddingRight = 6;
+        }
+        return label;
     }
 
     private void RenderServices()
@@ -391,23 +526,49 @@ public sealed partial class MatchPlaybackProbe
         if (configuration.SelectedTextModel is not { Model.Length: > 0, Endpoint.Length: > 0 } ||
             configuration.SelectedVoice is not { Voice.Length: > 0, ApiKey.Length: > 0 })
             settingsBody.Add(SettingsLabel("填写解说模型和配音模型的资料，保存后即可使用解说。", 30));
-        serviceColumns = new VisualElement();
+        var serviceColumns = new VisualElement();
         serviceColumns.style.flexDirection = narrowPanel ? FlexDirection.Column : FlexDirection.Row;
         settingsBody.Add(serviceColumns);
         var writingSection = SettingsColumn(serviceColumns);
         var voiceSection = SettingsColumn(serviceColumns);
+        if (narrowPanel)
+        {
+            voiceSection.style.borderTopWidth = 1;
+            voiceSection.style.borderTopColor = SettingsRule;
+            voiceSection.style.paddingTop = 12;
+        }
+        else
+        {
+            writingSection.style.paddingRight = 20;
+            voiceSection.style.borderLeftWidth = 1;
+            voiceSection.style.borderLeftColor = SettingsRule;
+            voiceSection.style.paddingLeft = 20;
+        }
         var writer = RenderModelChoice(writingSection, "解说模型", "textModels", "activeTextModel", ModelChoices.Text);
         AddSettingsInput(writingSection, writer, "endpoint", "服务地址");
-        AddSettingsInput(writingSection, writer, "model", "模型名称");
+        var modelField = writingSection;
+        var formatField = writingSection;
+        if (pairedServiceFields)
+        {
+            var pair = SettingsBar(writingSection);
+            modelField = SettingsColumn(pair);
+            formatField = SettingsColumn(pair);
+            modelField.style.flexBasis = formatField.style.flexBasis = 0;
+            modelField.style.marginRight = 10;
+            modelField.style.paddingBottom = formatField.style.paddingBottom = 0;
+        }
+        AddSettingsInput(modelField, writer, "model", "模型名称");
         var formats = new[] { (ModelChoice.Responses, "OpenAI（响应接口）"), (ModelChoice.ChatCompletions, "OpenAI（聊天接口）"),
             (ModelChoice.AnthropicMessages, "Anthropic（消息接口）") };
         var format = writer["apiType"].GetValue<string>().Trim();
-        writingSection.Add(SettingsLabel("接口类型", 22));
-        AddSettingsButton(writingSection, formats.First(item => item.Item1 == format).Item2 + " ▼",
+        formatField.Add(SettingsLabel("接口类型", 22));
+        var formatButton = AddSettingsButton(formatField, formats.First(item => item.Item1 == format).Item2 + " ▼",
             () => ToggleSettingsList("apiType"));
+        formatButton.style.whiteSpace = WhiteSpace.Normal;
+        formatButton.style.marginRight = 0;
         if (openChoiceList == "apiType")
             foreach (var (key, title) in formats)
-                AddSettingsButton(writingSection, title, () =>
+                AddSettingsButton(formatField, title, () =>
                 {
                     writer["apiType"] = key;
                     ResetConnection(ModelChoices.Text);
@@ -427,7 +588,10 @@ public sealed partial class MatchPlaybackProbe
     {
         var rows = settingsDraft[listKey].AsArray().Select(item => item.AsObject()).ToArray();
         var selected = rows.Single(row => row["id"].GetValue<string>() == settingsDraft[activeKey].GetValue<string>());
-        parent.Add(SettingsLabel(title, 28));
+        var heading = SettingsLabel(title, 32);
+        heading.style.fontSize = 19;
+        heading.style.unityFontStyleAndWeight = FontStyle.Bold;
+        parent.Add(heading);
         if (rows.Length > 1)
         {
             string Name(JsonObject row)
@@ -555,7 +719,6 @@ public sealed partial class MatchPlaybackProbe
         if (!narrowPanel) column.style.flexBasis = 0;
         column.style.flexShrink = 0;
         column.style.minWidth = 0;
-        column.style.paddingRight = 12;
         column.style.paddingBottom = 10;
         parent.Add(column);
         return column;
@@ -570,6 +733,15 @@ public sealed partial class MatchPlaybackProbe
         bar.style.flexShrink = 0;
         parent.Add(bar);
         return bar;
+    }
+
+    [HideFromIl2Cpp]
+    private static void ClearButtonSurface(Button button)
+    {
+        button.style.backgroundImage = StyleKeyword.None;
+        button.style.backgroundColor = Color.clear;
+        button.style.borderLeftWidth = button.style.borderRightWidth =
+            button.style.borderTopWidth = button.style.borderBottomWidth = 0;
     }
 
     [HideFromIl2Cpp]
