@@ -1231,7 +1231,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
     private bool IsSameAutomaticAdvance(long matchId, MatchPlaybackController controller, bool fastForwarding = false) =>
         (fastForwarding || lastFrameFastForwarding) &&
         (matchId > 0 ? matchId == voiceLock.MatchId : controller != null && controller.Pointer == playbackController) &&
-        ReadGameState() == GameState.Match;
+        ReadGameState() is null or GameState.Match;
 
     [HideFromIl2Cpp]
     private static GameState? ReadGameState()
