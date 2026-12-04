@@ -225,9 +225,9 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
                 modelLog.Enqueue($"豆包错误：{usage.RequestId}，{type}，{usage.Diagnostic}");
         }, usageLedger.BeginSpeech);
         background = new MatchBackground(Path.Combine(directory, "background"), new BackgroundSearchClient(speechHttp, usageLedger.BeginText), modelLog.Enqueue);
-        adaptiveWriter = new TextModelClient(speechHttp, test =>
+        adaptiveWriter = new TextModelClient(speechHttp, (explicitMatch, model, matchId) =>
         {
-            var finish = usageLedger.BeginText(test);
+            var finish = usageLedger.BeginText(explicitMatch, model, matchId);
             return (input, output) =>
             {
                 finish(input, output);
@@ -399,6 +399,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
                 else
                 {
                     nextPoll = now + 0.25f;
+                    if (state is GameState.GameWorld or GameState.MainMenu) namesFixture = 0;
                     usageLedger.ObserveExit(state is GameState.GameWorld or GameState.MainMenu, savedCareer.Pending, state == GameState.MainMenu);
                     if (matchViewSeen && (matchView == null || !matchView.gameObject.activeInHierarchy))
                         ResetMatchAfterExit();
@@ -817,6 +818,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         if (observedSaveGeneration != savedCareer.Generation)
         {
             observedSaveGeneration = savedCareer.Generation;
+            namesFixture = 0;
             matchDate.Reset();
             savedHistory.Reset();
             backgroundScope = null;
@@ -868,6 +870,10 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         var frame = matchView.m_currentMatchFrame;
         if (frame == null)
         {
+            CaptureUsageTeams(matchId, now);
+            if (matchId > 0 && !savedCareer.Pending && ReadGameState() == GameState.Match &&
+                ReadFinalScore() is { Clock: >= 22500 } final)
+                usageLedger.ConfirmFullTime(matchId, final.Home, final.Away);
             if (!commentaryEnabled) return;
             if (ClosingWithoutFrame(matchId, matchController, now) is { } closing)
             {
@@ -914,6 +920,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         var kickoff = mode != MatchMode.Replay && frame.CurrentTimeSlice is >= 0 and <= 60 && HasOpeningKickoff(frame);
         var atFullTime = frame.CurrentTimeSlice >= 22500 && mode != MatchMode.Replay && AtFullTime();
         usageLedger.ObserveMatch(matchId, frame.CurrentTimeSlice, frame.HomeGoals, frame.AwayGoals, mode, kickoff, atFullTime);
+        if (mode != MatchMode.Replay) CaptureUsageTeams(matchId, now);
         if (!commentaryEnabled) return;
         var openingAfterOldMatch = commentary.IsNewLiveOpening(frame.CurrentTimeSlice, frame.HomeGoals, frame.AwayGoals, mode);
         if (voiceLock.ObserveMatch(matchId, openingAfterOldMatch))
@@ -987,9 +994,10 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
                     tacticalPreparation.OfferWhole();
             }
         }
+        var wasFinished = commentary.HasFinished;
         ObservePlayback(snapshot, now, keepTacticalTiming);
-        if (mode != MatchMode.Replay && frame.CurrentTimeSlice >= 22500 && commentary.HasFinished)
-            usageLedger.ConfirmFullTime();
+        if (mode != MatchMode.Replay && frame.CurrentTimeSlice >= 22500 && !wasFinished && commentary.HasFinished)
+            usageLedger.ConfirmFullTime(matchId, frame.HomeGoals, frame.AwayGoals);
     }
 
     [HideFromIl2Cpp]
@@ -1009,6 +1017,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
     private void ResetMatchAfterExit()
     {
         var state = ReadGameState();
+        if (state is GameState.GameWorld or GameState.MainMenu) namesFixture = 0;
         usageLedger.ObserveExit(state is GameState.GameWorld or GameState.MainMenu, savedCareer.Pending, state == GameState.MainMenu);
         bool? stillInMatch = state.HasValue ? state == GameState.Match : null;
         if (matchViewSeen)
@@ -1918,7 +1927,8 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
     {
         var fixture = ReadLeagueFixture();
         return BackgroundScope.For(fixtureText, matchDate.Date, roster, saved, fixture)
-            .ForCareer(file, backgroundSession + "/" + savedCareer.Generation, fixture, savedCareer);
+            .ForCareer(file, backgroundSession + "/" + savedCareer.Generation, fixture, savedCareer) with
+            { UsageMatchId = usageLedger.MatchForFixture(ReadFixtureId(out _)) };
     }
 
     [HideFromIl2Cpp]
@@ -1953,6 +1963,39 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         }
     }
 
+    // Keep only names read from the visible team sheet of this fixture in this save.
+    private long namesFixture;
+    private long namesGeneration;
+    private Guid? namesMatch;
+    private FixtureDisplayNames? verifiedNames;
+    private float nextTeamSheetScan;
+
+    [HideFromIl2Cpp]
+    private void CaptureUsageTeams(long matchId, float now)
+    {
+        if (matchId <= 0 || savedCareer.Pending) return;
+        var owner = usageLedger.MatchForFixture(matchId);
+        if (namesFixture != matchId || namesGeneration != savedCareer.Generation || namesMatch.HasValue && namesMatch != owner)
+        {
+            namesFixture = matchId;
+            namesGeneration = savedCareer.Generation;
+            verifiedNames = null;
+            nextTeamSheetScan = 0;
+        }
+        namesMatch = owner;
+        if (string.IsNullOrWhiteSpace(verifiedNames?.Competition) && now >= nextTeamSheetScan)
+        {
+            nextTeamSheetScan = now + 1f;
+            try
+            {
+                if (ReadFixtureNames() is { } names) verifiedNames = names;
+            }
+            catch (Exception) { /* The visible team sheet can be rebuilding. */ }
+        }
+        if (verifiedNames is { } sheet)
+            usageLedger.ObserveTeams(matchId, sheet.Home, sheet.Away);
+    }
+
     [HideFromIl2Cpp]
     private void PrepareMatchNames(float now)
     {
@@ -1982,8 +2025,10 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
             if (string.IsNullOrWhiteSpace(fixtureText?.Competition) && now >= nextFixtureNameScan)
             {
                 nextFixtureNameScan = now + 1f;
-                if (ReadFixtureNames() is { } names)
-                    fixtureText = names;
+                var fixture = ReadFixtureId(out _);
+                var names = fixture > 0 && namesFixture == fixture && namesGeneration == savedCareer.Generation
+                    ? verifiedNames : ReadFixtureNames();
+                if (names.HasValue) fixtureText = names;
             }
         }
         catch (Exception)
@@ -2165,10 +2210,10 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
     }
 
     [HideFromIl2Cpp]
-    private async Task<byte[]> SynthesizeChecked(ModelChoice profile, BaseVoiceLine line, CancellationToken token, SpeechPurpose purpose)
+    private async Task<byte[]> SynthesizeChecked(ModelChoice profile, BaseVoiceLine line, CancellationToken token, SpeechPurpose purpose, Guid? matchId = null)
     {
         await CheckTranscriptReady(token).ConfigureAwait(false);
-        return await speech.SynthesizeAsync(profile, line, token, purpose).ConfigureAwait(false);
+        return await speech.SynthesizeAsync(profile, line, token, purpose, matchId).ConfigureAwait(false);
     }
 
     [HideFromIl2Cpp]
@@ -2176,7 +2221,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
     {
         var voice = voiceLock.ActiveVoiceKey ??
             (requestedVoiceSignature == null ? null : BaseVoiceCache.VoiceKey(requestedVoiceSignature));
-        if (missingAudio.Record(voice, cue, fallback))
+        if (missingAudio.Record(voice, cue, fallback, usageLedger.MatchForFixture(ReadFixtureId(out _))))
         {
             var position = MissingAudio.Position(cue);
             var reason = fallback ? "本次可用通用录音" : "本次缺少适用录音";
@@ -2355,12 +2400,12 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
                     else if (draft == null)
                         draft = await AdaptiveRecordingRun.WriteAsync(baseVoiceCache, signature, request,
                             (item, known, token) => TraceWriting($"{writingLabel}（{item.Position}）", () =>
-                                AdaptiveLineWriter.WriteAsync(adaptiveWriter, textProfile, item.Scene, item.Position, token, known, style)),
+                                AdaptiveLineWriter.WriteAsync(adaptiveWriter, textProfile, item.Scene, item.Position, token, known, style, item.MatchId)),
                             cancellation, starterTexts, retired).ConfigureAwait(false);
                     else
                         baseVoiceCache.EnsureAdaptiveCapacity(signature, request.Position, retired);
                     prepared = await baseVoiceCache.PrepareAdaptiveAudio(draft.Value,
-                        (line, token) => SynthesizeChecked(voiceProfile, line, token, SpeechPurpose.Adaptive),
+                        (line, token) => SynthesizeChecked(voiceProfile, line, token, SpeechPurpose.Adaptive, request.MatchId),
                         cancellation).ConfigureAwait(false);
                 }
                 return (prepared, draft, (Exception)null);

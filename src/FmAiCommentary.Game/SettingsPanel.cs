@@ -23,6 +23,14 @@ public sealed partial class MatchPlaybackProbe
     private Label usagePeriod, usageWarning;
     private readonly Label[] usageValues = new Label[6];
     private bool retryUsage;
+    private bool showMatchUsage;
+    private Guid? selectedUsageMatch;
+    private Task<MatchUsageHistory> matchRead;
+    private MatchUsageHistory matchHistory;
+    private ScrollView matchList;
+    private VisualElement matchDetails;
+    private Button selectedMatchButton;
+    private int visibleMatches;
 
     private enum SettingsTab { Services, Style, Usage }
     private SettingsTab settingsTab;
@@ -71,7 +79,7 @@ public sealed partial class MatchPlaybackProbe
         settingsPanel.style.width = width;
         if (narrowPanel == (width < 620)) return;
         narrowPanel = width < 620;
-        if (serviceColumns != null) RenderSettings();
+        if (serviceColumns != null || settingsTab == SettingsTab.Usage && showMatchUsage) RenderSettings();
     }
 
     private bool OpenSettingsPanel()
@@ -84,6 +92,9 @@ public sealed partial class MatchPlaybackProbe
         settingsDraft = configuration == null ? null : PluginConfiguration.EditServices(configuration);
         usageDays = 30;
         fullUsage = false;
+        showMatchUsage = false;
+        selectedUsageMatch = null;
+        matchHistory = null;
         settingsTab = SettingsTab.Services;
         openChoiceList = null;
         connectionTests[(int)ModelChoices.Text] = new(ModelChoices.Text, adaptiveWriter, speech);
@@ -166,6 +177,15 @@ public sealed partial class MatchPlaybackProbe
 
     private void RenderUsage()
     {
+        var views = SettingsBar(settingsBody);
+        views.style.justifyContent = Justify.FlexStart;
+        AddSettingsButton(views, "时间汇总", () => { showMatchUsage = false; RenderSettings(); }, !showMatchUsage);
+        AddSettingsButton(views, "场次明细", () => { showMatchUsage = true; RenderSettings(); }, showMatchUsage);
+        if (showMatchUsage)
+        {
+            RenderMatchUsage();
+            return;
+        }
         usagePeriod = SettingsLabel("正在读取用量…", 32);
         settingsBody.Add(usagePeriod);
         var filters = SettingsBar(settingsBody);
@@ -210,11 +230,17 @@ public sealed partial class MatchPlaybackProbe
         usageRevision = usageLedger.Revision;
         usageDate = DateTime.Today;
         nextUsageRefresh = Time.unscaledTime + 3f;
-        usageRead = usageLedger.ReadAsync(usageDays);
+        if (showMatchUsage) matchRead = usageLedger.ReadMatchesAsync();
+        else usageRead = usageLedger.ReadAsync(usageDays);
     }
 
     private void RefreshUsage()
     {
+        if (showMatchUsage)
+        {
+            RefreshMatchUsage();
+            return;
+        }
         if (usageRead?.IsCompleted == true)
         {
             retryUsage = true;
@@ -242,6 +268,121 @@ public sealed partial class MatchPlaybackProbe
         if (usageRead == null && Time.unscaledTime >= nextUsageRefresh &&
             (usageRevision != usageLedger.Revision || usageDate != DateTime.Today || retryUsage))
             RequestUsage();
+    }
+
+    private void RenderMatchUsage()
+    {
+        usageWarning = SettingsLabel("正在读取场次…", 34);
+        settingsBody.Add(usageWarning);
+        var columns = new VisualElement();
+        columns.style.flexDirection = narrowPanel ? FlexDirection.Column : FlexDirection.Row;
+        settingsBody.Add(columns);
+        matchList = new ScrollView();
+        matchList.style.height = narrowPanel ? 190 : 360;
+        if (!narrowPanel) matchList.style.width = Length.Percent(36);
+        columns.Add(matchList);
+        matchDetails = SettingsColumn(columns);
+        visibleMatches = 0;
+        selectedMatchButton = null;
+        if (matchHistory != null)
+        {
+            AppendMatchButtons();
+            ShowMatchDetails();
+        }
+        RequestUsage();
+    }
+
+    private void RefreshMatchUsage()
+    {
+        if (matchRead?.IsCompleted == true)
+        {
+            if (matchRead.IsCompletedSuccessfully)
+            {
+                var result = matchRead.Result;
+                var old = matchHistory;
+                matchHistory = result;
+                if (old == null || old.Matches.Length != result.Matches.Length ||
+                    !old.Matches.Select(m => (m.Id, m.ListTitle)).SequenceEqual(result.Matches.Select(m => (m.Id, m.ListTitle))))
+                {
+                    var count = Math.Max(visibleMatches, 24);
+                    matchList.Clear();
+                    selectedMatchButton = null;
+                    visibleMatches = 0;
+                    AppendMatchButtons(count);
+                }
+                ShowMatchDetails();
+                usageWarning.text = result.Warning.Length > 0 ? result.Warning :
+                    result.Matches.Length == 0 ? "还没有比赛记录。" : "";
+                retryUsage = result.Warning.Length > 0;
+            }
+            else
+            {
+                usageWarning.text = "暂时无法读取场次，将稍后重试。";
+                retryUsage = true;
+            }
+            matchRead = null;
+        }
+        var bar = matchList.verticalScroller;
+        if (matchHistory != null && visibleMatches < matchHistory.Matches.Length &&
+            bar.highValue > 0 && bar.value >= bar.highValue - 60)
+            AppendMatchButtons();
+        if (matchRead == null && Time.unscaledTime >= nextUsageRefresh &&
+            (usageRevision != usageLedger.Revision || usageDate != DateTime.Today || retryUsage)) RequestUsage();
+    }
+
+    private void AppendMatchButtons(int batch = 24)
+    {
+        var end = Math.Min(visibleMatches + batch, matchHistory.Matches.Length);
+        while (visibleMatches < end)
+        {
+            var match = matchHistory.Matches[visibleMatches++];
+            Button button = null;
+            button = AddSettingsButton(matchList.contentContainer, match.ListTitle, () =>
+            {
+                selectedMatchButton?.SetEnabled(true);
+                selectedUsageMatch = match.Id;
+                selectedMatchButton = button;
+                button.SetEnabled(false);
+                ShowMatchDetails();
+            });
+            button.style.whiteSpace = WhiteSpace.Normal;
+            button.style.minHeight = 52;
+            if (match.Id == selectedUsageMatch)
+            {
+                selectedMatchButton = button;
+                button.SetEnabled(false);
+            }
+        }
+    }
+
+    private void ShowMatchDetails()
+    {
+        matchDetails.Clear();
+        if (matchHistory.Find(selectedUsageMatch) is not { } match) return;
+        void Line(string text)
+        {
+            var label = SettingsLabel(text, 28);
+            label.style.height = StyleKeyword.Auto;
+            label.style.minHeight = 28;
+            label.style.whiteSpace = WhiteSpace.Normal;
+            matchDetails.Add(label);
+        }
+        Line(match.ListTitle);
+        Line("终场比分  " + match.Score);
+        foreach (var row in match.Models)
+        {
+            var voice = row.Kind == "voice";
+            Line((voice ? "配音模型  " : "解说模型  ") + (row.Model ?? "未记录"));
+            Line($"请求 {row.Requests:N0} 次");
+            if (voice) Line("估算计费字符  " + row.Amount(row.Voice, row.MissingVoice));
+            else
+            {
+                Line("输入词元  " + row.Amount(row.Input, row.MissingInput));
+                Line("输出词元  " + row.Amount(row.Output, row.MissingOutput));
+            }
+        }
+        if (match.Models.Length == 0)
+            Line(matchHistory.Warning.Length == 0 ? "这场比赛没有模型调用记录。" : "模型用量未记录。");
     }
 
     private void RenderServices()

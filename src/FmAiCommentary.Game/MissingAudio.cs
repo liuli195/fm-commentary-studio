@@ -5,7 +5,7 @@ using System.Linq;
 namespace FmAiCommentary;
 
 internal readonly record struct MissingRecording(string VoiceKey, CommentaryScene Scene, string Position, int Encounters,
-    bool HasFallback = false);
+    bool HasFallback = false, Guid? MatchId = null);
 
 internal sealed class MissingAudio
 {
@@ -33,7 +33,7 @@ internal sealed class MissingAudio
         return UsesExistingRecordingOnly(position) ? RecordingCatalog.DefaultPosition(cue.Scene) : position;
     }
 
-    internal bool Record(string voiceKey, CommentaryCue cue, bool hasFallback = false)
+    internal bool Record(string voiceKey, CommentaryCue cue, bool hasFallback = false, Guid? matchId = null)
     {
         if (string.IsNullOrEmpty(voiceKey))
             return false;
@@ -43,10 +43,11 @@ internal sealed class MissingAudio
         var key = (voiceKey, position);
         if (entries.TryGetValue(key, out var existing))
         {
-            entries[key] = existing with { Encounters = existing.Encounters + 1, HasFallback = hasFallback };
+            entries[key] = existing with { Encounters = existing.Encounters + 1, HasFallback = hasFallback,
+                MatchId = existing.MatchId == matchId ? matchId : null };
             return false;
         }
-        entries.Add(key, new MissingRecording(voiceKey, cue.Scene, position, 1, hasFallback));
+        entries.Add(key, new MissingRecording(voiceKey, cue.Scene, position, 1, hasFallback, matchId));
         return true;
     }
 }

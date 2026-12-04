@@ -18,6 +18,13 @@ internal static class UsageCheck
             var ledger = new UsageLedger(directory, () => now);
             ledger.ObserveMatch(42, 1200, 0, 0, MatchMode.Highlights, false);
             var late = ledger.BeginText(false);
+            var delayedReply = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+            using var delayedService = new HttpClient(new TestHttpHandler(_ => delayedReply.Task));
+            var draft = new ModelChoice("draft", "不会被写入账本的显示名", new JsonObject {
+                ["model"] = "delayed", ["apiType"] = ModelChoice.ChatCompletions, ["endpoint"] = "https://writer.invalid/private-url",
+                ["apiKey"] = "private-key"
+            });
+            var writing = new TextModelClient(delayedService, ledger.BeginText).WriteAsync(draft, "private-prompt");
             now = new DateTime(2026, 11, 2);
             // The game can briefly show a different view during an unsuccessful load.
             ledger.ObserveExit(outsideMatch: true, loadingSave: true);
@@ -33,6 +40,9 @@ internal static class UsageCheck
             ledger.BeginSpeech(voice)();
             ledger.BeginSpeech(voice with { Result = "完成" })();
             ledger.BeginSpeech(voice)();
+            delayedReply.SetResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(
+                """{"choices":[{"message":{"content":"好"}}],"usage":{"prompt_tokens":9,"completion_tokens":0}}""") });
+            await writing;
             late(1000000, 20);
             late(1000000, 20);
             ledger.BeginText(true)(null, 4);
@@ -52,24 +62,142 @@ internal static class UsageCheck
                 }
                 catch (BackgroundSearchUnavailable) { }
             }
+            using (var service = new HttpClient(new TestHttpHandler(_ => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("""{"choices":[{"message":{"content":"好"}}],"usage":{"prompt_tokens":0,"completion_tokens":0}}""")
+            }))))
+            {
+                var writer = new TextModelClient(service, ledger.BeginText);
+                foreach (var model in new[] { "test", "second" })
+                    await writer.WriteAsync(new ModelChoice("draft", "与模型名称不同的显示名", new JsonObject {
+                        ["model"] = model, ["apiType"] = ModelChoice.ChatCompletions, ["endpoint"] = "https://test.invalid/chat"
+                    }), "测试写词");
+            }
+            using (var service = new HttpClient(new TestHttpHandler(_ => Task.FromResult(new HttpResponseMessage(HttpStatusCode.ServiceUnavailable)))))
+            {
+                var speech = new DoubaoSpeechClient(service, prepareUsage: ledger.BeginSpeech);
+                try
+                {
+                    await speech.SynthesizeAsync(new ModelChoice("v", "v", new JsonObject { ["provider"] = DoubaoSpeechClient.Provider,
+                        ["model"] = DoubaoSpeechClient.Model, ["voice"] = "demo", ["apiKey"] = "demo-secret" }), "好", default);
+                }
+                catch (VoiceServiceException) { }
+            }
             var month = await ledger.ReadAsync(30);
             if (month.Matches != 1 || month.Input != 151 || month.UnknownInput != 1 ||
-                month.Output != 21 || month.Voice != 8 || month.Start != now.Date.AddDays(-29))
+                month.Output != 21 || month.Voice != 10 || month.Start != now.Date.AddDays(-29))
                 throw new Exception("最近 30 天的场数、合计或未知用量有误。");
             var all = await new UsageLedger(directory, () => now).ReadAsync(0);
-            if (all.Matches != 2 || all.Input != 1000151 || all.Output != 41 || all.Start != new DateTime(2026, 10, 1))
+            if (all.Matches != 2 || all.Input != 1000160 || all.Output != 41 || all.Start != new DateTime(2026, 10, 1))
                 throw new Exception("重启后跨日回包或重复回调统计有误。");
+            var history = await new UsageLedger(directory, () => now).ReadMatchesAsync();
+            if (history.Matches.Length != 2 || history.Matches[0].Start != now ||
+                history.Matches[1].Score != "1 比 0" || history.Matches[0].Score != "未记录" ||
+                history.Matches[1].Models.Single(m => m.Model == null).Input != 1000000 ||
+                history.Matches[1].Models.Single(m => m.Model == "delayed").Input != 9)
+                throw new Exception("重启后要按开场倒序，并保留原场终场比分和迟到用量。");
+            var models = history.Matches[0].Models;
+            if (models.Length != 3 || models.Single(m => m.Model == "test") is not { Requests: 3, Input: 151, Output: 17 } ||
+                models.Single(m => m.Model == "second") is not { Requests: 1, Input: 0, MissingInput: 0 } ||
+                models.Single(m => m.Kind == "voice") is not { Model: DoubaoSpeechClient.Model, Requests: 1, Voice: 2 })
+                throw new Exception("场次必须分开实际模型，合并联网搜索，并排除连接测试。");
+            if (history.Find(null) != null || history.Find(history.Matches[1].Id)?.ListTitle != "2026-10-01 23:59\n未记录 对 未记录")
+                throw new Exception("点选前无详情，列表应只有日期和对阵。");
+            await CheckBackgroundAttribution(Path.Combine(directory, "background"), now);
+            await CheckOldJournal(Path.Combine(directory, "old"), now);
             var firstDay = File.ReadLines(Path.Combine(directory, "2026-10-01.jsonl")).Where(line => line.Length > 0)
                 .Select(line => JsonNode.Parse(line)).ToArray();
-            if (firstDay.Length != 2 || (string)firstDay[0]["Kind"] != "match" || (string)firstDay[1]["Kind"] != "text" ||
-                (string)firstDay[0]["Id"] != (string)firstDay[1]["Match"] || (int)firstDay[1]["Input"] != 1000000)
+            var firstMatch = (string)firstDay[0]["Id"];
+            if (firstDay.Length != 3 || (string)firstDay[0]["Kind"] != "match" ||
+                firstDay.Skip(1).Any(row => (string)row["Kind"] != "text" || (string)row["Match"] != firstMatch) ||
+                firstDay.Any(row => row.ToJsonString().Contains("private-", StringComparison.Ordinal)))
                 throw new Exception("迟到请求必须保留开赛当天的时间和第一场的编号。");
+            await CheckTeams(Path.Combine(directory, "teams"), now);
             await CheckLoadNotifications(Path.Combine(directory, "load"), now);
             await CheckConnectionRequestsAndRecovery(Path.Combine(directory, "recovery"), now);
 
         }
         finally { if (Directory.Exists(directory)) Directory.Delete(directory, true); }
         Console.WriteLine("用量统计检查通过。");
+    }
+
+    private static async Task CheckBackgroundAttribution(string directory, DateTime now)
+    {
+        var ledger = new UsageLedger(directory, () => now);
+        ledger.ObserveMatch(1, 1, 0, 0, MatchMode.Highlights, true);
+        var a = (await ledger.ReadMatchesAsync()).Matches.Single().Id;
+        var gaps = new MissingAudio();
+        var cue = new CommentaryCue(CommentaryScene.Goal, "Home", 100, 0);
+        gaps.Record("voice", cue, matchId: a);
+        now = now.AddDays(1);
+        ledger.ObserveMatch(2, 1, 0, 0, MatchMode.Highlights, true);
+        var gap = gaps.Next("voice").Value;
+        gaps.Record("voice", cue, matchId: ledger.MatchForFixture(2));
+        if (gaps.Next("voice").Value.MatchId != null) throw new Exception("多场共同缺音不能猜成某一场。");
+        using var service = new HttpClient(new TestHttpHandler(_ => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) {
+            Content = new StringContent("""{"choices":[{"message":{"content":"好"}}],"usage":{"prompt_tokens":12,"completion_tokens":1}}""")
+        })));
+        var writer = new TextModelClient(service, ledger.BeginText);
+        var choice = new ModelChoice("writer", "writer", new JsonObject { ["model"] = "writer", ["apiType"] = ModelChoice.ChatCompletions,
+            ["endpoint"] = "https://test.invalid/chat" });
+        foreach (var owner in new Guid?[] { null, gap.MatchId })
+        {
+            try { await AdaptiveLineWriter.WriteAsync(writer, choice, cue.Scene, gap.Position, default, matchId: owner); }
+            catch (InvalidDataException) { }
+        }
+        ledger.BeginSpeech(new(Guid.NewGuid(), SpeechPurpose.Starter, 8, Model: "speech"))();
+        ledger.BeginSpeech(new(Guid.NewGuid(), SpeechPurpose.Adaptive, 4, Model: "speech", MatchId: gap.MatchId))();
+        var history = await ledger.ReadMatchesAsync();
+        var total = await ledger.ReadAsync(0);
+        if (history.Matches[0].Models.Length != 0 || history.Find(a).Models.Single(m => m.Kind == "text").Input != 12 ||
+            history.Find(a).Models.Single(m => m.Kind == "voice").Voice != 4 || total.Input != 24 || total.Voice != 12)
+            throw new Exception("通用打底只进总量。已核实来源的迟发补录归原场。");
+    }
+
+    private static async Task CheckOldJournal(string directory, DateTime now)
+    {
+        Directory.CreateDirectory(directory);
+        var id = Guid.NewGuid();
+        string Entry(Guid record, string kind, int? input, int? output) => System.Text.Json.JsonSerializer.Serialize(new {
+            Id = record, Time = now, Match = id, Kind = kind, Input = input, Output = output
+        });
+        var text = Entry(Guid.NewGuid(), "text", 4, 0);
+        File.WriteAllLines(Path.Combine(directory, now.ToString("yyyy-MM-dd") + ".jsonl"), new[] {
+            Entry(id, "match", null, null), text, text, Entry(Guid.NewGuid(), "text", null, 8),
+            Entry(Guid.NewGuid(), "voice", null, null), "{"
+        });
+        var history = await new UsageLedger(directory, () => now).ReadMatchesAsync();
+        var match = history.Matches.Single();
+        var writer = match.Models.Single(m => m.Kind == "text");
+        var speech = match.Models.Single(m => m.Kind == "voice");
+        if (history.Warning == "" || writer.Model != null || writer.Requests != 2 ||
+            writer.Amount(writer.Input, writer.MissingInput) != "4（另有 1 笔未记录）" ||
+            writer.Amount(writer.Output, writer.MissingOutput) != "8" ||
+            speech.Amount(speech.Voice, speech.MissingVoice) != "未记录")
+            throw new Exception("旧账应保留已知笔数与用量，并标明缺失项。");
+    }
+
+    private static async Task CheckTeams(string directory, DateTime now)
+    {
+        var ledger = new UsageLedger(directory, () => now);
+        // Muted opening: the verified team sheet can disappear before the first live frame.
+        ledger.ObserveTeams(54, "甲", "乙");
+        ledger.ObserveMatch(54, 100, 1, 0, MatchMode.Highlights, false);
+        ledger.ObserveTeams(56, "别场", "资料");
+        now = now.AddMinutes(2);
+        ledger.ObserveMatch(55, 100, 2, 0, MatchMode.Highlights, false);
+        ledger.ObserveMatch(55, 23001, 3, 0, MatchMode.Replay, false, true);
+        var matches = (await ledger.ReadMatchesAsync()).Matches;
+        if (matches[1].Opponents != "甲 对 乙" || matches[0].Opponents != "未记录 对 未记录" ||
+            matches.Any(m => m.Score != "未记录" || m.Models.Length != 0))
+            throw new Exception("静音场需保留赛前名称，不得使用别场名单、未完赛或回放比分。");
+        ledger.ObserveMatch(55, 1200, 2, 0, MatchMode.Highlights, false);
+        ledger.ObserveTeams(55, "丙", "丁");
+        ledger.ObserveMatch(55, 23001, 2, 0, MatchMode.Idle, false, true);
+        ledger.ConfirmFullTime(54, 9, 9);
+        var finished = (await ledger.ReadMatchesAsync()).Matches;
+        if (finished.Length != 2 || finished[0].Opponents != "丙 对 丁" || finished[0].Score != "2 比 0")
+            throw new Exception("后到的球队和终场资料应补在原场。");
     }
 
     private static async Task CheckLoadNotifications(string directory, DateTime now)

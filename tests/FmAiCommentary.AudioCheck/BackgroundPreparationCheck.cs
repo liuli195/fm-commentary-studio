@@ -346,7 +346,7 @@ internal static class BackgroundPreparationCheck
             throw new InvalidDataException("Existing chat writing configuration stopped working.");
         var second = PluginConfiguration.Select(path, ModelChoices.Text, "second");
         (int?, int?) usage = default;
-        if (await new TextModelClient(http, _ => (i, o) => usage = (i, o)).WriteAsync(second.SelectedTextModel, "比赛情况") != "同址写词" ||
+        if (await new TextModelClient(http, (_, _, _) => (i, o) => usage = (i, o)).WriteAsync(second.SelectedTextModel, "比赛情况") != "同址写词" ||
             usage != (7, 4)) throw new InvalidDataException("The selected Responses writer lost its text or usage.");
         research.Prepare(scope, second.BackgroundSearch);
         await Until(() => research.Ready(scope).Length == 2, "Search did not use the literal writing endpoint.");

@@ -31,15 +31,15 @@ internal static class AdaptiveLineWriter
         ParameterField;
 
     internal static async Task<BaseVoiceLine> WriteAsync(TextModelClient client, ModelChoice profile, CommentaryScene scene,
-        string position, CancellationToken cancellation, IReadOnlyList<string> existingStatements = null, string style = null)
+        string position, CancellationToken cancellation, IReadOnlyList<string> existingStatements = null, string style = null, Guid? matchId = null)
     {
         var tasks = new[] { new AdaptiveWritingTask(scene, position, 1, existingStatements) };
-        var lines = await WriteAsync(client, profile, tasks, cancellation, immediate: true, style: style).ConfigureAwait(false);
+        var lines = await WriteAsync(client, profile, tasks, cancellation, immediate: true, style: style, matchId: matchId).ConfigureAwait(false);
         return lines[0].Length == 1 ? lines[0][0] : throw InvalidResult();
     }
 
     internal static async Task<BaseVoiceLine[][]> WriteAsync(TextModelClient client, ModelChoice profile,
-        IReadOnlyList<AdaptiveWritingTask> tasks, CancellationToken cancellation, bool immediate = false, string style = null)
+        IReadOnlyList<AdaptiveWritingTask> tasks, CancellationToken cancellation, bool immediate = false, string style = null, Guid? matchId = null)
     {
         if (tasks.Count == 0)
             return Array.Empty<BaseVoiceLine[]>();
@@ -54,7 +54,7 @@ internal static class AdaptiveLineWriter
         var rules = tasks.Select((task, index) => (immediate ? "" : $"任务 {taskIds[index]}：") + WritingRules(task));
         var prompt = FormatPrompt(style, string.Join("\n\n", scenes),
             Output + "\n\n" + string.Join("\n", rules), immediate);
-        var output = await client.WriteAsync(profile, prompt, cancellation).ConfigureAwait(false);
+        var output = await client.WriteAsync(profile, prompt, cancellation, backgroundWork: true, matchId: matchId).ConfigureAwait(false);
         try
         {
             using var document = JsonDocument.Parse(output);
