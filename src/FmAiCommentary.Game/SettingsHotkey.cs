@@ -8,7 +8,8 @@ internal sealed class SettingsHotkey
     private const uint KeyDown = 0x0100;
     private const uint WindowDestroyed = 0x0082;
     private const uint F8 = 0x77;
-    private const uint UnavailableInputDevice = 0;
+    private const uint InjectedInput = 2;
+    private const long ScanCode = 0x00FF0000;
     private const long WasDown = 1L << 30;
 
     // Keep the callback alive for as long as Windows can call it.
@@ -43,11 +44,11 @@ internal sealed class SettingsHotkey
 
     private nint ReceiveMessage(nint handle, uint message, nuint key, nint flags, nuint id, nuint data)
     {
-        // Windows reports no device type for directly sent key messages.
-        // Device-backed keyboard events still go through Unity.
-        if (enabled && message == KeyDown && key == F8 && ((long)flags & WasDown) == 0 &&
+        // Virtual-key-only automation supplies no scan code. Unity still handles
+        // physical keys and simulated keys that arrive through its input system.
+        if (enabled && message == KeyDown && key == F8 && ((long)flags & (WasDown | ScanCode)) == 0 &&
             GetForegroundWindow() == handle && GetCurrentInputMessageSource(out var source) &&
-            source.DeviceType == UnavailableInputDevice)
+            source.Origin == InjectedInput)
             pendingWindowPresses++;
         else if (message == WindowDestroyed)
         {
