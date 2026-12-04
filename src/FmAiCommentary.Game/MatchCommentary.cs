@@ -830,6 +830,12 @@ internal sealed class MatchCommentary
 
     internal static bool CanStillBeAtLineup(int clock, MatchMode mode) => clock == 0 && mode == MatchMode.Idle;
 
+    internal static (bool AtLineup, bool BeforeKickoff) ReadLineupFrame(int clock, MatchMode mode, bool kickoff, Func<bool> readLineup)
+    {
+        var atLineup = CanStillBeAtLineup(clock, mode) && readLineup();
+        return (atLineup, atLineup && !kickoff);
+    }
+
     private IReadOnlyList<MatchSignal> SignalsWithConfirmedAggregate(MatchSnapshot frame)
     {
         if (!frame.AggregatePending && pendingAggregateWhistle == null) return frame.Signals;

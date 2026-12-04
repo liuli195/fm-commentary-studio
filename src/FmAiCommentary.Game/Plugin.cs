@@ -874,7 +874,8 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         var frame = matchView.m_currentMatchFrame;
         if (frame == null)
         {
-            CaptureUsageTeams(matchId, now, beforeKickoff: !AtFullTime() && ReadLineup(now));
+            bool? preMatchLineup = AtFullTime() ? null : ReadLineup(now);
+            CaptureUsageTeams(matchId, now, beforeKickoff: preMatchLineup == true);
             if (matchId > 0 && !savedCareer.Pending && ReadGameState() == GameState.Match &&
                 ReadFinalScore() is { Clock: >= 22500 } final)
                 usageLedger.ConfirmFullTime(matchId, final.Home, final.Away);
@@ -884,7 +885,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
                 ObservePlayback(closing, now, keepTacticalTiming: false);
                 return;
             }
-            var lineup = ReadLineup(now);
+            var lineup = preMatchLineup ?? ReadLineup(now);
             if (lineup || matchId > 0)
             {
                 var startsAgain = lineup && commentary.IsNewLiveOpening(0, 0, 0, MatchMode.Idle);
@@ -924,7 +925,8 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         var kickoff = mode != MatchMode.Replay && frame.CurrentTimeSlice is >= 0 and <= 60 && HasOpeningKickoff(frame);
         var atFullTime = frame.CurrentTimeSlice >= 22500 && mode != MatchMode.Replay && AtFullTime();
         usageLedger.ObserveMatch(matchId, frame.CurrentTimeSlice, frame.HomeGoals, frame.AwayGoals, mode, kickoff, atFullTime);
-        if (mode != MatchMode.Replay) CaptureUsageTeams(matchId, now);
+        var (atLineup, beforeKickoff) = MatchCommentary.ReadLineupFrame(frame.CurrentTimeSlice, mode, kickoff, () => ReadLineup(now));
+        if (mode != MatchMode.Replay) CaptureUsageTeams(matchId, now, beforeKickoff);
         if (!commentaryEnabled) return;
         var openingAfterOldMatch = commentary.IsNewLiveOpening(frame.CurrentTimeSlice, frame.HomeGoals, frame.AwayGoals, mode);
         if (voiceLock.ObserveMatch(matchId, openingAfterOldMatch))
@@ -940,7 +942,6 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         var fastForwarding = MatchCommentary.IsFastForwarding(mode, gameSpeed, normalHighlightSpeed);
         var keepTacticalTiming = !jumped &&
             MatchCommentary.CanUseTacticalPlaybackSpeed(mode, gameSpeed, normalHighlightSpeed);
-        var atLineup = MatchCommentary.CanStillBeAtLineup(frame.CurrentTimeSlice, mode) && ReadLineup(now);
         if (liveSpeech is { Started: true } && jumped)
             EndLiveSpeech("比赛跳转");
         if (mode != MatchMode.Replay)
@@ -1976,7 +1977,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
     private float nextTeamSheetScan;
 
     [HideFromIl2Cpp]
-    private void CaptureUsageTeams(long matchId, float now, bool beforeKickoff = false)
+    private void CaptureUsageTeams(long matchId, float now, bool beforeKickoff)
     {
         if (matchId <= 0 || savedCareer.Pending) return;
         var owner = usageLedger.MatchForFixture(matchId);
