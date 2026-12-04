@@ -389,7 +389,10 @@ internal static class TacticalFollowUpCheck
             return failedWriter.Task;
         }), "Start only the selected result's follow-up.");
         choiceFlow.Reset();
-        foreach (var writerFaulted in new[] { false, true })
+        foreach (var (writerFaulted, checkedAt, shouldCheckBudget) in new[]
+        {
+            (false, 25.1, true), (true, 25.1, false), (false, 26.1, false),
+        })
         {
             var flow = new TacticalPreparation();
             var single = new MatchCommentary(reportHighlightQueued: flow.OfferHighlight);
@@ -405,10 +408,15 @@ internal static class TacticalFollowUpCheck
                 writingResult.SetException(new InvalidOperationException("simulated writer failure"));
             else
                 writingResult.SetResult(line);
-            var recovered = flow.Observe(single, Frame(1925, 31, "EventRestartThrowIn"), 25.1, false,
-                _ => true, _ => true, true, true, out _, canPrepare: _ => false).Next;
-            Check(recovered?.Scene == CommentaryScene.ThrowInAwarded,
-                "A failed or unusable draft releases the slot before ordinary selection in the same round.");
+            var budgetChecked = false;
+            var recovered = flow.Observe(single, Frame(1925, 31, "EventRestartThrowIn"), checkedAt, false,
+                _ => true, _ => true, true, true, out _, canPrepare: _ =>
+                {
+                    budgetChecked = true;
+                    return false;
+                }).Next;
+            Check(recovered?.Scene == CommentaryScene.ThrowInAwarded && budgetChecked == shouldCheckBudget,
+                "A failed or unusable draft releases the slot immediately, and an expired draft cannot touch the budget.");
         }
 
         Console.WriteLine("Tactical playback: shared topic preparation, bounded highlight follow-up, real opening interval and paid speech verified.");

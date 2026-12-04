@@ -213,14 +213,14 @@ internal sealed class TacticalPreparation
                 CancelFollowUp("没有适用的播放时机");
             else if (readiness is LiveSpeechReadiness.Unavailable or LiveSpeechReadiness.Repeated)
                 CancelFollowUp("声音不可用或台词重复");
+            else if (active.EndsAt is double deadline &&
+                (windowTime > deadline || windowTime == deadline && readiness != LiveSpeechReadiness.Ready))
+                CancelFollowUp("超过接话窗口");
             else if (writing is { IsFaulted: true } or { IsCanceled: true })
                 CancelFollowUp("写词失败或取消");
             else if (writing is { IsCompletedSuccessfully: true } completed &&
                 (completed.Result == null || canPrepare?.Invoke(completed.Result) == false))
                 CancelFollowUp(completed.Result == null ? "写词留白" : "台词不可配音");
-            else if (active.EndsAt is double deadline &&
-                (windowTime > deadline || windowTime == deadline && readiness != LiveSpeechReadiness.Ready))
-                CancelFollowUp("超过接话窗口");
         }
         if (followUpSpeech && !followUp.HasValue)
             readiness = LiveSpeechReadiness.Expired;
