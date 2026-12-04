@@ -384,19 +384,24 @@ internal static class UsageCheck
             throw new Exception("未恢复两个实际发出的测试请求，或零场统计有误。");
         if ((await ledger.ReadAsync(7)).Input != 0 || UsageTotals.Display(all.Input) != "1.2 亿" ||
             UsageTotals.Display(9_999) != "9,999" || UsageTotals.Display(10_000) != "1 万" ||
-            UsageTotals.Display(1_000_000) != "100 万" || UsageTotals.Display(99_999_949.99m) != "9,999.99 万" ||
+            UsageTotals.Display(1_000_000) != "1 百万" || UsageTotals.Display(98_765_432) != "9.88 千万" ||
             UsageTotals.Display(99_999_950) != "1 亿" || UsageTotals.Display(99_999_999) != "1 亿" ||
             UsageTotals.Display(10_000_000_000) != "100 亿" || UsageTotals.Display(123_456_789_012) != "1,234.57 亿")
             throw new Exception("跨日的时间范围或大数字有误。");
 
         static float Width(string text) => text.Length;
         if (UsageTotals.Fit(123_456_789, 11, Width) != "123,456,789" ||
-            UsageTotals.Fit(12_345_678, 9, Width) != "1,234.6 万" ||
+            UsageTotals.Fit(12_345_678, 9, Width) != "1.23 千万" ||
             UsageTotals.Fit(1_000_000, 4, Width) != "1 百万" ||
             UsageTotals.Fit(10_000_000, 4, Width) != "1 千万" ||
             UsageTotals.Fit(99_999_999, 3, Width) != "1 亿" ||
             UsageTotals.Fit(123_456_789, 1, Width) != "1 亿")
             throw new Exception("数字应优先显示能放下的精确值，再按实际宽度选择尽量准确的缩写。");
+        if (UsageTotals.Fit(15_300_609_646, 20, Width, "", " 词元") != "15,300,609,646" ||
+            UsageTotals.Fit(15_300_609_646, 14, Width, "", " 词元") != "153.01 亿" ||
+            UsageTotals.Fit(15_300_609_646, 9, Width, "", " 词元") != "153 亿" ||
+            UsageTotals.Fit(10_426, 7, Width, "", " 估算计费字符") != "10,426")
+            throw new Exception("大数应使用量级相符的缩写与单位同排，小额估算计费应保留能放下的完整数字。");
 
         File.AppendAllText(Directory.GetFiles(directory).Single(), "{");
         now = now.AddDays(-8);

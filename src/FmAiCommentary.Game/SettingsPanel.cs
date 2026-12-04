@@ -675,7 +675,8 @@ public sealed partial class MatchPlaybackProbe
             measuredWidth = width;
             float Measure(string text) => label.MeasureTextSize(text, 0, VisualElement.MeasureMode.Undefined,
                 0, VisualElement.MeasureMode.Undefined).x;
-            var number = UsageTotals.Fit(value.Value, width, Measure);
+            var suffix = smallUnit ? $"<size=12><color=#B4C2C2>{unit}</color></size>" : unit;
+            var number = UsageTotals.Fit(value.Value, width, Measure, prefix, " " + suffix);
             var lastLine = prefix + number;
             var text = lastLine;
             if (prefix.Length > 0 && Measure(lastLine) > width)
@@ -683,7 +684,6 @@ public sealed partial class MatchPlaybackProbe
                 text = prefix.TrimEnd() + "\n" + number;
                 lastLine = number;
             }
-            var suffix = smallUnit ? $"<size=12><color=#B4C2C2>{unit}</color></size>" : unit;
             var unitFits = Measure(lastLine + " " + suffix) <= width;
             text += (unitFits ? " " : "\n") + suffix;
             lastLine = unitFits ? lastLine + " " + suffix : suffix;

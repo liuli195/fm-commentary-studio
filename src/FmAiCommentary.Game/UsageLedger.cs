@@ -12,49 +12,39 @@ namespace FmAiCommentary;
 internal sealed record UsageTotals(DateTime Start, DateTime End, long Matches = 0, long Input = 0, long Output = 0,
     long Voice = 0, long UnknownInput = 0, long UnknownOutput = 0, string Warning = "", bool Readable = true, long UnknownVoice = 0)
 {
-    private static readonly (decimal Scale, string Unit)[] DisplayUnits =
-        { (1m, ""), (10_000m, " 万"), (1_000_000m, " 百万"), (10_000_000m, " 千万"), (100_000_000m, " 亿") };
-
-    internal static string Display(decimal n)
+    internal static string Display(decimal value, int digits = 2)
     {
-        if (n < 10_000) return n.ToString("#,0.##", CultureInfo.InvariantCulture);
-        var tenThousands = Math.Round(n / 10_000m, 2, MidpointRounding.AwayFromZero);
-        if (tenThousands < 10_000) return tenThousands.ToString("#,0.##", CultureInfo.InvariantCulture) + " 万";
-        return (n / 100_000_000m).ToString("#,0.##", CultureInfo.InvariantCulture) + " 亿";
+        // At this boundary rounding to two decimal places in 万 first reaches one 亿.
+        var (scale, unit) = value switch
+        {
+            >= 99_999_950m => (100_000_000m, " 亿"),
+            >= 10_000_000m => (10_000_000m, " 千万"),
+            >= 1_000_000m => (1_000_000m, " 百万"),
+            >= 10_000m => (10_000m, " 万"),
+            _ => (1m, "")
+        };
+        var rounded = Math.Round(value / scale, digits, MidpointRounding.AwayFromZero);
+        return rounded.ToString("#,0.##", CultureInfo.InvariantCulture) + unit;
     }
 
-    internal static string Fit(decimal value, float width, Func<string, float> measure)
+    internal static string Fit(decimal value, float width, Func<string, float> measure, string prefix = "", string suffix = "")
     {
         var exact = value.ToString("#,0.##", CultureInfo.InvariantCulture);
-        var shortest = exact;
-        var shortestWidth = measure(exact);
-        if (shortestWidth <= width) return exact;
+        if (measure(prefix + exact + suffix) <= width || value < 10_000m) return exact;
+        var exactFitsAlone = measure(exact) <= width;
+        if (value < 1_000_000m && exactFitsAlone) return exact;
 
-        var preferred = Display(value);
-        var candidates = new Dictionary<string, decimal>();
-        foreach (var (scale, unit) in DisplayUnits)
+        string fitsAlone = null;
+        var compact = "";
+        for (var digits = 2; digits >= 0; digits--)
         {
-            if (value < scale && unit.Length > 0 && !(unit == " 亿" && preferred.EndsWith(" 亿", StringComparison.Ordinal))) continue;
-            for (var digits = 2; digits >= 0; digits--)
-            {
-                var rounded = Math.Round(value / scale, digits, MidpointRounding.AwayFromZero);
-                var text = rounded.ToString("#,0.##", CultureInfo.InvariantCulture) + unit;
-                if (text != exact) candidates.TryAdd(text, Math.Abs(value - rounded * scale));
-            }
+            var next = Display(value, digits);
+            if (next == compact) continue;
+            compact = next;
+            if (measure(prefix + compact + suffix) <= width) return compact;
+            if (fitsAlone == null && measure(compact) <= width) fitsAlone = compact;
         }
-        // Among equally accurate readings, prefer the familiar 万/亿 form, then a shorter label.
-        foreach (var candidate in candidates.OrderBy(pair => pair.Value).ThenByDescending(pair => pair.Key == preferred)
-            .ThenBy(pair => pair.Key.Length))
-        {
-            var measured = measure(candidate.Key);
-            if (measured <= width) return candidate.Key;
-            if (measured < shortestWidth)
-            {
-                shortestWidth = measured;
-                shortest = candidate.Key;
-            }
-        }
-        return shortest;
+        return exactFitsAlone ? exact : fitsAlone ?? compact;
     }
 }
 
