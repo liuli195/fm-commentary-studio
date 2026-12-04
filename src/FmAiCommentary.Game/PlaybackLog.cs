@@ -65,6 +65,9 @@ internal sealed class PlaybackLog
         }
     }
 
+    internal bool TryFlush(TimeSpan timeout) =>
+        SpinWait.SpinUntil(() => pending.IsEmpty && Volatile.Read(ref draining) == 0, timeout);
+
     internal void Write(string message)
     {
         if (unavailable)

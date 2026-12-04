@@ -40,24 +40,60 @@ internal static class TacticalFollowUpCheck
             allowDispatch: characters => preparation.ReserveSpeech(cue.LiveLine.Speech, budget, characters),
             requestedAt: cue.QueuedAt);
 
-        var diagnosticLines = new System.Collections.Generic.List<string>();
-        var diagnosticTimeline = new PlaybackTimeline();
-        var emptyPreparation = new TacticalPreparation
+        var diagnosticDirectory = System.IO.Directory.CreateTempSubdirectory("fm-commentary-diagnostic-");
+        var diagnosticPath = System.IO.Path.Combine(diagnosticDirectory.FullName, "probe.log");
+        try
         {
-            ReportDiagnostic = (cue, now, action, detail) => diagnosticLines.Add(
-                diagnosticTimeline.Note(cue, now ?? 31, DateTimeOffset.UnixEpoch, action, detail))
-        };
-        var emptyMatch = new MatchCommentary(reportHighlightQueued: emptyPreparation.OfferHighlight);
-        var incident = Frame(18299, 1445, "EventShotHitsPost");
-        var emptyOriginal = emptyPreparation.Observe(emptyMatch, incident, 30, false, _ => true, _ => true, true, true, out _).Next;
-        emptyMatch.MarkPlaybackStarted(emptyOriginal, 30);
-        emptyPreparation.RememberHighlightText(emptyOriginal, "打中立柱。");
-        Check(emptyPreparation.TryStartWriting(emptyMatch, incident, 30, 0, (_, _) => Task.FromResult<LiveLine>(null)),
-            "The already opened highlight must start writing.");
-        emptyPreparation.AdvanceWriting(emptyMatch, incident, 31, 0,
-            _ => throw new InvalidOperationException("An empty draft cannot reach speech."), _ => { });
-        Check(diagnosticLines.Count(item => item.Contains("写词留白") && item.Contains("事件 1445")) == 1,
-            "The production preparation path must report the empty draft once and tie it to the incident.");
+            var diagnostics = new PlaybackLog(diagnosticPath, _ => { });
+            foreach (var expected in new[] { "写词留白", "写词仍未完成", "没有适用的播放时机" })
+            {
+                var diagnosticTimeline = new PlaybackTimeline();
+                var samplePreparation = new TacticalPreparation
+                {
+                    ReportDiagnostic = (cue, now, action, detail) => diagnostics.Enqueue(
+                        diagnosticTimeline.Note(cue, now ?? 33, DateTimeOffset.UnixEpoch, action, detail))
+                };
+                var sampleMatch = new MatchCommentary(reportHighlightQueued: samplePreparation.OfferHighlight);
+                sampleMatch.SetPlaybackIntervals(0, 0, 25);
+                var incident = Frame(18299, 1445, "EventVarResultRefIsGoal", home: 1);
+                var confirmed = samplePreparation.Observe(sampleMatch, incident, 30, false, _ => true, _ => true, true, true, out _).Next;
+                Check(confirmed?.Scene == CommentaryScene.VarGoalConfirmed, "The sample must play the confirmed goal first.");
+                sampleMatch.MarkPlaybackStarted(confirmed, 30);
+                samplePreparation.RememberHighlightText(confirmed, "裁判确认进球有效。");
+                var draft = new TaskCompletionSource<LiveLine>();
+                Check(samplePreparation.TryStartWriting(sampleMatch, incident, 30, 0, (_, _) => draft.Task, followUpSeconds: 0),
+                    "The confirmed goal must start the follow-up.");
+                if (expected == "写词留白")
+                {
+                    draft.SetResult(null);
+                    samplePreparation.AdvanceWriting(sampleMatch, incident, 31, 0,
+                        _ => throw new InvalidOperationException("An empty draft cannot reach speech."), _ => { });
+                }
+                else if (expected == "写词仍未完成")
+                    samplePreparation.EndOriginal(confirmed, 33.052, natural: true);
+                else
+                    samplePreparation.Observe(sampleMatch, Frame(18299, home: 1, mode: MatchMode.Replay), 33,
+                        true, _ => true, _ => true, false, true, out _);
+                var substitution = new MatchSnapshot(18304, 1, 0, MatchMode.Highlights, new[]
+                {
+                    new MatchSignal(1446, 18304, "EventDoubleSubstitution"),
+                    new MatchSignal(1447, 18304, "EventTripleSubstitution"),
+                });
+                var next = samplePreparation.Observe(sampleMatch, substitution, 33.471, false, _ => true, _ => true,
+                    true, true, out _).Next;
+                Check(next?.SignalIndex is 1446 or 1447, $"Expected a distinct substitution, received {next?.Source ?? "none"}.");
+                Check(diagnostics.TryFlush(TimeSpan.FromSeconds(3)), "The production log must finish writing during shutdown.");
+                var entries = System.IO.File.ReadAllLines(diagnosticPath).Where(item => item.Contains($"场次 {diagnosticTimeline.Match:N}")).ToArray();
+                Check(entries.Count(item => item.Contains("未播放")) == 1 &&
+                    entries.Any(item => item.Contains(expected) && item.Contains("事件 1445")),
+                    $"The on-disk follow-up record must explain {expected} and link it to the original match event.");
+            }
+        }
+        finally
+        {
+            System.IO.File.Delete(diagnosticPath);
+            diagnosticDirectory.Delete();
+        }
 
         var source = Frame(1000, 1, "EventShotHitsPost");
         var missing = new TacticalPreparation();

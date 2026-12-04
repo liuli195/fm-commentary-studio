@@ -65,6 +65,7 @@ internal sealed class LiveSpeechAudio : IDisposable
     private double? firstSoundMs;
     internal double? FirstSoundMs { get { lock (sync) return firstSoundMs; } }
     internal bool ReadinessReported { get; set; }
+    internal string DiagnosticCancellation { get; set; }
     internal bool HasPlayedAll(int playerPosition)
     {
         lock (sync)

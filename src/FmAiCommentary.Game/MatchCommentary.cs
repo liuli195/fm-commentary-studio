@@ -520,7 +520,7 @@ internal sealed class MatchCommentary
     internal bool HasFinished => finalWhistleClaimed || shootout.IsDecided;
     internal long TacticalHighlightRevision { get; private set; }
     internal string HighlightForDiagnostics => previousMode == MatchMode.Highlights
-        ? $"精彩镜头比赛时刻 {highlight.Start} 至 {highlight.End}" : "精彩镜头未取得";
+        ? $"观察到精彩模式，比赛时刻 {highlight.End}，独立镜头编号未取得" : "精彩镜头未取得";
 
     internal string TacticalPhase(MatchSnapshot frame) =>
         frame.LineupVisible || frame.Mode == MatchMode.Replay || shootout.Started || goalUnderReview ||
@@ -1968,7 +1968,8 @@ internal sealed class MatchCommentary
     private static CommentaryCue ShootoutResultDetail(CommentaryScene scene, CommentaryCue outcome)
     {
         if (scene == CommentaryScene.ShootoutFirstMiss && outcome.Scene == CommentaryScene.ShootoutMissed)
-            return new CommentaryCue(scene, outcome.Source, outcome.Clock, outcome.QueuedAt);
+            return new CommentaryCue(scene, outcome.Source, outcome.Clock, outcome.QueuedAt)
+                { DiagnosticEventIndex = outcome.DiagnosticEventIndex ?? outcome.SignalIndex };
         var result = outcome.Scene switch
         {
             CommentaryScene.ShootoutScored => "scored",
@@ -1976,7 +1977,7 @@ internal sealed class MatchCommentary
             _ => "missed",
         };
         return ExactPositionCue(scene, outcome.Source, outcome.Clock, outcome.QueuedAt,
-            $"{RecordingCatalog.DefaultPosition(scene)}/result-{result}");
+            $"{RecordingCatalog.DefaultPosition(scene)}/result-{result}", outcome.DiagnosticEventIndex ?? outcome.SignalIndex);
     }
 
     private bool HandleTrophy(MatchSnapshot frame, double now, Func<CommentaryCue, bool> hasRecording)
@@ -2035,7 +2036,7 @@ internal sealed class MatchCommentary
             tacticalVerdicts.Add((VideoReviewEvent.OffsideConfirmed, signal.Clock, signal.Index, lastShotClock));
             DiscardUnconfirmedGoal();
             Queue(ExactPositionCue(CommentaryScene.DisallowedGoal, source, signal.Clock, now,
-                "goallinetechnology/sequence/no-goal"), hasRecording);
+                "goallinetechnology/sequence/no-goal", signal.Index), hasRecording);
             decision = TakeNext(now, false, cue => cue.Source == source);
             return true;
         }
@@ -2043,8 +2044,9 @@ internal sealed class MatchCommentary
         return false;
     }
 
-    private static CommentaryCue ExactPositionCue(CommentaryScene scene, string source, int clock, double at, string position) =>
-        new(scene, source, clock, at, position, exactPositionOnly: true);
+    private static CommentaryCue ExactPositionCue(CommentaryScene scene, string source, int clock, double at, string position,
+        int? diagnosticEventIndex = null) =>
+        new(scene, source, clock, at, position, exactPositionOnly: true) { DiagnosticEventIndex = diagnosticEventIndex };
 
     private bool HandleExtraTime(MatchSignal signal, MatchSnapshot frame, double now, Func<CommentaryCue, bool> hasRecording)
     {
@@ -2138,8 +2140,8 @@ internal sealed class MatchCommentary
         var scoreScene = FullTimeScene(frame.HomeGoals, frame.AwayGoals);
         if (scoreScene == CommentaryScene.FullTimeLevel && MatchClosing.CombinedDraw(frame) is { } combined)
         {
-            var exactClosing = new CommentaryCue(combined, signal.Code, signal.Clock, now,
-                RecordingCatalog.DefaultPosition(combined), exactPositionOnly: true) { DiagnosticEventIndex = signal.Index };
+            var exactClosing = ExactPositionCue(combined, signal.Code, signal.Clock, now,
+                RecordingCatalog.DefaultPosition(combined), signal.Index);
             if (hasRecording(exactClosing))
             {
                 Queue(exactClosing, hasRecording);
@@ -2546,6 +2548,7 @@ internal sealed class MatchCommentary
                 RecordingScene = preferred.Scene,
                 PlaybackFallback = hasRecording(outcome) ? outcome : null,
                 SignalIndex = outcome.SignalIndex,
+                DiagnosticEventIndex = outcome.DiagnosticEventIndex,
                 ShotAttempt = outcome.ShotAttempt,
                 ShootoutKick = outcome.ShootoutKick,
                 Team = outcome.Team,

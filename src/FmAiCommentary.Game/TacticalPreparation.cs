@@ -70,8 +70,10 @@ internal sealed class TacticalPreparation
         {
             if (ReferenceEquals(state.Original, writingTopic))
                 CancelWriting(reason);
+            else if (reason != null && Speech is { Started: false } audio && ReferenceEquals(audio.Cue.TacticalTopic, state.Original))
+                audio.DiagnosticCancellation = reason;
             else if (reason != null && followUpDiagnostic != null)
-                ReportDiagnostic?.Invoke(followUpDiagnostic, null, Speech == null ? "未播放" : "接话取消", reason);
+                ReportDiagnostic?.Invoke(followUpDiagnostic, null, "未播放", reason);
         }
         followUp = null;
         followUpDiagnostic = null;
@@ -264,8 +266,10 @@ internal sealed class TacticalPreparation
         {
             if (!keepTiming || !match.FollowUpApplies(active.Original, snapshot))
                 CancelFollowUp("没有适用的播放时机");
-            else if (readiness is LiveSpeechReadiness.Unavailable or LiveSpeechReadiness.Repeated)
-                CancelFollowUp("声音不可用或台词重复");
+            else if (readiness == LiveSpeechReadiness.Unavailable)
+                CancelFollowUp("配音失败或未返回可播声音");
+            else if (readiness == LiveSpeechReadiness.Repeated)
+                CancelFollowUp("相邻同句已拦截");
             else if (active.EndsAt is double deadline &&
                 (windowTime > deadline || windowTime == deadline && readiness != LiveSpeechReadiness.Ready))
                 CancelFollowUp("超过接话窗口");

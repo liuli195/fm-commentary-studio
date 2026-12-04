@@ -998,12 +998,12 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
             !Mathf.Approximately(previousPlayback.Speed, gameSpeed))
         {
             reportedPlayback = (gameMode, gameSpeed);
-            Record(FormattableString.Invariant($"比赛播放状态：{gameMode}，速度 {gameSpeed:0.##}，{frame.CurrentTimeSlice}"));
+            Record(FormattableString.Invariant($"比赛播放状态：{gameMode}，速度 {gameSpeed:0.##}，{frame.CurrentTimeSlice}，场次 {playbackTimeline.Match:N}"));
         }
         if (mode != MatchMode.Replay && reportedScore != (frame.HomeGoals, frame.AwayGoals))
         {
             reportedScore = (frame.HomeGoals, frame.AwayGoals);
-            Record($"现场比分：{frame.HomeGoals} 比 {frame.AwayGoals}，比赛时刻 {frame.CurrentTimeSlice}，{gameMode}");
+            Record($"现场比分：{frame.HomeGoals} 比 {frame.AwayGoals}，比赛时刻 {frame.CurrentTimeSlice}，{gameMode}，场次 {playbackTimeline.Match:N}");
         }
         PrepareMatchNames(now);
         PrepareSavedHistory(matchController, now);
@@ -1807,6 +1807,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
             return;
         }
         livePcmReader = read;
+        NotePlayback(audio.Cue, now, "交给播放器", $"台词 {audio.Line.Id}，请求 {audio.Dispatched?.RequestId}");
         audio.Started = StartPlayback(clip, now, followUpDeadline);
         if (!audio.Started)
         {
@@ -1819,7 +1820,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
             Record($"背景资料实播：{fact.Subject.Kind}，{fact.Subject.Question}，台词 {audio.Line.Id}，资料 {fact.TraceId}");
         repetition.Played("live/tactics", audio.Line.Id, audio.Line.Speech);
         CommitStartedPlayback(audio.Cue, audio.Line.Speech, now, true);
-        Record(FormattableString.Invariant($"流式开播：{audio.Line.Id}，{audio.Cue.Clock}，入队后 {now - audio.Cue.QueuedAt:F3} 秒，首段有声 {audio.FirstSoundMs:F0} 毫秒，请求 {audio.Dispatched?.RequestId}"));
+        NotePlayback(audio.Cue, now, "流式开播", FormattableString.Invariant($"台词 {audio.Line.Id}，入队后 {now - audio.Cue.QueuedAt:F3} 秒，首段有声 {audio.FirstSoundMs:F0} 毫秒，请求 {audio.Dispatched?.RequestId}"));
     }
 
     [HideFromIl2Cpp]
@@ -1837,8 +1838,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         var audio = tacticalPreparation.DetachSpeech();
         ReportSpeechReady(audio, Time.unscaledTime);
         var playerPosition = audio.Started && speaker != null ? speaker.timeSamples : 0;
-        if (audio.Started)
-            reason = audio.EndReason(playerPosition, reason);
+        reason = audio.Started ? audio.EndReason(playerPosition, reason) : audio.DiagnosticCancellation ?? reason;
         const double sampleRate = DoubaoSpeechClient.SampleRate;
         var counts = audio.PlaybackCounts(playerPosition);
         var responseStatus = audio.Response.Status;
@@ -1857,8 +1857,8 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         var firstGap = counts.FirstGap is int first
             ? FormattableString.Invariant($"，首处在 {first / sampleRate:F3} 秒") : "";
         var tailLabel = responseStatus == TaskStatus.RanToCompletion ? "末段填静音" : "结束前未确认的静音";
-        Record(FormattableString.Invariant(
-            $"流式结束：{audio.Line.Id}，{audio.Cue.Clock}，{reason}，已开播 {audio.Started}，播放 {playerPosition / sampleRate:F2} 秒，收到 {counts.ReceivedSamples} 个采样，句中补静音 {counts.GapCount} 段共 {counts.GapSamples * 1000 / sampleRate:F0} 毫秒，最长 {counts.LongestGap * 1000 / sampleRate:F0} 毫秒{firstGap}，{tailLabel} {counts.TailSamples * 1000 / sampleRate:F0} 毫秒，服务响应 {response}，请求 {audio.Dispatched?.RequestId}"));
+        NotePlayback(audio.Cue, null, "流式结束", FormattableString.Invariant(
+            $"台词 {audio.Line.Id}，{reason}，已开播 {audio.Started}，播放 {playerPosition / sampleRate:F2} 秒，收到 {counts.ReceivedSamples} 个采样，句中补静音 {counts.GapCount} 段共 {counts.GapSamples * 1000 / sampleRate:F0} 毫秒，最长 {counts.LongestGap * 1000 / sampleRate:F0} 毫秒{firstGap}，{tailLabel} {counts.TailSamples * 1000 / sampleRate:F0} 毫秒，服务响应 {response}，请求 {audio.Dispatched?.RequestId}"));
         if (!audio.Started)
             NotePlayback(audio.Cue, null, "取消", $"{reason}，首段有声 {(audio.FirstSoundMs is double firstSound ? $"{firstSound:F0} 毫秒" : "未收到")}");
     }
@@ -2877,6 +2877,9 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         speechHttp?.Dispose();
         if (usageLedger != null && !usageLedger.FlushAsync().GetAwaiter().GetResult())
             Record("退出时部分用量未能保存，请检查磁盘空间和插件目录权限。");
+        while (modelLog.TryDequeue(out var result))
+            Record(result);
+        playbackLog?.TryFlush(TimeSpan.FromMilliseconds(350));
     }
 
     [HideFromIl2Cpp]

@@ -185,11 +185,26 @@ internal static class ModelConnectionCheck
         var bad = new ModelConnectionTest(ModelChoices.Voice, writer, new DoubaoSpeechClient(badHttp));
         await bad.TestAsync(voiceDraft);
         Check(bad.Status.StartsWith("连接失败") && bad.Status.Contains("音频"), "坏音频不能成功");
-        Check(diagnostics.Any(item => item.Contains("配音，成功，耗时")) &&
-            diagnostics.Any(item => item.Contains("写词，服务拒绝（状态 401）")) &&
-            diagnostics.Any(item => item.Contains("写词，超时或取消")) &&
-            diagnostics.All(item => !item.Contains("sample-secret") && !item.Contains("deepseek.invalid")),
-            "线上按钮的诊断保留结果及耗时，同时排除虚构密钥和地址");
+        var logDirectory = Directory.CreateTempSubdirectory("fm-model-diagnostic-");
+        var logPath = Path.Combine(logDirectory.FullName, "probe.log");
+        try
+        {
+            var log = new PlaybackLog(logPath, _ => { });
+            foreach (var item in diagnostics)
+                log.Enqueue(item);
+            Check(log.TryFlush(TimeSpan.FromSeconds(3)), "连接日志要写完");
+            var saved = File.ReadAllLines(logPath);
+            Check(saved.Any(item => item.Contains("配音，成功，耗时")) &&
+                saved.Any(item => item.Contains("写词，服务拒绝（状态 401）")) &&
+                saved.Any(item => item.Contains("写词，超时或取消")) &&
+                saved.All(item => !item.Contains("sample-secret") && !item.Contains("deepseek.invalid")),
+                "连接测试日志应保留结果及耗时，同时排除虚构密钥和地址");
+        }
+        finally
+        {
+            File.Delete(logPath);
+            logDirectory.Delete();
+        }
     }
 
     private static HttpResponseMessage Reply(string body) => new(HttpStatusCode.OK) { Content = new StringContent(body) };
