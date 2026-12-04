@@ -255,6 +255,36 @@ internal static class UsageCheck
 
     private static async Task CheckTeams(string directory, DateTime now)
     {
+        var club = FixtureDisplayNames.ReadHeader(key => key switch
+        {
+            "ClubHomeTeamText" => "毕尔巴鄂竞技",
+            "ClubAwayTeamText" => "巴塞罗那",
+            _ => null
+        });
+        var nation = FixtureDisplayNames.ReadHeader(key => key switch
+        {
+            "NationHomeTeamText" => "西班牙",
+            "NationAwayTeamText" => "法国",
+            _ => null
+        });
+        var mixed = FixtureDisplayNames.ReadHeader(key => key switch
+        {
+            "ClubHomeTeamText" => "毕尔巴鄂竞技",
+            "NationAwayTeamText" => "法国",
+            _ => null
+        });
+        var legacy = FixtureDisplayNames.ReadHeader(key => key switch
+        {
+            "HomeTeamName" => "南岸",
+            "AwayTeamName" => "北城",
+            "CompetitionName" => "示例杯",
+            _ => null
+        });
+        if (club is not { Home: "毕尔巴鄂竞技", Away: "巴塞罗那" } ||
+            nation is not { Home: "西班牙", Away: "法国" } || mixed != null ||
+            legacy is not { Home: "南岸", Away: "北城", Competition: "示例杯" })
+            throw new Exception("计分栏必须按同组控件读取主客队，并保留原有标题读法。");
+
         var ledger = new UsageLedger(directory, () => now);
         // Muted opening: the verified team sheet can disappear before the first live frame.
         ledger.ObserveTeams(54, "甲", "乙");
@@ -281,6 +311,14 @@ internal static class UsageCheck
         var finished = (await ledger.ReadMatchesAsync()).Matches;
         if (finished.Length != 2 || finished[0].Opponents != "丙 对 丁" || finished[0].Score != "3 比 0")
             throw new Exception("后到的球队和终场资料应补在原场。");
+        ledger.ObserveMatch(57, 100, 0, 0, MatchMode.Highlights, false);
+        var unnamed = ledger.MatchForFixture(57);
+        ledger.ObserveMatch(58, 100, 0, 0, MatchMode.Highlights, false);
+        ledger.ObserveTeams(58, club.Value.Home, club.Value.Away);
+        var history = await ledger.ReadMatchesAsync();
+        if (history.Find(unnamed)?.Opponents != "未记录 对 未记录" ||
+            history.Find(ledger.MatchForFixture(58))?.Opponents != "毕尔巴鄂竞技 对 巴塞罗那")
+            throw new Exception("当前计分栏的球队只能补在当前比赛，不能回填旧记录。");
     }
 
     private static async Task CheckLoadNotifications(string directory, DateTime now)

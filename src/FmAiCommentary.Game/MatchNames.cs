@@ -148,6 +148,19 @@ internal readonly record struct FixtureDisplayNames(string Home, string Away, st
         return name.Length == 0 ? null : name;
     }
 
+    internal static FixtureDisplayNames? ReadHeader(Func<string, string> read)
+    {
+        return ReadPair("HomeTeamName", "AwayTeamName") ??
+            ReadPair("ClubHomeTeamText", "ClubAwayTeamText") ??
+            ReadPair("NationHomeTeamText", "NationAwayTeamText");
+
+        FixtureDisplayNames? ReadPair(string homeKey, string awayKey)
+        {
+            if (read(homeKey) is not { } home || read(awayKey) is not { } away || home == away) return null;
+            return new(home, away, read("CompetitionName"));
+        }
+    }
+
     internal static bool TryMerge(ref FixtureDisplayNames? current, FixtureDisplayNames next)
     {
         if (current is { } previous)

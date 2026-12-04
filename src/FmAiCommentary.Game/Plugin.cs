@@ -2052,9 +2052,8 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         FixtureDisplayNames? found = null;
         // Only inspect panels owned by the active match controller. Another game document can still show an old lineup.
         var header = matchView.m_matchHeader;
-        if (header?.panel != null && FindMatchText(header, "HomeTeamName") is { } home &&
-            FindMatchText(header, "AwayTeamName") is { } away && home != away)
-            found = new(home, away, FindMatchText(header, "CompetitionName"));
+        if (header?.panel != null)
+            found = FixtureDisplayNames.ReadHeader(key => FindMatchText(header, key));
         foreach (var root in new[] { matchView.m_matchOverviewRoot, matchView.m_backgroundRoot, matchView.m_fullscreenMatchSimulationRoot })
         {
             if (root?.panel != null && !ReadMatchNamePanels(root, ref found)) return null;
