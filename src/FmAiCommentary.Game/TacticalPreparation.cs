@@ -20,7 +20,7 @@ internal sealed class TacticalPreparation
 
     internal bool IsWriting => writing != null;
     internal bool HasFollowUp => followUp.HasValue;
-    internal bool InFollowUpWindow => followUp?.EndsAt.HasValue == true;
+    internal double? FollowUpDeadline => followUp?.EndsAt;
     internal Action<string> ReportFollowUp { get; set; }
     internal LiveSpeechAudio Speech { get; private set; }
 

@@ -571,8 +571,11 @@ internal sealed class MatchCommentary
     internal bool HasPendingPlayback(CommentaryCue cue) => pending.Contains(cue);
 
     internal bool CanStartPreparedTactical(CommentaryCue cue, double now) =>
-        !WaitingForTacticalOpening(now) && !(now - lastPlaybackStarted < MinimumPlaybackGap) &&
-        RoutineIntervalReason(cue, now, "开播前") == null;
+        (cue.TacticalTopic is { } original
+            ? tacticalFrame is { } frame && FollowUpApplies(original, frame) &&
+                !goalUnderReview && !penaltyUnderReview && !WaitingForGoalDetails(now)
+            : !WaitingForTacticalOpening(now)) &&
+        !(now - lastPlaybackStarted < MinimumPlaybackGap) && RoutineIntervalReason(cue, now, "开播前") == null;
 
     private double routineInterval = PluginConfiguration.DefaultRoutineInterval;
     private double stateOfPlayInterval = PluginConfiguration.DefaultStateOfPlayInterval;

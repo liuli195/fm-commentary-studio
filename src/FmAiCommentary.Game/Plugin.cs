@@ -116,6 +116,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
     private MatchPlayer[] roster = Array.Empty<MatchPlayer>();
     private FixtureDisplayNames? fixtureText;
     private LiveSpeechAudio liveSpeech => tacticalPreparation.Speech;
+    private double playbackClockOffset;
     private readonly PlaybackTimeline playbackTimeline = new();
     private int tacticalTraceCount;
     private AudioClip.PCMReaderCallback livePcmReader;
@@ -368,10 +369,11 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
             while (modelLog.TryDequeue(out var modelEntry))
                 Record(modelEntry);
             var now = Time.unscaledTime;
+            playbackClockOffset = now - Time.realtimeSinceStartupAsDouble;
             if (speaker != null && !speaker.isPlaying && liveSpeech?.Started != true)
             {
                 recentCommentary.MarkEnded(now);
-                if (tacticalPreparation.EndOriginal(playbackTimeline.Current, now, fadeStarted < 0f))
+                if (tacticalPreparation.EndOriginal(playbackTimeline.Current, PlaybackClockNow(), fadeStarted < 0f))
                     nextPoll = now;
                 var ended = playbackTimeline.End(now, DateTimeOffset.UtcNow, fadeStarted < 0f ? "播完" : "淡出");
                 if (ended != null)
@@ -1042,7 +1044,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
 
     private void Poll(float now)
     {
-        nextPoll = tacticalPreparation.InFollowUpWindow ? now :
+        nextPoll = tacticalPreparation.FollowUpDeadline.HasValue ? now :
             now + (liveSpeech != null || tacticalPreparation.HasFollowUp ? 0.05f : 0.25f);
         if (matchView == null || !matchView.gameObject.activeInHierarchy)
         {
@@ -1336,7 +1338,9 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
         var playing = speaker != null && speaker.isPlaying;
         var waiting = liveSpeech is { Started: false } ? liveSpeech : null;
         var wasDeferred = waiting?.Deferred == true;
-        var decision = tacticalPreparation.Observe(commentary, snapshot, now, playing,
+        var followUpDeadline = tacticalPreparation.FollowUpDeadline;
+        var selectionTime = followUpDeadline.HasValue ? PlaybackClockNow() : now;
+        var decision = tacticalPreparation.Observe(commentary, snapshot, selectionTime, playing,
             cue => voiceLock.ForCue(cue, requestedVoiceSignature).HasRecording(cue),
             line => CanUseLiveSentence(line) && !recentCommentary.WouldRepeat(line.Speech, now),
             keepTacticalTiming, tacticalBudget?.CanRequest == true, out var readiness, CanPrepareTacticalLine);
@@ -1358,7 +1362,11 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
                 EndLiveSpeech(LiveSpeechRejection(readiness.Value));
             else if (ReferenceEquals(decision.Next, waiting.Cue))
             {
-                AdvanceLiveSpeech(now);
+                if (waiting.Cue.TacticalTopic != null && followUpDeadline is double deadline &&
+                    PlaybackClockNow() > deadline)
+                    SkipLiveSpeech("超过接话窗口");
+                else
+                    AdvanceLiveSpeech(now);
                 UpdateTactics(snapshot, now, keepTacticalTiming);
                 return;
             }
@@ -1498,6 +1506,8 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
         Record("本场智能解说停止：剩余额度不足或本次进场已结束。");
         return false;
     }
+
+    private double PlaybackClockNow() => Time.realtimeSinceStartupAsDouble + playbackClockOffset;
 
     [HideFromIl2Cpp]
     private bool CanPrepareTacticalLine(LiveLine line) =>

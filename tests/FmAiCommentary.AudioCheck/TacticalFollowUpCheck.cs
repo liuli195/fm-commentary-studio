@@ -348,7 +348,8 @@ internal static class TacticalFollowUpCheck
                 followHandler.Complete(response);
                 await audio.Response.WaitAsync(TimeSpan.FromSeconds(3));
             }
-            var after = newHighlight ? Frame(1703, 3, "EventShotHitsBar") : Frame(1703);
+            var after = newHighlight ? Frame(1703, 3, "EventShotHitsBar") :
+                Frame(1703, mode: readyAt == 12.99 ? MatchMode.Idle : MatchMode.Highlights);
             var next = Next(after, Math.Max(12, readyAt));
             Check(next?.Scene == expected, $"Select exactly the eligible line at {readyAt}, window {window}. Got {next?.Scene}.");
             if (next?.Scene == CommentaryScene.TacticalAnalysis)
