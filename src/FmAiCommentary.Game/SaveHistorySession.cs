@@ -22,6 +22,8 @@ internal sealed record SaveFileVersion(string Path, long Size, DateTime Written)
 
 internal sealed class SaveHistorySession
 {
+    internal event Action<bool> LoadResult;
+    private bool awaitingLoadResult;
     private bool pending;
     private bool leftWorld;
     private SaveFileVersion selected;
@@ -132,17 +134,32 @@ internal sealed class SaveHistorySession
         Generation++;
         selected = SaveFileVersion.Read(identity);
         pending = true;
+        awaitingLoadResult = true;
         leftWorld = !currentlyInWorld;
     }
 
     internal void Failed()
     {
+        ReportLoadResult(false);
+        ClearPending();
+    }
+
+    private void ClearPending()
+    {
         pending = false;
         selected = null;
     }
 
+    private void ReportLoadResult(bool loaded)
+    {
+        if (!awaitingLoadResult) return;
+        awaitingLoadResult = false;
+        LoadResult?.Invoke(loaded);
+    }
+
     internal void ConfirmLoaded()
     {
+        ReportLoadResult(true);
         if (pending)
             leftWorld = true;
     }
@@ -168,7 +185,7 @@ internal sealed class SaveHistorySession
             return false;
         active = selected;
         Generation++;
-        Failed();
+        ClearPending();
         return true;
     }
 }

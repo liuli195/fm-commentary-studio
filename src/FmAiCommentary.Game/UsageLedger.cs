@@ -40,6 +40,16 @@ internal sealed class UsageLedger
         this.clock = clock ?? (() => DateTime.Now);
     }
 
+    private enum LoadBoundary { None, Failed, OutsideAfterFailure, Confirmed }
+    private LoadBoundary loadBoundary;
+
+    internal void ObserveLoadResult(bool loaded)
+    {
+        lock (gate)
+            if (match.HasValue)
+                loadBoundary = loaded ? LoadBoundary.Confirmed : LoadBoundary.Failed;
+    }
+
     private long fixture;
     private int previousClock;
     private bool replay;
@@ -53,12 +63,18 @@ internal sealed class UsageLedger
             if (fixtureId > 0 && fixture > 0 && fixtureId != fixture) EndMatch();
             if (fixtureId > 0) fixture = fixtureId;
             if (gameClock <= 0 && !kickoff) return;
-            if ((kickoff || finished && gameClock > 0) &&
+            // The previous fixture can remain visible after a load. Only a fresh opening consumes that notification.
+            if (loadBoundary == LoadBoundary.Confirmed && !kickoff) return;
+            var loadedOpening = loadBoundary == LoadBoundary.Confirmed;
+            var restartedAfterExit = loadBoundary == LoadBoundary.OutsideAfterFailure && kickoff;
+            if (loadedOpening || restartedAfterExit || (kickoff || finished && gameClock > 0) &&
                 MatchCommentary.IsNewLiveOpening(gameClock, home, away, mode, previousClock, replay, finished))
             {
                 match = null;
                 finished = false;
+                loadBoundary = LoadBoundary.None;
             }
+            if (loadBoundary == LoadBoundary.OutsideAfterFailure) loadBoundary = LoadBoundary.None;
             finished |= atFullTime;
             previousClock = gameClock;
             replay = false;
@@ -70,26 +86,35 @@ internal sealed class UsageLedger
 
     internal void ConfirmFullTime() { lock (gate) finished = true; }
 
-    internal void ObserveExit(bool outsideMatch, bool loadingSave)
+    internal void ObserveExit(bool outsideMatch, bool loadingSave, bool atMainMenu = false)
     {
-        if (outsideMatch && !loadingSave)
-            lock (gate) EndMatch();
+        if (!outsideMatch || loadingSave) return;
+        lock (gate)
+        {
+            if (!atMainMenu && loadBoundary == LoadBoundary.Confirmed) return;
+            if (!atMainMenu && loadBoundary is LoadBoundary.Failed or LoadBoundary.OutsideAfterFailure)
+                loadBoundary = LoadBoundary.OutsideAfterFailure;
+            else EndMatch();
+        }
     }
 
     // Called while holding gate.
     private void EndMatch()
     {
         match = null;
+        loadBoundary = LoadBoundary.None;
         fixture = 0;
         previousClock = 0;
         replay = false;
         finished = false;
     }
 
+    private Guid? RequestMatch => loadBoundary is LoadBoundary.OutsideAfterFailure or LoadBoundary.Confirmed ? null : match;
+
     internal Action<int?, int?> BeginText(bool test)
     {
         Entry entry;
-        lock (gate) entry = new(Guid.NewGuid(), clock(), test ? null : match, "text", null, null, null);
+        lock (gate) entry = new(Guid.NewGuid(), clock(), test ? null : RequestMatch, "text", null, null, null);
         int completed = 0;
         return (input, output) =>
         {
@@ -100,7 +125,7 @@ internal sealed class UsageLedger
     internal Action BeginSpeech(SpeechRequestUsage usage)
     {
         Entry entry;
-        lock (gate) entry = new(usage.RequestId, clock(), usage.Purpose == SpeechPurpose.ConnectionTest ? null : match,
+        lock (gate) entry = new(usage.RequestId, clock(), usage.Purpose == SpeechPurpose.ConnectionTest ? null : RequestMatch,
             "voice", null, null, usage.Characters);
         return () => { if (usage.Result == null) Add(entry); };
     }

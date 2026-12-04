@@ -207,6 +207,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
             MaxResponseContentBufferSize = 4 * 1024 * 1024,
         };
         usageLedger = new UsageLedger(Path.Combine(directory, "usage"));
+        savedCareer.LoadResult += usageLedger.ObserveLoadResult;
         speech = new DoubaoSpeechClient(speechHttp, usage =>
         {
             var type = usage.Purpose switch
@@ -398,7 +399,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
                 else
                 {
                     nextPoll = now + 0.25f;
-                    usageLedger.ObserveExit(state is GameState.GameWorld or GameState.MainMenu, savedCareer.Pending);
+                    usageLedger.ObserveExit(state is GameState.GameWorld or GameState.MainMenu, savedCareer.Pending, state == GameState.MainMenu);
                     if (matchViewSeen && (matchView == null || !matchView.gameObject.activeInHierarchy))
                         ResetMatchAfterExit();
                 }
@@ -1008,7 +1009,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
     private void ResetMatchAfterExit()
     {
         var state = ReadGameState();
-        usageLedger.ObserveExit(state is GameState.GameWorld or GameState.MainMenu, savedCareer.Pending);
+        usageLedger.ObserveExit(state is GameState.GameWorld or GameState.MainMenu, savedCareer.Pending, state == GameState.MainMenu);
         bool? stillInMatch = state.HasValue ? state == GameState.Match : null;
         if (matchViewSeen)
             commentary.ResetAfterExit(stillInMatch, () =>

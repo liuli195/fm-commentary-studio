@@ -64,11 +64,41 @@ internal static class UsageCheck
             if (firstDay.Length != 2 || (string)firstDay[0]["Kind"] != "match" || (string)firstDay[1]["Kind"] != "text" ||
                 (string)firstDay[0]["Id"] != (string)firstDay[1]["Match"] || (int)firstDay[1]["Input"] != 1000000)
                 throw new Exception("迟到请求必须保留开赛当天的时间和第一场的编号。");
+            await CheckLoadNotifications(Path.Combine(directory, "load"), now);
             await CheckConnectionRequestsAndRecovery(Path.Combine(directory, "recovery"), now);
 
         }
         finally { if (Directory.Exists(directory)) Directory.Delete(directory, true); }
         Console.WriteLine("用量统计检查通过。");
+    }
+
+    private static async Task CheckLoadNotifications(string directory, DateTime now)
+    {
+        var history = new SaveHistorySession();
+        var ledger = new UsageLedger(directory, () => now);
+        history.LoadResult += ledger.ObserveLoadResult;
+        ledger.ObserveMatch(42, 1200, 0, 0, MatchMode.Highlights, false);
+        history.Loading(null, true);
+        history.Failed();
+        ledger.ObserveMatch(42, 1201, 0, 0, MatchMode.Highlights, false);
+        ledger.ObserveExit(true, history.Pending);
+        ledger.ObserveMatch(42, 1202, 0, 0, MatchMode.Highlights, false);
+        if ((await ledger.ReadAsync(0)).Matches != 1)
+            throw new Exception("失败通知先到，短暂离场后续踢应沿用原场。");
+
+        ledger.ObserveMatch(42, 23000, 2, 1, MatchMode.Idle, false, atFullTime: true);
+        history.Loading(null, true);
+        history.ConfirmLoaded();
+        history.Observe(true, false);
+        ledger.ObserveExit(true, history.Pending);
+        // A stale positive-clock frame must not consume the confirmed load or start a new match.
+        ledger.ObserveMatch(42, 23000, 2, 1, MatchMode.Idle, false);
+        ledger.ObserveMatch(42, 0, 0, 0, MatchMode.Idle, false);
+        if ((await ledger.ReadAsync(0)).Matches != 1) throw new Exception("确认读档还未开球时不能提前记场。");
+        ledger.ObserveMatch(42, 0, 0, 0, MatchMode.Highlights, true);
+        ledger.ObserveMatch(42, 0, 0, 0, MatchMode.Highlights, true);
+        if ((await ledger.ReadAsync(0)).Matches != 2)
+            throw new Exception("确认载入后同编号重踢应在明确开球时另记一场。");
     }
 
     private static async Task CheckConnectionRequestsAndRecovery(string directory, DateTime now)
