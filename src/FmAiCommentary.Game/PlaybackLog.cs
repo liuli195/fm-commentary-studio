@@ -16,14 +16,14 @@ internal sealed class PlaybackLog
     private const string Rollover = "较早日志已按容量上限淘汰。";
     private const string TimestampSeparator = " | ";
     private static readonly Regex PrivateField = new(
-        @"(?i)://|\b[a-z]:[\\/]|\\\\|(?<!\w)/(?:users|home|tmp|mnt|var|private)/|\b(?:authorization|bearer|api[-_ ]?key|access[-_ ]?token|client[-_ ]?secret)\b|(?:密钥|令牌)\s*[:=：]",
+        @"(?i)://|\\|[a-z]:/|/(?:users|home|tmp|mnt|var|private)/|(?:authorization|bearer|api[-_ ]?key|access[-_ ]?token|client[-_ ]?secret)\s*[""':=： ]|(?:密钥|令牌)\s*[:=：]",
         RegexOptions.CultureInvariant);
     private static readonly Regex RecordCategory = new(@"^[\p{IsCJKUnifiedIdeographs}]{1,20}(?=：)", RegexOptions.CultureInvariant);
     private static readonly Regex LegacyEvent = new(
         @"^已读到比赛事件：[A-Za-z0-9_]+，-?\d+，编号 \d+(?:，场次 [0-9a-f]{32}，[0-9T:+.\-]+，运行秒 [0-9.]+，模式 [A-Za-z0-9_]+，快进 (?:True|False))?$",
         RegexOptions.CultureInvariant);
     private static readonly Regex LegacyState = new(
-        @"^(?:比赛播放状态：[A-Za-z0-9_]+，速度 [0-9.,]+，\d+|现场比分：\d+ 比 \d+，比赛时刻 \d+，[A-Za-z0-9_]+|插件已加载，[0-9T:+.\-]+)$",
+        @"^(?:比赛播放状态：[A-Za-z0-9_]+，速度 [0-9.,]+，\d+|现场比分：\d+ 比 \d+，比赛时刻 \d+，[A-Za-z0-9_]+|插件已加载，[0-9T:+.\-]+)(?:，场次 [a-f0-9]{32})?$",
         RegexOptions.CultureInvariant);
 
     private static readonly Regex LegacyPlayback = new(
@@ -31,7 +31,7 @@ internal sealed class PlaybackLog
         RegexOptions.CultureInvariant);
 
     private static readonly Regex LegacyMetadata = new(
-        @"^(?:比赛资料：场次 [a-f0-9]{32}，游戏场次 (?:未取得|\d+)，日期 (?:未取得|[\d\-]+)，主队 [^，\r\n]+，客队 [^，\r\n]+，赛事 [^\r\n]+|插件开始加载：[0-9T:+.\-]+，插件 [\da-zA-Z.\-]+，加载器 [\da-zA-Z.\-]+，应用版本 [\da-zA-Z.\-]+，引擎 [\da-zA-Z.\-]+|游戏版本：[\da-zA-Z.+\-]+)$",
+        @"^(?:比赛资料：场次 [a-f0-9]{32}，游戏场次 (?:未取得|\d+)，日期 (?:未取得|[\d\-]+)，主队 [\p{L}\p{N} .&()（）·'’\-]{1,96}，客队 [\p{L}\p{N} .&()（）·'’\-]{1,96}，赛事 [\p{L}\p{N} .&()（）·'’\-]{1,96}|插件开始加载：[0-9T:+.\-]+，插件 [\da-zA-Z.\-]+，加载器 [\da-zA-Z.\-]+，应用版本 (?:未取得|[\da-zA-Z.\-]+)，引擎 (?:未取得|[\da-zA-Z.\-]+)|游戏版本：[\da-zA-Z.+\-]+)$",
         RegexOptions.CultureInvariant);
 
     private readonly string path;
@@ -246,6 +246,7 @@ internal sealed class PlaybackLog
     }
 
     private static readonly Regex MatchId = new(@"场次 ([a-f0-9]{32})", RegexOptions.CultureInvariant);
+    private static readonly Regex LegacyTimestamp = new(@"\d{4}-\d{2}-\d{2}T[0-9:.]+(?:Z|[+-]\d{2}:\d{2})", RegexOptions.CultureInvariant);
     private static readonly Regex CueStage = new(
         @"播放时序：[^，]+，运行秒 [^，]+，(?<stage>入队|开始写词|写词返回|配音已发出|请求|声音就绪|交给播放器|延后|开播|流式开播|淡出|被接管|结束|取消|未播放|流式结束|开播失败)，.*?候选 (?<id>\d+)，.*?场次 (?<match>[a-f0-9]{32})",
         RegexOptions.CultureInvariant);
@@ -255,16 +256,24 @@ internal sealed class PlaybackLog
         var retainedMatches = new HashSet<string>(StringComparer.Ordinal);
         foreach (var record in records.Skip(cutoff).Append(newest))
             if (MatchId.Match(record) is { Success: true } id) retainedMatches.Add(id.Value);
-        var metadata = new Dictionary<string, string>(StringComparer.Ordinal);
+        var fixtures = new Dictionary<string, string>(StringComparer.Ordinal);
+        string startup = null, version = null, latestFixture = null;
         foreach (var record in records.Take(cutoff))
         {
-            if (record.Contains("插件开始加载：", StringComparison.Ordinal)) metadata["start"] = record;
-            if (record.Contains("游戏版本：", StringComparison.Ordinal)) metadata["version"] = record;
-            if (record.Contains("比赛资料：", StringComparison.Ordinal) &&
-                MatchId.Match(record) is { Success: true } id && retainedMatches.Contains(id.Value))
-                metadata[id.Value] = record;
+            if (record.Contains("插件开始加载：", StringComparison.Ordinal))
+            {
+                startup = record;
+                version = null;
+            }
+            if (record.Contains("游戏版本：", StringComparison.Ordinal)) version = record;
+            if (record.Contains("比赛资料：", StringComparison.Ordinal) && MatchId.Match(record) is { Success: true } id)
+            {
+                latestFixture = record;
+                if (retainedMatches.Contains(id.Value)) fixtures[id.Value] = record;
+            }
         }
-        return new[] { Rollover }.Concat(metadata.Values).ToArray();
+        return new[] { Rollover, startup, version, latestFixture }.Concat(fixtures.Values)
+            .Where(item => item != null).Distinct(StringComparer.Ordinal).ToArray();
     }
 
     private static int ByteCount(string line) => Encoding.UTF8.GetByteCount(line) + Environment.NewLine.Length;
@@ -290,13 +299,12 @@ internal sealed class PlaybackLog
         var active = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var line in source)
         {
+            var included = lines.Count;
             var separator = line.IndexOf(TimestampSeparator, StringComparison.Ordinal);
-            if (separator > 0 && DateTimeOffset.TryParse(line[..separator], out var time))
-            {
-                if (time < earliest) earliest = time;
-                if (time > latest) latest = time;
+            var timestamp = separator > 0 ? line[..separator] : LegacyTimestamp.Match(line).Value;
+            if (separator > 0 && DateTimeOffset.TryParseExact(timestamp, "O", null,
+                    System.Globalization.DateTimeStyles.None, out _))
                 lines.Add(WithoutPrivateFields(line));
-            }
             else if (line == Rollover || line.StartsWith("日志恢复，", StringComparison.Ordinal) ||
                 line.StartsWith("日志暂存已满，", StringComparison.Ordinal) ||
                 line.StartsWith("当前日志写入受阻，", StringComparison.Ordinal) ||
@@ -307,7 +315,12 @@ internal sealed class PlaybackLog
                 lines.Add(WithoutPrivateFields(legacy.Value));
                 if (legacy.Length != line.Length) limitedLegacy++;
             }
-            if (CueStage.Match(line) is { Success: true } cue)
+            if (lines.Count > included && DateTimeOffset.TryParse(timestamp, out var time))
+            {
+                if (time < earliest) earliest = time;
+                if (time > latest) latest = time;
+            }
+            if (lines.Count > included && CueStage.Match(lines[^1]) is { Success: true } cue)
             {
                 var key = $"场次 {cue.Groups["match"].Value}，候选 {cue.Groups["id"].Value}";
                 var stage = cue.Groups["stage"].Value;

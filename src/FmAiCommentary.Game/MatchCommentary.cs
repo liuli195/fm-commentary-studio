@@ -858,7 +858,10 @@ internal sealed class MatchCommentary
     {
         (cue.FailedRecordings ??= new(StringComparer.OrdinalIgnoreCase)).Add(recording);
         if (ReferenceEquals(cue, selectedCue) && !HasExpired(cue, now) && catalog.HasRetryRecording(cue))
+        {
             pending.Insert(0, cue);
+            reportQueued?.Invoke(cue);
+        }
     }
 
     internal void DeferPlayback(CommentaryCue cue, double retryAt)

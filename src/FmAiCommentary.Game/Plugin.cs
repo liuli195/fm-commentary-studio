@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -67,7 +66,6 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
     private RecordingCatalog sentenceAliasCatalog;
     private long sentenceAliasRevision;
     private readonly CancellationTokenSource adaptiveStop = new();
-    private readonly ConcurrentQueue<string> modelLog = new();
     private readonly HashSet<string> adaptiveAudioRejected = new(StringComparer.OrdinalIgnoreCase);
     private UsageLedger usageLedger;
     private TextModelClient adaptiveWriter;
@@ -240,13 +238,13 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
                 SpeechPurpose.Streaming => "流式",
                 _ => "整句录音",
             };
-            modelLog.Enqueue(usage.Result == null
+            Record(usage.Result == null
                 ? $"豆包用量：发起，{usage.RequestId}，{type}，{usage.Characters} 估算计费字符"
                 : $"豆包用量：结束，{usage.RequestId}，{type}，{usage.Result}");
-            if (usage.Diagnostic != null)
-                modelLog.Enqueue($"豆包错误：{usage.RequestId}，{type}，{usage.Diagnostic}");
+            if (usage.Diagnostic != null && usage.ResponseStatus is int status)
+                Record($"豆包错误：{usage.RequestId}，{type}，服务状态 {status}");
         }, usageLedger.BeginSpeech);
-        background = new MatchBackground(Path.Combine(directory, "background"), new BackgroundSearchClient(speechHttp, usageLedger.BeginText), modelLog.Enqueue);
+        background = new MatchBackground(Path.Combine(directory, "background"), new BackgroundSearchClient(speechHttp, usageLedger.BeginText), Record);
         adaptiveWriter = new TextModelClient(speechHttp, (explicitMatch, model, matchId) =>
         {
             var dispatch = usageLedger.BeginText(explicitMatch, model, matchId);
@@ -256,7 +254,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
                 return (input, output) =>
                 {
                     finish(input, output);
-                    modelLog.Enqueue($"写词用量：输入 {input?.ToString() ?? "未知"} 词元，输出 {output?.ToString() ?? "未知"} 词元。");
+                    Record($"写词用量：输入 {input?.ToString() ?? "未知"} 词元，输出 {output?.ToString() ?? "未知"} 词元。");
                 };
             };
         });
@@ -389,8 +387,6 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
 
         try
         {
-            while (modelLog.TryDequeue(out var modelEntry))
-                Record(modelEntry);
             var now = Time.unscaledTime;
             originalEndedThisFrame = false;
             if (speaker != null && !speaker.isPlaying && liveSpeech?.Started != true)
@@ -1317,7 +1313,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
                     var draft = await tactics.WriteAsync(adaptiveWriter, writer, snapshot, phase, fixtureText, roster,
                         token, configuration.CommentaryStyle, topic, configuration.TacticalAnalysisMaxCharacters,
                         matchDate.Date, materials).ConfigureAwait(false);
-                    modelLog.Enqueue(draft == null ? $"智能解说写词结果：比赛时刻 {snapshot.Clock}，未形成可播台词。" :
+                    Record(draft == null ? $"智能解说写词结果：比赛时刻 {snapshot.Clock}，未形成可播台词。" :
                         $"智能解说写词结果：比赛时刻 {snapshot.Clock}，台词 {draft.Id}，引用现实资料 {draft.QuotedBackground.Length} 条，编号 [{string.Join(",", draft.QuotedBackground.Select(f => f.TraceId))}]。");
                     return draft;
                 }, configuration.HighlightFollowUpWindowSeconds))
@@ -1878,11 +1874,11 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
             try
             {
                 trace.Write(path, audio.Line, audio.Cue.Clock, reason, responseStatus);
-                modelLog.Enqueue($"已保存流式对照：{slot}，{audio.Line.Id}，{audio.Cue.Clock}");
+                Record($"已保存流式对照：{slot}，{audio.Line.Id}，{audio.Cue.Clock}");
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException)
             {
-                modelLog.Enqueue($"流式对照保存失败：{slot}，{error.GetType().Name}");
+                Record($"流式对照保存失败：{slot}，{error.GetType().Name}");
             }
         });
     }
@@ -2554,14 +2550,14 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
     [HideFromIl2Cpp]
     private async Task<T> TraceWriting<T>(string label, Func<Task<T>> write)
     {
-        modelLog.Enqueue(FormattableString.Invariant($"{label}开始：{DateTimeOffset.UtcNow:O}"));
+        Record(FormattableString.Invariant($"{label}开始：{DateTimeOffset.UtcNow:O}"));
         try { return await write().ConfigureAwait(false); }
         catch (TextModelRejection rejection)
         {
-            modelLog.Enqueue($"{label}失败：{TextFailureForDiagnostics(rejection)}");
+            Record($"{label}失败：{TextFailureForDiagnostics(rejection)}");
             throw;
         }
-        finally { modelLog.Enqueue(FormattableString.Invariant($"{label}结束：{DateTimeOffset.UtcNow:O}")); }
+        finally { Record(FormattableString.Invariant($"{label}结束：{DateTimeOffset.UtcNow:O}")); }
     }
 
     [HideFromIl2Cpp]
@@ -2879,8 +2875,6 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         speechHttp?.Dispose();
         if (usageLedger != null && !usageLedger.FlushAsync().GetAwaiter().GetResult())
             Record("退出时部分用量未能保存，请检查磁盘空间和插件目录权限。");
-        while (modelLog.TryDequeue(out var result))
-            Record(result);
         if (playbackLog?.TryFlush(TimeSpan.FromMilliseconds(350)) == false)
             warnPlaybackLog?.Invoke("游戏退出前未能写完诊断日志，最后几条记录可能缺失。");
     }

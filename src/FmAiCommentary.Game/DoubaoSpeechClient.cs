@@ -15,7 +15,7 @@ namespace FmAiCommentary;
 internal enum SpeechPurpose { Recording, Starter, Adaptive, Streaming, ConnectionTest }
 
 internal readonly record struct SpeechRequestUsage(Guid RequestId, SpeechPurpose Purpose, int Characters, string Result = null,
-    string Diagnostic = null, string Model = null, Guid? MatchId = null);
+    string Diagnostic = null, string Model = null, Guid? MatchId = null, int? ResponseStatus = null);
 
 internal sealed class DoubaoSpeechClient
 {
@@ -150,7 +150,7 @@ internal sealed class DoubaoSpeechClient
             {
                 if (diagnostic == null && responseStatus.HasValue && result is not ("已收到完整音频" or "已取消"))
                     diagnostic = $"状态 {responseStatus}" + responseLog;
-                reportUsage?.Invoke(usage with { Result = result, Diagnostic = diagnostic });
+                reportUsage?.Invoke(usage with { Result = result, Diagnostic = diagnostic, ResponseStatus = responseStatus });
             }
         }
     }

@@ -21,6 +21,10 @@ internal static class PlaybackLogExportCheck
             {
                 $"已读到比赛事件：EventVarResultRefIsGoal，18299，编号 1445，场次 {firstMatch}，2026-12-04T11:00:00.0000000+00:00，运行秒 30.000，模式 Highlight，快进 False",
                 $"比赛资料：场次 {firstMatch}，游戏场次 123，日期 2027-02-03，主队 海港，客队 青岛，赛事 联赛",
+                $"比赛资料：场次 {firstMatch}，游戏场次 123，日期 2027-02-03，主队 海港，客队 青岛，赛事 联赛 {{\"raw\":\"fake-raw-json\"}}",
+                $"比赛播放状态：Highlight，速度 1.25，18299，场次 {firstMatch}",
+                $"现场比分：1 比 0，比赛时刻 18299，Highlight，场次 {firstMatch}",
+                "插件开始加载：2026-12-04T10:59:00.0000000+00:00，插件 0.1.0，加载器 6.0.0，应用版本 未取得，引擎 6000.3.18f1",
                 $"播放时序：2026-12-04T11:00:01.0000000+00:00，运行秒 31.000，开播，VarGoalConfirmed，EventVarResultRefIsGoal，比赛时刻 18299，候选 55，事件 1445，场次 {firstMatch}，组 重点",
                 "游戏版本：27.1.1+2511875",
                 "未知旧日志，sample-private-legacy",
@@ -31,6 +35,8 @@ internal static class PlaybackLogExportCheck
             log.Enqueue("模型错误：Authorization: Bearer fake-authorization-value");
             log.Enqueue("模型错误：{\"api_key\":\"fake-json-value\"}");
             log.Enqueue(@"音频错误：C:\资料，备份\fake-user\private.fm");
+            log.Enqueue(@"音频错误：无法打开C:\Users\fake-adjacent\career.fm");
+            log.Enqueue(@"旧导出：［已隐藏］，备份\fake-path-tail\private.fm");
             log.Enqueue("场次乙，选定快照前");
             var chosen = Path.Combine(root, "比赛反馈");
             var saving = log.ExportAsync(chosen, "本场诊断.log");
@@ -41,11 +47,15 @@ internal static class PlaybackLogExportCheck
                 exported.Contains("场次甲") && exported.Contains("选定快照前") &&
                 exported.Contains($"编号 1445，场次 {firstMatch}") && exported.Contains("游戏版本：27.1.1") &&
                 exported.Contains("主队 海港，客队 青岛") && exported.Contains($"尚无结局：场次 {firstMatch}，候选 55") &&
+                exported.Contains("记录时间：2026-12-04T10:59:00") && exported.Contains("应用版本 未取得") &&
+                exported.Contains($"速度 1.25，18299，场次 {firstMatch}") && exported.Contains($"Highlight，场次 {firstMatch}") &&
                 !exported.Contains("选定快照后"),
                 "Saving in the chosen directory must copy the retained records at the requested instant.");
             Check(!exported.Contains("sample-private") && !exported.Contains("example.invalid") &&
                 !exported.Contains("fake-person") && !exported.Contains("fake-authorization-value") &&
-                !exported.Contains("fake-json-value") && !exported.Contains("fake-user") && exported.Contains("未导出 1 条"),
+                !exported.Contains("fake-json-value") && !exported.Contains("fake-user") &&
+                !exported.Contains("fake-raw-json") && !exported.Contains("fake-adjacent") &&
+                !exported.Contains("fake-path-tail") && exported.Contains("未导出 2 条"),
                 "Both current and uncertain historical private content must stay out of exports.");
             Check(log.TryFlush(TimeSpan.FromSeconds(3)) && File.ReadAllText(source).Contains("选定快照后") &&
                 !File.ReadAllText(source).Contains("sample-private-key"), "Logging must continue and omit sensitive values.");
@@ -88,13 +98,25 @@ internal static class PlaybackLogExportCheck
             acrossRestart.Enqueue($"比赛事件：场次 {secondMatch}，比赛结束");
             Check(acrossRestart.TryFlush(TimeSpan.FromSeconds(3)), "All fixture records must be saved before restart.");
             var afterRestart = new PlaybackLog(multi, _ => { }, maxBytes: 2600);
+            afterRestart.Enqueue("插件开始加载：版本 B");
+            afterRestart.Enqueue("游戏版本：27.2.0+9999999");
             for (var i = 0; i < 12; i++)
                 afterRestart.Enqueue($"重启后的记录 {i}，{new string('赛', 12)}");
             var matches = File.ReadAllText(await afterRestart.ExportAsync(chosen));
             Check(matches.Contains("较早日志已按容量上限淘汰") && matches.Contains("游戏版本：27.1.1") &&
+                matches.Contains("游戏版本：27.2.0") &&
                 matches.Contains($"场次 {firstMatch}，确认进球") && matches.Contains($"场次 {firstMatch}，海港对阵青岛") &&
                 matches.Contains($"场次 {secondMatch}，比赛结束") && matches.Contains($"场次 {secondMatch}，北京对阵天津"),
                 "A rollover after restarting must keep metadata for retained events from both matches.");
+
+            var quietFile = Path.Combine(root, "quiet.log");
+            var quiet = new PlaybackLog(quietFile, _ => { }, maxBytes: 1024);
+            quiet.Enqueue($"比赛资料：场次 {firstMatch}，海港对阵青岛");
+            for (var i = 0; i < 40; i++) quiet.Enqueue($"背景任务 {i}，{new string('赛', 15)}");
+            quiet.Enqueue($"比赛事件：场次 {firstMatch}，比赛恢复");
+            var quietExport = File.ReadAllText(await quiet.ExportAsync(chosen));
+            Check(quietExport.Contains("较早日志已按容量上限淘汰") && quietExport.Contains("海港对阵青岛") &&
+                quietExport.Contains("比赛恢复"), "Background-only rotation must keep context for the currently observed match.");
 
             await CheckOverload(root, chosen);
             var broken = Path.Combine(root, "broken.log");

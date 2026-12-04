@@ -161,8 +161,8 @@ public sealed partial class MatchPlaybackProbe
         matchHistory = null;
         settingsTab = SettingsTab.Services;
         openChoiceList = null;
-        connectionTests[(int)ModelChoices.Text] = new(ModelChoices.Text, adaptiveWriter, speech, report: modelLog.Enqueue);
-        connectionTests[(int)ModelChoices.Voice] = new(ModelChoices.Voice, adaptiveWriter, speech, report: modelLog.Enqueue);
+        connectionTests[(int)ModelChoices.Text] = new(ModelChoices.Text, adaptiveWriter, speech, report: Record);
+        connectionTests[(int)ModelChoices.Voice] = new(ModelChoices.Voice, adaptiveWriter, speech, report: Record);
         settingsPanel = new VisualElement();
         settingsPanel.style.position = Position.Absolute;
         SizeSettingsPanel();

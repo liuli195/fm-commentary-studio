@@ -3849,6 +3849,8 @@ using (var speechClient = new System.Net.Http.HttpClient(new TestHttpHandler(asy
             200 when response.Contains("???", StringComparison.Ordinal) => "状态 200，服务日志编号 service-unreadable-audio",
             _ => null,
         };
+        if (speechUsage[^1].ResponseStatus != status)
+            throw new InvalidDataException("Shared diagnostics can use the numeric service status without recording any raw provider fields.");
         if (expectedDiagnostic != null && speechUsage[^1].Diagnostic != expectedDiagnostic)
             throw new InvalidDataException("A rejected Doubao request lost safe diagnostics or reported private fields.");
     }

@@ -158,8 +158,6 @@ public sealed partial class MatchPlaybackProbe
         if (DiagnosticBusy)
             return;
         diagnosticError = null;
-        while (modelLog.TryDequeue(out var message))
-            Record(message);
         diagnosticSave = playbackLog.ExportAsync(diagnosticDirectory, diagnosticFileName);
         RenderDiagnosticExport();
     }
