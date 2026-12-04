@@ -146,8 +146,9 @@ internal static class ModelConnectionCheck
             };
         });
         var speech = new DoubaoSpeechClient(http, charges.Add);
-        var text = new ModelConnectionTest(ModelChoices.Text, writer, speech, TimeSpan.FromSeconds(1));
-        var voice = new ModelConnectionTest(ModelChoices.Voice, writer, speech);
+        var diagnostics = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        var text = new ModelConnectionTest(ModelChoices.Text, writer, speech, TimeSpan.FromSeconds(1), diagnostics.Enqueue);
+        var voice = new ModelConnectionTest(ModelChoices.Voice, writer, speech, report: diagnostics.Enqueue);
         var late = text.TestAsync(writerDraft);
         Check(text.Pending, "测试期间显示正在测试");
         await text.TestAsync(writerDraft);
@@ -184,6 +185,11 @@ internal static class ModelConnectionCheck
         var bad = new ModelConnectionTest(ModelChoices.Voice, writer, new DoubaoSpeechClient(badHttp));
         await bad.TestAsync(voiceDraft);
         Check(bad.Status.StartsWith("连接失败") && bad.Status.Contains("音频"), "坏音频不能成功");
+        Check(diagnostics.Any(item => item.Contains("配音，成功，耗时")) &&
+            diagnostics.Any(item => item.Contains("写词，服务拒绝（状态 401）")) &&
+            diagnostics.Any(item => item.Contains("写词，超时或取消")) &&
+            diagnostics.All(item => !item.Contains("sample-secret") && !item.Contains("deepseek.invalid")),
+            "线上按钮的诊断保留结果及耗时，同时排除虚构密钥和地址");
     }
 
     private static HttpResponseMessage Reply(string body) => new(HttpStatusCode.OK) { Content = new StringContent(body) };

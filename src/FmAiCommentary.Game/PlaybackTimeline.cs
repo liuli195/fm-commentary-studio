@@ -36,6 +36,13 @@ internal sealed class PlaybackTimeline
         return line;
     }
 
+    internal static string SentenceFingerprint(string text, SpokenLine recording)
+    {
+        var key = SpokenLine.TextKey(text) ?? recording.Full;
+        return key == null ? "未取得" :
+            Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(key)))[..16];
+    }
+
     internal string Note(CommentaryCue cue, double now, DateTimeOffset utc, string action, string detail)
     {
         cue.DiagnosticMatch ??= Match;

@@ -41,6 +41,12 @@ internal static class LiveSpeechTransitionCheck
         if (!opened.Contains("事件 73") || !ended.Contains("事件 73") ||
             !opened.Contains("候选 ") || !ended.Contains("候选 "))
             throw new InvalidDataException("The same original event and candidate must be visible from opening to ending.");
+        var sameClockCue = new CommentaryCue(CommentaryScene.ShortPass, "pass", 400, 1) { SignalIndex = 74 };
+        var nextEvent = timeline.Note(sameClockCue, 1, at, "入队", "");
+        if (!nextEvent.Contains("事件 74") || nextEvent.Contains($"候选 {timelineCue.DiagnosticId}，") ||
+            PlaybackTimeline.SentenceFingerprint("传向身后！", default) !=
+            PlaybackTimeline.SentenceFingerprint(null, new SpokenLine(SpokenLine.TextKey("传向身后。"))))
+            throw new InvalidDataException("Same-clock events stay distinct and matching fixed and live words share a fingerprint.");
         var voice = new ModelChoice("sample", "示例", new JsonObject
         {
             ["provider"] = "doubao-voice",

@@ -1,6 +1,9 @@
 using System;
+using System.Collections.Concurrent;
 using System.IO;
 using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
 
 namespace FmAiCommentary;
 
@@ -10,12 +13,56 @@ internal sealed class PlaybackLog
     private readonly Action<string> warn;
     private readonly int maxBytes;
     private bool unavailable;
+    private readonly ConcurrentQueue<string> pending = new();
+    private int pendingCount, dropped, draining;
 
     internal PlaybackLog(string path, Action<string> warn, int maxBytes = 10 * 1024 * 1024)
     {
         this.path = path;
         this.warn = warn;
         this.maxBytes = maxBytes;
+    }
+
+    internal void Enqueue(string message)
+    {
+        if (Interlocked.Increment(ref pendingCount) <= 4096)
+            pending.Enqueue(message);
+        else
+        {
+            Interlocked.Decrement(ref pendingCount);
+            Interlocked.Increment(ref dropped);
+        }
+        StartDrain();
+    }
+
+    private void StartDrain()
+    {
+        if (Interlocked.CompareExchange(ref draining, 1, 0) == 0)
+            _ = Task.Run(Drain);
+    }
+
+    private void Drain()
+    {
+        try
+        {
+            do
+            {
+                while (pending.TryDequeue(out var message))
+                {
+                    Interlocked.Decrement(ref pendingCount);
+                    Write(message);
+                }
+                var lost = Interlocked.Exchange(ref dropped, 0);
+                if (lost > 0)
+                    Write($"日志暂存已满，遗漏 {lost} 条记录。");
+            } while (!pending.IsEmpty);
+        }
+        finally
+        {
+            Volatile.Write(ref draining, 0);
+            if (!pending.IsEmpty || Volatile.Read(ref dropped) != 0)
+                StartDrain();
+        }
     }
 
     internal void Write(string message)
