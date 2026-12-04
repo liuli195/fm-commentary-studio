@@ -58,9 +58,11 @@ internal static class AdaptiveBatchCheck
         finally { releaseBackground.TrySetResult(true); }
         var first = await batch;
         if (urgent.Text != "好一个二过一！" || first[0].Single().Position != ordinary.Position ||
-            first[1].Single().Position != goal.Position || first[1].Single().Text != "球进网了！" ||
-            urgent.Delivery != new VoiceDelivery(0.92, 1.1) || first[0].Single().Delivery != new VoiceDelivery(1.15, 0.9))
+            first[1].Single().Position != goal.Position || first[1].Single().Text != "球进网了！")
             throw new InvalidDataException("A mixed batch must route fixed highlights and ordinary lines to their task.");
+        if (urgent.Delivery != new VoiceDelivery(0.92, 1.1) ||
+            first[0].Single().Delivery != new VoiceDelivery(1.15, 0.9))
+            throw new InvalidDataException("An old pitch setting must not affect the speed and volume of fixed recordings.");
         Console.WriteLine("Shared writer: verified urgent single and mixed fixed recording batch.");
     }
 
