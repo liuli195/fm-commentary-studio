@@ -99,7 +99,10 @@ internal sealed class TextModelClient
                     response.Content.Headers.ContentType?.MediaType);
                 usage = ReadUsage(root, "input_tokens", "output_tokens");
                 var status = root.ValueKind == JsonValueKind.Object && root.TryGetProperty("status", out var state) ? state.GetString() : null;
-                var allowPartial = connectionTest && status == "incomplete";
+                var allowPartial = connectionTest && status == "incomplete" &&
+                    root.TryGetProperty("incomplete_details", out var details) && details.ValueKind == JsonValueKind.Object &&
+                    details.TryGetProperty("reason", out var reason) && reason.ValueKind == JsonValueKind.String &&
+                    reason.GetString() == "max_output_tokens";
                 if (output == null || status != "completed" && !allowPartial)
                     throw new InvalidDataException("写词服务未返回完成的台词。");
                 var text = string.Concat(output.Where(item => item.TryGetProperty("type", out var type) && type.GetString() == "message" &&
@@ -109,7 +112,9 @@ internal sealed class TextModelClient
                     .SelectMany(item => item.GetProperty("content").EnumerateArray())
                     .Where(part => part.GetProperty("type").GetString() == "output_text")
                     .Select(part => part.GetProperty("text").GetString())).Trim();
-                return text.Length > 0 ? text : throw new InvalidDataException("写词服务没有返回可用台词。");
+                if (text.Length == 0 || connectionTest && !text.EnumerateRunes().Any(Rune.IsLetterOrDigit))
+                    throw new InvalidDataException("写词服务没有返回可用台词。");
+                return text;
             }
             using var body = await response.Content.ReadAsStreamAsync(cancellation).ConfigureAwait(false);
             using var result = await JsonDocument.ParseAsync(body, cancellationToken: cancellation).ConfigureAwait(false);

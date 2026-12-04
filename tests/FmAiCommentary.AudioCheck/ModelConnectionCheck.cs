@@ -36,15 +36,18 @@ internal static class ModelConnectionCheck
     {
         var draft = new JsonObject { ["apiType"] = "responses", ["model"] = "test", ["endpoint"] = "https://writer.invalid/write" };
         var choice = new ModelChoice("test", "test", draft);
-        foreach (var (status, hasUsage, text, test, succeeds) in new[]
+        foreach (var (status, reason, hasUsage, text, test, succeeds) in new[]
         {
-            ("failed", true, "", false, false), ("incomplete", true, "好", false, false),
-            ("failed", false, "", true, false), ("incomplete", true, "好", true, true),
-            ("incomplete", true, "", true, false),
+            ("failed", null, true, "", false, false), ("incomplete", "max_output_tokens", true, "好", false, false),
+            ("failed", null, false, "", true, false), ("incomplete", "max_output_tokens", true, "好", true, true),
+            ("incomplete", "content_filter", true, "前半句", true, false), ("incomplete", null, true, "好", true, false),
+            ("incomplete", "max_output_tokens", true, "", true, false), ("incomplete", "max_output_tokens", true, "……！", true, false),
+            ("completed", null, true, "。", true, false),
         })
         {
-            var message = new { type = "message", role = "assistant", status = "incomplete", content = new[] { new { type = "output_text", text } } };
+            var message = new { type = "message", role = "assistant", status, content = new[] { new { type = "output_text", text } } };
             var frame = System.Text.Json.JsonSerializer.Serialize(new { type = "response." + status, response = new { status,
+                incomplete_details = reason == null ? null : new { reason },
                 usage = hasUsage ? new { input_tokens = 12, output_tokens = 10 } : null, output = new[] { message } } });
             using var http = new HttpClient(new TestHttpHandler(_ => Task.FromResult(Reply("data: " + frame + "\n\n"))));
             int reports = 0;
