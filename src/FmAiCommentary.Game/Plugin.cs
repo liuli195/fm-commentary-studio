@@ -133,6 +133,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
     private (long Fixture, FixtureDisplayNames? Names, string Date)? reportedFixture;
     private MatchSnapshot diagnosticFrame;
     private string reportedGameVersion;
+    private Action<string> warnPlaybackLog;
     private int tacticalTraceCount;
     private AudioClip.PCMReaderCallback livePcmReader;
     private readonly TacticalCommentary tactics = new();
@@ -203,6 +204,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
     [HideFromIl2Cpp]
     internal void Startup(string directory, Action<string> reportLogFailure)
     {
+        warnPlaybackLog = reportLogFailure;
         playbackLog = new PlaybackLog(Path.Combine(directory, "probe.log"), reportLogFailure);
         var applicationVersion = Application.version;
         var engineVersion = Application.unityVersion;
@@ -2879,7 +2881,8 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
             Record("退出时部分用量未能保存，请检查磁盘空间和插件目录权限。");
         while (modelLog.TryDequeue(out var result))
             Record(result);
-        playbackLog?.TryFlush(TimeSpan.FromMilliseconds(350));
+        if (playbackLog?.TryFlush(TimeSpan.FromMilliseconds(350)) == false)
+            warnPlaybackLog?.Invoke("游戏退出前未能写完诊断日志，最后几条记录可能缺失。");
     }
 
     [HideFromIl2Cpp]

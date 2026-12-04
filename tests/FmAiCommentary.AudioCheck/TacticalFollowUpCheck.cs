@@ -45,7 +45,7 @@ internal static class TacticalFollowUpCheck
         try
         {
             var diagnostics = new PlaybackLog(diagnosticPath, _ => { });
-            foreach (var expected in new[] { "写词留白", "写词仍未完成", "没有适用的播放时机" })
+            foreach (var scenario in new[] { "写词留白", "写词仍未完成", "回放", "快进", "重点播报接管" })
             {
                 var diagnosticTimeline = new PlaybackTimeline();
                 var samplePreparation = new TacticalPreparation
@@ -53,7 +53,10 @@ internal static class TacticalFollowUpCheck
                     ReportDiagnostic = (cue, now, action, detail) => diagnostics.Enqueue(
                         diagnosticTimeline.Note(cue, now ?? 33, DateTimeOffset.UnixEpoch, action, detail))
                 };
-                var sampleMatch = new MatchCommentary(reportHighlightQueued: samplePreparation.OfferHighlight);
+                void RecordCue(CommentaryCue cue, string action, string detail) => diagnostics.Enqueue(
+                    diagnosticTimeline.Note(cue, 33, DateTimeOffset.UnixEpoch, action, detail));
+                var sampleMatch = new MatchCommentary((cue, reason) => RecordCue(cue, "未播放", reason),
+                    reportHighlightQueued: samplePreparation.OfferHighlight, reportQueued: cue => RecordCue(cue, "入队", ""));
                 sampleMatch.SetPlaybackIntervals(0, 0, 25);
                 var incident = Frame(18299, 1445, "EventVarResultRefIsGoal", home: 1);
                 var confirmed = samplePreparation.Observe(sampleMatch, incident, 30, false, _ => true, _ => true, true, true, out _).Next;
@@ -63,16 +66,23 @@ internal static class TacticalFollowUpCheck
                 var draft = new TaskCompletionSource<LiveLine>();
                 Check(samplePreparation.TryStartWriting(sampleMatch, incident, 30, 0, (_, _) => draft.Task, followUpSeconds: 0),
                     "The confirmed goal must start the follow-up.");
-                if (expected == "写词留白")
+                if (scenario == "写词留白")
                 {
                     draft.SetResult(null);
                     samplePreparation.AdvanceWriting(sampleMatch, incident, 31, 0,
                         _ => throw new InvalidOperationException("An empty draft cannot reach speech."), _ => { });
                 }
-                else if (expected == "写词仍未完成")
+                else if (scenario == "写词仍未完成")
                     samplePreparation.EndOriginal(confirmed, 33.052, natural: true);
+                else if (scenario == "重点播报接管")
+                {
+                    var urgent = samplePreparation.Observe(sampleMatch, Frame(18300, 1450, "EventShotHitsPost", home: 1),
+                        33, false, _ => true, _ => true, true, true, out _).Next;
+                    Check(urgent?.Scene == CommentaryScene.Woodwork, "The new shot must take precedence.");
+                }
                 else
-                    samplePreparation.Observe(sampleMatch, Frame(18299, home: 1, mode: MatchMode.Replay), 33,
+                    samplePreparation.Observe(sampleMatch, Frame(18299, home: 1,
+                        mode: scenario == "回放" ? MatchMode.Replay : MatchMode.Highlights, fast: scenario == "快进"), 33,
                         true, _ => true, _ => true, false, true, out _);
                 var substitution = new MatchSnapshot(18304, 1, 0, MatchMode.Highlights, new[]
                 {
@@ -82,11 +92,19 @@ internal static class TacticalFollowUpCheck
                 var next = samplePreparation.Observe(sampleMatch, substitution, 33.471, false, _ => true, _ => true,
                     true, true, out _).Next;
                 Check(next?.SignalIndex is 1446 or 1447, $"Expected a distinct substitution, received {next?.Source ?? "none"}.");
+                RecordCue(next, "开播", "");
+                sampleMatch.MarkPlaybackStarted(next, 33.471);
+                sampleMatch.SetPlaybackIntervals(18, 0, 25);
+                samplePreparation.Observe(sampleMatch, Frame(18307, home: 1), 33.7, true, _ => true, _ => true,
+                    true, true, out _);
                 Check(diagnostics.TryFlush(TimeSpan.FromSeconds(3)), "The production log must finish writing during shutdown.");
                 var entries = System.IO.File.ReadAllLines(diagnosticPath).Where(item => item.Contains($"场次 {diagnosticTimeline.Match:N}")).ToArray();
-                Check(entries.Count(item => item.Contains("未播放")) == 1 &&
+                var expected = scenario is "快进" or "回放" ? "没有适用的播放时机" : scenario;
+                Check(entries.Count(item => item.Contains("未播放") && item.Contains("原候选") && item.Contains("事件 1445")) == 1 &&
                     entries.Any(item => item.Contains(expected) && item.Contains("事件 1445")),
-                    $"The on-disk follow-up record must explain {expected} and link it to the original match event.");
+                    $"The on-disk follow-up record must explain {scenario} and link it to the original match event.");
+                Check(new[] { 1446, 1447 }.All(index => entries.Any(item => item.Contains($"事件 {index}，") &&
+                    (item.Contains("开播") || item.Contains("未播放")))), "Same-clock game events must both keep their own outcomes on disk.");
             }
         }
         finally
