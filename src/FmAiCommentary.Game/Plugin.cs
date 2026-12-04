@@ -190,6 +190,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
     private (MatchPlaybackMode Mode, float Speed)? reportedPlayback;
     private (int Home, int Away)? reportedScore;
     private int lastLiveClock;
+    private bool lastFrameFastForwarding;
     private bool matchViewSeen;
     private float nextAggregateScan;
     private float nextPoll;
@@ -1070,7 +1071,8 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
             if (matchView == null && IsOpeningIntroductionPlaying() &&
                 ReadGameState() is null or GameState.Match)
                 return;
-            if (!closing && (matchView == null || !IsOpeningIntroductionPlaying()) &&
+            if (!closing && !IsSameAutomaticAdvance(observedFixture) &&
+                (matchView == null || !IsOpeningIntroductionPlaying()) &&
                 speaker != null && speaker.isPlaying && fadeStarted < 0f)
                 Fade(now);
             if (matchView == null)
@@ -1100,7 +1102,6 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
                 {
                     ClearMatchPresentationData();
                     commentary.Reset();
-                    lastLiveClock = 0;
                 }
                 PrepareMatchNames(now);
                 PrepareSavedHistory(matchController, now);
@@ -1112,7 +1113,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
                     aggregate: ReadAggregateScore(now, competition, (0, 0)), weather: ReadWeather()), now);
             }
             else if (!IsOpeningIntroductionPlaying() && !KeepClosingAcrossViewChange(matchId, matchController) &&
-                !TryPlayClosingAfterViewChange(now, matchId, matchController))
+                !TryPlayClosingAfterViewChange(now, matchId, matchController) && !KeepSpeakingWithoutFrame(matchId, now))
             {
                 if (speaker != null && speaker.isPlaying && fadeStarted < 0f)
                     Fade(now);
@@ -1138,14 +1139,22 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
         else if (openingAfterOldMatch)
             ClearMatchPresentationData();
         var gameSpeed = MathF.Round(frame.CurrentPlaybackSpeed, 2);
-        var jumped = Math.Abs((long)frame.CurrentTimeSlice - lastLiveClock) >= 250;
         var normalHighlightSpeed = mode == MatchMode.Highlights ? ReadNormalHighlightSpeed() : null;
         var fastForwarding = MatchCommentary.IsFastForwarding(mode, gameSpeed, normalHighlightSpeed);
+        var jumped = MatchCommentary.IsPlaybackClockJump(lastLiveClock, frame.CurrentTimeSlice,
+            mode != MatchMode.Replay && (fastForwarding || lastFrameFastForwarding));
+        lastFrameFastForwarding = fastForwarding;
         var keepTacticalTiming = !jumped &&
             MatchCommentary.CanUseTacticalPlaybackSpeed(mode, gameSpeed, normalHighlightSpeed);
         var atLineup = MatchCommentary.CanStillBeAtLineup(frame.CurrentTimeSlice, mode) && ReadLineup(now);
-        if (liveSpeech is { Started: true } && jumped)
-            EndLiveSpeech("比赛跳转");
+        if (jumped)
+        {
+            if (liveSpeech is { Started: true })
+                EndLiveSpeech("比赛跳转");
+            else if (mode != MatchMode.Replay && frame.CurrentTimeSlice < lastLiveClock &&
+                     playbackTimeline.Current != null)
+                StopPlayback(now, "比赛跳转");
+        }
         if (mode != MatchMode.Replay)
             lastLiveClock = frame.CurrentTimeSlice;
         if (reportedPlayback is not { } previousPlayback || previousPlayback.Mode != gameMode ||
@@ -1205,6 +1214,20 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
     }
 
     [HideFromIl2Cpp]
+    private bool KeepSpeakingWithoutFrame(long matchId, float now)
+    {
+        if (!IsSameAutomaticAdvance(matchId) || playbackTimeline.Current == null)
+            return false;
+        if (liveSpeech is { Started: true })
+            AdvanceLiveSpeech(now);
+        return true;
+    }
+
+    [HideFromIl2Cpp]
+    private bool IsSameAutomaticAdvance(long matchId) =>
+        lastFrameFastForwarding && matchId > 0 && matchId == voiceLock.MatchId && ReadGameState() == GameState.Match;
+
+    [HideFromIl2Cpp]
     private static GameState? ReadGameState()
     {
         try
@@ -1227,8 +1250,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
             {
                 matchViewSeen = false;
                 voiceLock.ObserveMatch(0, startsAgain: true);
-                lastLiveClock = 0;
-                ClearMatchPresentationData(stopClosing: false);
+                ClearMatchPresentationData(stopCurrentRecording: false);
             });
         if (state == GameState.MainMenu)
             ClearFormAtMainMenu();
@@ -1256,11 +1278,13 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
     }
 
     [HideFromIl2Cpp]
-    private void ClearMatchPresentationData(bool stopClosing = true)
+    private void ClearMatchPresentationData(bool stopCurrentRecording = true)
     {
-        if (stopClosing && MatchCommentary.IsFullTime(playbackTimeline.Current?.Scene))
-            StopPlayback(Time.unscaledTime, "离开本场比赛");
+        lastLiveClock = 0;
+        lastFrameFastForwarding = false;
         ResetTacticalMatch();
+        if (stopCurrentRecording && playbackTimeline.Current != null)
+            StopPlayback(Time.unscaledTime, "离开本场比赛");
         retainedMatchVoice = null;
         retainedMatchVoiceKey = null;
         recentCommentary.Clear();
@@ -1352,7 +1376,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
             nextPoll = Math.Min(nextPoll, now + 0.05f);
         if (liveSpeech is { Started: true })
         {
-            if (!snapshot.FastForwarding && (decision.StopCurrent || decision.FadeCurrent))
+            if (decision.StopCurrent || decision.FadeCurrent)
                 EndLiveSpeech("比赛事件接管");
             else if (decision.Next == null)
                 AdvanceLiveSpeech(now);

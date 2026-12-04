@@ -54,6 +54,44 @@ internal static class MatchPhasePlaybackCheck
         var cut = Step(fast, 2.25, true);
         Check(cut.Next == null && !cut.FadeCurrent && !cut.StopCurrent,
             "Ordinary fast-forward must let an already spoken kickoff finish.");
+        Check(!MatchCommentary.IsPlaybackClockJump(400, 1300, automaticAdvance: true) &&
+            MatchCommentary.IsPlaybackClockJump(1300, 400, automaticAdvance: true) &&
+            MatchCommentary.IsPlaybackClockJump(400, 650, automaticAdvance: false) &&
+            !MatchCommentary.IsPlaybackClockJump(400, 649, automaticAdvance: false),
+            "A forward advance during automatic fast-forward must differ from a rewind or a jump at normal speed.");
+        foreach (var scene in new[] { CommentaryScene.ThrowInAwarded, CommentaryScene.PassingSequence,
+            CommentaryScene.Woodwork, CommentaryScene.TacticalAnalysis, CommentaryScene.Kickoff,
+            CommentaryScene.FullTimeLevel })
+        {
+            match.Reset();
+            Step(new MatchSnapshot(400, 0, 0, MatchMode.Highlights, Array.Empty<MatchSignal>())
+                { Identity = (41, 2027, 10) }, 10);
+            match.MarkPlaybackStarted(new CommentaryCue(scene, "test", 400, 10), 10);
+            var duringFast = Step(new MatchSnapshot(1300, 0, 0, MatchMode.Idle, Array.Empty<MatchSignal>())
+                { Identity = (41, 2027, 10), FastForwarding = true }, 11, playing: true);
+            Check(duringFast.Next == null && !duringFast.FadeCurrent && !duringFast.StopCurrent,
+                $"Automatic fast-forward cut an already spoken {scene}.");
+        }
+
+        match.Reset();
+        Step(Frame(400, MatchMode.Highlights), 10);
+        match.MarkPlaybackStarted(new CommentaryCue(CommentaryScene.ThrowInAwarded, "test", 400, 10), 10);
+        Step(Frame(1300, MatchMode.Idle), 11, true);
+        Check(Step(Frame(400, MatchMode.Replay), 12, true).FadeCurrent,
+            "Entering an actual replay still ends the live fixed recording.");
+
+        match.Reset();
+        Step(Frame(400, MatchMode.Highlights), 10);
+        match.MarkPlaybackStarted(new CommentaryCue(CommentaryScene.TacticalAnalysis, "test", 400, 10), 10);
+        var redDuringFast = new MatchSnapshot(410, 0, 0, MatchMode.Highlights,
+            new[] { new MatchSignal(12, 410, "EventSecondYellowCardForAbusingOfficial") }) { FastForwarding = true };
+        var redDecision = Step(redDuringFast, 11, playing: true);
+        Check(redDecision.Next == null && !redDecision.FadeCurrent && !redDecision.StopCurrent,
+            "A red card must not stop a sentence while fast-forward prevents the next one opening.");
+
+        StartIntroduction();
+        Step(kickoff, 0.45, true);
+        match.MarkPlaybackStarted(Step(Frame(3, MatchMode.Highlights), 2).Next, 2);
         var earlyGoal = new MatchSnapshot(15, 1, 0, MatchMode.Highlights,
             new[] { new MatchSignal(2, 15, "EventGoalScored", team: "Home") });
         var goal = Step(earlyGoal, 2.5, true).Next ?? Step(earlyGoal, 2.6, true).Next;

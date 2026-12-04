@@ -598,6 +598,12 @@ internal sealed class MatchCommentary
     internal static bool IsFastForwarding(MatchMode mode, float speed, float? normalHighlightSpeed) =>
         speed > 0 && (mode == MatchMode.Idle || mode == MatchMode.Highlights && speed > normalHighlightSpeed);
 
+    internal static bool IsPlaybackClockJump(int previousClock, int clock, bool automaticAdvance)
+    {
+        var change = (long)clock - previousClock;
+        return change <= -250 || change >= 250 && !automaticAdvance;
+    }
+
     internal static bool CanUseTacticalPlaybackSpeed(MatchMode mode, float speed, float? normalHighlightSpeed) =>
         mode == MatchMode.Idle && speed == 0 ||
         mode == MatchMode.Highlights && speed > 0 && speed <= normalHighlightSpeed;
@@ -1241,9 +1247,12 @@ internal sealed class MatchCommentary
                 {
                     redCardQuietUntil = now + 4;
                     DiscardPending(_ => true, "红牌优先");
-                    stopCurrent |= playing;
-                    playing = false;
-                    current = null;
+                    if (!frame.FastForwarding)
+                    {
+                        stopCurrent |= playing;
+                        playing = false;
+                        current = null;
+                    }
                 }
             }
             if (scene == CommentaryScene.RefereeVerbalWarning && now - refereeCalledPlayerAt < 10)
@@ -1856,8 +1865,9 @@ internal sealed class MatchCommentary
     {
         var decision = ClosingTakesPriority ? TakeNext(now, playing, cue => IsFullTime(cue.Scene)) : TakeNext(now, playing);
         return decision.Next != null ? decision : new CommentaryDecision(null,
-            fadeCurrent: playing && current != CommentaryScene.TacticalAnalysis && !IsOpeningIntroductionPlaying(playing) && !IsFullTime(current) && !IsSecondHalfRestart(current) &&
-                         !(current == CommentaryScene.Kickoff && tacticalFrame is { Mode: MatchMode.Idle, FastForwarding: true } && !finalWhistleClaimed) &&
+            fadeCurrent: playing && tacticalFrame is not { FastForwarding: true } &&
+                         current != CommentaryScene.TacticalAnalysis && !IsOpeningIntroductionPlaying(playing) &&
+                         !IsFullTime(current) && !IsSecondHalfRestart(current) &&
                          !(current.HasValue && IsHalftimeScene(current.Value)));
     }
 
