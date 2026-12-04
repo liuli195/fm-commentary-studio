@@ -44,6 +44,7 @@ public sealed partial class MatchPlaybackProbe
     private float settingsScrollHeight;
     private bool narrowPanel;
     private bool pairedServiceFields;
+    private const int SingleLineInputHeight = 44;
     private static readonly Color SettingsRule = new(0.19f, 0.24f, 0.25f);
     private static readonly Color SettingsAccent = new(0.76f, 0.91f, 0.56f);
     private static readonly Color SettingsMuted = new(0.71f, 0.76f, 0.76f);
@@ -210,9 +211,11 @@ public sealed partial class MatchPlaybackProbe
         settingsScroll.style.flexShrink = 1;
         settingsScroll.style.minHeight = 0;
         settingsPanel.Add(settingsScroll);
-        settingsBody = settingsScroll.contentContainer;
+        // The scroll view can stretch its own content container to the previous viewport height.
+        settingsBody = new VisualElement();
         settingsBody.style.flexGrow = 0;
         settingsBody.style.flexShrink = 0;
+        settingsScroll.contentContainer.Add(settingsBody);
         if (settingsTab == SettingsTab.Usage) RenderUsage();
         else if (!configFileError && settingsDraft != null)
         {
@@ -596,6 +599,7 @@ public sealed partial class MatchPlaybackProbe
             () => ToggleSettingsList("apiType"));
         formatButton.style.whiteSpace = WhiteSpace.Normal;
         formatButton.style.marginRight = 0;
+        formatButton.style.minHeight = SingleLineInputHeight;
         if (openChoiceList == "apiType")
             foreach (var (key, title) in formats)
                 AddSettingsButton(formatField, title, () =>
@@ -654,12 +658,21 @@ public sealed partial class MatchPlaybackProbe
         parent.Add(SettingsLabel(label, 22));
         var input = new TextField { multiline = multiline, isPasswordField = password, value = row[key].GetValue<string>() };
         if (multiline) input.maxLength = 2000;
-        input.style.height = multiline ? 210 : 32;
+        input.style.height = multiline ? 210 : SingleLineInputHeight;
         input.style.fontSize = 16;
         if (multiline) input.style.whiteSpace = WhiteSpace.Normal;
         input.style.marginBottom = 9;
         var editor = input.textInput;
         var text = editor.textElement;
+        if (!multiline)
+        {
+            input.style.flexShrink = 0;
+            editor.style.paddingTop = editor.style.paddingBottom = 0;
+            text.style.paddingTop = text.style.paddingBottom = 0;
+            text.style.minHeight = 28;
+            text.style.fontSize = 16;
+            text.style.unityTextAlign = TextAnchor.MiddleLeft;
+        }
         var background = new Color(0.14f, 0.18f, 0.18f);
         editor.style.backgroundImage = StyleKeyword.None;
         editor.style.backgroundColor = background;
