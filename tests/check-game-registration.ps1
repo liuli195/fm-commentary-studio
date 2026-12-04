@@ -22,7 +22,7 @@ try {
             }
         }
     }
-    Write-Output 'Game registration signatures passed.'
+    Write-Output 'No instance of the known plugin-defined by-reference parameter issue was found in the playback component.'
 } finally {
     $assembly.Dispose()
 }
