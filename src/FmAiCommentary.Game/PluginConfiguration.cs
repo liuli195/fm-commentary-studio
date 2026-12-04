@@ -183,7 +183,7 @@ internal sealed class PluginConfiguration
             throw new InvalidDataException("配置文件版本无法识别。");
         if (old)
         {
-            var oldStyle = root.ContainsKey("commentaryStyle") ? Read<string>(root, "commentaryStyle").Trim() : "";
+            var oldStyle = root["commentaryStyle"] == null ? "" : Read<string>(root, "commentaryStyle").Trim();
             root["libraryStyle"] = oldStyle;
             if (oldStyle.Length == 0) root["commentaryStyle"] = DefaultStyle;
             root["schemaVersion"] = 2;
@@ -204,6 +204,7 @@ internal sealed class PluginConfiguration
             {
                 if (item is not JsonObject row) throw new InvalidDataException($"{name} 的模型条目无效。");
                 var id = Read<string>(row, "id");
+                if (old && row["apiKey"] == null) row["apiKey"] = "";
                 if (name == "voiceProfiles" && row.ContainsKey("endpoint"))
                 {
                     var origin = Read<string>(row, "endpoint").Trim();
@@ -218,6 +219,7 @@ internal sealed class PluginConfiguration
                         row[field.Key] = field.Key == "name" ? JsonValue.Create(id) : Copy(field.Value);
                     Read<string>(row, field.Key);
                 }
+                if (string.IsNullOrWhiteSpace(Read<string>(row, "name"))) row["name"] = id;
             }
         }
         var config = new PluginConfiguration(root);
@@ -244,17 +246,46 @@ internal sealed class PluginConfiguration
         root.Remove(oldKey);
     }
 
-    internal static PluginConfiguration SaveSettings(string path, JsonObject draft)
+    internal PluginConfiguration SaveSettings(string path, JsonObject draft, bool saveServices)
     {
-        var config = new PluginConfiguration(draft);
-        var writer = config.SelectedTextModel;
-        var voice = config.SelectedVoice;
-        if (string.IsNullOrWhiteSpace(writer?.Endpoint) || string.IsNullOrWhiteSpace(writer.Model))
-            throw new InvalidDataException("请填写解说模型的服务地址和模型名称。");
-        if (string.IsNullOrWhiteSpace(voice?.Voice) || string.IsNullOrWhiteSpace(voice.ApiKey))
-            throw new InvalidDataException("请填写配音模型的音色编号和配音密钥。");
-        Write(path, draft);
-        return config;
+        var next = Edit();
+        next["commentaryStyle"] = Read<string>(draft, "commentaryStyle");
+        if (saveServices)
+        {
+            var form = EditServices(this);
+            var firstSetup = ActiveTextModel == "" && ActiveVoiceProfile == "" &&
+                TextModels.All(model => model.Model == "" && model.Endpoint == "") &&
+                VoiceProfiles.All(voice => voice.Voice == "" && voice.ApiKey == "");
+            ApplyService("textModels", "activeTextModel", ModelChoices.Text);
+            ApplyService("voiceProfiles", "activeVoiceProfile", ModelChoices.Voice);
+
+            void ApplyService(string listKey, string activeKey, ModelChoices kind)
+            {
+                var selected = Read<string>(draft, activeKey);
+                var originalRows = form[listKey].AsArray().ToDictionary(row => Read<string>(row.AsObject(), "id"));
+                var changedSelection = selected != Read<string>(form, activeKey);
+                var changedRows = false;
+                foreach (var row in draft[listKey].AsArray().Select(node => node.AsObject()))
+                {
+                    var id = Read<string>(row, "id");
+                    var changed = !originalRows.TryGetValue(id, out var before) || before.ToJsonString() != row.ToJsonString();
+                    changedRows |= changed;
+                    var required = kind == ModelChoices.Text ? ("endpoint", "model") : ("voice", "apiKey");
+                    var complete = !string.IsNullOrWhiteSpace(Read<string>(row, required.Item1)) &&
+                        !string.IsNullOrWhiteSpace(Read<string>(row, required.Item2));
+                    if (id == selected && complete && Read<string>(document, activeKey) == "") changedSelection = true;
+                    if (!complete && (changed || id == selected && (changedSelection || firstSetup)))
+                        throw new InvalidDataException(kind == ModelChoices.Text ? "请填写解说模型的服务地址和模型名称。" :
+                            "请填写配音模型的音色编号和配音密钥。");
+                }
+                if (!firstSetup && !changedRows && !changedSelection) return;
+                next[listKey] = Copy(draft[listKey]);
+                next[activeKey] = selected;
+            }
+        }
+        if (!File.Exists(path) || ReadFile(path).ToJsonString() != document.ToJsonString())
+            throw new InvalidDataException("配置文件已在面板外更改，请重新打开设置后再保存。");
+        return Save(path, next);
     }
 
     private static PluginConfiguration Save(string path, JsonObject root)

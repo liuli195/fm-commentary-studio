@@ -265,10 +265,11 @@ public sealed partial class MatchPlaybackProbe
     {
         try
         {
-            var updated = PluginConfiguration.SaveSettings(configPath, settingsDraft);
+            var saveServices = settingsTab == SettingsTab.Services;
+            var updated = configuration.SaveSettings(configPath, settingsDraft, saveServices);
             ApplyConfiguration(updated);
             ReadSelectedVoice();
-            settingsDraft = PluginConfiguration.EditServices(updated);
+            if (saveServices) settingsDraft = PluginConfiguration.EditServices(updated);
             configMessage = "设置已保存。";
         }
         catch (Exception error) { configMessage = SettingsError(error); }

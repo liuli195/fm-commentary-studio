@@ -20,12 +20,13 @@ internal static class SettingsCheck
                 first.MatchStreamingBudgetCharacters == 1000 && stored["backgroundSearch"]["enabled"].GetValue<bool>(),
                 "First launch must write complete settings, both limits, search and an editable style.");
 
-            foreach (var style in new[] { "", "旧的自定义风格。" })
+            foreach (var style in new[] { "", "旧的自定义风格。", null })
                 CheckMigration(path, style);
             File.WriteAllText(path, """{"voiceProfiles":[{"id":"bad","voice":"two words","apiKey":"secret-example"}]}""");
             try { PluginConfiguration.Load(path); throw new Exception("An invalid voice was allowed to become active."); }
             catch (InvalidDataException error) { Check(!error.Message.Contains("secret-example"), "A secret leaked in an error."); }
 
+            CheckIndependentSaving(path);
             var text = new string('球', 49) + "。";
             var reply = JsonSerializer.Serialize(new { text, direction = "自然", parameters = new { } });
             Check(DoubaoSpeechClient.EstimateBillableCharacters(text) == 99 &&
@@ -42,9 +43,43 @@ internal static class SettingsCheck
         finally { temp.Delete(true); }
     }
 
+    private static void CheckIndependentSaving(string path)
+    {
+        File.WriteAllText(path, """{"activeVoiceProfile":"one","voiceProfiles":[{"id":"one","name":"","voice":"v1","apiKey":"test"},{"id":"two","voice":"v2","apiKey":"test"}]}""");
+        var config = PluginConfiguration.Load(path);
+        var draft = PluginConfiguration.EditServices(config);
+        Check(draft["voiceProfiles"][0]["name"].GetValue<string>() == "one", "A blank profile name is invisible in the settings menu.");
+        draft["commentaryStyle"] = "只改风格。";
+        var saved = config.SaveSettings(path, draft, saveServices: false);
+        Check(saved.CommentaryStyle == "只改风格。" && saved.SelectedTextModel == null, "A style-only save activated an incomplete writer.");
+        draft = PluginConfiguration.EditServices(saved);
+        draft["activeVoiceProfile"] = "two";
+        saved = saved.SaveSettings(path, draft, saveServices: true);
+        Check(saved.ActiveVoiceProfile == "two" && saved.SelectedTextModel == null, "Switching voices must allow an unconfigured writer.");
+        draft = PluginConfiguration.EditServices(saved);
+        draft["textModels"][0]["model"] = "缺少地址";
+        try { saved.SaveSettings(path, draft, saveServices: true); throw new Exception("Incomplete edited writer was accepted."); }
+        catch (InvalidDataException) { }
+        draft = PluginConfiguration.EditServices(saved);
+        draft["commentaryStyle"] = "窗口中编辑的风格。";
+        var external = saved.Edit();
+        external["matchStreamingBudgetCharacters"] = 1234;
+        external["voiceProfiles"][0]["apiKey"] = "external-test";
+        File.WriteAllText(path, external.ToJsonString());
+        try { saved.SaveSettings(path, draft, saveServices: false); throw new Exception("An external settings update was overwritten."); }
+        catch (InvalidDataException error) { Check(error.Message.Contains("重新打开"), "Conflict must explain how to recover."); }
+        Check(File.ReadAllText(path) == external.ToJsonString(), "Saving overwrote a file-only field or another profile.");
+        external["activeVoiceProfile"] = "";
+        File.WriteAllText(path, external.ToJsonString());
+        var withoutSelection = PluginConfiguration.Load(path);
+        var suggested = withoutSelection.SaveSettings(path, PluginConfiguration.EditServices(withoutSelection), saveServices: true);
+        Check(suggested.ActiveVoiceProfile == "one" && suggested.SelectedTextModel == null,
+            "Saving the displayed, complete voice should activate it while leaving the empty writer inactive.");
+    }
+
     private static void CheckMigration(string path, string oldStyle)
     {
-        var writerRow = new { id = "one", model = "m", endpoint = "https://example.invalid/write" };
+        var writerRow = new { id = "one", model = "m", apiKey = (string)null, endpoint = "https://example.invalid/write" };
         var voiceRow = new { id = "voice", provider = DoubaoSpeechClient.Provider, model = DoubaoSpeechClient.Model,
             endpoint = "https://example.invalid/unused", voice = "v1", apiKey = "secret-example" };
         File.WriteAllText(path, JsonSerializer.Serialize(new { commentaryStyle = oldStyle,
@@ -52,7 +87,7 @@ internal static class SettingsCheck
             voiceProfiles = new[] { voiceRow }, activeVoiceProfile = "voice", captureLiveSpeech = false,
             routineCommentaryIntervalSeconds = 0, matchStreamingBudgetYuan = 0, backgroundSearch = new { enabled = false } }));
         var oldDraftKey = BaseVoiceCache.VoiceKey(JsonSerializer.Serialize(new[] {
-            "zh", "starter-v1", "two", writerRow.endpoint, "m", oldStyle }));
+            "zh", "starter-v1", "two", writerRow.endpoint, "m", oldStyle ?? "" }));
         var folder = Path.Combine(Path.GetDirectoryName(path), "starter-drafts");
         var oldLine = new BaseVoiceLine(CommentaryScene.Goal, "进了！", "goal", "兴奋");
         StarterDrafts.Write(Path.Combine(folder, oldDraftKey, "ordinary.json"), new[] { oldLine });
@@ -64,7 +99,8 @@ internal static class SettingsCheck
         var recorded = cache.PrepareAsync(oldSignature, new[] { oldLine }, (_, _) => Task.FromResult(wave)).GetAwaiter().GetResult();
         Check(recorded.Ready == 1, "The legacy fixture must contain a playable recording.");
         var config = PluginConfiguration.Load(path);
-        Check(config.StarterLibraryKey == oldDraftKey && config.SelectedVoice.VoiceSignature == originalVoice &&
+        Check(config.SelectedTextModel.ApiKey == "" && config.CommentaryStyle == (string.IsNullOrEmpty(oldStyle) ? PluginConfiguration.DefaultStyle : oldStyle) &&
+            config.StarterLibraryKey == oldDraftKey && config.SelectedVoice.VoiceSignature == originalVoice &&
             config.SelectedTextModel.Id == "two" && config.BackgroundSearch == null && config.MatchStreamingBudgetCharacters == 0 &&
             config.RoutineCommentaryIntervalSeconds == 0, "Upgrade lost partial drafts, a voice, selection, zero or disabled setting.");
         var before = File.ReadAllText(path);
@@ -73,12 +109,12 @@ internal static class SettingsCheck
         File.SetAttributes(path, File.GetAttributes(path) | FileAttributes.ReadOnly);
         try
         {
-            try { PluginConfiguration.SaveSettings(path, draft); throw new Exception("Saving to a read-only file succeeded."); }
+            try { config.SaveSettings(path, draft, saveServices: false); throw new Exception("Saving to a read-only file succeeded."); }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
             Check(File.ReadAllText(path) == before && config.CommentaryStyle != "新写词风格。", "A failed save changed live settings.");
         }
         finally { File.SetAttributes(path, FileAttributes.Normal); }
-        PluginConfiguration.SaveSettings(path, draft);
+        config.SaveSettings(path, draft, saveServices: false);
         var reopened = PluginConfiguration.Load(path);
         var drafts = new StarterDrafts(folder, reopened.StarterLibraryKey);
         Check(reopened.CommentaryStyle == "新写词风格。" && drafts.Ordinary.Single().Text == oldLine.Text &&
