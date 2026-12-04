@@ -383,7 +383,10 @@ internal static class UsageCheck
         if (all.Warning.Length > 0 || all.Input != 120000000 || all.Output != 3 || all.Voice != 2 || all.Matches != 0)
             throw new Exception("未恢复两个实际发出的测试请求，或零场统计有误。");
         if ((await ledger.ReadAsync(7)).Input != 0 || UsageTotals.Display(all.Input) != "1.2 亿" ||
-            UsageTotals.Display(1000000) != "100 万" || UsageTotals.Display(10000000000) != "100 亿")
+            UsageTotals.Display(9_999) != "9,999" || UsageTotals.Display(10_000) != "1 万" ||
+            UsageTotals.Display(1_000_000) != "100 万" || UsageTotals.Display(99_999_949.99m) != "9,999.99 万" ||
+            UsageTotals.Display(99_999_950) != "1 亿" || UsageTotals.Display(99_999_999) != "1 亿" ||
+            UsageTotals.Display(10_000_000_000) != "100 亿" || UsageTotals.Display(123_456_789_012) != "1,234.57 亿")
             throw new Exception("跨日的时间范围或大数字有误。");
 
         File.AppendAllText(Directory.GetFiles(directory).Single(), "{");

@@ -337,7 +337,7 @@ public sealed partial class MatchPlaybackProbe
         for (int rowIndex = 0; rowIndex < names.Length; rowIndex++)
         {
             var row = SettingsBar(settingsBody);
-            row.style.minHeight = 54;
+            row.style.minHeight = 60;
             row.style.paddingTop = row.style.paddingBottom = 6;
             row.style.borderTopWidth = 1;
             row.style.borderTopColor = SettingsRule;
@@ -531,6 +531,7 @@ public sealed partial class MatchPlaybackProbe
             button.style.minHeight = 55;
             button.style.marginRight = 2;
             button.style.paddingLeft = button.style.paddingRight = 8;
+            button.style.paddingTop = button.style.paddingBottom = 8;
             var date = MatchDetailText(button, match.Start.ToString("yyyy-MM-dd HH:mm"));
             date.pickingMode = PickingMode.Ignore;
             date.style.minHeight = 18;
@@ -601,9 +602,12 @@ public sealed partial class MatchPlaybackProbe
             heading.style.fontSize = 12;
             heading.style.unityTextAlign = weight == 4 ? TextAnchor.MiddleLeft : TextAnchor.MiddleRight;
         }
+        var modelRows = SettingsColumn(matchDetails);
+        modelRows.style.borderBottomWidth = 1;
+        modelRows.style.borderBottomColor = SettingsRule;
         foreach (var row in match.Models)
         {
-            var line = SettingsBar(matchDetails);
+            var line = SettingsBar(modelRows);
             line.style.alignItems = Align.Center;
             line.style.paddingTop = line.style.paddingBottom = 11;
             line.style.borderTopWidth = 1;

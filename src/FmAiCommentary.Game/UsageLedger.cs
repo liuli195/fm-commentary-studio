@@ -14,9 +14,10 @@ internal sealed record UsageTotals(DateTime Start, DateTime End, long Matches = 
 {
     internal static string Display(decimal n)
     {
-        if (n >= 100000000) return (n / 100000000).ToString("0.##") + " 亿";
-        if (n >= 10000) return (n / 10000).ToString("0.##") + " 万";
-        return n.ToString("#,0.##");
+        if (n < 10_000) return n.ToString("#,0.##", CultureInfo.InvariantCulture);
+        var tenThousands = Math.Round(n / 10_000m, 2, MidpointRounding.AwayFromZero);
+        if (tenThousands < 10_000) return tenThousands.ToString("#,0.##", CultureInfo.InvariantCulture) + " 万";
+        return (n / 100_000_000m).ToString("#,0.##", CultureInfo.InvariantCulture) + " 亿";
     }
 }
 
