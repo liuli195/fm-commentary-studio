@@ -8,8 +8,8 @@ internal sealed class SettingsHotkey
     private const uint KeyDown = 0x0100;
     private const uint WindowDestroyed = 0x0082;
     private const uint F8 = 0x77;
+    private const uint NoInputDevice = 0;
     private const long WasDown = 1L << 30;
-    private const double DuplicateWindowSeconds = 0.15;
 
     // Keep the callback alive for as long as Windows can call it.
     public static SettingsHotkey Instance { get; } = new();
@@ -17,40 +17,43 @@ internal sealed class SettingsHotkey
     private readonly WindowCallback callback;
     private nint window;
     private bool enabled;
-    private bool pressed;
-    private double lastWindowPress = double.NegativeInfinity;
-    private double lastGamePress = double.NegativeInfinity;
+    private int pendingWindowPresses;
 
     private SettingsHotkey() => callback = ReceiveMessage;
 
-    public bool WasPressed(bool gamePress, double now)
+    public bool WasPressed(bool gamePress)
     {
-        enabled = true;
-        if (window == 0 && OperatingSystem.IsWindows())
+        if (OperatingSystem.IsWindows())
         {
             var activeWindow = GetActiveWindow();
-            if (activeWindow != 0 && SetWindowSubclass(activeWindow, callback, 0, 0)) window = activeWindow;
+            if (activeWindow != 0 && activeWindow != window)
+            {
+                Detach();
+                if (window == 0 && SetWindowSubclass(activeWindow, callback, 0, 0)) window = activeWindow;
+            }
+            enabled = activeWindow != 0 && activeWindow == window;
         }
 
-        var windowPress = pressed;
-        pressed = false;
-        // The same press can reach both Windows and Unity on neighboring frames.
-        var isNewPress = (windowPress && now - lastGamePress > DuplicateWindowSeconds) ||
-            (gamePress && now - lastWindowPress > DuplicateWindowSeconds);
-        if (windowPress) lastWindowPress = now;
-        if (gamePress) lastGamePress = now;
-        return isNewPress;
+        if (!enabled) pendingWindowPresses = 0;
+        if (gamePress) return true;
+        if (pendingWindowPresses == 0) return false;
+        pendingWindowPresses--;
+        return true;
     }
 
     private nint ReceiveMessage(nint handle, uint message, nuint key, nint flags, nuint id, nuint data)
     {
-        if (enabled && message == KeyDown && key == F8 && ((long)flags & WasDown) == 0)
-            pressed = true;
+        // Directly delivered window messages have no input device. Device-backed
+        // keyboard events still go through Unity, so a real press only toggles once.
+        if (enabled && message == KeyDown && key == F8 && ((long)flags & WasDown) == 0 &&
+            GetForegroundWindow() == handle && GetCurrentInputMessageSource(out var source) &&
+            source.DeviceType == NoInputDevice)
+            pendingWindowPresses++;
         else if (message == WindowDestroyed)
         {
             RemoveWindowSubclass(handle, callback, id);
             window = 0;
-            pressed = false;
+            pendingWindowPresses = 0;
         }
         return DefSubclassProc(handle, message, key, flags);
     }
@@ -59,8 +62,7 @@ internal sealed class SettingsHotkey
     {
         enabled = false;
         if (window != 0 && RemoveWindowSubclass(window, callback, 0)) window = 0;
-        pressed = false;
-        lastWindowPress = lastGamePress = double.NegativeInfinity;
+        pendingWindowPresses = 0;
     }
 
     [UnmanagedFunctionPointer(CallingConvention.Winapi)]
@@ -68,6 +70,20 @@ internal sealed class SettingsHotkey
 
     [DllImport("user32.dll", ExactSpelling = true)]
     private static extern nint GetActiveWindow();
+
+    [DllImport("user32.dll", ExactSpelling = true)]
+    private static extern nint GetForegroundWindow();
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct InputMessageSource
+    {
+        public uint DeviceType;
+        public uint Origin;
+    }
+
+    [DllImport("user32.dll", ExactSpelling = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetCurrentInputMessageSource(out InputMessageSource source);
 
     [DllImport("comctl32.dll", ExactSpelling = true)]
     [return: MarshalAs(UnmanagedType.Bool)]

@@ -60,8 +60,7 @@ public sealed partial class MatchPlaybackProbe
     {
         UpdateDiagnosticExport();
         var keyboard = Keyboard.current;
-        var settingsPressed = SettingsHotkey.Instance.WasPressed(keyboard?.f8Key.wasPressedThisFrame == true,
-            Time.realtimeSinceStartupAsDouble);
+        var settingsPressed = SettingsHotkey.Instance.WasPressed(keyboard?.f8Key.wasPressedThisFrame == true);
         if (diagnosticOverlay != null && (settingsPressed || keyboard?.escapeKey.wasPressedThisFrame == true))
         {
             CloseDiagnosticExport();
