@@ -234,17 +234,22 @@ internal static class UsageCheck
         using var noStoreService = new HttpClient(new TestHttpHandler(request =>
         {
             if (request.Method == HttpMethod.Get) noStoreLookups++;
-            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            var response = new HttpResponseMessage(HttpStatusCode.OK)
             {
                 Content = new StringContent("data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_not_stored\"}}\n\n" +
                     """data: {"type":"response.completed","response":{"store":false,"status":"completed","output":[{"type":"message","status":"completed","role":"assistant","content":[{"type":"output_text","text":"好"}]}]}}""" +
                     "\n\n")
-            });
+            };
+            response.Headers.Add("x-request-id", "echo-test-key");
+            return Task.FromResult(response);
         }));
         if (await new TextModelClient(noStoreService, noStoreLedger.BeginText).WriteAsync(writer, "写词") != "好" ||
             await noStoreLedger.FlushOnExitAsync(TimeSpan.FromSeconds(3)) != (true, 0) ||
             noStoreLookups != 0 || await noStoreLedger.ReadAsync(0) is not { UnknownInput: 1, UnknownOutput: 1 })
             throw new Exception("服务明确不保存结果时，应直接登记缺项且不查原单。");
+        if (File.ReadAllText(Directory.GetFiles(Path.Combine(directory, "not-stored")).Single())
+            .Contains("test-key", StringComparison.Ordinal))
+            throw new Exception("服务误将访问密钥回显在编号里时，密钥不能进账本或日志。");
     }
 
     private static async Task CheckMissingReasons(string directory, DateTime now)

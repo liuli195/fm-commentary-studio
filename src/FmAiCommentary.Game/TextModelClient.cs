@@ -157,8 +157,10 @@ internal sealed class TextModelClient
         try
         {
             using var response = await pending.ConfigureAwait(false);
-            var requestId = SafeIdentifier(response.Headers.TryGetValues("x-request-id", out var ids) ? ids.FirstOrDefault() : null) ??
-                SafeIdentifier(response.Headers.TryGetValues("request-id", out ids) ? ids.FirstOrDefault() : null);
+            var credential = request.Headers.Authorization?.Parameter ??
+                (request.Headers.TryGetValues("x-api-key", out var keys) ? keys.FirstOrDefault() : null);
+            var requestId = SafeIdentifier(response.Headers.TryGetValues("x-request-id", out var ids) ? ids.FirstOrDefault() : null, credential) ??
+                SafeIdentifier(response.Headers.TryGetValues("request-id", out ids) ? ids.FirstOrDefault() : null, credential);
             receipt = new((int)response.StatusCode, requestId);
             tracking?.Receipt(receipt);
             if (!response.IsSuccessStatusCode) rejected = response.StatusCode;
@@ -170,7 +172,7 @@ internal sealed class TextModelClient
                     http.MaxResponseContentBufferSize,
                     (root, final) =>
                     {
-                        var responseId = SafeIdentifier(ResponsesProtocol.StringAt(root, "id")) ?? receipt.ResponseId;
+                        var responseId = SafeIdentifier(ResponsesProtocol.StringAt(root, "id"), credential) ?? receipt.ResponseId;
                         var stored = root.TryGetProperty("store", out var state) &&
                             state.ValueKind is JsonValueKind.True or JsonValueKind.False ? state.GetBoolean() : receipt.Stored;
                         var next = receipt with { ResponseId = responseId, Stored = stored };
@@ -260,9 +262,10 @@ internal sealed class TextModelClient
         return default;
     }
 
-    private static string SafeIdentifier(string value) =>
+    private static string SafeIdentifier(string value, string credential) =>
         value is { Length: > 0 and <= 96 } && value.All(c => c is >= 'a' and <= 'z' or >= 'A' and <= 'Z'
-            or >= '0' and <= '9' or '_' or '-' or '.' or ':') ? value : null;
+            or >= '0' and <= '9' or '_' or '-' or '.' or ':') && value != credential &&
+            (credential is not { Length: >= 8 } || !value.Contains(credential, StringComparison.Ordinal)) ? value : null;
 
     internal static string UsageFailure(Exception error, CancellationToken cancellation, HttpStatusCode? rejected,
         Func<string> explainCancellation = null) =>
