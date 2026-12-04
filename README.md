@@ -53,6 +53,7 @@ uv run --locked python -m src.fm_ai_commentary.replay .local/sample-kickoff.wav
 ```powershell
 $env:FM27GameDir = 'D:/SteamLibrary/steamapps/common/Football Manager 27'
 dotnet build src/FmAiCommentary.Game/FmAiCommentary.Game.csproj -c Release
+./tests/check-game-registration.ps1 src/FmAiCommentary.Game/bin/Release/net6.0/FmAiCommentary.dll
 dotnet run --project tests/FmAiCommentary.AudioCheck -- .local/sample-kickoff.wav
 dotnet run --project tests/FmAiCommentary.AudioCheck -- --check-game-settings src/FmAiCommentary.Game/bin/Release/net6.0/FmAiCommentary.dll
 ```

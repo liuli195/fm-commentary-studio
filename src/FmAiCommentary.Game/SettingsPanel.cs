@@ -253,6 +253,7 @@ public sealed partial class MatchPlaybackProbe
                 for (int row = 0; row < rows.Length; row++)
                 {
                     var (total, unknown) = rows[row];
+                    [HideFromIl2Cpp]
                     string Format(decimal n) => fullUsage || row == 2 ? n.ToString("#,0.##") : UsageTotals.Display(n);
                     var partial = unknown == 0 ? "" : $"（另有 {unknown} 笔未知）";
                     usageValues[row * 2].text = totals.Readable ? Format(total) + partial : "未知";
