@@ -77,6 +77,14 @@ internal static class UsageCheck
         var history = new SaveHistorySession();
         var ledger = new UsageLedger(directory, () => now);
         history.LoadResult += ledger.ObserveLoadResult;
+        ledger.ObserveMatch(42, 5, 0, 0, MatchMode.Highlights, true);
+        history.Loading(null, true);
+        history.Failed();
+        ledger.ObserveExit(true, history.Pending);
+        ledger.ObserveMatch(42, 5, 0, 0, MatchMode.Highlights, true);
+        if ((await ledger.ReadAsync(0)).Matches != 1)
+            throw new Exception("失败后回到同一开球画面不能再记一场。");
+
         ledger.ObserveMatch(42, 1200, 0, 0, MatchMode.Highlights, false);
         history.Loading(null, true);
         history.Failed();

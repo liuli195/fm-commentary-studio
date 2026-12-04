@@ -66,8 +66,7 @@ internal sealed class UsageLedger
             // The previous fixture can remain visible after a load. Only a fresh opening consumes that notification.
             if (loadBoundary == LoadBoundary.Confirmed && !kickoff) return;
             var loadedOpening = loadBoundary == LoadBoundary.Confirmed;
-            var restartedAfterExit = loadBoundary == LoadBoundary.OutsideAfterFailure && kickoff;
-            if (loadedOpening || restartedAfterExit || (kickoff || finished && gameClock > 0) &&
+            if (loadedOpening || (kickoff || finished && gameClock > 0) &&
                 MatchCommentary.IsNewLiveOpening(gameClock, home, away, mode, previousClock, replay, finished))
             {
                 match = null;
