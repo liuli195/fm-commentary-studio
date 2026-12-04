@@ -1,19 +1,18 @@
 {
+  "schemaVersion": 2,
   "enabled": true,
-  "matchStreamingBudgetYuan": 0.15,
   "routineCommentaryIntervalSeconds": 18,
   "stateOfPlayIntervalSeconds": 25,
   "tacticalAnalysisIntervalSeconds": 25,
   "highlightFollowUpWindowSeconds": 1,
-  "tacticalAnalysisMaxCharacters": 50,
-  "commentaryStyle": "",
+  "commentaryStyle": "你是一名有鲜明个人风格的中文足球直播解说员。让观众听见你在追着球看：场面一步步打开时带起期待，关键动作发生时把情绪推上去，结果落定后用一句有画面、有态度的感叹收住。\n\n用口语写出情绪起伏。进球这样的高潮，要把兴奋推到最高，再用有力量的感叹收住。可以反问、感叹、重复或打比方。落空时要有真切的惋惜，改判时要让人听出兴奋突然落下来的反差。常规动作也要有现场感，把爆发力留给真正的高潮。\n\n风格参考（这段画面已经确认连过防守、推进和破门）：「他还在往前！过去了，再过一个！机会来了，有机会啊！起脚！进了！天哪，防线被他一路撕开，这一脚把整场比赛都点燃了！」根据【场景描述】给出的动作、细节和结果，把情绪跟着动作一步步推起来。借鉴它如何跟着动作起伏，篇幅遵守对应任务的要求。",
   "voiceLibraryCapacityMb": 256,
   "sentencePlaysPerMatch": 2,
   "crossMatchWindow": 6,
   "crossMatchRepeatRatio": 1.0,
   "crossMatchRotationGap": 1,
   "backgroundSearch": {
-    "enabled": false
+    "enabled": true
   },
   "activeTextModel": "",
   "activeVoiceProfile": "",
@@ -34,7 +33,14 @@
       "provider": "doubao-voice",
       "model": "doubao-seed-tts-3.0",
       "voice": "",
-      "apiKey": ""
+      "apiKey": "",
+      "libraryOrigin": ""
     }
-  ]
+  ],
+  "matchStreamingBudgetCharacters": 1000,
+  "tacticalAnalysisMaxBillableCharacters": 100,
+  "libraryStyle": "",
+  "starterLibraryKey": "",
+  "captureLiveSpeech": false,
+  "voiceTranscriptEndpoint": ""
 }

@@ -1,0 +1,191 @@
+using System;
+using System.IO;
+using System.Linq;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Threading.Tasks;
+using FmAiCommentary;
+
+internal static class SettingsCheck
+{
+    internal static void Run()
+    {
+        var temp = Directory.CreateTempSubdirectory("fm-settings-");
+        var path = Path.Combine(temp.FullName, "config.json");
+        try
+        {
+            var first = PluginConfiguration.Load(path);
+            var stored = JsonNode.Parse(File.ReadAllText(path));
+            Check(first.CommentaryStyle.Length > 100 && first.TacticalAnalysisMaxCharacters == 100 &&
+                first.MatchStreamingBudgetCharacters == 1000 && stored["backgroundSearch"]["enabled"].GetValue<bool>(),
+                "First launch must write complete settings, both limits, search and an editable style.");
+
+            foreach (var style in new[] { "", "旧的自定义风格。", null })
+                CheckMigration(path, style);
+            File.WriteAllText(path, """{"voiceProfiles":[{"id":"bad","voice":"two words","apiKey":"secret-example"}]}""");
+            try { PluginConfiguration.Load(path); throw new Exception("An invalid voice was allowed to become active."); }
+            catch (InvalidDataException error) { Check(!error.Message.Contains("secret-example"), "A secret leaked in an error."); }
+
+            CheckOptionalModelFields(path);
+            CheckIndependentSaving(path);
+            CheckWriterKey(path);
+            var text = new string('球', 49) + "。";
+            var reply = JsonSerializer.Serialize(new { text, direction = "自然", parameters = new { } });
+            Check(DoubaoSpeechClient.EstimateBillableCharacters(text) == 99 &&
+                AdaptiveLineWriter.Parse(CommentaryScene.TacticalAnalysis, "tactics", reply, out _, 99).Text == text,
+                "49 Han characters and one punctuation mark must fit a limit of 99.");
+            try
+            {
+                AdaptiveLineWriter.Parse(CommentaryScene.TacticalAnalysis, "tactics", reply, out _, 98);
+                throw new Exception("A 99-character tactical line passed a 98-character limit.");
+            }
+            catch (InvalidDataException) { }
+            Console.WriteLine("Settings: first launch, old libraries, editing, read-only recovery and billable text passed.");
+        }
+        finally { temp.Delete(true); }
+    }
+
+    private static void CheckOptionalModelFields(string path)
+    {
+        const string old = """
+            {"textModels":[{"id":"w","name":null,"apiType":null,"endpoint":null,"model":null,"apiKey":null}],
+             "voiceProfiles":[{"id":"v","name":null,"provider":null,"endpoint":null,"model":null,"voice":null,"apiKey":null}]}
+            """;
+        File.WriteAllText(path, old);
+        PluginConfiguration.Load(path);
+        var saved = JsonNode.Parse(File.ReadAllText(path));
+        var writer = saved["textModels"][0];
+        var voice = saved["voiceProfiles"][0];
+        Check((string)writer["name"] == "w" && (string)writer["apiType"] == "chat-completions" &&
+            (string)writer["endpoint"] == "" && (string)writer["model"] == "" && (string)writer["apiKey"] == "" &&
+            (string)voice["name"] == "v" && (string)voice["provider"] == DoubaoSpeechClient.Provider &&
+            (string)voice["model"] == DoubaoSpeechClient.Model && (string)voice["voice"] == "" &&
+            (string)voice["apiKey"] == "" && (string)voice["libraryOrigin"] == "" && !voice.AsObject().ContainsKey("endpoint"),
+            "Legacy null fields must be written with their explicit defaults.");
+        foreach (var section in new[] { "textModels", "voiceProfiles" })
+        foreach (var field in JsonNode.Parse(old)[section][0].AsObject().Where(pair => pair.Value == null))
+        {
+            var current = JsonNode.Parse(saved.ToJsonString());
+            current[section][0][field.Key] = null;
+            File.WriteAllText(path, current.ToJsonString());
+            try { PluginConfiguration.Load(path); throw new Exception($"Current {section}.{field.Key} accepted null."); }
+            catch (InvalidDataException) { }
+        }
+    }
+
+    private static void CheckWriterKey(string path)
+    {
+        File.WriteAllText(path, """{"activeTextModel":"local","textModels":[{"id":"local","apiType":"responses","endpoint":"http://localhost/write","model":"local"},{"id":"other","apiType":"anthropic-messages","endpoint":"https://writer.invalid/messages","model":"claude"}]}""");
+        var config = PluginConfiguration.Load(path);
+        var draft = PluginConfiguration.EditServices(config);
+        draft["textModels"][0]["model"] = "local2";
+        config = config.SaveSettings(path, draft, saveServices: true);
+        Check(config.SelectedTextModel.Model == "local2", "未修改的旧消息配置不影响本地免密模型保存");
+        draft = PluginConfiguration.EditServices(config);
+        draft["activeTextModel"] = "other";
+        foreach (var key in new[] { "", "  " })
+        {
+            draft["textModels"][1]["apiKey"] = key;
+            try { config.SaveSettings(path, draft, saveServices: true); throw new Exception("缺少密钥的消息接口被保存"); }
+            catch (InvalidDataException error) { Check(error.Message.Contains("密钥"), "缺项提示需要指明密钥"); }
+            Check(PluginConfiguration.Load(path).ActiveTextModel == "local", "校验失败改变已选模型");
+        }
+        draft["textModels"][1]["apiKey"] = "sample";
+        Check(config.SaveSettings(path, draft, saveServices: true).SelectedTextModel.ApiType == "anthropic-messages", "有效的消息配置可保存");
+    }
+
+    private static void CheckIndependentSaving(string path)
+    {
+        File.WriteAllText(path, """{"activeVoiceProfile":"one","voiceProfiles":[{"id":"one","name":"","voice":"v1","apiKey":"test"},{"id":"two","voice":"v2","apiKey":"test"}]}""");
+        var config = PluginConfiguration.Load(path);
+        var draft = PluginConfiguration.EditServices(config);
+        Check(draft["voiceProfiles"][0]["name"].GetValue<string>() == "one", "A blank profile name is invisible in the settings menu.");
+        draft["commentaryStyle"] = "只改风格。";
+        var saved = config.SaveSettings(path, draft, saveServices: false);
+        Check(saved.CommentaryStyle == "只改风格。" && saved.SelectedTextModel == null, "A style-only save activated an incomplete writer.");
+        draft = PluginConfiguration.EditServices(saved);
+        draft["activeVoiceProfile"] = "two";
+        saved = saved.SaveSettings(path, draft, saveServices: true);
+        Check(saved.ActiveVoiceProfile == "two" && saved.SelectedTextModel == null, "Switching voices must allow an unconfigured writer.");
+        draft = PluginConfiguration.EditServices(saved);
+        draft["textModels"][0]["model"] = "缺少地址";
+        try { saved.SaveSettings(path, draft, saveServices: true); throw new Exception("Incomplete edited writer was accepted."); }
+        catch (InvalidDataException) { }
+        draft = PluginConfiguration.EditServices(saved);
+        draft["commentaryStyle"] = "窗口中编辑的风格。";
+        var external = saved.Edit();
+        external["matchStreamingBudgetCharacters"] = 1234;
+        external["voiceProfiles"][0]["apiKey"] = "external-test";
+        File.WriteAllText(path, external.ToJsonString());
+        try { saved.SaveSettings(path, draft, saveServices: false); throw new Exception("An external settings update was overwritten."); }
+        catch (InvalidDataException error) { Check(error.Message.Contains("重新打开"), "Conflict must explain how to recover."); }
+        Check(File.ReadAllText(path) == external.ToJsonString(), "Saving overwrote a file-only field or another profile.");
+        external["activeVoiceProfile"] = "";
+        File.WriteAllText(path, external.ToJsonString());
+        var withoutSelection = PluginConfiguration.Load(path);
+        var suggested = withoutSelection.SaveSettings(path, PluginConfiguration.EditServices(withoutSelection), saveServices: true);
+        Check(suggested.ActiveVoiceProfile == "one" && suggested.SelectedTextModel == null,
+            "Saving the displayed, complete voice should activate it while leaving the empty writer inactive.");
+    }
+
+    private static void CheckMigration(string path, string oldStyle)
+    {
+        var writerRow = new { id = "one", model = "m", apiKey = (string)null, endpoint = "https://example.invalid/write" };
+        var voiceRow = new { id = "voice", provider = DoubaoSpeechClient.Provider, model = DoubaoSpeechClient.Model,
+            endpoint = "https://example.invalid/unused", voice = "v1", apiKey = "secret-example" };
+        File.WriteAllText(path, JsonSerializer.Serialize(new { commentaryStyle = oldStyle,
+            textModels = new[] { writerRow, writerRow with { id = "two" } }, activeTextModel = "two",
+            voiceProfiles = new[] { voiceRow }, activeVoiceProfile = "voice", captureLiveSpeech = false,
+            routineCommentaryIntervalSeconds = 0, matchStreamingBudgetYuan = 0, backgroundSearch = new { enabled = false } }));
+        var oldDraftKey = BaseVoiceCache.VoiceKey(JsonSerializer.Serialize(new[] {
+            "zh", "starter-v1", "two", writerRow.endpoint, "m", oldStyle ?? "" }));
+        var folder = Path.Combine(Path.GetDirectoryName(path), "starter-drafts");
+        var oldLine = new BaseVoiceLine(CommentaryScene.Goal, "进了！", "goal", "兴奋");
+        StarterDrafts.Write(Path.Combine(folder, oldDraftKey, "ordinary.json"), new[] { oldLine });
+        var originalVoice = JsonSerializer.Serialize(new[] { voiceRow.provider, voiceRow.endpoint, voiceRow.model, "v1" });
+        var cache = new BaseVoiceCache(Path.Combine(Path.GetDirectoryName(path), "voice-cache"), TimeSpan.Zero);
+        var oldSignature = StarterDrafts.VoiceSignature(originalVoice, oldDraftKey);
+        using var sample = new MemoryStream(new byte[] { 80, 1, 100, 1, 130, 1 });
+        var wave = WavePcm.WrapMono16(sample, 24000);
+        var recorded = cache.PrepareAsync(oldSignature, new[] { oldLine }, (_, _) => Task.FromResult(wave)).GetAwaiter().GetResult();
+        Check(recorded.Ready == 1, "The legacy fixture must contain a playable recording.");
+        var config = PluginConfiguration.Load(path);
+        Check(config.SelectedTextModel.ApiKey == "" && config.CommentaryStyle == (string.IsNullOrEmpty(oldStyle) ? PluginConfiguration.DefaultStyle : oldStyle) &&
+            config.StarterLibraryKey == oldDraftKey && config.SelectedVoice.VoiceSignature == originalVoice &&
+            config.SelectedTextModel.Id == "two" && config.BackgroundSearch == null && config.MatchStreamingBudgetCharacters == 0 &&
+            config.RoutineCommentaryIntervalSeconds == 0, "Upgrade lost partial drafts, a voice, selection, zero or disabled setting.");
+        var before = File.ReadAllText(path);
+        var draft = PluginConfiguration.EditServices(config);
+        draft["commentaryStyle"] = "新写词风格。";
+        File.SetAttributes(path, File.GetAttributes(path) | FileAttributes.ReadOnly);
+        try
+        {
+            try { config.SaveSettings(path, draft, saveServices: false); throw new Exception("Saving to a read-only file succeeded."); }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+            Check(File.ReadAllText(path) == before && config.CommentaryStyle != "新写词风格。", "A failed save changed live settings.");
+        }
+        finally { File.SetAttributes(path, FileAttributes.Normal); }
+        config.SaveSettings(path, draft, saveServices: false);
+        var reopened = PluginConfiguration.Load(path);
+        var drafts = new StarterDrafts(folder, reopened.StarterLibraryKey);
+        Check(reopened.CommentaryStyle == "新写词风格。" && drafts.Ordinary.Single().Text == oldLine.Text &&
+            drafts.Next().All(task => task.Position != oldLine.Position) && reopened.SelectedVoice.VoiceSignature == originalVoice,
+            "Editing the style must reuse old words and voice after restart.");
+        var selectedVoice = StarterDrafts.VoiceSignature(reopened.SelectedVoice.VoiceSignature, reopened.StarterLibraryKey);
+        var reused = cache.PrepareAsync(selectedVoice, drafts.Ordinary, (_, _) =>
+            throw new Exception("Existing speech was requested again.")).GetAwaiter().GetResult();
+        Check(reused.Generated == 0 && cache.ReadAvailable(selectedVoice, drafts.Ordinary).Select(CommentaryScene.Goal) != null,
+            "An old recording must remain playable after changing style, without recording it again.");
+        var modified = reopened.Edit();
+        modified["matchStreamingBudgetYuan"] = 1;
+        File.WriteAllText(path, modified.ToJsonString());
+        try { PluginConfiguration.Load(path); throw new Exception("Conflicting budget fields were accepted."); }
+        catch (InvalidDataException) { }
+        Check(File.ReadAllText(path) == modified.ToJsonString(), "Invalid settings must remain available for correction.");
+    }
+
+    private static void Check(bool passed, string message)
+    {
+        if (!passed) throw new InvalidDataException(message);
+    }
+}

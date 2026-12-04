@@ -29,10 +29,9 @@ public sealed class Plugin : BasePlugin
     }
 }
 
-public sealed class MatchPlaybackProbe : MonoBehaviour
+public sealed partial class MatchPlaybackProbe : MonoBehaviour
 {
     private const float FadeDuration = 0.4f;
-    private const int SettingsChoicesPerPage = 5;
     private const string AdaptiveCapacityMessage = "语音库空间不足，部分补录暂缓。腾出空间后重新载入配置即可重试。";
     private MatchCommentary commentary;
     private readonly RecordingCatalog recordings = new(new System.Random());
@@ -58,6 +57,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
     private readonly CancellationTokenSource adaptiveStop = new();
     private readonly ConcurrentQueue<string> modelLog = new();
     private readonly HashSet<string> adaptiveAudioRejected = new(StringComparer.OrdinalIgnoreCase);
+    private UsageLedger usageLedger;
     private TextModelClient adaptiveWriter;
     private VoiceTranscriptClient transcriptClient;
     private HttpClient transcriptHttp;
@@ -159,19 +159,6 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
     private VisualElement settingsPanel;
     private Font settingsFont;
     private FontDefinition settingsFontDefinition;
-    private Label settingsVoiceStatus;
-    private Label settingsSaveStatus;
-    private Label textField;
-    private Label voiceField;
-    private VisualElement textColumn;
-    private VisualElement voiceColumn;
-    private VisualElement choicesPanel;
-    private ModelChoices? expandedDropdown;
-    private readonly List<(Label Label, ModelChoice Choice)> visibleChoices = new();
-    private Label previousChoicePage;
-    private Label nextChoicePage;
-    private int choicePage;
-
     private AudioSource speaker;
     private AudioClip playingClip;
     private RecordingSelection playingSelection;
@@ -221,10 +208,13 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
             Timeout = TimeSpan.FromSeconds(25),
             MaxResponseContentBufferSize = 4 * 1024 * 1024,
         };
+        usageLedger = new UsageLedger(Path.Combine(directory, "usage"));
+        savedCareer.LoadResult += usageLedger.ObserveLoadResult;
         speech = new DoubaoSpeechClient(speechHttp, usage =>
         {
             var type = usage.Purpose switch
             {
+                SpeechPurpose.ConnectionTest => "连接测试",
                 SpeechPurpose.Starter => "打底",
                 SpeechPurpose.Adaptive => "普通补录",
                 SpeechPurpose.Streaming => "流式",
@@ -235,10 +225,21 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
                 : $"豆包用量：结束，{usage.RequestId}，{type}，{usage.Result}");
             if (usage.Diagnostic != null)
                 modelLog.Enqueue($"豆包错误：{usage.RequestId}，{type}，{usage.Diagnostic}");
+        }, usageLedger.BeginSpeech);
+        background = new MatchBackground(Path.Combine(directory, "background"), new BackgroundSearchClient(speechHttp, usageLedger.BeginText), modelLog.Enqueue);
+        adaptiveWriter = new TextModelClient(speechHttp, (explicitMatch, model, matchId) =>
+        {
+            var dispatch = usageLedger.BeginText(explicitMatch, model, matchId);
+            return () =>
+            {
+                var finish = dispatch();
+                return (input, output) =>
+                {
+                    finish(input, output);
+                    modelLog.Enqueue($"写词用量：输入 {input?.ToString() ?? "未知"} 词元，输出 {output?.ToString() ?? "未知"} 词元。");
+                };
+            };
         });
-        background = new MatchBackground(Path.Combine(directory, "background"), new BackgroundSearchClient(speechHttp), modelLog.Enqueue);
-        adaptiveWriter = new TextModelClient(speechHttp, (input, output) =>
-            modelLog.Enqueue($"写词用量：输入 {input} 词元，输出 {output} 词元。"));
         voiceLock = new MatchVoiceLock(recordings, baseVoiceCache.RememberLastVoice);
         readingPreviousVoice = Task.Run(ReadPreviousStarters);
         commentary = new MatchCommentary(
@@ -401,14 +402,16 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
             if (now >= nextPoll)
             {
                 var state = ReadGameState();
-                var commentaryEnabled = savedCareer.ShouldPollCommentary(configuration?.Enabled ?? true,
+                var commentaryEnabled = savedCareer.ShouldPollCommentary(configuration?.Enabled ?? false,
                     state.HasValue ? state is GameState.GameWorld or GameState.Match : null, state == GameState.MainMenu);
                 ObserveCareerChange();
-                if (commentaryEnabled)
-                    Poll(now);
+                if (commentaryEnabled || state == GameState.Match)
+                    Poll(now, commentaryEnabled);
                 else
                 {
                     nextPoll = now + 0.25f;
+                    if (state is GameState.GameWorld or GameState.MainMenu) namesFixture = 0;
+                    usageLedger.ObserveExit(state is GameState.GameWorld or GameState.MainMenu, savedCareer.Pending, state == GameState.MainMenu);
                     if (matchViewSeen && (matchView == null || !matchView.gameObject.activeInHierarchy))
                         ResetMatchAfterExit();
                 }
@@ -426,7 +429,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
     {
         commentary.SetPlaybackIntervals(updated.RoutineCommentaryIntervalSeconds, updated.StateOfPlayIntervalSeconds,
             updated.TacticalAnalysisIntervalSeconds);
-        tacticalBudget?.SetLimit(updated.MatchStreamingBudgetYuan);
+        tacticalBudget?.SetLimit(updated.MatchStreamingBudgetCharacters);
         configuration = updated;
         background?.Prepare(updated.Enabled ? backgroundScope : null, updated.Enabled ? updated.BackgroundSearch : null);
     }
@@ -436,13 +439,15 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
     {
         try
         {
-            ApplyConfiguration(PluginConfiguration.Load(configPath));
-            configMessage = File.Exists(configPath) ? "" : "未找到 config.json，使用默认设置。";
+            ApplyConfiguration(PluginConfiguration.Load(configPath, lastReadyStarters));
+            configFileError = false;
+            configMessage = "";
             ReadSelectedVoice(refreshVoice);
         }
-        catch (Exception)
+        catch (Exception error)
         {
-            configMessage = "配置文件无法读取，请检查文件格式。";
+            configFileError = true;
+            configMessage = SettingsError(error);
             Record(configMessage);
         }
     }
@@ -494,8 +499,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
             PluginConfiguration.DefaultVoiceLibraryCapacityMb) * 1_000_000L);
         var choice = configuration?.SelectedVoice;
         var signature = StarterVoiceSignature(choice);
-        var generate = configuration?.Enabled == true && choice?.Provider == DoubaoSpeechClient.Provider &&
-            choice.ApiKey.Length > 0;
+        var generate = configuration?.Enabled == true && choice is { Voice.Length: > 0 } && !string.IsNullOrWhiteSpace(choice.ApiKey);
         if (!switchedDrafts && signature == requestedVoiceSignature && choice?.ApiKey == requestedVoiceChoice?.ApiKey &&
             generate == voiceGenerationEnabled &&
             (readingVoice != null || !refresh && voiceMessage != null))
@@ -626,9 +630,10 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
     private bool SelectStarterProfile()
     {
         var writer = configuration?.SelectedTextModel;
-        var style = configuration?.CommentaryStyle;
+        var style = configuration?.LibraryStyle;
         var key = string.IsNullOrWhiteSpace(writer?.Endpoint) || string.IsNullOrWhiteSpace(writer.Model)
-            ? null : starterDrafts != null && starterStyle == style ? starterDrafts.Key :
+            ? null : !string.IsNullOrEmpty(configuration.StarterLibraryKey) ? configuration.StarterLibraryKey :
+                starterDrafts != null && starterStyle == style ? starterDrafts.Key :
                 StarterDrafts.ResolveKey(starterDirectory, writer, configuration.TextModels, style, lastReadyStarters);
         starterStyle = style;
         if (key == starterDrafts?.Key)
@@ -771,208 +776,6 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
             () => AdaptiveLineWriter.WriteAsync(adaptiveWriter, writer, tasks, token, immediate: urgent != null, style: style));
     }
 
-    private void UpdateSettingsPanel()
-    {
-        var keyboard = Keyboard.current;
-        if (keyboard != null && keyboard.f8Key.wasPressedThisFrame)
-        {
-            if (panelOpen)
-                CloseSettingsPanel();
-            else
-            {
-                LoadConfiguration(refreshVoice: true);
-                panelOpen = OpenSettingsPanel();
-            }
-        }
-        else if (panelOpen && keyboard != null && keyboard.escapeKey.wasPressedThisFrame)
-            CloseSettingsPanel();
-
-        if (!panelOpen)
-            return;
-        if (settingsHost == null || settingsHost.WasCollected || settingsPanel.WasCollected || settingsPanel.panel == null)
-        {
-            CloseSettingsPanel();
-            return;
-        }
-
-        var progress = starterMessage == null ? "" : Environment.NewLine + starterMessage;
-        SetSettingsText(settingsVoiceStatus, (adaptiveVoiceMessage ?? voiceMessage ?? $"已加载 {recordings.Count} 条本机测试录音") + progress);
-        SetSettingsText(settingsSaveStatus, configMessage);
-        var mouse = Mouse.current;
-        if (mouse == null || !mouse.leftButton.wasPressedThisFrame || configuration == null)
-            return;
-        var bounds = settingsHost.rootVisualElement.worldBound;
-        var cursor = mouse.position.ReadValue();
-        var point = new Vector2(bounds.x + cursor.x * bounds.width / Screen.width,
-            bounds.y + (Screen.height - cursor.y) * bounds.height / Screen.height);
-
-        if (textField.worldBound.Contains(point))
-            ToggleSettingsChoices(ModelChoices.Text);
-        else if (voiceField.worldBound.Contains(point))
-            ToggleSettingsChoices(ModelChoices.Voice);
-        else if (expandedDropdown.HasValue)
-            ClickSettingsChoice(point);
-    }
-
-    private bool OpenSettingsPanel()
-    {
-        var host = Resources.FindObjectsOfTypeAll<UIDocument>()
-            .Where(document => document != null && document.isActiveAndEnabled && document.rootVisualElement?.panel != null)
-            .OrderByDescending(document => document.sortingOrder)
-            .FirstOrDefault();
-        if (host == null)
-        {
-            Record("游戏界面尚未就绪，无法打开解说设置。");
-            return false;
-        }
-
-        settingsHost = host;
-        LoadSettingsFont();
-        settingsPanel = new VisualElement();
-        settingsPanel.style.position = Position.Absolute;
-        settingsPanel.style.left = 24;
-        settingsPanel.style.top = 70;
-        settingsPanel.style.width = 380;
-        settingsPanel.style.paddingLeft = 12;
-        settingsPanel.style.paddingRight = 12;
-        settingsPanel.style.paddingTop = 9;
-        settingsPanel.style.paddingBottom = 9;
-        settingsPanel.style.backgroundColor = new Color(0.07f, 0.08f, 0.10f);
-        settingsPanel.Add(SettingsLabel("FM AI解说员", 24));
-        settingsVoiceStatus = SettingsLabel("", 22);
-        settingsPanel.Add(settingsVoiceStatus);
-
-        var fields = new VisualElement();
-        fields.style.flexDirection = FlexDirection.Row;
-        fields.style.justifyContent = Justify.SpaceBetween;
-        textColumn = AddSettingsColumn(fields, "写词", out textField);
-        voiceColumn = AddSettingsColumn(fields, "配音", out voiceField);
-        settingsPanel.Add(fields);
-        settingsSaveStatus = SettingsLabel("", 22);
-        settingsPanel.Add(settingsSaveStatus);
-        UpdateSettingsSelections();
-        host.rootVisualElement.Add(settingsPanel);
-        Record("解说设置面板已打开。");
-        return true;
-    }
-
-    [HideFromIl2Cpp]
-    private VisualElement AddSettingsColumn(VisualElement row, string title, out Label field)
-    {
-        var column = new VisualElement();
-        column.style.width = 172;
-        column.Add(SettingsLabel(title, 22));
-        field = SettingsRow("");
-        column.Add(field);
-        row.Add(column);
-        return column;
-    }
-
-    private void CloseSettingsPanel()
-    {
-        CloseSettingsChoices();
-        if (settingsPanel != null && !settingsPanel.WasCollected && settingsPanel.parent != null)
-            settingsPanel.RemoveFromHierarchy();
-        settingsPanel = null;
-        settingsHost = null;
-        panelOpen = false;
-    }
-
-    private void UpdateSettingsSelections()
-    {
-        var text = configuration?.SelectedTextModel?.Name ?? "未选择";
-        var voice = configuration?.SelectedVoice?.Name ?? "未选择";
-        SetSettingsText(textField, text + "  ▼");
-        SetSettingsText(voiceField, voice + "  ▼");
-    }
-
-    private void ToggleSettingsChoices(ModelChoices kind)
-    {
-        var alreadyOpen = expandedDropdown == kind;
-        CloseSettingsChoices();
-        if (!alreadyOpen)
-            ShowSettingsChoices(kind, 0);
-    }
-
-    private void CloseSettingsChoices()
-    {
-        if (choicesPanel != null && !choicesPanel.WasCollected)
-            choicesPanel.RemoveFromHierarchy();
-        choicesPanel = null;
-        expandedDropdown = null;
-        visibleChoices.Clear();
-        previousChoicePage = nextChoicePage = null;
-    }
-
-    private void ShowSettingsChoices(ModelChoices kind, int page)
-    {
-        expandedDropdown = kind;
-        choicePage = page;
-        choicesPanel = new VisualElement();
-        var choices = kind == ModelChoices.Text ? configuration.TextModels : configuration.VoiceProfiles;
-        var selected = kind == ModelChoices.Text ? configuration.ActiveTextModel : configuration.ActiveVoiceProfile;
-        var start = page * SettingsChoicesPerPage;
-        var end = Math.Min(start + SettingsChoicesPerPage, choices.Count);
-        for (var i = start; i < end; i++)
-        {
-            var choice = choices[i];
-            var name = choices.Count(other => other.Name == choice.Name) == 1 ? choice.Name : $"{choice.Name}（{choice.Id}）";
-            var label = SettingsRow((selected == choice.Id ? "✓ " : "  ") + name);
-            choicesPanel.Add(label);
-            visibleChoices.Add((label, choice));
-        }
-        if (choices.Count == 0)
-            choicesPanel.Add(SettingsLabel("请在配置文件中添加选项", 28));
-        if (page > 0)
-        {
-            previousChoicePage = SettingsRow("上一页");
-            choicesPanel.Add(previousChoicePage);
-        }
-        if (end < choices.Count)
-        {
-            nextChoicePage = SettingsRow("下一页");
-            choicesPanel.Add(nextChoicePage);
-        }
-        (kind == ModelChoices.Text ? textColumn : voiceColumn).Add(choicesPanel);
-    }
-
-    [HideFromIl2Cpp]
-    private void ClickSettingsChoice(Vector2 point)
-    {
-        var kind = expandedDropdown.Value;
-        foreach (var (label, choice) in visibleChoices)
-        {
-            if (!label.worldBound.Contains(point))
-                continue;
-            try
-            {
-                ApplyConfiguration(PluginConfiguration.Select(configPath, kind, choice.Id));
-                ReadSelectedVoice();
-                configMessage = "已保存当前选择。";
-                UpdateSettingsSelections();
-            }
-            catch (Exception)
-            {
-                configMessage = "选择未保存，请检查配置文件。";
-            }
-            CloseSettingsChoices();
-            return;
-        }
-
-        if (previousChoicePage?.worldBound.Contains(point) == true)
-        {
-            CloseSettingsChoices();
-            ShowSettingsChoices(kind, choicePage - 1);
-        }
-        else if (nextChoicePage?.worldBound.Contains(point) == true)
-        {
-            CloseSettingsChoices();
-            ShowSettingsChoices(kind, choicePage + 1);
-        }
-        else if (!choicesPanel.worldBound.Contains(point))
-            CloseSettingsChoices();
-    }
-
     [HideFromIl2Cpp]
     private Label SettingsLabel(string text, int height)
     {
@@ -996,24 +799,15 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
     }
 
     [HideFromIl2Cpp]
-    private Label SettingsRow(string text)
-    {
-        var label = SettingsLabel(text, 32);
-        label.style.paddingLeft = 8;
-        label.style.paddingTop = 5;
-        label.style.marginBottom = 1;
-        label.style.backgroundColor = new Color(0.18f, 0.20f, 0.24f);
-        return label;
-    }
-
-    [HideFromIl2Cpp]
     private void LoadSettingsFont()
     {
         if (settingsFont != null)
             return;
         try
         {
-            settingsFont = Font.CreateDynamicFontFromOSFont("Microsoft YaHei", 16);
+            settingsFont = Font.CreateDynamicFontFromOSFont("Microsoft YaHei UI", 16);
+            if (settingsFont == null)
+                settingsFont = Font.CreateDynamicFontFromOSFont("Microsoft YaHei", 16);
             if (settingsFont == null)
                 settingsFont = Font.CreateDynamicFontFromOSFont("SimHei", 16);
             if (settingsFont != null)
@@ -1037,6 +831,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
         if (observedSaveGeneration != savedCareer.Generation)
         {
             observedSaveGeneration = savedCareer.Generation;
+            namesFixture = 0;
             matchDate.Reset();
             savedHistory.Reset();
             backgroundScope = null;
@@ -1045,7 +840,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
         }
     }
 
-    private void Poll(float now)
+    private void Poll(float now, bool commentaryEnabled)
     {
         nextPoll = tacticalPreparation.FollowUpDeadline.HasValue ? now :
             now + (liveSpeech != null || tacticalPreparation.HasFollowUp ? 0.05f : 0.25f);
@@ -1065,17 +860,18 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
             nextLineupScan = 0;
             lineupObject = null;
             nextLineupObjectScan = 0;
+            if (!commentaryEnabled && matchView == null) return;
             var observedFixture = ReadFixtureId(out var observedController);
             var closing = KeepClosingAcrossViewChange(observedFixture, observedController);
-            if (matchView == null && (closing || TryPlayClosingAfterViewChange(now, observedFixture, observedController)))
+            if (commentaryEnabled && matchView == null && (closing || TryPlayClosingAfterViewChange(now, observedFixture, observedController)))
                 return;
             if (matchView == null && IsOpeningIntroductionPlaying() &&
                 ReadGameState() is null or GameState.Match)
                 return;
-            fadeAfterViewChange = !closing && !IsOpeningIntroductionPlaying();
+            fadeAfterViewChange = commentaryEnabled && !closing && !IsOpeningIntroductionPlaying();
             if (matchView == null)
             {
-                if (!closing && speaker != null && speaker.isPlaying && fadeStarted < 0f)
+                if (commentaryEnabled && !closing && speaker != null && speaker.isPlaying && fadeStarted < 0f)
                     Fade(now);
                 ResetMatchAfterExit();
                 EndLiveSpeech("离开比赛");
@@ -1089,12 +885,18 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
         var frame = matchView.m_currentMatchFrame;
         if (frame == null)
         {
+            bool? preMatchLineup = AtFullTime() ? null : ReadLineup(now);
+            CaptureUsageTeams(matchId, now, beforeKickoff: preMatchLineup == true);
+            if (matchId > 0 && !savedCareer.Pending && ReadGameState() == GameState.Match &&
+                ReadFinalScore() is { Clock: >= 22500 } final)
+                usageLedger.ConfirmFullTime(matchId, final.Home, final.Away);
+            if (!commentaryEnabled) return;
             if (ClosingWithoutFrame(matchId, matchController, now) is { } closing)
             {
                 ObservePlayback(closing, now, keepTacticalTiming: false);
                 return;
             }
-            var lineup = ReadLineup(now);
+            var lineup = preMatchLineup ?? ReadLineup(now);
             if (lineup || matchId > 0)
             {
                 var startsAgain = lineup && commentary.IsNewLiveOpening(0, 0, 0, MatchMode.Idle);
@@ -1130,6 +932,12 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
                 or MatchPlaybackMode.ReplaySuperSlowMo => MatchMode.Replay,
             _ => MatchMode.Idle,
         };
+        var kickoff = mode != MatchMode.Replay && frame.CurrentTimeSlice is >= 0 and <= 60 && HasOpeningKickoff(frame);
+        var atFullTime = frame.CurrentTimeSlice >= 22500 && mode != MatchMode.Replay && AtFullTime();
+        usageLedger.ObserveMatch(matchId, frame.CurrentTimeSlice, frame.HomeGoals, frame.AwayGoals, mode, kickoff, atFullTime);
+        var (atLineup, beforeKickoff) = MatchCommentary.ReadLineupFrame(frame.CurrentTimeSlice, mode, kickoff, () => ReadLineup(now));
+        if (mode != MatchMode.Replay) CaptureUsageTeams(matchId, now, beforeKickoff);
+        if (!commentaryEnabled) return;
         var gameSpeed = MathF.Round(frame.CurrentPlaybackSpeed, 2);
         var normalHighlightSpeed = mode == MatchMode.Highlights ? ReadNormalHighlightSpeed() : null;
         var fastForwarding = MatchCommentary.IsFastForwarding(mode, gameSpeed, normalHighlightSpeed);
@@ -1150,7 +958,6 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
         lastFrameFastForwarding = fastForwarding;
         var keepTacticalTiming = !jumped &&
             MatchCommentary.CanUseTacticalPlaybackSpeed(mode, gameSpeed, normalHighlightSpeed);
-        var atLineup = MatchCommentary.CanStillBeAtLineup(frame.CurrentTimeSlice, mode) && ReadLineup(now);
         if (jumped)
         {
             if (liveSpeech is { Started: true })
@@ -1177,7 +984,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
         playbackController = matchController?.Pointer ?? IntPtr.Zero;
         if (tacticalBudget == null && configuration != null)
         {
-            tacticalBudget = new MatchStreamingBudget(configuration.MatchStreamingBudgetYuan);
+            tacticalBudget = new MatchStreamingBudget(configuration.MatchStreamingBudgetCharacters);
             Record($"本次进场流式配音额度：已用 0 / {tacticalBudget.Limit} 估算计费字符。");
         }
         var signals = ReadSignals(frame, mode);
@@ -1186,7 +993,6 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
                 Record($"已读到比赛事件：{signal.Code}，{signal.Clock}，编号 {signal.Index}");
 
         var matchCompetition = ReadCompetition();
-        var atFullTime = frame.CurrentTimeSlice >= 22500 && mode != MatchMode.Replay && AtFullTime();
         var needLeagueFixture = atFullTime && !commentary.HasFinished || frame.CurrentTimeSlice <= 60 || signals.Any(signal => MatchSignal.IsFinalResult(signal.Code));
         var leg = (frame.HomeGoals, frame.AwayGoals);
         var total = mode == MatchMode.Replay ? aggregateScore?.For(leg) : ReadAggregateScore(now, matchCompetition, leg);
@@ -1213,8 +1019,10 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
                 tactics.ObserveStatistics(statistics);
             }
         }
+        var wasFinished = commentary.HasFinished;
         ObservePlayback(snapshot, now, keepTacticalTiming);
-
+        if (mode != MatchMode.Replay && frame.CurrentTimeSlice >= 22500 && !wasFinished && commentary.HasFinished)
+            usageLedger.ConfirmFullTime(matchId, frame.HomeGoals, frame.AwayGoals);
     }
 
     [HideFromIl2Cpp]
@@ -1250,6 +1058,8 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
     private void ResetMatchAfterExit()
     {
         var state = ReadGameState();
+        if (state is GameState.GameWorld or GameState.MainMenu) namesFixture = 0;
+        usageLedger.ObserveExit(state is GameState.GameWorld or GameState.MainMenu, savedCareer.Pending, state == GameState.MainMenu);
         bool? stillInMatch = state.HasValue ? state == GameState.Match : null;
         if (matchViewSeen)
             commentary.ResetAfterExit(stillInMatch, () =>
@@ -1429,7 +1239,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
     private void UpdateTactics(MatchSnapshot snapshot, float now, bool keepTiming)
     {
         var voice = ReadTacticalVoice();
-        if (tacticalBudget?.CanRequest != true || voice == null)
+        if (tacticalBudget?.CanRequest != true || configuration?.TacticalAnalysisMaxCharacters == 0 || voice == null)
         {
             if (liveSpeech == null)
                 tacticalPreparation.CancelFollowUp("配音设置或额度不可用");
@@ -1491,7 +1301,8 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
         var capture = configuration?.CaptureLiveSpeech == true && tacticalTraceCount < 4;
         var budget = tacticalBudget;
         var audio = new LiveSpeechAudio(speech, voice, cue, line, capture,
-            characters => ReserveTacticalSpeech(budget, line.Speech, characters), requestedAt: now);
+            characters => ReserveTacticalSpeech(budget, line.Speech, characters), requestedAt: now,
+            onUndispatched: characters => tacticalPreparation.ReleaseUnsentSpeech(line.Speech, budget, characters));
         nextPoll = Math.Min(nextPoll, now + 0.05f);
         if (audio.Dispatched is { } usage)
             Record(playbackTimeline.Note(cue, now, DateTimeOffset.UtcNow, "配音已发出",
@@ -1528,7 +1339,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
     [HideFromIl2Cpp]
     private bool ReserveTacticalSpeech(MatchStreamingBudget budget, SpokenLine line, int characters)
     {
-        if (budget != null && budget == tacticalBudget && tacticalPreparation.ReserveSpeech(line, budget, characters))
+        if (characters <= configuration.TacticalAnalysisMaxCharacters && budget != null && budget == tacticalBudget && tacticalPreparation.ReserveSpeech(line, budget, characters))
         {
             Record($"本场流式配音额度：已预留 {characters}，累计 {budget.Used} / {budget.Limit} 估算计费字符。");
             return true;
@@ -1550,7 +1361,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
 
     [HideFromIl2Cpp]
     private bool CanUseTacticalText(LiveLine line) =>
-        line.Text.Length <= configuration.TacticalAnalysisMaxCharacters &&
+        DoubaoSpeechClient.EstimateBillableCharacters(line.Text) <= configuration.TacticalAnalysisMaxCharacters &&
         CanUseLiveSentence(line) && tacticalPreparation.CanDispatch(line.Speech) &&
         !recentCommentary.WouldRepeat(line.Speech, Time.unscaledTime);
 
@@ -2188,7 +1999,8 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
     {
         var fixture = ReadLeagueFixture();
         return BackgroundScope.For(fixtureText, matchDate.Date, roster, saved, fixture)
-            .ForCareer(file, backgroundSession + "/" + savedCareer.Generation, fixture, savedCareer);
+            .ForCareer(file, backgroundSession + "/" + savedCareer.Generation, fixture, savedCareer) with
+            { UsageMatchId = usageLedger.MatchForFixture(ReadFixtureId(out _)) };
     }
 
     [HideFromIl2Cpp]
@@ -2223,6 +2035,42 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
         }
     }
 
+    // Keep only names read from the visible team sheet of this fixture in this save.
+    private long namesFixture;
+    private long namesGeneration;
+    private Guid? namesMatch;
+    private bool namesBeforeKickoff;
+    private FixtureDisplayNames? verifiedNames;
+    private float nextTeamSheetScan;
+
+    [HideFromIl2Cpp]
+    private void CaptureUsageTeams(long matchId, float now, bool beforeKickoff)
+    {
+        if (matchId <= 0 || savedCareer.Pending) return;
+        var owner = usageLedger.MatchForFixture(matchId);
+        if (namesFixture != matchId || namesGeneration != savedCareer.Generation || namesMatch.HasValue && namesMatch != owner ||
+            beforeKickoff && !namesBeforeKickoff)
+        {
+            namesFixture = matchId;
+            namesGeneration = savedCareer.Generation;
+            verifiedNames = null;
+            nextTeamSheetScan = 0;
+        }
+        namesBeforeKickoff = beforeKickoff;
+        namesMatch = owner;
+        if (string.IsNullOrWhiteSpace(verifiedNames?.Competition) && now >= nextTeamSheetScan)
+        {
+            nextTeamSheetScan = now + 1f;
+            try
+            {
+                if (ReadFixtureNames(matchId) is { } names) verifiedNames = names;
+            }
+            catch (Exception) { /* The visible team sheet can be rebuilding. */ }
+        }
+        if (verifiedNames is { } sheet)
+            usageLedger.ObserveTeams(matchId, sheet.Home, sheet.Away, beforeKickoff);
+    }
+
     [HideFromIl2Cpp]
     private void PrepareMatchNames(float now)
     {
@@ -2252,8 +2100,10 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
             if (string.IsNullOrWhiteSpace(fixtureText?.Competition) && now >= nextFixtureNameScan)
             {
                 nextFixtureNameScan = now + 1f;
-                if (ReadFixtureNames() is { } names)
-                    fixtureText = names;
+                var fixture = ReadFixtureId(out _);
+                var names = fixture > 0 && namesFixture == fixture && namesGeneration == savedCareer.Generation
+                    ? verifiedNames : ReadFixtureNames(fixture);
+                if (names.HasValue) fixtureText = names;
             }
         }
         catch (Exception)
@@ -2263,15 +2113,17 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
     }
 
     [HideFromIl2Cpp]
-    private static FixtureDisplayNames? ReadFixtureNames()
+    private FixtureDisplayNames? ReadFixtureNames(long fixtureId)
     {
+        if (fixtureId <= 0 || ReadFixtureId(out _) != fixtureId) return null;
         FixtureDisplayNames? found = null;
-        foreach (var document in Resources.FindObjectsOfTypeAll<UIDocument>())
+        // Only inspect panels owned by the active match controller. Another game document can still show an old lineup.
+        var header = matchView.m_matchHeader;
+        if (header?.panel != null)
+            found = FixtureDisplayNames.ReadHeader(key => FindMatchText(header, key));
+        foreach (var root in new[] { matchView.m_matchOverviewRoot, matchView.m_backgroundRoot, matchView.m_fullscreenMatchSimulationRoot })
         {
-            if (document == null || !document.gameObject.activeInHierarchy || document.rootVisualElement is not { } root)
-                continue;
-            if (!ReadMatchNamePanels(root, ref found))
-                return null;
+            if (root?.panel != null && !ReadMatchNamePanels(root, ref found)) return null;
         }
         return found;
     }
@@ -2435,10 +2287,10 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
     }
 
     [HideFromIl2Cpp]
-    private async Task<byte[]> SynthesizeChecked(ModelChoice profile, BaseVoiceLine line, CancellationToken token, SpeechPurpose purpose)
+    private async Task<byte[]> SynthesizeChecked(ModelChoice profile, BaseVoiceLine line, CancellationToken token, SpeechPurpose purpose, Guid? matchId = null)
     {
         await CheckTranscriptReady(token).ConfigureAwait(false);
-        return await speech.SynthesizeAsync(profile, line, token, purpose).ConfigureAwait(false);
+        return await speech.SynthesizeAsync(profile, line, token, purpose, matchId).ConfigureAwait(false);
     }
 
     [HideFromIl2Cpp]
@@ -2446,7 +2298,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
     {
         var voice = voiceLock.ActiveVoiceKey ??
             (requestedVoiceSignature == null ? null : BaseVoiceCache.VoiceKey(requestedVoiceSignature));
-        if (missingAudio.Record(voice, cue, fallback))
+        if (missingAudio.Record(voice, cue, fallback, usageLedger.MatchForFixture(ReadFixtureId(out _))))
         {
             var position = MissingAudio.Position(cue);
             var reason = fallback ? "本次可用通用录音" : "本次缺少适用录音";
@@ -2625,12 +2477,12 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
                     else if (draft == null)
                         draft = await AdaptiveRecordingRun.WriteAsync(baseVoiceCache, signature, request,
                             (item, known, token) => TraceWriting($"{writingLabel}（{item.Position}）", () =>
-                                AdaptiveLineWriter.WriteAsync(adaptiveWriter, textProfile, item.Scene, item.Position, token, known, style)),
+                                AdaptiveLineWriter.WriteAsync(adaptiveWriter, textProfile, item.Scene, item.Position, token, known, style, item.MatchId)),
                             cancellation, starterTexts, retired).ConfigureAwait(false);
                     else
                         baseVoiceCache.EnsureAdaptiveCapacity(signature, request.Position, retired);
                     prepared = await baseVoiceCache.PrepareAdaptiveAudio(draft.Value,
-                        (line, token) => SynthesizeChecked(voiceProfile, line, token, SpeechPurpose.Adaptive),
+                        (line, token) => SynthesizeChecked(voiceProfile, line, token, SpeechPurpose.Adaptive, request.MatchId),
                         cancellation).ConfigureAwait(false);
                 }
                 return (prepared, draft, (Exception)null);
@@ -2851,6 +2703,21 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
     }
 
     [HideFromIl2Cpp]
+    private static bool HasOpeningKickoff(MatchFrame frame)
+    {
+        var events = frame.CommentaryEvents;
+        if (events == null) return false;
+        var last = Math.Min(frame.CurrentLastEventIndex, events.Count - 1);
+        for (int i = Math.Max(0, frame.CurrentFirstEventIndex); i <= last; i++)
+        {
+            var gameEvent = events[i];
+            if (gameEvent != null && gameEvent.TimeSlice <= frame.CurrentTimeSlice &&
+                MatchSignal.IsOpeningKickoff(gameEvent.CommentaryEventID.ToString(), gameEvent.TimeSlice)) return true;
+        }
+        return false;
+    }
+
+    [HideFromIl2Cpp]
     private MatchSignal[] ReadSignals(MatchFrame frame, MatchMode mode)
     {
         var terminalOnly = mode != MatchMode.Highlights;
@@ -2958,6 +2825,8 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
         readingVoice = null;
         transcriptHttp?.Dispose();
         speechHttp?.Dispose();
+        if (usageLedger != null && !usageLedger.FlushAsync().GetAwaiter().GetResult())
+            Record("退出时部分用量未能保存，请检查磁盘空间和插件目录权限。");
     }
 
     private void Record(string message) => playbackLog.Write(message);

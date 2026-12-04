@@ -30,7 +30,7 @@ internal static class TacticalCommentaryCheck
             var payload = await request.Content.ReadAsStringAsync();
             using var json = System.Text.Json.JsonDocument.Parse(payload);
             var prompt = json.RootElement.GetProperty("messages")[0].GetProperty("content").GetString();
-            if (!prompt.Contains("最多50个字符", StringComparison.Ordinal))
+            if (!prompt.Contains("最多100个计费字符", StringComparison.Ordinal))
                 throw new InvalidDataException("A default tactical request must ask the writer for no more than 50 characters.");
             if (!prompt.Contains("canDeferAcrossHighlight"))
                 throw new InvalidDataException("The tactical writer must mark whether the unchanged line can follow another highlight.");
@@ -45,7 +45,7 @@ internal static class TacticalCommentaryCheck
             if (!prompt[sceneAt..rulesAt].StartsWith(sceneOpening, StringComparison.Ordinal))
                 throw new InvalidDataException("Ordinary and highlight requests must introduce the live commentator before the match data.");
             var output = prompt[rulesAt..];
-            if (!output.Contains("正文最多50个字符") || !output.Contains("text：") || !output.Contains("direction：") ||
+            if (!output.Contains("正文最多100个计费字符") || !output.Contains("text：") || !output.Contains("direction：") ||
                 !output.Contains("parameters：") || !output.Contains("canDeferAcrossHighlight：") || !output.Contains("backgroundIds：") ||
                 output.Contains("统计") || output.Contains("镜头或走势") || output.Contains("风格") || output.Contains("只用有依据") ||
                 output.Contains("一句自然") || output.Contains("点名") || output.Contains("猜测"))
@@ -358,13 +358,13 @@ internal static class TacticalCommentaryCheck
         var directory = Path.Combine(Path.GetTempPath(), "fm-budget-" + Guid.NewGuid().ToString("N"));
         try
         {
-            if (PluginConfiguration.Load(Path.Combine(directory, "old.json")).MatchStreamingBudgetYuan != 0.15m)
+            if (PluginConfiguration.Load(Path.Combine(directory, "old.json")).MatchStreamingBudgetCharacters != 1000)
                 throw new InvalidDataException("Old configurations must use the default match budget.");
             Directory.CreateDirectory(directory);
             var budget = new MatchStreamingBudget(0.15m);
             if (!budget.TryReserve(91) || budget.Used != 91)
                 throw new InvalidDataException("Reserve the first sentence in this visit.");
-            budget.SetLimit(0.30m);
+            budget.SetLimit(2000);
             if (budget.Limit != 2000 || budget.Used != 91)
                 throw new InvalidDataException("Changing settings must preserve usage within the visit.");
             var next = new MatchStreamingBudget(0.15m);
@@ -377,8 +377,23 @@ internal static class TacticalCommentaryCheck
                 throw new InvalidDataException("Concurrent sentences must share the current allowance.");
             var custom = Path.Combine(directory, "config.json");
             File.WriteAllText(custom, """{"matchStreamingBudgetYuan":0.10}""");
-            if (PluginConfiguration.Load(custom).MatchStreamingBudgetYuan != 0.10m)
+            if (PluginConfiguration.Load(custom).MatchStreamingBudgetCharacters != 666)
                 throw new InvalidDataException("A custom amount must load as a decimal.");
+            var closed = new HttpClient(new TestHttpHandler(_ => throw new Exception("No request expected.")));
+            closed.Dispose();
+            var unsent = new MatchStreamingBudget(20);
+            var preparation = new TacticalPreparation();
+            var sentence = new SpokenLine("测试。");
+            try
+            {
+                await new DoubaoSpeechClient(closed).SynthesizeAsync(testVoice, "测试。", default,
+                    allowDispatch: n => preparation.ReserveSpeech(sentence, unsent, n),
+                    onUndispatched: n => preparation.ReleaseUnsentSpeech(sentence, unsent, n));
+                throw new Exception("Disposed transport accepted the request.");
+            }
+            catch (ObjectDisposedException) { }
+            if (unsent.Used != 0 || !preparation.CanDispatch(sentence))
+                throw new InvalidDataException("Speech rejected before dispatch must release its budget and allow a retry.");
             using var deniedHttp = new HttpClient(new TestHttpHandler(_ =>
                 throw new InvalidDataException("A request rejected by the match budget must never reach the service.")));
             var voice = new ModelChoice("test", "test", System.Text.Json.Nodes.JsonNode.Parse(
@@ -418,13 +433,13 @@ internal static class TacticalCommentaryCheck
         {
             File.WriteAllText(path, "{}");
             var legacy = PluginConfiguration.Load(path);
-            if (legacy.TacticalAnalysisMaxCharacters != 50)
-                throw new InvalidDataException("An old configuration must default to 50 tactical characters.");
-            foreach (var invalid in new[] { "0", "-5", "2.5", "\"60\"", "null", "2147483648" })
+            if (legacy.TacticalAnalysisMaxCharacters != 100)
+                throw new InvalidDataException("The default tactical limit must be 100 billable characters.");
+            foreach (var invalid in new[] { "-5", "2.5", "\"60\"", "null", "2147483648" })
             {
                 File.WriteAllText(path, "{\"tacticalAnalysisMaxCharacters\":" + invalid + "}");
-                if (PluginConfiguration.Load(path).TacticalAnalysisMaxCharacters != 50)
-                    throw new InvalidDataException("An invalid tactical length must fall back to 50.");
+                try { PluginConfiguration.Load(path); throw new Exception("Invalid tactical limit accepted."); }
+                catch (InvalidDataException) { }
             }
 
             File.WriteAllText(path, """{"tacticalAnalysisMaxCharacters":91}""");
@@ -437,8 +452,8 @@ internal static class TacticalCommentaryCheck
 
             foreach (var (configuration, expectedLimit, sendLimit) in new[]
             {
-                (legacy, 50, 50), (configured, 91, 91),
-                (shorter, 12, 12), (configured, 91, 12),
+                (legacy, 100, 100), (configured, 182, 182),
+                (shorter, 24, 24), (configured, 182, 24),
             })
             {
                 var preparation = new TacticalPreparation();
@@ -447,13 +462,13 @@ internal static class TacticalCommentaryCheck
                 match.Observe(frame, 1, false, _ => true);
                 foreach (var length in new[] { sendLimit + 1, sendLimit })
                 {
-                    var text = new string('球', length - 1) + "。";
+                    var text = new string('球', (length - 1) / 2) + (length % 2 == 0 ? "！！" : "。");
                     var responseText = new TaskCompletionSource<string>();
                     using var textHttp = new HttpClient(new TestHttpHandler(async request =>
                     {
                         using var json = System.Text.Json.JsonDocument.Parse(await request.Content.ReadAsStringAsync());
                         var prompt = json.RootElement.GetProperty("messages")[0].GetProperty("content").GetString();
-                        if (!prompt.Contains($"最多{expectedLimit}个字符", StringComparison.Ordinal))
+                        if (!prompt.Contains($"最多{expectedLimit}个计费字符", StringComparison.Ordinal))
                             throw new InvalidOperationException("The tactical request must carry the loaded character limit.");
                         var jsonReply = System.Text.Json.JsonSerializer.Serialize(
                             new { choices = new[] { new { message = new { content = Reply(await responseText.Task) } } } });
@@ -476,7 +491,7 @@ internal static class TacticalCommentaryCheck
                         draft = new TacticalCommentary().WriteAsync(new TextModelClient(textHttp), model, frame,
                             "上半场", null, Array.Empty<MatchPlayer>(), token, maxCharacters: configuration.TacticalAnalysisMaxCharacters)))
                         throw new InvalidDataException("The tactical request did not reach the writer.");
-                    File.WriteAllText(path, $@"{{""tacticalAnalysisMaxCharacters"":{sendLimit}}}");
+                    File.WriteAllText(path, $@"{{""tacticalAnalysisMaxBillableCharacters"":{sendLimit}}}");
                     var reloaded = PluginConfiguration.Load(path);
                     responseText.SetResult(text);
                     try { await draft; }

@@ -1,6 +1,6 @@
 # FM AI解说员
 
-为 Football Manager（足球经理）从头开发的独立解说插件。在比赛中按事件播放中文解说，支持播报球员名、球队名和赛事名，并根据实播情况自动丰富语音。最小可用版在足球经理 27 上验证。按 `F8` 可以查看准备状态和切换已配置的模型。
+为 Football Manager（足球经理）从头开发的独立解说插件。在比赛中按事件播放中文解说，支持播报球员名、球队名和赛事名，并根据实播情况自动丰富语音。最小可用版在足球经理 27 上验证。按 F8（解说设置快捷键）可以配置和测试模型、修改解说风格、查看用量。
 
 项目正在开发。早期样例已在游戏内播出开球。比赛事件、录音选择和播放顺序可以用自建样例在游戏外验证。已确认的设计和待验证事项见 [项目方案](docs/plan.md)，统一用语见 [项目术语](GLOSSARY.md)，开发约定见 [AGENTS.md](AGENTS.md)。
 
@@ -53,6 +53,7 @@ uv run --locked python -m src.fm_ai_commentary.replay .local/sample-kickoff.wav
 ```powershell
 $env:FM27GameDir = 'D:/SteamLibrary/steamapps/common/Football Manager 27'
 dotnet build src/FmAiCommentary.Game/FmAiCommentary.Game.csproj -c Release
+./tests/check-game-registration.ps1 src/FmAiCommentary.Game/bin/Release/net6.0/FmAiCommentary.dll
 dotnet run --project tests/FmAiCommentary.AudioCheck -- .local/sample-kickoff.wav
 dotnet run --project tests/FmAiCommentary.AudioCheck -- --check-game-settings src/FmAiCommentary.Game/bin/Release/net6.0/FmAiCommentary.dll
 ```
@@ -67,7 +68,7 @@ dotnet run --project tests/FmAiCommentary.AudioCheck -- --check-game-settings sr
 
 见 [整包验收安装说明](docs/install-windows.md)。
 
-设置面板改动另做游戏内回归检查。按 F8 打开面板，确认标题、写词、配音和选项都显示中文。分别切换两项，关掉面板再打开，确认界面仍能显示并保留选择。上面的命令只能检查已知的字体调用问题，游戏内检查用于确认实际打开、显示和点击。
+上面的命令检查已知的字体调用和组件注册参数问题。面板能否打开、文字能否显示、选项能否点击，需要进游戏确认。按 F8 打开面板，查看标题、写词、配音和选项是否都显示中文。分别切换写词和配音选项，关闭面板再打开，确认两项选择都已保留。
 
 1. 在未启用其他解说插件的测试环境，用 Steam（游戏平台）的「浏览本地文件」打开包含 `fm.exe` 的游戏目录。确认测试环境已准备好 BepInEx（游戏插件加载器），保留待改文件的备份。独立分发包是否能一步复制完成，随最后一票验收。
 2. 游戏接入样例准备好后，把构建输出的 `FmAiCommentary.dll`（插件程序）和本机生成的 `sample-kickoff.wav`（开球录音）放入游戏目录下的 `BepInEx/plugins/FM-AI-Commentary/`。开球样例不需要模型密钥。
@@ -78,13 +79,15 @@ dotnet run --project tests/FmAiCommentary.AudioCheck -- --check-game-settings sr
 
 ## 模型配置样例
 
-把 [配置样例](src/FmAiCommentary.Game/Assets/config.example.json) 复制到插件目录并命名为 `config.json`。写词使用 OpenAI 兼容格式（多家服务共用的请求格式）。在 `endpoint`（完整请求地址）填服务提供的原址，在 `model`（模型名）填所选模型，并设置 `apiType`（接口类型）。`chat-completions`（聊天接口）继续写词和使用已有背景，旧配置省略该项时沿用此方式。`responses`（响应接口）支持写词，也可在同一个完整地址调用模型的网页搜索工具。账号需要密钥时，填写 `apiKey`。想保存多个写词模型或配音设置，在同一份文件内增加条目并使用独立的编号。游戏内按 `F8` 可以查看准备进度、从下拉菜单选择已配置的条目。比赛开始后保持音色一致，同音色的新录音从下一次适用事件起可用。
+首次启动会准备完整配置。在 F8（解说设置快捷键）的「服务设置」选择模型、填写完整请求地址和密钥。写词支持 OpenAI（解说模型服务商）的响应或聊天格式，也支持 Anthropic（提供 Claude 模型的服务商）的消息格式。DeepSeek（深度求索）选聊天格式并填写服务提供的完整地址。配音填写豆包的音色编号和密钥。可分别测试未保存的资料，点击「保存设置」后生效。多套模型可在同一份配置内用不同编号保存。[配置样例](src/FmAiCommentary.Game/Assets/config.example.json)
 
-`matchStreamingBudgetYuan`（单场流式配音预算）默认为 0.15 元，填 0 关闭智能解说的流式配音。修改后重开 `F8` 面板读取配置，本场按新配置计算上限。每次进入比赛都按配置从零累计用量，退出重进同一场也重新计算。暂停、回放、中场和加时沿用本次余额。预算只计比赛流式语音，写词、网页搜索和后台补录各自计量。余额不足时停止当场智能播报，精彩和普通固定录音继续播放。
+「解说风格」里保存的整段文字用于后续新写词。已有文稿和合格录音可以继续使用。初次准备按场景写出 89 条固定文稿并配音，重启后继续补缺。
 
-安装包带提示词和场景清单。选择写词模型与音色后，首次启动自动写出 89 条固定文稿并配音，已有合格录音可复用。比赛事件播放固定录音，射门只播结果。智能解说会根据现场走势、同一存档里已确认的球员经历和有出处的现实背景，选一句适合当下的话。可在配置文件的 `commentaryStyle`（解说风格）填写自己的风格，留空使用默认风格。重启后继续准备缺失项。
+在配置文件调整智能解说单句上限 `tacticalAnalysisMaxBillableCharacters`（默认 100 个计费字符）和 `matchStreamingBudgetCharacters`（单场实时配音上限，默认 1,000 个计费字符）。常用汉字按两个计费字符估算，中文标点按一个。单场上限填 0 即关闭实时配音，已有固定录音照常播放。
 
-正常进比赛即可使用本机资料。需要查现实背景时，把 `backgroundSearch.enabled`（后台网页搜索开关）改为 `true`（开启）。搜索与写词共用当前选中的模型、服务地址和密钥。服务或模型不支持网页搜索时，继续使用已有资料。默认关闭，仍可读取已有资料。比赛不会等搜索。相同问题只排一次，晚到的资料留给下一次合适的开口。搜索由服务商另行计费。详见[设置和用量说明](docs/install-windows.md#智能解说的背景资料)。
+「用量统计」默认显示最近 30 天，可选最近 7 天或全部，查看解说模型输入、输出词元和配音估算计费字符，以及各项场均用量。数字放得下时完整显示，空间不足时自动缩写。网页搜索并入解说模型，后台准备和连接测试也计入总量。切到「场次明细」，点选一场即可查看终场比分和各模型的请求次数、用量，缺失项显示「未记录」。
+
+新装默认开启联网搜索，旧配置保留已明确的选择。使用响应接口且服务支持搜索时，插件会用当前解说模型查现实背景。要关闭搜索，可在配置文件中将 `backgroundSearch.enabled`（后台网页搜索开关）设为 `false`（关闭）。[设置和用量说明](docs/install-windows.md#智能解说的背景资料)
 
 首版配音使用豆包语音合成 3.0。在火山引擎同一个项目内开通 3.0，把可用于 3.0 的音色编号填入 `voice`（音色编号），再填该项目的 `apiKey`（调用密钥）。保留样例里的 `provider`（服务提供方）和 `model`（模型名）。配音先用一句话交代足球解说的背景，再由每条打底单独指定语气、语速和音量。新配音使用豆包的默认音高，未设置的语速和音量也使用服务默认值。选择配音后，插件会在后台请求缺少的打底录音，已开赛的比赛继续用本场音色。密钥留空时只读取本机已有录音。 [火山引擎 3.0 语音接口](https://docs.volcengine.com/docs/doubao-voice/seed-tts-3-0-http-streaming?lang=zh)
 

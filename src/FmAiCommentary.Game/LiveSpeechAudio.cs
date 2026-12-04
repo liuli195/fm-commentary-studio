@@ -89,7 +89,7 @@ internal sealed class LiveSpeechAudio : IDisposable
     }
 
     internal LiveSpeechAudio(DoubaoSpeechClient speech, ModelChoice voice, CommentaryCue cue, LiveLine line,
-        bool capture = false, Func<int, bool> allowDispatch = null, double? requestedAt = null)
+        bool capture = false, Func<int, bool> allowDispatch = null, double? requestedAt = null, Action<int> onUndispatched = null)
     {
         Cue = cue;
         RequestedAt = requestedAt ?? cue.QueuedAt;
@@ -102,7 +102,7 @@ internal sealed class LiveSpeechAudio : IDisposable
         }
         cancellation.CancelAfter(TimeSpan.FromSeconds(20));
         Response = speech.SynthesizeAsync(voice, line.Text, cancellation.Token, line.Direction, line.Delivery,
-            audioChunk: Add, allowDispatch: allowDispatch, onDispatch: usage => Dispatched = usage);
+            audioChunk: Add, allowDispatch: allowDispatch, onDispatch: usage => Dispatched = usage, onUndispatched: onUndispatched);
     }
 
     private void Add(byte[] pcm)
