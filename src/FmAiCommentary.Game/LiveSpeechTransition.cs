@@ -20,7 +20,7 @@ internal static class LiveSpeechTransition
             audio.Deferred = true;
             return LiveSpeechReadiness.Deferred;
         }
-        if (!audio.Deferred && MatchCommentary.HasExpired(audio.Cue, now, audio.RequestedAt))
+        if (audio.Cue.TacticalTopic == null && !audio.Deferred && MatchCommentary.HasExpired(audio.Cue, now, audio.RequestedAt))
             return LiveSpeechReadiness.Expired;
         if (!audio.Ready)
             return LiveSpeechReadiness.Waiting;

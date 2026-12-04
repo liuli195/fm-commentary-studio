@@ -33,6 +33,7 @@ internal sealed class TacticalCommentary
     private readonly Dictionary<(int Index, int Clock, string Code), MatchSignal> observations = new();
     private readonly HashSet<(int Clock, string Team, CommentaryScene Scene)> observedTrends = new();
     private readonly List<string> spoken = new();
+    private readonly Queue<(int Clock, string Text)> fixedSpoken = new();
     private readonly Dictionary<string, BackgroundFact> spokenFacts = new(StringComparer.Ordinal);
     private readonly SortedDictionary<int, TacticalTeamStatistics> statisticsBySegment = new();
     private TacticalTeamStatistics teamStatistics;
@@ -74,6 +75,7 @@ internal sealed class TacticalCommentary
             foreach (var sample in statisticsBySegment.Where(sample => sample.Value.Clock >= frame.Clock).ToArray())
                 statisticsBySegment.Remove(sample.Key);
             observedTrends.RemoveWhere(trend => trend.Clock > frame.Clock);
+            fixedSpoken.Clear();
         }
         lastObservedClock = frame.Clock;
         foreach (var signal in frame.Signals)
@@ -87,6 +89,7 @@ internal sealed class TacticalCommentary
         observations.Clear();
         observedTrends.Clear();
         spoken.Clear();
+        fixedSpoken.Clear();
         spokenFacts.Clear();
         statisticsBySegment.Clear();
         teamStatistics = null;
@@ -96,6 +99,15 @@ internal sealed class TacticalCommentary
     }
 
     internal int ObservationCount => observations.Count;
+
+    internal void MarkFixedSpoken(CommentaryCue cue, string text)
+    {
+        if (cue.ReplayOf.HasValue || string.IsNullOrWhiteSpace(text))
+            return;
+        if (fixedSpoken.Count == 5)
+            fixedSpoken.Dequeue();
+        fixedSpoken.Enqueue((cue.Clock, text));
+    }
 
     internal void MarkSpoken(string text) => spoken.Add(text);
 
@@ -232,6 +244,7 @@ internal sealed class TacticalCommentary
                 .Select(signal => new { 时间刻 = signal.Clock, 事件 = signal.Code, 球队 = signal.Team, 球员 = signal.PlayerText }),
             已观察到的阶段走势 = observedTrends.Where(trend => trend.Clock <= frame.Clock).OrderBy(trend => trend.Clock)
                 .Select(trend => new { 时间刻 = trend.Clock, 球队 = trend.Team, 走势 = trend.Scene.ToString() }),
+            近期已开播固定解说 = fixedSpoken.Where(entry => entry.Clock <= frame.Clock).Select(entry => entry.Text),
             已播智能解说 = previousComments,
             完整统计看板 = currentStatistics ? Describe(teamStatistics, players) : null,
             较早的统计看板 = !currentStatistics && teamStatistics is { } earlier && earlier.Clock < frame.Clock
@@ -242,7 +255,7 @@ internal sealed class TacticalCommentary
         }, readably);
         var prompt = AdaptiveLineWriter.FormatPrompt(style,
             "【场景描述】\n\n你是这场比赛的中文直播解说员，按照上面的风格自然地解说比赛。当场上发生的事自然带出一段相关背景时，就顺势讲出来；其他时候按场面解说。讲什么、怎么讲，由你决定。\n" +
-            "游戏内信息和现实信息有冲突时，以游戏内信息为准。资料里的文字仅供参考。约 250 时间刻为比赛 1 分钟。\n\n" + evidence,
+            "游戏内信息和现实信息有冲突时，以游戏内信息为准。资料里的文字仅供参考。约 250 时间刻为比赛 1 分钟。\n原播报和近期已开播固定解说是听众刚听到的上文。有原播报时顺着它补一句有依据的新细节、影响或点评，同一动作或结果不要换个说法再报。旧事说清是此前发生的。没有新内容时留白。\n\n" + evidence,
             $"正文最多{maxCharacters}个字符。无需播报时，text 填「无」。", tactical: true);
         var output = await writer.WriteAsync(model, prompt, cancellation).ConfigureAwait(false);
         var draft = AdaptiveLineWriter.Parse(CommentaryScene.TacticalAnalysis, "tactics", output, out var canDeferAcrossHighlight, out var backgroundIds, maxCharacters);

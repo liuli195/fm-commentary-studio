@@ -393,6 +393,7 @@ internal sealed class MatchCommentary
     private bool penaltyUnderReview;
     private (int Clock, double At)? lastDisallowedPlayback;
     private CommentaryCue readyTactical;
+    private CommentaryCue followUpOriginal;
     private (string Kind, string Team, int Clock)? activeSetPiece;
     private (string Kind, string Team)? unmatchedGoalSetPiece;
     private string recentGoalSetPiece;
@@ -516,8 +517,9 @@ internal sealed class MatchCommentary
         TacticalTopicApplies(cue.TacticalTopic) &&
         (frame.Mode == MatchMode.Replay ||
             context.Home == frame.HomeGoals && context.Away == frame.AwayGoals &&
-            context.Phase == TacticalContentPhase(frame) && WithinWindow(frame.Clock, context.Clock, TacticalTeamStatistics.MaximumAge) &&
-            (cue.LiveLine is not { CanDeferAcrossHighlight: false } ||
+            context.Phase == TacticalContentPhase(frame) &&
+            (cue.TacticalTopic != null || WithinWindow(frame.Clock, context.Clock, TacticalTeamStatistics.MaximumAge)) &&
+            (cue.TacticalTopic != null || cue.LiveLine is not { CanDeferAcrossHighlight: false } ||
                 !statisticsRevision.HasValue || !context.StatisticsRevision.HasValue || statisticsRevision == context.StatisticsRevision));
 
     internal bool TacticalTopicApplies(CommentaryCue source)
@@ -552,7 +554,7 @@ internal sealed class MatchCommentary
         tacticalFrame is { } frame && TacticalPhase(frame) == null || HasTacticalHighlight(now);
 
     internal bool TacticalLineObsolete(CommentaryCue cue, double now, CommentaryCue selected = null, CommentaryCue playing = null) =>
-        cue.LiveLine is { CanDeferAcrossHighlight: false } && (HasTacticalHighlight(now) ||
+        cue.TacticalTopic == null && cue.LiveLine is { CanDeferAcrossHighlight: false } && (HasTacticalHighlight(now) ||
             cue.TacticalContext is { } context && context.HighlightRevision != TacticalHighlightRevision ||
             selected != null && BroadcastTier(selected.Scene) == 2 || playing != null && BroadcastTier(playing.Scene) == 2);
 
@@ -860,9 +862,10 @@ internal sealed class MatchCommentary
     }
 
     internal CommentaryDecision Observe(MatchSnapshot frame, double now, bool playing, Func<CommentaryCue, bool> hasRecording,
-        CommentaryCue readyTactical = null, bool allowTactics = true)
+        CommentaryCue readyTactical = null, bool allowTactics = true, CommentaryCue followUpOriginal = null)
     {
         this.readyTactical = readyTactical;
+        this.followUpOriginal = followUpOriginal;
         tacticalFrame = frame;
         tacticsAllowed = allowTactics;
         if (!tacticsAllowed)
@@ -1428,10 +1431,19 @@ internal sealed class MatchCommentary
         var fastForwarding = tacticalFrame is { FastForwarding: true };
         var kickoffAfterIntroduction = !playing && introductionPlayed &&
             pending.Any(cue => cue.Scene == CommentaryScene.Kickoff);
+        if (followUpOriginal != null && TacticalTopicApplies(followUpOriginal) &&
+            tacticalFrame is { FastForwarding: false, Mode: not MatchMode.Replay })
+            DiscardPending(cue => QueuePriority(cue).Tier < 2, "精彩接话窗口");
         var nextIndex = -1;
-        for (var i = 0; i < pending.Count; i++)
+        CommentaryCue next = null;
+        for (var i = 0; i < pending.Count + (readyTactical == null ? 0 : 1); i++)
         {
-            var cue = pending[i];
+            var cue = i == pending.Count ? readyTactical : pending[i];
+            var prepared = ReferenceEquals(cue, readyTactical);
+            if (prepared && (playing || stopCurrent || protectingIntroduction || kickoffAfterIntroduction ||
+                tacticalFrame is not { FastForwarding: false, Mode: not MatchMode.Replay } readyFrame ||
+                !TacticalContentApplies(cue, readyFrame) || TacticalLineObsolete(cue, now)))
+                continue;
             var candidate = cue.Scene;
             if (fastForwarding && candidate != CommentaryScene.Kickoff && !IsFullTime(candidate) ||
                 cue.QueuedAt + cue.PlaybackDelay > now ||
@@ -1450,18 +1462,12 @@ internal sealed class MatchCommentary
             if ((permitted == null || permitted(cue)) &&
                 (candidate != CommentaryScene.TacticalAnalysis || !playing && CanStartPreparedTactical(cue, now)) &&
                 (!playing || protectingIntroduction || IsFullTime(candidate) || IsHalftimeScene(candidate) || CanInterrupt(cue)) &&
-                (nextIndex < 0 || QueuePriority(cue).CompareTo(QueuePriority(pending[nextIndex])) > 0))
+                (next == null || QueuePriority(cue).CompareTo(QueuePriority(next)) > 0))
+            {
+                next = cue;
                 nextIndex = i;
+            }
         }
-
-        var next = nextIndex < 0 ? null : pending[nextIndex];
-        // A prepared voice competes with the queued recordings before either can be taken.
-        if (readyTactical is { } ready && !playing && !stopCurrent && !protectingIntroduction && !kickoffAfterIntroduction &&
-            !fastForwarding && tacticalFrame is { Mode: not MatchMode.Replay } readyFrame &&
-            (permitted == null || permitted(ready)) && CanStartPreparedTactical(ready, now) &&
-            TacticalContentApplies(ready, readyFrame) && !TacticalLineObsolete(ready, now) &&
-            (next == null || QueuePriority(ready).CompareTo(QueuePriority(next)) > 0))
-            next = ready;
         if (next == null)
             return new CommentaryDecision(null, stopCurrent: stopCurrent);
         if (!ReferenceEquals(next, readyTactical))
@@ -2537,7 +2543,8 @@ internal sealed class MatchCommentary
             reportSkip?.Invoke(cue, "同类事件已在队列中");
             return;
         }
-        if (tacticalFrame is { FastForwarding: false, Mode: not MatchMode.Replay } frame && IsConfirmedHighlight(cue))
+        if (tacticalFrame is { FastForwarding: false, Mode: not MatchMode.Replay } frame &&
+            TacticalIntervalElapsed(cue.QueuedAt) && IsConfirmedHighlight(cue))
             reportHighlightQueued?.Invoke(cue, frame, TacticalContentPhase(frame));
         if (cue.LiveLine == null && !RecordingAvailable(cue, hasRecording))
         {

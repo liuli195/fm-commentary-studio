@@ -141,7 +141,7 @@ internal static class BackgroundPlaybackCheck
                 }
                 var opening = 31d + pass * 31;
                 CommentaryCue Select(MatchSnapshot frame, double now) => preparation.Observe(match, frame, now, false,
-                    _ => false, _ => true, true, true, out _).Next;
+                    cue => cue.Scene == CommentaryScene.Woodwork, _ => true, true, true, out _).Next;
                 if (pass == 0)
                 {
                     writer.Observe(prior);
@@ -159,7 +159,12 @@ internal static class BackgroundPlaybackCheck
                     preparation.OfferWhole();
                 }
                 writer.Observe(source);
-                Select(source, opening);
+                var original = Select(source, opening);
+                if (original != null)
+                {
+                    match.MarkPlaybackStarted(original, opening);
+                    preparation.RememberHighlightText(original, "射门打在门柱上。");
+                }
                 Task<LiveLine> draft = null;
                 var hasSource = false;
                 using var localWriter = new HttpClient(new TestHttpHandler(async req =>
@@ -216,6 +221,8 @@ internal static class BackgroundPlaybackCheck
                 using var sound = preparation.Speech;
                 if (sound == null) throw new InvalidDataException("No audio prepared: " + question);
                 await sound.Response.WaitAsync(TimeSpan.FromSeconds(3));
+                if (original != null)
+                    preparation.EndOriginal(original, opening + 0.5, natural: true);
                 var chosen = Select(source, opening + 0.5);
                 if (chosen != sound.Cue) throw new InvalidDataException("The regular selector missed the completed " + question);
                 match.MarkPlaybackStarted(chosen, opening + 0.5);

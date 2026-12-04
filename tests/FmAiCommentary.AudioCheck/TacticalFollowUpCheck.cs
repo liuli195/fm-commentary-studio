@@ -41,18 +41,32 @@ internal static class TacticalFollowUpCheck
             requestedAt: cue.QueuedAt);
 
         var source = Frame(1000, 1, "EventShotHitsPost");
-        Check(Select(source, 30, recordings: false) == null, "A missing fixed recording should remain silent.");
+        var missing = new TacticalPreparation();
+        var missingMatch = new MatchCommentary(reportHighlightQueued: missing.OfferHighlight);
+        Check(missing.Observe(missingMatch, source, 30, false, _ => false, _ => true, true, true, out _).Next == null,
+            "A missing fixed recording should remain silent.");
+        Check(!missing.TryStartWriting(missingMatch, source, 30, 0,
+            (_, _) => throw new InvalidOperationException("Do not write a follow-up when no fixed recording opened.")),
+            "A missing fixed recording cannot start a follow-up.");
+        var openedOriginal = Select(source, 30.2);
+        Check(openedOriginal?.Scene == CommentaryScene.Woodwork, "Use the existing fixed highlight selector.");
+        match.MarkPlaybackStarted(openedOriginal, 30.2);
+        preparation.RememberHighlightText(openedOriginal, "打中横梁。");
         var written = new TaskCompletionSource<LiveLine>();
         var writes = 0;
         (CommentaryCue Cue, string OriginalText)? offered = null;
-        Check(preparation.TryStartWriting(match, source, 30, 0, (topic, _) =>
+        Check(preparation.TryStartWriting(match, Frame(1010), 30.2, 0, (topic, _) =>
         {
-            Check(topic?.Cue.Source == "EventShotHitsPost" && topic.Value.Cue.SignalIndex == 1,
-                "A confirmed highlight can offer facts without a fixed recording.");
+            Check(topic?.Cue == openedOriginal && topic.Value.OriginalText == "打中横梁。",
+                "Writing receives only the confirmed, actually started recording's text.");
             offered = topic;
             writes++;
             return written.Task;
-        }), "A confirmed highlight should enter the unified preparation path.");
+        }), "An actually started highlight should enter the unified preparation path.");
+        preparation.CancelFollowUp();
+        preparation.OfferWhole();
+        Check(preparation.TryStartWriting(match, Frame(1010), 30.3, 0, (_, _) => written.Task),
+            "A later whole-match opportunity uses the same writing interface.");
 
         var throwIn = Select(Frame(1080, 2, "EventRestartThrowIn"), 34);
         Check(throwIn?.Scene == CommentaryScene.ThrowInAwarded, "Writing must not block ordinary playback.");
@@ -160,8 +174,9 @@ internal static class TacticalFollowUpCheck
         var anotherHighlight = Select(Frame(1110, 4, "EventShotHitsBar"), 38);
         Check(anotherHighlight?.Scene == CommentaryScene.Woodwork, "A newly eligible highlight keeps its priority.");
         match.MarkPlaybackStarted(anotherHighlight, 38);
-        Check(Select(Frame(1120, 5, "EventRestartThrowIn"), 40, timing: false)?.Scene == CommentaryScene.ThrowInAwarded,
-            "When timing prevents tactical playback, ordinary playback retains its existing rules.");
+        var ordinaryDuringTimingLoss = Select(Frame(1120, 5, "EventRestartThrowIn"), 40, timing: false);
+        Check(ordinaryDuringTimingLoss?.Scene == CommentaryScene.ThrowInAwarded,
+            $"When timing prevents tactical playback, ordinary playback retains its existing rules. Got {ordinaryDuringTimingLoss?.Scene}.");
         var selected = Select(Frame(1140, 6, "EventRestartThrowIn"), 41);
         Check(ReferenceEquals(selected, paid.Cue) && Select(Frame(1140), 41, playing: true) == null &&
             paid.Dispatched?.RequestId == handler.RequestId && handler.Calls == 1,
@@ -196,6 +211,7 @@ internal static class TacticalFollowUpCheck
         var award = review.Observe(reviewMatch, awardedFrame, 72, false, _ => true, _ => true, true, true, out _).Next;
         Check(award?.Scene == CommentaryScene.VarPenaltyConfirmed, "The confirmed penalty must supply a topic.");
         reviewMatch.MarkPlaybackStarted(award, 72);
+        review.RememberHighlightText(award, "裁判确认点球。");
         var pendingPenalty = new TaskCompletionSource<LiveLine>();
         Check(review.TryStartWriting(reviewMatch, awardedFrame, 72, 0, (topic, _) =>
         {
@@ -235,6 +251,9 @@ internal static class TacticalFollowUpCheck
         Check(!interval.TryStartWriting(intervalMatch, intervalFrame, 104.99, 0,
             (_, _) => throw new InvalidOperationException("Writing must still use the existing interval.")),
             "The same existing interval governs preparation, even if the queue is empty.");
+        Check(!interval.TryStartWriting(intervalMatch, intervalFrame, 105, 0,
+            (_, _) => throw new InvalidOperationException("An old opportunity cannot return at the interval boundary.")),
+            "An opportunity skipped inside the interval is dropped.");
         Check(intervalMatch.Observe(intervalFrame, 104.99, false, _ => true, ready).Next == null &&
             ReferenceEquals(intervalMatch.Observe(intervalFrame, 105, false, _ => true, ready).Next, ready),
             "The production selector chooses a ready line only when the actual interval elapses.");
@@ -259,7 +278,60 @@ internal static class TacticalFollowUpCheck
         Check(pendingToken.IsCancellationRequested && resetFlow.Speech == null,
             "Leaving the match cancels writing and ignores late results.");
 
-        Console.WriteLine("Tactical playback: shared topic preparation, normal queue priority, real opening interval and paid speech verified.");
+        foreach (var (readyAt, window, newHighlight, expected) in new[]
+        {
+            (11.99, 1.0, false, (CommentaryScene?)CommentaryScene.TacticalAnalysis),
+            (12.0, 0.0, false, (CommentaryScene?)CommentaryScene.TacticalAnalysis),
+            (12.99, 1.0, false, (CommentaryScene?)CommentaryScene.TacticalAnalysis),
+            (13.0, 1.0, false, (CommentaryScene?)CommentaryScene.TacticalAnalysis),
+            (13.001, 1.0, false, (CommentaryScene?)null),
+            (12.5, 1.0, true, (CommentaryScene?)CommentaryScene.Woodwork),
+        })
+        {
+            var follow = new TacticalPreparation();
+            var selector = new MatchCommentary(reportHighlightQueued: follow.OfferHighlight);
+            using var followHandler = new LocalSpeech();
+            using var followHttp = new HttpClient(followHandler);
+            var followVoice = new DoubaoSpeechClient(followHttp);
+            CommentaryCue Next(MatchSnapshot frame, double now, bool playing = false) =>
+                follow.Observe(selector, frame, now, playing, _ => true, _ => true, true, true, out _).Next;
+
+            var frame = Frame(1700, 1, "EventShotHitsPost");
+            var original = Next(frame, 10);
+            Check(original?.Scene == CommentaryScene.Woodwork, "The fixed highlight opens first.");
+            selector.MarkPlaybackStarted(original, 10);
+            follow.RememberHighlightText(original, "射门打在门柱上。");
+            Check(follow.TryStartWriting(selector, frame, 10, 0, (_, _) => Task.FromResult(line), window),
+                "Start writing while the original is speaking.");
+            follow.AdvanceWriting(selector, frame, 10.2, 0,
+                cue => new LiveSpeechAudio(followVoice, voice, cue, line), _ => throw new InvalidOperationException());
+            using var audio = follow.Speech;
+            if (readyAt < 12)
+            {
+                followHandler.Complete(response);
+                await audio.Response.WaitAsync(TimeSpan.FromSeconds(3));
+                Check(Next(Frame(1701), readyAt, playing: true) == null, "An early reply cannot interrupt the original.");
+            }
+            Check(follow.EndOriginal(original, 12, natural: true), "The real finish starts the window.");
+            if (readyAt > 12)
+                Check(Next(Frame(1702, 2, "EventRestartThrowIn"), 12) == null,
+                    "Ordinary candidates arriving during the window are skipped.");
+            if (readyAt >= 12)
+            {
+                followHandler.Complete(response);
+                await audio.Response.WaitAsync(TimeSpan.FromSeconds(3));
+            }
+            var after = newHighlight ? Frame(1703, 3, "EventShotHitsBar") : Frame(1703);
+            var next = Next(after, Math.Max(12, readyAt));
+            Check(next?.Scene == expected, $"Select exactly the eligible line at {readyAt}, window {window}. Got {next?.Scene}.");
+            if (next?.Scene == CommentaryScene.TacticalAnalysis)
+                selector.MarkPlaybackStarted(next, Math.Max(12, readyAt));
+            follow.DetachSpeech();
+            if (!newHighlight)
+                Check(Next(Frame(1704), 14.5) == null, "Neither the follow-up nor skipped ordinary cues can be replayed.");
+        }
+
+        Console.WriteLine("Tactical playback: shared topic preparation, bounded highlight follow-up, real opening interval and paid speech verified.");
     }
 
     private sealed class TemporarySaveForCommentary : IDisposable
