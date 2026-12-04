@@ -19,13 +19,25 @@ using UnityEngine.UIElements;
 
 namespace FmAiCommentary;
 
-[BepInPlugin("fm-ai-commentary.core", "FM AI解说员", "0.1.0")]
+[BepInPlugin("fm-ai-commentary.core", "FM AI解说员", Plugin.CurrentVersion)]
 public sealed class Plugin : BasePlugin
 {
+    internal const string CurrentVersion = "0.1.0";
+
     public override void Load()
     {
-        var probe = AddComponent<MatchPlaybackProbe>();
-        probe.Startup(Path.Combine(Paths.PluginPath, "FM-AI-Commentary"), message => Log.LogWarning(message));
+        Log.LogInfo("解说插件开始加载。");
+        try
+        {
+            var probe = AddComponent<MatchPlaybackProbe>();
+            probe.Startup(Path.Combine(Paths.PluginPath, "FM-AI-Commentary"), message => Log.LogWarning(message));
+            Log.LogInfo("解说插件初始化完成。");
+        }
+        catch (Exception error)
+        {
+            Log.LogError($"解说插件初始化失败（{error.GetType().Name}）。");
+            throw;
+        }
     }
 }
 
@@ -118,6 +130,8 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
     private LiveSpeechAudio liveSpeech => tacticalPreparation.Speech;
     private bool originalEndedThisFrame;
     private readonly PlaybackTimeline playbackTimeline = new();
+    private (long Fixture, FixtureDisplayNames? Names, string Date)? reportedFixture;
+    private MatchSnapshot diagnosticFrame;
     private int tacticalTraceCount;
     private AudioClip.PCMReaderCallback livePcmReader;
     private readonly TacticalCommentary tactics = new();
@@ -189,7 +203,10 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
     internal void Startup(string directory, Action<string> reportLogFailure)
     {
         playbackLog = new PlaybackLog(Path.Combine(directory, "probe.log"), reportLogFailure);
-        playbackLog.Write(FormattableString.Invariant($"插件已加载，{DateTimeOffset.UtcNow:O}"));
+        var gameVersion = Application.version;
+        var engineVersion = Application.unityVersion;
+        var loaderVersion = typeof(Paths).Assembly.GetName().Version;
+        Record(FormattableString.Invariant($"插件开始加载：{DateTimeOffset.UtcNow:O}，插件 {Plugin.CurrentVersion}，加载器 {loaderVersion}，游戏版本 {gameVersion ?? "未取得"}，引擎 {engineVersion ?? "未取得"}"));
         savedHistory = new SaveHistoryReader(directory);
         try { SaveLoadObserver.Install(savedCareer, Record); }
         catch (Exception) { Record("无法确认存档来源，智能解说继续使用比赛画面。"); }
@@ -243,17 +260,17 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         voiceLock = new MatchVoiceLock(recordings, baseVoiceCache.RememberLastVoice);
         readingPreviousVoice = Task.Run(ReadPreviousStarters);
         commentary = new MatchCommentary(
-            (cue, reason) => Record($"未播放：{cue.Scene}，{cue.Source}，{cue.Clock}，{reason}"),
+            (cue, reason) => NotePlayback(cue, null, "未播放", reason),
             reportMissing: cue => RegisterMissingRecording(cue, false),
             reportDedicatedMissing: RegisterMissingRecording,
             reportTrendQueued: cue =>
             {
                 tacticalOpportunity = true;
-                tactics.ObserveTrend(cue);
-                Record(playbackTimeline.Note(cue, cue.QueuedAt, DateTimeOffset.UtcNow, "入队", "组 走势"));
+                    tactics.ObserveTrend(cue);
             }, reportHighlightQueued: tacticalPreparation.OfferHighlight,
-            reportConfirmedGoal: (cue, frame) => background.ObserveIncident(backgroundScope, frame, cue));
-        tacticalPreparation.ReportFollowUp = Record;
+            reportConfirmedGoal: (cue, frame) => background.ObserveIncident(backgroundScope, frame, cue),
+            reportQueued: cue => NotePlayback(cue, null, "入队", MatchCommentary.RoutinePlaybackGroup(cue)));
+        tacticalPreparation.ReportDiagnostic = NotePlayback;
         configPath = Path.Combine(directory, "config.json");
         LoadConfiguration();
         var audioRoot = Path.Combine(directory, "audio");
@@ -333,6 +350,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         LoadPosition(CommentaryScene.VarPenaltyConfirmed, audioRoot, "varpenaltyconfirmed/late-immediate");
         for (var minutes = 1; minutes <= 6; minutes++)
             LoadPosition(CommentaryScene.AddedTimeLevel, audioRoot, $"addedtime/minutes{minutes}");
+        Record(FormattableString.Invariant($"插件初始化完成：{DateTimeOffset.UtcNow:O}，设置入口已就绪"));
     }
 
     [HideFromIl2Cpp]
@@ -357,7 +375,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         }
         catch (Exception error)
         {
-            Record($"录音加载失败：{name}，{error.Message}");
+            Record($"录音加载失败：{name}，{error.GetType().Name}");
         }
     }
 
@@ -385,7 +403,10 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
             }
             try
             {
+                var wasOpen = panelOpen;
                 UpdateSettingsPanel();
+                if (!wasOpen && panelOpen)
+                    Record("解说设置面板打开成功。");
             }
             catch (Exception error)
             {
@@ -907,6 +928,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
                 }
                 PrepareMatchNames(now);
                 PrepareSavedHistory(matchController, now);
+                RecordFixture(matchId);
             }
             if (lineup)
             {
@@ -981,6 +1003,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         }
         PrepareMatchNames(now);
         PrepareSavedHistory(matchController, now);
+        RecordFixture(matchId);
         playbackController = matchController?.Pointer ?? IntPtr.Zero;
         if (tacticalBudget == null && configuration != null)
         {
@@ -990,7 +1013,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         var signals = ReadSignals(frame, mode);
         foreach (var signal in signals)
             if (reportedSignals.Add((signal.Index, signal.Clock, signal.Code)))
-                Record($"已读到比赛事件：{signal.Code}，{signal.Clock}，编号 {signal.Index}");
+                Record(FormattableString.Invariant($"已读到比赛事件：{signal.Code}，{signal.Clock}，编号 {signal.Index}，场次 {playbackTimeline.Match:N}，{DateTimeOffset.UtcNow:O}，运行秒 {now:F3}，模式 {gameMode}，快进 {fastForwarding}"));
 
         var matchCompetition = ReadCompetition();
         var needLeagueFixture = atFullTime && !commentary.HasFinished || frame.CurrentTimeSlice <= 60 || signals.Any(signal => MatchSignal.IsFinalResult(signal.Code));
@@ -1075,7 +1098,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
     [HideFromIl2Cpp]
     private void ResetTacticalMatch()
     {
-        tacticalPreparation.CancelWriting();
+        tacticalPreparation.CancelWriting("比赛切换");
         tacticalInput = null;
         tacticalStatisticsReader.Reset();
         matchDate.Reset();
@@ -1111,6 +1134,9 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         nextTrophyScan = 0;
         reportedPlayback = null;
         reportedScore = null;
+        reportedFixture = null;
+        diagnosticFrame = null;
+        playbackTimeline.NextMatch();
         reportedSignals.Clear();
         reportedScorers.Clear();
         roster = Array.Empty<MatchPlayer>();
@@ -1162,9 +1188,10 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
     [HideFromIl2Cpp]
     private void ObservePlayback(MatchSnapshot snapshot, float now, bool keepTacticalTiming = true)
     {
+        diagnosticFrame = snapshot;
         var statisticsRevision = tactics.CurrentStatisticsRevision(snapshot);
         if (!keepTacticalTiming || snapshot.Mode == MatchMode.Replay)
-            tacticalPreparation.ForgetHighlight();
+            tacticalPreparation.ForgetHighlight("进入回放或失去正常播放时机");
         if (!keepTacticalTiming)
             commentary.DiscardTactics(keepAnalysis: true);
         if (tacticalInput is { } timed && snapshot.Mode != MatchMode.Replay &&
@@ -1193,7 +1220,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         if (liveSpeech is { Started: true })
         {
             if (decision.StopCurrent || decision.FadeCurrent)
-                EndLiveSpeech("比赛事件接管");
+                EndLiveSpeech(decision.Next is { } takeover ? $"比赛事件接管，{takeover.DiagnosticReference}" : "比赛事件接管");
             else if (decision.Next == null)
                 AdvanceLiveSpeech(now);
         }
@@ -1220,8 +1247,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         }
         if (decision.StopCurrent && speaker != null && speaker.isPlaying && liveSpeech is not { Started: true })
         {
-            StopPlayback(now);
-            Record("按比赛信号停止当前播报。");
+            StopPlayback(now, decision.Next is { } replacement ? $"比赛事件接管，{replacement.DiagnosticReference}" : "比赛信号停止当前播报");
         }
         if (decision.FadeCurrent && fadeStarted < 0f && liveSpeech is not { Started: true })
             Fade(now);
@@ -1243,14 +1269,14 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         {
             if (liveSpeech == null)
                 tacticalPreparation.CancelFollowUp("配音设置或额度不可用");
-            tacticalPreparation.CancelWriting();
-            tacticalPreparation.ForgetHighlight();
+            tacticalPreparation.CancelWriting("配音设置或额度不可用");
+            tacticalPreparation.ForgetHighlight("配音设置或额度不可用");
             tacticalOpportunity = false;
             return;
         }
         if (!keepTiming || snapshot.Mode == MatchMode.Replay)
         {
-            tacticalPreparation.ForgetHighlight();
+            tacticalPreparation.ForgetHighlight("进入回放或失去正常播放时机");
             tacticalOpportunity = false;
             return;
         }
@@ -1316,7 +1342,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
     private void DiscardUnplayedAnalysis()
     {
         tacticalPreparation.CancelFollowUp("比赛资料或设置已更新");
-        tacticalPreparation.CancelWriting();
+        tacticalPreparation.CancelWriting("比赛资料或设置已更新");
         commentary.DiscardTacticalAnalysis();
         if (liveSpeech is { Started: false })
             EndLiveSpeech("智能解说资料已更新");
@@ -1881,7 +1907,10 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
                 $"相邻同句已拦截：{DateTimeOffset.UtcNow:O}，{cue.Scene}，{cue.AudioPosition ?? RecordingCatalog.DefaultPosition(cue.Scene)}，{cue.Source}，{cue.Clock}，{rejected.Clip.Name}，{gap}，{action}"));
         }
         if (selection == null)
+        {
+            NotePlayback(cue, now, "未播放", rejected != null ? "相邻同句拦截，无替代录音" : "未找到可用录音");
             return false;
+        }
         var recording = selection.Clip;
 
         var name = recording.Name;
@@ -1890,21 +1919,23 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
             decoded.Channels, decoded.SampleRate, stream: false);
         if (clip == null)
         {
-            Record($"录音未能开播：{name}，无法创建录音");
+            NotePlayback(cue, now, "开播失败", $"录音 {name}，无法创建录音");
             commentary.RetryFailedRecording(cue, name, activeRecordings, now);
             return false;
         }
         if (!clip.SetData(decoded.Samples, 0))
         {
             Destroy(clip);
-            Record($"录音未能开播：{name}，无法写入录音数据");
+            NotePlayback(cue, now, "开播失败", $"录音 {name}，无法写入录音数据");
             commentary.RetryFailedRecording(cue, name, activeRecordings, now);
             return false;
         }
 
-        Record($"录音已挂到播放器：{name}，{cue.Source}，{cue.Clock}");
+        NotePlayback(cue, now, "交给播放器", $"录音 {name}");
         if (liveSpeech is { Started: true })
-            EndLiveSpeech("更新的精彩事件接管");
+            EndLiveSpeech($"更新的精彩事件接管，{cue.DiagnosticReference}");
+        if (playbackTimeline.Current is { } interrupted && speaker != null && speaker.isPlaying)
+            NotePlayback(interrupted, now, "被接管", cue.DiagnosticReference);
         if (StartPlayback(clip, now))
         {
             playingSelection = selection;
@@ -1926,7 +1957,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
                 Record($"实播录音用途：{recordingScene}，{selection.Position}，{cue.Clock}");
             return true;
         }
-        Record($"录音未能开播：{name}");
+        NotePlayback(cue, now, "开播失败", $"录音 {name}，播放器未启动");
         commentary.RetryFailedRecording(cue, name, activeRecordings, now);
         return false;
     }
@@ -1987,7 +2018,12 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
     private void CommitStartedPlayback(CommentaryCue cue, SpokenLine speech, float now, bool statisticsChanged,
         RecordingSelection recording = null)
     {
-        Record(playbackTimeline.Begin(cue, now, DateTimeOffset.UtcNow, MatchCommentary.RoutinePlaybackGroup(cue)));
+        var frame = diagnosticFrame;
+        var context = frame == null ? "当前画面未取得" :
+            $"当前比赛时刻 {frame.Clock}，模式 {frame.Mode}，快进 {frame.FastForwarding}，镜头变化编号 {commentary.TacticalHighlightRevision}";
+        var sentence = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(speech.Full)))[..16];
+        Record(playbackTimeline.Begin(cue, now, DateTimeOffset.UtcNow, MatchCommentary.RoutinePlaybackGroup(cue),
+            $"{context}，台词指纹 {sentence}，录音 {recording?.Clip.Name ?? "实时配音"}"));
         recentCommentary.MarkStarted(speech);
         commentary.MarkPlaybackStarted(cue, now, recording);
         if (statisticsChanged)
@@ -2828,6 +2864,20 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         if (usageLedger != null && !usageLedger.FlushAsync().GetAwaiter().GetResult())
             Record("退出时部分用量未能保存，请检查磁盘空间和插件目录权限。");
     }
+
+    [HideFromIl2Cpp]
+    private void RecordFixture(long fixture)
+    {
+        var next = (Fixture: fixture, Names: fixtureText, Date: matchDate.Date);
+        if (next == reportedFixture)
+            return;
+        reportedFixture = next;
+        Record($"比赛资料：场次 {playbackTimeline.Match:N}，游戏场次 {fixture}，日期 {next.Date ?? "未取得"}，主队 {next.Names?.Home ?? "未取得"}，客队 {next.Names?.Away ?? "未取得"}，赛事 {next.Names?.Competition ?? "未取得"}");
+    }
+
+    [HideFromIl2Cpp]
+    private void NotePlayback(CommentaryCue cue, double? time, string action, string detail) =>
+        Record(playbackTimeline.Note(cue, time ?? Time.unscaledTime, DateTimeOffset.UtcNow, action, detail));
 
     private void Record(string message) => playbackLog.Write(message);
 }

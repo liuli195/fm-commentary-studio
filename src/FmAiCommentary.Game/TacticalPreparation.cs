@@ -16,13 +16,16 @@ internal sealed class TacticalPreparation
     private CancellationTokenSource writingCancellation;
     private Task<LiveLine> writing;
     private CommentaryCue writingTopic;
+    private CommentaryCue writingDiagnostic;
+    private CommentaryCue followUpDiagnostic;
+    private double writingStarted;
     private (string Phase, int Home, int Away, int Clock, long HighlightRevision, int? StatisticsRevision) writingContext;
 
     internal bool IsWriting => writing != null;
     internal bool HasFollowUp => followUp.HasValue;
     internal double? FollowUpDeadline => followUp?.EndsAt;
     internal bool FollowUpHasNoWait => followUp is { Seconds: 0 };
-    internal Action<string> ReportFollowUp { get; set; }
+    internal Action<CommentaryCue, double?, string, string> ReportDiagnostic { get; set; }
     internal LiveSpeechAudio Speech { get; private set; }
 
     internal void OfferWhole() => wholeOffered = true;
@@ -40,7 +43,13 @@ internal sealed class TacticalPreparation
             highlight = (cue, text);
     }
 
-    internal void ForgetHighlight() => highlight = null;
+    internal void ForgetHighlight(string reason = null)
+    {
+        if (reason != null && highlight is { } pending && ReportDiagnostic != null)
+            ReportDiagnostic(new CommentaryCue(CommentaryScene.TacticalAnalysis, "tactics", pending.Cue.Clock, pending.Cue.QueuedAt)
+                { TacticalTopic = pending.Cue }, null, "未播放", reason);
+        highlight = null;
+    }
 
     internal bool EndOriginal(CommentaryCue cue, double now, bool natural)
     {
@@ -59,12 +68,13 @@ internal sealed class TacticalPreparation
     {
         if (followUp is { } state)
         {
-            if (reason != null)
-                ReportFollowUp?.Invoke($"精彩接话取消：{state.Original.Source}，{state.Original.Clock}，{reason}");
             if (ReferenceEquals(state.Original, writingTopic))
-                CancelWriting();
+                CancelWriting(reason);
+            else if (reason != null && followUpDiagnostic != null)
+                ReportDiagnostic?.Invoke(followUpDiagnostic, null, Speech == null ? "未播放" : "接话取消", reason);
         }
         followUp = null;
+        followUpDiagnostic = null;
     }
 
     private static (int Clock, int Index) HighlightIdentity(CommentaryCue cue) =>
@@ -72,10 +82,10 @@ internal sealed class TacticalPreparation
 
     internal void Reset()
     {
-        CancelWriting();
+        CancelWriting("比赛切换");
         ConsumeWhole();
         CancelFollowUp();
-        ForgetHighlight();
+        ForgetHighlight("比赛切换");
         seen.Clear();
         dispatched.Clear();
     }
@@ -86,18 +96,20 @@ internal sealed class TacticalPreparation
     {
         var whole = wholeOffered;
         ConsumeWhole();
-        var started = highlight is { Text: not null };
-        if (IsWriting || Speech != null || !match.TacticalIntervalElapsed(now) ||
-            match.TacticalPhase(frame) is not { } phase)
+        var gate = IsWriting || Speech != null ? "已有智能解说在准备" :
+            !match.TacticalIntervalElapsed(now) ? "未达到智能解说最短间隔" : null;
+        var phase = gate == null ? match.TacticalPhase(frame) : null;
+        if (phase == null)
         {
-            if (started)
-                ForgetHighlight();
+            ForgetHighlight(gate ?? "当前比赛阶段不适用");
+            if (whole)
+                ReportWholeSkipped(frame.Clock, now, gate ?? "当前比赛阶段不适用");
             return false;
         }
 
         if (highlight is { } pending && (!match.FollowUpApplies(pending.Cue, frame) ||
             frame.Clock < pending.Cue.Clock || frame.Clock - pending.Cue.Clock > TacticalTeamStatistics.MaximumAge))
-            ForgetHighlight();
+            ForgetHighlight("精彩镜头已过时");
 
         (CommentaryCue Cue, string OriginalText)? topic = null;
         if (highlight is { } selected && !string.IsNullOrWhiteSpace(selected.Text))
@@ -106,17 +118,32 @@ internal sealed class TacticalPreparation
             seen.Add(HighlightIdentity(selected.Cue));
             followUp = (selected.Cue, followUpSeconds, null);
             ForgetHighlight();
+            if (whole)
+                ReportWholeSkipped(frame.Clock, now, "优先准备当前精彩镜头");
         }
-        else if (!whole || !match.CanQueueTactical(now))
+        else if (!whole)
             return false;
+        else if (!match.CanQueueTactical(now))
+        {
+            ReportWholeSkipped(frame.Clock, now, "当前没有适用的播报时机");
+            return false;
+        }
 
         writingContext = (phase, frame.HomeGoals, frame.AwayGoals, topic?.Cue.Clock ?? frame.Clock,
             match.TacticalHighlightRevision, statisticsRevision);
         writingTopic = topic?.Cue;
+        writingStarted = now;
+        writingDiagnostic = new CommentaryCue(CommentaryScene.TacticalAnalysis, "tactics", writingContext.Clock, now)
+        { TacticalTopic = writingTopic };
+        followUpDiagnostic = writingTopic == null ? null : writingDiagnostic;
+        ReportDiagnostic?.Invoke(writingDiagnostic, now, "开始写词", phase);
         writingCancellation = new CancellationTokenSource();
         writing = write(topic, writingCancellation.Token);
         return true;
     }
+
+    private void ReportWholeSkipped(int clock, double now, string reason) =>
+        ReportDiagnostic?.Invoke(new CommentaryCue(CommentaryScene.TacticalAnalysis, "tactics", clock, now), now, "未播放", reason);
 
     internal void AdvanceWriting(MatchCommentary match, MatchSnapshot frame, double now, int statisticsRevision,
         Func<CommentaryCue, LiveSpeechAudio> prepare, Action<Exception> reportError,
@@ -129,7 +156,7 @@ internal sealed class TacticalPreparation
             !match.TacticalTopicApplies(writingTopic))
         {
             CancelFollowUp("比赛资料已过时");
-            CancelWriting();
+            CancelWriting("比赛资料已过时");
             return;
         }
         if (!writing.IsCompleted)
@@ -138,6 +165,9 @@ internal sealed class TacticalPreparation
             reportError(writing.Exception.GetBaseException());
         var line = writing.IsCompletedSuccessfully ? writing.Result : null;
         var topic = writingTopic;
+        var diagnostic = writingDiagnostic;
+        var detail = FormattableString.Invariant($"{WritingResult()}，耗时 {now - writingStarted:F3} 秒");
+        ReportDiagnostic?.Invoke(diagnostic, now, line == null ? "未播放" : "写词返回", detail);
         CancelWriting();
         if (line == null)
         {
@@ -146,26 +176,42 @@ internal sealed class TacticalPreparation
         }
         if (DoubaoSpeechClient.EstimateBillableCharacters(line.Text) > maxCharacters)
         {
-            CancelFollowUp("正文超过当前配置上限");
+            ReportDiagnostic?.Invoke(diagnostic, now, "未播放", "正文超过当前配置上限");
+            CancelFollowUp();
             reportError(new InvalidDataException("智能解说正文超过当前配置上限，跳过配音。"));
             return;
         }
 
         var cue = new CommentaryCue(CommentaryScene.TacticalAnalysis, "tactics", writingContext.Clock, now)
         {
+            DiagnosticId = diagnostic.DiagnosticId,
+            DiagnosticMatch = diagnostic.DiagnosticMatch,
             LiveLine = line,
             TacticalContext = writingContext,
             TacticalTopic = topic,
         };
-        if (match.TacticalContentApplies(cue, frame, statisticsRevision) &&
-            !match.TacticalLineObsolete(cue, now))
+        var applicable = match.TacticalContentApplies(cue, frame, statisticsRevision) && !match.TacticalLineObsolete(cue, now);
+        if (applicable)
             Speech = prepare(cue);
         if (Speech == null)
-            CancelFollowUp("台词不可配音或资料已过时");
+        {
+            ReportDiagnostic?.Invoke(cue, now, "未播放", applicable ? "台词不可配音" : "比赛资料已过时");
+            CancelFollowUp();
+        }
     }
 
-    internal void CancelWriting()
+    private string WritingResult() => writing switch
     {
+        { IsCanceled: true } => "写词已取消",
+        { IsFaulted: true } task => $"写词失败（{task.Exception.GetBaseException().GetType().Name}）",
+        { IsCompletedSuccessfully: true } task => task.Result == null ? "写词留白" : "已取得台词",
+        _ => "写词仍未完成",
+    };
+
+    internal void CancelWriting(string reason = null)
+    {
+        if (reason != null && writingDiagnostic != null)
+            ReportDiagnostic?.Invoke(writingDiagnostic, null, "未播放", $"{reason}，{WritingResult()}");
         if (writing is { IsCompleted: false } pending)
             _ = pending.ContinueWith(task => _ = task.Exception, TaskContinuationOptions.OnlyOnFaulted);
         else
@@ -175,6 +221,7 @@ internal sealed class TacticalPreparation
         writingCancellation = null;
         writing = null;
         writingTopic = null;
+        writingDiagnostic = null;
     }
 
     internal LiveSpeechAudio DetachSpeech()

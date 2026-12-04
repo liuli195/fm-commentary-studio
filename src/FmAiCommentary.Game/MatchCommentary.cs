@@ -272,6 +272,19 @@ internal enum GoalCoverage
 
 internal sealed class CommentaryCue
 {
+    private static long nextDiagnosticId;
+    internal long DiagnosticId { get; init; } = System.Threading.Interlocked.Increment(ref nextDiagnosticId);
+    internal Guid? DiagnosticMatch { get; set; }
+    internal string DiagnosticReference
+    {
+        get
+        {
+            var index = TacticalTopic?.SignalIndex ?? SignalIndex;
+            var incident = index >= 0 ? $"事件 {index}" : ReplayOf is { } replay ? $"回放事件 {replay.Index}" : "事件 未取得";
+            return TacticalTopic == null ? $"候选 {DiagnosticId}，{incident}" :
+                $"候选 {DiagnosticId}，{incident}，原候选 {TacticalTopic.DiagnosticId}";
+        }
+    }
     internal CommentaryScene Scene { get; }
     internal string Source { get; }
     internal int Clock { get; }
@@ -347,6 +360,7 @@ internal sealed class MatchCommentary
         CommentaryScene.GreatMoveReplay };
     private static readonly string[] WeatherQualifiedActions = { "Tackle", "Run", "Pass", "Cross", "Shot", "Save", "Block", "Clear" };
     private readonly Action<CommentaryCue, string> reportSkip;
+    private readonly Action<CommentaryCue> reportQueued;
     private readonly Action<CommentaryCue> reportTrendQueued;
     private readonly Action<CommentaryCue, MatchSnapshot, string> reportHighlightQueued;
     private readonly Action<CommentaryCue, MatchSnapshot> reportConfirmedGoal;
@@ -486,9 +500,11 @@ internal sealed class MatchCommentary
 
     internal MatchCommentary(Action<CommentaryCue, string> reportSkip = null,
         Action<CommentaryCue> reportMissing = null, Action<CommentaryCue, bool> reportDedicatedMissing = null,
-        Action<CommentaryCue> reportTrendQueued = null, Action<CommentaryCue, MatchSnapshot, string> reportHighlightQueued = null, Action<CommentaryCue, MatchSnapshot> reportConfirmedGoal = null)
+        Action<CommentaryCue> reportTrendQueued = null, Action<CommentaryCue, MatchSnapshot, string> reportHighlightQueued = null,
+        Action<CommentaryCue, MatchSnapshot> reportConfirmedGoal = null, Action<CommentaryCue> reportQueued = null)
     {
         this.reportSkip = reportSkip;
+        this.reportQueued = reportQueued;
         this.reportTrendQueued = reportTrendQueued;
         this.reportHighlightQueued = reportHighlightQueued;
         this.reportConfirmedGoal = reportConfirmedGoal;
@@ -639,7 +655,7 @@ internal sealed class MatchCommentary
         lastPlaybackStarted = lastBuildUpPlayback = lastStateOfPlayPlayback = lastTacticalAnalysisPlayback = null;
         lastStartedCue = null;
         lastPlayedMiss = null;
-        pending.Clear();
+        DiscardPending(_ => true, "比赛记录重置");
         seen.Clear();
         lastWeatherCall.Clear();
         goalReplayMarkers.Clear();
@@ -1290,7 +1306,7 @@ internal sealed class MatchCommentary
             }
             if (secondHalfRestart && now - lastHalftimePlayback < 8)
             {
-                reportSkip?.Invoke(new CommentaryCue(scene.Value, signal.Code, signal.Clock, now), "刚播放中场解说");
+                reportSkip?.Invoke(new CommentaryCue(scene.Value, signal.Code, signal.Clock, now) { SignalIndex = signal.Index }, "刚播放中场解说");
                 continue;
             }
             if (frame.Aggregate.HasValue && IsRestartAfterOpening(scene.Value))
@@ -2533,7 +2549,10 @@ internal sealed class MatchCommentary
         if (BroadcastTier(cue.Scene) == 2)
             TacticalHighlightRevision++;
         if (!tacticsAllowed && cue.Scene == CommentaryScene.TacticalAnalysis)
+        {
+            reportSkip?.Invoke(cue, "本场实时配音不可用");
             return;
+        }
         if (lastPlayedPassSequence is { } sequence && PassCoveredBy(cue, sequence))
         {
             reportSkip?.Invoke(cue, "这轮传球已由走势总结覆盖");
@@ -2631,6 +2650,7 @@ internal sealed class MatchCommentary
             pending.RemoveAt(0);
         }
         pending.Add(cue);
+        reportQueued?.Invoke(cue);
         if (RoutinePlaybackGroup(cue) == "走势")
             reportTrendQueued?.Invoke(cue);
     }

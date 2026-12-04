@@ -10,15 +10,18 @@ internal sealed class PlaybackTimeline
     private double? endedAt;
     private string group;
     internal CommentaryCue Current { get; private set; }
+    internal Guid Match { get; private set; } = Guid.NewGuid();
+    internal void NextMatch() => Match = Guid.NewGuid();
 
-    internal string Begin(CommentaryCue cue, double now, DateTimeOffset utc, string playbackGroup)
+    internal string Begin(CommentaryCue cue, double now, DateTimeOffset utc, string playbackGroup, string context = null)
     {
         var startGap = previousStartedAt is double start ? (now - start).ToString("F3", CultureInfo.InvariantCulture) : "首次";
         var silence = endedAt is double end ? (now - end).ToString("F3", CultureInfo.InvariantCulture) : "首次";
         Current = cue;
         startedAt = previousStartedAt = now;
         group = playbackGroup;
-        return Note(cue, now, utc, "开播", $"组 {group}，距上句开口 {startGap} 秒，距上句结束 {silence} 秒");
+        var detail = FormattableString.Invariant($"组 {group}，距上句开口 {startGap} 秒，距上句结束 {silence} 秒，入队后 {now - cue.QueuedAt:F3} 秒");
+        return Note(cue, now, utc, "开播", context == null ? detail : $"{detail}，{context}");
     }
 
     internal string End(double now, DateTimeOffset utc, string outcome)
@@ -33,6 +36,9 @@ internal sealed class PlaybackTimeline
         return line;
     }
 
-    internal string Note(CommentaryCue cue, double now, DateTimeOffset utc, string action, string detail) =>
-        FormattableString.Invariant($"播放时序：{utc:O}，运行秒 {now:F3}，{action}，{cue.Scene}，{cue.Source}，比赛时刻 {cue.Clock}，{detail}");
+    internal string Note(CommentaryCue cue, double now, DateTimeOffset utc, string action, string detail)
+    {
+        cue.DiagnosticMatch ??= Match;
+        return FormattableString.Invariant($"播放时序：{utc:O}，运行秒 {now:F3}，{action}，{cue.Scene}，{cue.Source}，比赛时刻 {cue.Clock}，{cue.DiagnosticReference}，场次 {cue.DiagnosticMatch:N}，{detail}");
+    }
 }

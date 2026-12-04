@@ -40,6 +40,25 @@ internal static class TacticalFollowUpCheck
             allowDispatch: characters => preparation.ReserveSpeech(cue.LiveLine.Speech, budget, characters),
             requestedAt: cue.QueuedAt);
 
+        var diagnosticLines = new System.Collections.Generic.List<string>();
+        var diagnosticTimeline = new PlaybackTimeline();
+        var emptyPreparation = new TacticalPreparation
+        {
+            ReportDiagnostic = (cue, now, action, detail) => diagnosticLines.Add(
+                diagnosticTimeline.Note(cue, now ?? 31, DateTimeOffset.UnixEpoch, action, detail))
+        };
+        var emptyMatch = new MatchCommentary(reportHighlightQueued: emptyPreparation.OfferHighlight);
+        var incident = Frame(18299, 1445, "EventShotHitsPost");
+        var emptyOriginal = emptyPreparation.Observe(emptyMatch, incident, 30, false, _ => true, _ => true, true, true, out _).Next;
+        emptyMatch.MarkPlaybackStarted(emptyOriginal, 30);
+        emptyPreparation.RememberHighlightText(emptyOriginal, "打中立柱。");
+        Check(emptyPreparation.TryStartWriting(emptyMatch, incident, 30, 0, (_, _) => Task.FromResult<LiveLine>(null)),
+            "The already opened highlight must start writing.");
+        emptyPreparation.AdvanceWriting(emptyMatch, incident, 31, 0,
+            _ => throw new InvalidOperationException("An empty draft cannot reach speech."), _ => { });
+        Check(diagnosticLines.Count(item => item.Contains("写词留白") && item.Contains("事件 1445")) == 1,
+            "The production preparation path must report the empty draft once and tie it to the incident.");
+
         var source = Frame(1000, 1, "EventShotHitsPost");
         var missing = new TacticalPreparation();
         var missingMatch = new MatchCommentary(reportHighlightQueued: missing.OfferHighlight);
