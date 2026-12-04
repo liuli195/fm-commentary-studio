@@ -57,6 +57,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
     private readonly CancellationTokenSource adaptiveStop = new();
     private readonly ConcurrentQueue<string> modelLog = new();
     private readonly HashSet<string> adaptiveAudioRejected = new(StringComparer.OrdinalIgnoreCase);
+    private UsageLedger usageLedger;
     private TextModelClient adaptiveWriter;
     private VoiceTranscriptClient transcriptClient;
     private HttpClient transcriptHttp;
@@ -205,6 +206,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
             Timeout = TimeSpan.FromSeconds(25),
             MaxResponseContentBufferSize = 4 * 1024 * 1024,
         };
+        usageLedger = new UsageLedger(Path.Combine(directory, "usage"));
         speech = new DoubaoSpeechClient(speechHttp, usage =>
         {
             var type = usage.Purpose switch
@@ -220,10 +222,17 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
                 : $"豆包用量：结束，{usage.RequestId}，{type}，{usage.Result}");
             if (usage.Diagnostic != null)
                 modelLog.Enqueue($"豆包错误：{usage.RequestId}，{type}，{usage.Diagnostic}");
+        }, usageLedger.BeginSpeech);
+        background = new MatchBackground(Path.Combine(directory, "background"), new BackgroundSearchClient(speechHttp, usageLedger.BeginText), modelLog.Enqueue);
+        adaptiveWriter = new TextModelClient(speechHttp, test =>
+        {
+            var finish = usageLedger.BeginText(test);
+            return (input, output) =>
+            {
+                finish(input, output);
+                modelLog.Enqueue($"写词用量：输入 {input?.ToString() ?? "未知"} 词元，输出 {output?.ToString() ?? "未知"} 词元。");
+            };
         });
-        background = new MatchBackground(Path.Combine(directory, "background"), new BackgroundSearchClient(speechHttp), modelLog.Enqueue);
-        adaptiveWriter = new TextModelClient(speechHttp, _ => (input, output) =>
-            modelLog.Enqueue($"写词用量：输入 {input?.ToString() ?? "未知"} 词元，输出 {output?.ToString() ?? "未知"} 词元。"));
         voiceLock = new MatchVoiceLock(recordings, baseVoiceCache.RememberLastVoice);
         readingPreviousVoice = Task.Run(ReadPreviousStarters);
         commentary = new MatchCommentary(
@@ -384,11 +393,12 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
                 var commentaryEnabled = savedCareer.ShouldPollCommentary(configuration?.Enabled ?? false,
                     state.HasValue ? state is GameState.GameWorld or GameState.Match : null, state == GameState.MainMenu);
                 ObserveCareerChange();
-                if (commentaryEnabled)
-                    Poll(now);
+                if (commentaryEnabled || state == GameState.Match)
+                    Poll(now, commentaryEnabled);
                 else
                 {
                     nextPoll = now + 0.25f;
+                    if (state.HasValue) usageLedger.EndMatch();
                     if (matchViewSeen && (matchView == null || !matchView.gameObject.activeInHierarchy))
                         ResetMatchAfterExit();
                 }
@@ -806,6 +816,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         if (observedSaveGeneration != savedCareer.Generation)
         {
             observedSaveGeneration = savedCareer.Generation;
+            usageLedger.EndMatch();
             matchDate.Reset();
             savedHistory.Reset();
             backgroundScope = null;
@@ -814,7 +825,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         }
     }
 
-    private void Poll(float now)
+    private void Poll(float now, bool commentaryEnabled)
     {
         nextPoll = now + (liveSpeech != null ? 0.05f : 0.25f);
         if (matchView == null || !matchView.gameObject.activeInHierarchy)
@@ -832,14 +843,15 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
             nextLineupScan = 0;
             lineupObject = null;
             nextLineupObjectScan = 0;
+            if (!commentaryEnabled && matchView == null) return;
             var observedFixture = ReadFixtureId(out var observedController);
             var closing = KeepClosingAcrossViewChange(observedFixture, observedController);
-            if (matchView == null && (closing || TryPlayClosingAfterViewChange(now, observedFixture, observedController)))
+            if (commentaryEnabled && matchView == null && (closing || TryPlayClosingAfterViewChange(now, observedFixture, observedController)))
                 return;
             if (matchView == null && IsOpeningIntroductionPlaying() &&
                 ReadGameState() is null or GameState.Match)
                 return;
-            if (!closing && (matchView == null || !IsOpeningIntroductionPlaying()) &&
+            if (commentaryEnabled && !closing && (matchView == null || !IsOpeningIntroductionPlaying()) &&
                 speaker != null && speaker.isPlaying && fadeStarted < 0f)
                 Fade(now);
             if (matchView == null)
@@ -856,6 +868,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         var frame = matchView.m_currentMatchFrame;
         if (frame == null)
         {
+            if (!commentaryEnabled) return;
             if (ClosingWithoutFrame(matchId, matchController, now) is { } closing)
             {
                 ObservePlayback(closing, now, keepTacticalTiming: false);
@@ -898,6 +911,11 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
                 or MatchPlaybackMode.ReplaySuperSlowMo => MatchMode.Replay,
             _ => MatchMode.Idle,
         };
+        var signals = commentaryEnabled || mode != MatchMode.Replay && frame.CurrentTimeSlice is >= 0 and <= 60
+            ? ReadSignals(frame, mode) : Array.Empty<MatchSignal>();
+        usageLedger.ObserveMatch(matchId, frame.CurrentTimeSlice, frame.HomeGoals, frame.AwayGoals, mode,
+            signals.Any(s => s.Clock <= frame.CurrentTimeSlice && MatchSignal.IsOpeningKickoff(s.Code, s.Clock)));
+        if (!commentaryEnabled) return;
         var openingAfterOldMatch = commentary.IsNewLiveOpening(frame.CurrentTimeSlice, frame.HomeGoals, frame.AwayGoals, mode);
         if (voiceLock.ObserveMatch(matchId, openingAfterOldMatch))
         {
@@ -936,7 +954,6 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
             tacticalBudget = new MatchStreamingBudget(configuration.MatchStreamingBudgetCharacters);
             Record($"本次进场流式配音额度：已用 0 / {tacticalBudget.Limit} 估算计费字符。");
         }
-        var signals = ReadSignals(frame, mode);
         foreach (var signal in signals)
             if (reportedSignals.Add((signal.Index, signal.Clock, signal.Code)))
                 Record($"已读到比赛事件：{signal.Code}，{signal.Clock}，编号 {signal.Index}");
@@ -996,6 +1013,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         if (matchViewSeen)
             commentary.ResetAfterExit(stillInMatch, () =>
             {
+                usageLedger.EndMatch();
                 matchViewSeen = false;
                 voiceLock.ObserveMatch(0, startsAgain: true);
                 lastLiveClock = 0;

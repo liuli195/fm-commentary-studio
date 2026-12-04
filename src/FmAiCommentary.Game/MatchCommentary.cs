@@ -822,8 +822,11 @@ internal sealed class MatchCommentary
     }
 
     internal bool IsNewLiveOpening(int clock, int home, int away, MatchMode mode) =>
-        mode != MatchMode.Replay && clock is >= 0 and <= 60 && home == 0 && away == 0 && previousLiveClock > 300 &&
-        (previousMode != MatchMode.Replay || finalWhistleClaimed);
+        IsNewLiveOpening(clock, home, away, mode, previousLiveClock, previousMode == MatchMode.Replay, finalWhistleClaimed);
+
+    internal static bool IsNewLiveOpening(int clock, int home, int away, MatchMode mode, int lastClock, bool wasReplay, bool finished) =>
+        mode != MatchMode.Replay && clock is >= 0 and <= 60 && home == 0 && away == 0 && lastClock > 300 &&
+        (!wasReplay || finished);
 
     internal static bool CanStillBeAtLineup(int clock, MatchMode mode) => clock == 0 && mode == MatchMode.Idle;
 

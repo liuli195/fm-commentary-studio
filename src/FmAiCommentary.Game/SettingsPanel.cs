@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Threading.Tasks;
 using Il2CppInterop.Runtime.Attributes;
 using UnityEngine;
 using UnityEngine.InputSystem;
@@ -13,6 +14,16 @@ namespace FmAiCommentary;
 
 public sealed partial class MatchPlaybackProbe
 {
+    private int usageDays = 30;
+    private bool fullUsage;
+    private int usageRevision;
+    private DateTime usageDate;
+    private float nextUsageRefresh;
+    private Task<UsageTotals> usageRead;
+    private Label usagePeriod, usageWarning;
+    private readonly Label[] usageValues = new Label[6];
+    private bool retryUsage;
+
     private enum SettingsTab { Services, Style, Usage }
     private SettingsTab settingsTab;
     private JsonObject settingsDraft;
@@ -48,6 +59,7 @@ public sealed partial class MatchPlaybackProbe
         }
         ReadSettingsInputs();
         RefreshConnections();
+        if (settingsTab == SettingsTab.Usage) RefreshUsage();
         SizeSettingsPanel();
     }
 
@@ -70,6 +82,8 @@ public sealed partial class MatchPlaybackProbe
         if (settingsHost == null) return false;
         LoadSettingsFont();
         settingsDraft = configuration == null ? null : PluginConfiguration.EditServices(configuration);
+        usageDays = 30;
+        fullUsage = false;
         settingsTab = SettingsTab.Services;
         openChoiceList = null;
         connectionTests[(int)ModelChoices.Text] = new(ModelChoices.Text, adaptiveWriter, speech);
@@ -125,7 +139,8 @@ public sealed partial class MatchPlaybackProbe
         scroll.style.flexShrink = 1;
         settingsPanel.Add(scroll);
         settingsBody = scroll.contentContainer;
-        if (!configFileError && settingsDraft != null)
+        if (settingsTab == SettingsTab.Usage) RenderUsage();
+        else if (!configFileError && settingsDraft != null)
         {
             if (settingsTab == SettingsTab.Services) RenderServices();
             else if (settingsTab == SettingsTab.Style)
@@ -139,7 +154,6 @@ public sealed partial class MatchPlaybackProbe
                     RenderSettings();
                 });
             }
-            else settingsBody.Add(SettingsLabel("暂无用量记录", 32));
         }
         var footer = SettingsBar(settingsPanel);
         var settingsSaveStatus = SettingsLabel(configMessage, 44);
@@ -148,6 +162,86 @@ public sealed partial class MatchPlaybackProbe
         footer.Add(settingsSaveStatus);
         if (settingsTab != SettingsTab.Usage && settingsDraft != null && !configFileError)
             AddSettingsButton(footer, "保存设置", SaveSettings, true);
+    }
+
+    private void RenderUsage()
+    {
+        usagePeriod = SettingsLabel("正在读取用量…", 32);
+        settingsBody.Add(usagePeriod);
+        var filters = SettingsBar(settingsBody);
+        filters.style.justifyContent = Justify.FlexStart;
+        foreach (var (days, label) in new[] { (7, "最近 7 天"), (30, "最近 30 天"), (0, "全部") })
+            AddSettingsButton(filters, label, () => { usageDays = days; RenderSettings(); }, usageDays == days);
+
+        void Cell(VisualElement row, Label label)
+        {
+            label.style.flexGrow = 1;
+            label.style.flexBasis = 0;
+            label.style.whiteSpace = WhiteSpace.Normal;
+            row.Add(label);
+        }
+        var header = SettingsBar(settingsBody);
+        foreach (var title in new[] { "项目", "总用量", "场均用量" }) Cell(header, SettingsLabel(title, 30));
+        var names = new[] { "解说模型 · 输入词元", "解说模型 · 输出词元", "配音模型 · 估算计费字符" };
+        for (int rowIndex = 0; rowIndex < names.Length; rowIndex++)
+        {
+            var row = SettingsBar(settingsBody);
+            Cell(row, SettingsLabel(names[rowIndex], 48));
+            for (int i = 0; i < 2; i++)
+            {
+                var label = SettingsLabel("…", 48);
+                usageValues[rowIndex * 2 + i] = label;
+                Cell(row, label);
+            }
+        }
+        AddSettingsButton(settingsBody, fullUsage ? "按万、亿显示" : "显示完整数字",
+            () => { fullUsage = !fullUsage; RenderSettings(); });
+        usageWarning = SettingsLabel("", 44);
+        usageWarning.style.whiteSpace = WhiteSpace.Normal;
+        settingsBody.Add(usageWarning);
+        var note = SettingsLabel("场均用量 = 总用量 ÷ 比赛场数。词元是解说模型计量文字的单位。", 48);
+        note.style.whiteSpace = WhiteSpace.Normal;
+        settingsBody.Add(note);
+        RequestUsage();
+    }
+
+    private void RequestUsage()
+    {
+        usageRevision = usageLedger.Revision;
+        usageDate = DateTime.Today;
+        nextUsageRefresh = Time.unscaledTime + 3f;
+        usageRead = usageLedger.ReadAsync(usageDays);
+    }
+
+    private void RefreshUsage()
+    {
+        if (usageRead?.IsCompleted == true)
+        {
+            retryUsage = true;
+            if (usageRead.IsCompletedSuccessfully)
+            {
+                var totals = usageRead.Result;
+                var matches = !totals.Readable ? "场数未知" : totals.Warning.Length > 0 ? $"可读记录 {totals.Matches:N0} 场" : $"共 {totals.Matches:N0} 场";
+                usagePeriod.text = $"{totals.Start:yyyy-MM-dd} 至 {totals.End:yyyy-MM-dd} · {matches}";
+                var rows = new[] { (totals.Input, totals.UnknownInput), (totals.Output, totals.UnknownOutput), (totals.Voice, 0L) };
+                for (int row = 0; row < rows.Length; row++)
+                {
+                    var (total, unknown) = rows[row];
+                    string Format(decimal n) => fullUsage || row == 2 ? n.ToString("#,0.##") : UsageTotals.Display(n);
+                    var partial = unknown == 0 ? "" : $"（另有 {unknown} 笔未知）";
+                    usageValues[row * 2].text = totals.Readable ? Format(total) + partial : "未知";
+                    usageValues[row * 2 + 1].text = !totals.Readable ? "未知" : totals.Matches == 0 ? "—" :
+                        Format((decimal)total / totals.Matches) + (unknown == 0 ? "" : "（已知部分）");
+                }
+                usageWarning.text = totals.Warning;
+                retryUsage = totals.Warning.Length > 0;
+            }
+            else usageWarning.text = "暂时无法读取用量，将稍后重试。";
+            usageRead = null;
+        }
+        if (usageRead == null && Time.unscaledTime >= nextUsageRefresh &&
+            (usageRevision != usageLedger.Revision || usageDate != DateTime.Today || retryUsage))
+            RequestUsage();
     }
 
     private void RenderServices()

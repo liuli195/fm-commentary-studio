@@ -27,10 +27,14 @@ internal sealed class DoubaoSpeechClient
     private readonly HttpClient http;
     private readonly Action<SpeechRequestUsage> reportUsage;
 
-    internal DoubaoSpeechClient(HttpClient http, Action<SpeechRequestUsage> reportUsage = null)
+    private readonly Func<SpeechRequestUsage, Action> prepareUsage;
+
+    internal DoubaoSpeechClient(HttpClient http, Action<SpeechRequestUsage> reportUsage = null,
+        Func<SpeechRequestUsage, Action> prepareUsage = null)
     {
         this.http = http;
         this.reportUsage = reportUsage;
+        this.prepareUsage = prepareUsage;
     }
 
     internal Task<byte[]> SynthesizeAsync(ModelChoice profile, BaseVoiceLine line, CancellationToken cancellation,
@@ -89,9 +93,11 @@ internal sealed class DoubaoSpeechClient
         string responseLog = null;
         try
         {
+            var recordDispatch = prepareUsage?.Invoke(usage);
             var pending = http.SendAsync(request, audioChunk != null
                 ? HttpCompletionOption.ResponseHeadersRead : HttpCompletionOption.ResponseContentRead, cancellation);
             dispatched = true;
+            recordDispatch?.Invoke();
             onDispatch?.Invoke(usage);
             reportUsage?.Invoke(usage);
             using var response = await pending.ConfigureAwait(false);

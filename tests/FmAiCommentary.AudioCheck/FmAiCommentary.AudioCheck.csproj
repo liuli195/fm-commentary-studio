@@ -33,6 +33,7 @@
     <Compile Include="../../src/FmAiCommentary.Game/AggregateCommentary.cs" Link="AggregateCommentary.cs" />
     <Compile Include="../../src/FmAiCommentary.Game/PluginConfiguration.cs" Link="PluginConfiguration.cs" />
     <Compile Include="../../src/FmAiCommentary.Game/RecordingCatalog.cs" Link="RecordingCatalog.cs" />
+    <Compile Include="../../src/FmAiCommentary.Game/UsageLedger.cs" Link="UsageLedger.cs" />
     <Compile Include="../../src/FmAiCommentary.Game/PlaybackLog.cs" Link="PlaybackLog.cs" />
     <Compile Include="../../src/FmAiCommentary.Game/PlaybackRepetition.cs" Link="PlaybackRepetition.cs" />
     <Compile Include="../../src/FmAiCommentary.Game/RepetitionStore.cs" Link="RepetitionStore.cs" />

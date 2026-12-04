@@ -85,14 +85,17 @@ internal sealed class TextModelClient
         }
         request.Content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json");
         cancellation.ThrowIfCancellationRequested();
-        var pending = http.SendAsync(request, cancellation);
         var finishUsage = beginUsage?.Invoke(connectionTest);
+        var pending = http.SendAsync(request, cancellation);
         (int? Input, int? Output) usage = default;
         try
         {
             using var response = await pending.ConfigureAwait(false);
             if (!response.IsSuccessStatusCode)
+            {
+                usage = await ReadRejectedUsage(response, choice.ApiType, cancellation).ConfigureAwait(false);
                 throw new TextModelRejection(choice, response.StatusCode);
+            }
             if (choice.ApiType == ModelChoice.Responses)
             {
                 var (root, output) = ResponsesProtocol.ReadOutput(await response.Content.ReadAsStringAsync(cancellation).ConfigureAwait(false),
@@ -149,7 +152,20 @@ internal sealed class TextModelClient
         }
     }
 
-    private static (int? Input, int? Output) ReadUsage(JsonElement root, string inputField, string outputField, bool includeCache = false)
+    internal static async Task<(int? Input, int? Output)> ReadRejectedUsage(HttpResponseMessage response, string format,
+        CancellationToken cancellation)
+    {
+        try
+        {
+            var (root, _) = ResponsesProtocol.ReadOutput(await response.Content.ReadAsStringAsync(cancellation).ConfigureAwait(false),
+                response.Content.Headers.ContentType?.MediaType);
+            return format == ModelChoice.ChatCompletions ? ReadUsage(root, "prompt_tokens", "completion_tokens") :
+                ReadUsage(root, "input_tokens", "output_tokens", format == ModelChoice.AnthropicMessages);
+        }
+        catch (JsonException) { return default; }
+    }
+
+    internal static (int? Input, int? Output) ReadUsage(JsonElement root, string inputField, string outputField, bool includeCache = false)
     {
         if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("usage", out var usage) ||
             usage.ValueKind != JsonValueKind.Object) return default;
