@@ -130,8 +130,9 @@ internal static class MatchPhasePlaybackCheck
         var occupied = Step(interval, 30, playing: true);
         Check(occupied.Next == null && !occupied.FadeCurrent && !occupied.StopCurrent,
             "A confirmed halftime report during fast-forward must leave a current recording alone.");
-        Check(Step(interval, 30.5).Next == null,
-            "A missed halftime opening must not play on the next automatic-advance read.");
+        var repeatedInterval = Frame(11543, MatchMode.Idle, new MatchSignal(830, 11523, "EventHalfTimeWhistle"));
+        Check(Step(repeatedInterval, 30.5).Next == null,
+            "A second report of the same interval must not revive a missed halftime opening.");
         Check(Step(levelRestart, 31).Next?.Scene == CommentaryScene.SecondHalfRestartLevel,
             "A missed halftime report must keep the kickoff and discard the stale summary.");
         Check(Step(Frame(11609, MatchMode.Highlights, new MatchSignal(830, 11523, "EventHalfTimeWhistle")), 32).Next == null,

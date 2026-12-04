@@ -2526,9 +2526,13 @@ match.Reset();
 match.Observe(firstPass, 0, false, _ => true);
 var idleWhistle = new MatchSnapshot(11250, 0, 0, MatchMode.Idle,
     new[] { new MatchSignal(30, 11250, "EventHalfTimeWhistle") });
-var idleHalfCue = match.Observe(idleWhistle, 1, true, _ => true).Next;
+var occupiedHalf = match.Observe(idleWhistle, 1, true, _ => true);
+if (occupiedHalf.Next != null || occupiedHalf.FadeCurrent || occupiedHalf.StopCurrent)
+    throw new InvalidDataException("A halftime report must not cut a sentence already playing.");
+match.Reset();
+var idleHalfCue = match.Observe(idleWhistle, 1, false, _ => true).Next;
 if (idleHalfCue?.Scene != CommentaryScene.HalfTimeScoreless)
-    throw new InvalidDataException("A confirmed halftime whistle outside highlights did not replace the live action.");
+    throw new InvalidDataException("A confirmed halftime whistle outside highlights must play when the player is free.");
 match.MarkPlaybackStarted(idleHalfCue, 1);
 if (match.Observe(idleWhistle, 2, true, _ => true).FadeCurrent ||
     match.Observe(idleWhistle, 3, false, _ => true).Next != null)

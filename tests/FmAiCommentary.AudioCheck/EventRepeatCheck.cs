@@ -420,9 +420,9 @@ internal static class EventRepeatCheck
 
         match.Reset();
         var parried = Observe(10128, 10, false,
-            new MatchSignal(802, 10124, "EventDefaultShot"),
+            new MatchSignal(802, 10124, "EventDefaultShot", team: "Home"),
             new MatchSignal(803, 10128, "EventGreatMove"),
-            new MatchSignal(804, 10128, "EventGoalkeeperParryUsingHands")).Next;
+            new MatchSignal(804, 10128, "EventGoalkeeperParryUsingHands", team: "Away")).Next;
         if (parried?.Scene != CommentaryScene.ParriedSave)
             throw new InvalidDataException("The parry should be the first fixed line.");
         match.MarkPlaybackStarted(parried, 10);
@@ -435,13 +435,59 @@ internal static class EventRepeatCheck
         }
         preparation.TryStartWriting(match,
             new MatchSnapshot(10128, 0, 0, MatchMode.Highlights, Array.Empty<MatchSignal>()), 10, 0, CountWriting);
-        var heldAfterParry = Observe(10133, 10.75, true, new MatchSignal(805, 10133, "EventGoalkeeperHeld"));
+        var heldAfterParry = Observe(10133, 10.75, true, new MatchSignal(805, 10133, "EventGoalkeeperHeld", team: "Away"));
         if (heldAfterParry.Next != null || heldAfterParry.StopCurrent || heldAfterParry.FadeCurrent ||
             !preparation.HasFollowUp || writes != 1)
             failures.Add("The same shot's ninth-slice hold must not cut the spoken parry or restart its follow-up.");
         if (Observe(10143, 12, false, new MatchSignal(806, 10134, "EventDefaultShot"),
                 new MatchSignal(807, 10143, "EventGoalkeeperHeld")).Next?.Scene != CommentaryScene.HeldSave)
             failures.Add("A genuinely new shot must get a separate result at the same boundary.");
+
+        preparation.Reset();
+        match.Reset();
+        var togetherAtBoundary = Observe(10133, 10, false,
+            new MatchSignal(802, 10124, "EventDefaultShot"),
+            new MatchSignal(804, 10128, "EventGoalkeeperParryUsingHands"),
+            new MatchSignal(805, 10133, "EventGoalkeeperHeld")).Next;
+        if (togetherAtBoundary?.Scene != CommentaryScene.ParriedSave)
+            failures.Add("Both notifications in one read must produce one save result.");
+        else
+        {
+            match.MarkPlaybackStarted(togetherAtBoundary, 10);
+            if (Observe(10134, 10.75, true).Next != null)
+                failures.Add("The single-read hold must not survive to a later opening.");
+        }
+
+        preparation.Reset();
+        match.Reset();
+        var saveBeforeRestart = Observe(10128, 10, false,
+            new MatchSignal(802, 10124, "EventDefaultShot"),
+            new MatchSignal(804, 10128, "EventGoalkeeperParryUsingHands")).Next;
+        match.MarkPlaybackStarted(saveBeforeRestart, 10);
+        if (Observe(10133, 10.75, false, new MatchSignal(805, 10131, "EventRestartCorner"),
+                new MatchSignal(806, 10133, "EventGoalkeeperHeld")).Next?.Scene != CommentaryScene.HeldSave)
+            failures.Add("A restart must break the link between the ninth-slice hold and the previous shot.");
+
+        preparation.Reset();
+        match.Reset();
+        var saveBeforeCard = Observe(10128, 10, false,
+            new MatchSignal(802, 10124, "EventDefaultShot"),
+            new MatchSignal(804, 10128, "EventGoalkeeperParryUsingHands")).Next;
+        match.MarkPlaybackStarted(saveBeforeCard, 10);
+        preparation.RememberHighlightText(saveBeforeCard, "门将把球挡了出去。");
+        preparation.TryStartWriting(match,
+            new MatchSnapshot(10128, 0, 0, MatchMode.Highlights, Array.Empty<MatchSignal>()), 10, 0, CountWriting);
+        var red = Observe(10133, 10.75, true, new MatchSignal(805, 10133, "EventSecondYellowCardForAbusingOfficial")).Next;
+        if (red?.Scene != CommentaryScene.RedCard)
+            failures.Add("An independent red card should take over from the save.");
+        else
+        {
+            match.MarkPlaybackStarted(red, 10.75);
+            preparation.RememberHighlightText(red, "两黄变一红。");
+            if (!preparation.TryStartWriting(match,
+                    new MatchSnapshot(10133, 0, 0, MatchMode.Highlights, Array.Empty<MatchSignal>()), 10.75, 0, CountWriting))
+                failures.Add("An independent red card must still get its own writing opportunity.");
+        }
 
         preparation.Reset();
         match.Reset();
