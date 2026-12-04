@@ -45,11 +45,14 @@ internal sealed class ModelConnectionTest
 
     internal async Task TestAsync(JsonObject draft)
     {
+        CancellationTokenSource reset;
         CancellationTokenSource attempt;
         lock (gate)
         {
             if (active != null) return;
-            active = attempt = new CancellationTokenSource(limit);
+            active = reset = new CancellationTokenSource();
+            attempt = CancellationTokenSource.CreateLinkedTokenSource(reset.Token);
+            attempt.CancelAfter(limit);
             status = "正在测试…";
         }
         var elapsed = System.Diagnostics.Stopwatch.StartNew();
@@ -59,7 +62,8 @@ internal sealed class ModelConnectionTest
         {
             var choice = new ModelChoice("", "", draft);
             if (kind == ModelChoices.Text)
-                await writer.WriteAsync(choice, "只答好", attempt.Token, connectionTest: true)
+                await writer.WriteAsync(choice, "只答好", attempt.Token, connectionTest: true,
+                        explainCancellation: () => reset.IsCancellationRequested ? "连接测试取消" : "连接测试等待超时")
                     .WaitAsync(attempt.Token).ConfigureAwait(false);
             else
             {
@@ -107,12 +111,13 @@ internal sealed class ModelConnectionTest
         report?.Invoke(FormattableString.Invariant($"模型连接测试：{DateTimeOffset.UtcNow:O}，{(kind == ModelChoices.Text ? "写词" : "配音")}，{outcome}，耗时 {elapsed.Elapsed.TotalSeconds:F3} 秒"));
         lock (gate)
         {
-            if (ReferenceEquals(active, attempt))
+            if (ReferenceEquals(active, reset))
             {
                 status = result;
                 active = null;
             }
             attempt.Dispose();
+            reset.Dispose();
         }
     }
 }

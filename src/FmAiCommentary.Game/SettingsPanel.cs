@@ -498,6 +498,8 @@ public sealed partial class MatchPlaybackProbe
                     "", unit, "", readable ? "—" : "未知");
             }
             usageFootnote.text = hasMissing ? "总用量只合计有记录的用量。场均用量是这部分总量除以所选比赛场数。" : UsageAverageNote;
+            if (readable && totals.MissingTextNote() is { Length: > 0 } missingTextNote)
+                usageFootnote.text += "\n" + missingTextNote;
             usageWarning.text = totals?.Warning ?? "暂时无法读取用量，将稍后重试。";
             retryUsage = !readable;
             usageWarning.style.display = string.IsNullOrEmpty(usageWarning.text) ? DisplayStyle.None : DisplayStyle.Flex;
@@ -720,6 +722,8 @@ public sealed partial class MatchPlaybackProbe
                 AddMatchAmount(amounts, "输出 ", "词元", row.Requests, row.Output, row.MissingOutput);
             }
         }
+        var note = UsageTotals.FormatMissingTextNote(match.MissingTextReasons);
+        if (note.Length > 0) MatchDetailText(matchDetails, note).style.color = SettingsMuted;
     }
 
     [HideFromIl2Cpp]

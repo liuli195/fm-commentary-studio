@@ -226,7 +226,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
             Timeout = TimeSpan.FromSeconds(25),
             MaxResponseContentBufferSize = 4 * 1024 * 1024,
         };
-        usageLedger = new UsageLedger(Path.Combine(directory, "usage"));
+        usageLedger = new UsageLedger(Path.Combine(directory, "usage"), reportTextUsage: Record);
         savedCareer.LoadResult += usageLedger.ObserveLoadResult;
         speech = new DoubaoSpeechClient(speechHttp, usage =>
         {
@@ -244,20 +244,8 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
             if (usage.Diagnostic != null && usage.ResponseStatus is int status)
                 Record($"豆包错误：{usage.RequestId}，{type}，服务状态 {status}");
         }, usageLedger.BeginSpeech);
-        background = new MatchBackground(Path.Combine(directory, "background"), new BackgroundSearchClient(speechHttp, usageLedger.BeginText), Record);
-        adaptiveWriter = new TextModelClient(speechHttp, (explicitMatch, model, matchId) =>
-        {
-            var dispatch = usageLedger.BeginText(explicitMatch, model, matchId);
-            return () =>
-            {
-                var finish = dispatch();
-                return (input, output) =>
-                {
-                    finish(input, output);
-                    Record($"写词用量：输入 {input?.ToString() ?? "未知"} 词元，输出 {output?.ToString() ?? "未知"} 词元。");
-                };
-            };
-        });
+        background = new MatchBackground(Path.Combine(directory, "background"), new BackgroundSearchClient(speechHttp, usageLedger.BeginBackgroundSearch), Record);
+        adaptiveWriter = new TextModelClient(speechHttp, usageLedger.BeginText);
         voiceLock = new MatchVoiceLock(recordings, baseVoiceCache.RememberLastVoice);
         readingPreviousVoice = Task.Run(ReadPreviousStarters);
         commentary = new MatchCommentary(
@@ -1303,7 +1291,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
             maxCharacters: configuration.TacticalAnalysisMaxCharacters);
         if (configuration.SelectedTextModel is { } writer &&
             tacticalPreparation.TryStartWriting(commentary, snapshot, now, input.StatisticsRevision,
-                async (topic, token) =>
+                async (topic, token, explainCancellation, finishSentRequest) =>
                 {
                     if (topic is { } item)
                         Record($"智能解说写词：精彩镜头，事件 {item.Cue.SignalIndex}，比赛时刻 {item.Cue.Clock}");
@@ -1312,7 +1300,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
                     Record($"智能解说写词资料：比赛时刻 {snapshot.Clock}，存档履历 {materials.Saved.Length} 条，本场现实资料 {materials.Reality.Length} 条，编号 [{string.Join(",", materials.Reality.Select(f => f.TraceId))}]。");
                     var draft = await tactics.WriteAsync(adaptiveWriter, writer, snapshot, phase, fixtureText, roster,
                         token, configuration.CommentaryStyle, topic, configuration.TacticalAnalysisMaxCharacters,
-                        matchDate.Date, materials).ConfigureAwait(false);
+                        matchDate.Date, materials, explainCancellation, finishSentRequest).ConfigureAwait(false);
                     Record(draft == null ? $"智能解说写词结果：比赛时刻 {snapshot.Clock}，未形成可播台词。" :
                         $"智能解说写词结果：比赛时刻 {snapshot.Clock}，台词 {draft.Id}，引用现实资料 {draft.QuotedBackground.Length} 条，编号 [{string.Join(",", draft.QuotedBackground.Select(f => f.TraceId))}]。");
                     return draft;
@@ -2874,8 +2862,12 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         readingVoice = null;
         transcriptHttp?.Dispose();
         speechHttp?.Dispose();
-        if (usageLedger != null && !usageLedger.FlushAsync().GetAwaiter().GetResult())
-            Record("退出时部分用量未能保存，请检查磁盘空间和插件目录权限。");
+        if (usageLedger != null)
+        {
+            var (saved, pending) = usageLedger.FlushOnExitAsync(TimeSpan.FromMilliseconds(250)).GetAwaiter().GetResult();
+            if (!saved) Record("退出时部分用量未能保存，请检查磁盘空间和插件目录权限。");
+            if (pending > 0) Record($"退出时仍有 {pending} 笔写词或背景搜索请求没有结束记录。");
+        }
         if (playbackLog?.TryFlush(TimeSpan.FromMilliseconds(350)) == false)
             warnPlaybackLog?.Invoke("游戏退出前未能写完诊断日志，最后几条记录可能缺失。");
     }

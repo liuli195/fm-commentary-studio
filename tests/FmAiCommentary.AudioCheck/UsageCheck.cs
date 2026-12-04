@@ -1,9 +1,11 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Net;
 using System.Net.Http;
 using System.Text.Json.Nodes;
+using System.Threading;
 using System.Threading.Tasks;
 using FmAiCommentary;
 
@@ -17,7 +19,7 @@ internal static class UsageCheck
             var now = new DateTime(2026, 10, 1, 23, 59, 0);
             var ledger = new UsageLedger(directory, () => now);
             ledger.ObserveMatch(42, 1200, 0, 0, MatchMode.Highlights, false);
-            var late = ledger.BeginText(false)();
+            var late = ledger.BeginText(false).Sent();
             var delayedReply = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
             using var delayedService = new HttpClient(new TestHttpHandler(_ => delayedReply.Task));
             var draft = new ModelChoice("draft", "不会被写入账本的显示名", new JsonObject {
@@ -51,7 +53,7 @@ internal static class UsageCheck
             await writing;
             late(1000000, 20);
             late(1000000, 20);
-            ledger.BeginText(true)()(null, 4);
+            ledger.BeginText(true).Sent()(null, 4);
             foreach (var (status, body) in new[] {
                 (HttpStatusCode.BadRequest, """{"usage":{"input_tokens":120,"output_tokens":10}}"""),
                 (HttpStatusCode.OK, """{"choices":[{"message":{"content":"没有联网结果"}}],"usage":{"prompt_tokens":31,"completion_tokens":7}}"""),
@@ -114,18 +116,256 @@ internal static class UsageCheck
             var firstDay = File.ReadLines(Path.Combine(directory, "2026-10-01.jsonl")).Where(line => line.Length > 0)
                 .Select(line => JsonNode.Parse(line)).ToArray();
             var firstMatch = (string)firstDay[0]["Id"];
-            if (firstDay.Length != 5 || (string)firstDay[0]["Kind"] != "match" ||
-                firstDay.Skip(1).Any(row => (string)row["Kind"] is not ("textSent" or "textUsage") || (string)row["Match"] != firstMatch) ||
+            if (firstDay.Length != 6 || (string)firstDay[0]["Kind"] != "match" ||
+                firstDay.Skip(1).Any(row => (string)row["Kind"] is not ("textSent" or "textReceipt" or "textUsage") || (string)row["Match"] != firstMatch) ||
                 firstDay.Any(row => row.ToJsonString().Contains("private-", StringComparison.Ordinal)))
                 throw new Exception("迟到请求必须保留开赛当天的时间和第一场的编号。");
             await CheckPreMatchSearch(Path.Combine(directory, "prematch"), now);
             await CheckTeams(Path.Combine(directory, "teams"), now);
             await CheckLoadNotifications(Path.Combine(directory, "load"), now);
             await CheckConnectionRequestsAndRecovery(Path.Combine(directory, "recovery"), now);
+            await CheckMissingReasons(Path.Combine(directory, "missing"), now);
+            await CheckServiceReceipts(Path.Combine(directory, "receipts"), now);
 
         }
         finally { if (Directory.Exists(directory)) Directory.Delete(directory, true); }
         Console.WriteLine("用量统计检查通过。");
+    }
+
+    private static async Task CheckServiceReceipts(string directory, DateTime now)
+    {
+        var ledger = new UsageLedger(directory, () => now);
+        var settings = new JsonObject
+        {
+            ["model"] = "writer", ["apiType"] = ModelChoice.Responses,
+            ["endpoint"] = "https://test.invalid/v1/responses", ["apiKey"] = "test-key"
+        };
+        var writer = new ModelChoice("writer", "writer", settings);
+        var holdResponse = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var requests = new List<HttpMethod>();
+        var localIds = new List<string>();
+        var lookupCount = 0;
+        using var service = new HttpClient(new TestHttpHandler(async (request, token) =>
+        {
+            requests.Add(request.Method);
+            if (request.Method == HttpMethod.Get)
+            {
+                if (request.RequestUri.AbsoluteUri != "https://test.invalid/v1/responses/resp_saved" ||
+                    request.Headers.Authorization?.Parameter != "test-key")
+                    throw new Exception("应只向原接口回查服务确认保存的原单。");
+                return new(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(++lookupCount == 1 ? """{"id":"resp_saved","status":"in_progress"}""" :
+                        """{"id":"resp_saved","status":"completed","usage":{"input_tokens":11,"output_tokens":0}}""")
+                };
+            }
+            localIds.Add(request.Headers.GetValues("X-Client-Request-Id").Single());
+            var body = JsonNode.Parse(await request.Content.ReadAsStringAsync(token));
+            if (((JsonObject)body).ContainsKey("store") || (bool?)body["stream"] != true)
+                throw new Exception("默认读取服务编号，用量回查沿用服务的保存规则。");
+            if (localIds.Count == 1) await holdResponse.Task.WaitAsync(token);
+            var result = new HttpResponseMessage(HttpStatusCode.OK);
+            result.Headers.Add("x-request-id", localIds.Count == 1 ? "req_delayed" : "req_interrupted");
+            result.Content = new StringContent(localIds.Count == 1
+                ? """{"id":"resp_delayed","status":"completed","output":[{"type":"message","status":"completed","role":"assistant","content":[{"type":"output_text","text":"好"}]}],"usage":{"input_tokens":5,"output_tokens":2}}"""
+                : "data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_saved\"}}\n\n");
+            return result;
+        }));
+
+        var client = new TextModelClient(service, ledger.BeginText);
+        using var playback = new CancellationTokenSource();
+        var writing = client.WriteAsync(writer, "写词", playback.Token, finishSentRequest: () => true);
+        playback.Cancel();
+        holdResponse.SetResult();
+        if (await writing != "好") throw new Exception("播放放弃后应仍能收到已发请求的用量。");
+        try { await client.WriteAsync(writer, "写词"); }
+        catch (System.Text.Json.JsonException) { }
+        if (await ledger.FlushOnExitAsync(TimeSpan.FromSeconds(3)) != (true, 0))
+            throw new Exception("原单回查应在后台完成并写入账本。");
+        var totals = await ledger.ReadAsync(0);
+        if (!requests.SequenceEqual(new[] { HttpMethod.Post, HttpMethod.Post, HttpMethod.Get, HttpMethod.Get }) ||
+            totals.Input != 16 || totals.Output != 2 || totals.UnknownInput != 0 || totals.UnknownOutput != 0)
+            throw new Exception("必须用查询补原单用量，只算一次，保留服务确认的零。");
+        var rows = File.ReadLines(Directory.GetFiles(directory).Single()).Where(line => line.Length > 0)
+            .Select(line => JsonNode.Parse(line)).ToArray();
+        foreach (var (localId, serviceId, responseId) in new[]
+        {
+            (localIds[0], "req_delayed", "resp_delayed"), (localIds[1], "req_interrupted", "resp_saved")
+        })
+        {
+            var same = rows.Where(row => (string)row["Id"] == localId).ToArray();
+            if (!same.Select(row => (string)row["Kind"]).SequenceEqual(new[] { "textSent", "textReceipt", "textReceipt", "textUsage" }) ||
+                (string)same[1]["Receipt"]["RequestId"] != serviceId || (string)same[2]["Receipt"]["ResponseId"] != responseId)
+                throw new Exception("一个本地编号必须串起发出、服务请求号、服务结果号和最终用量。");
+        }
+
+        var lateLedger = new UsageLedger(Path.Combine(directory, "late"), () => now);
+        var releaseLookup = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var lateService = new HttpClient(new TestHttpHandler(async (request, token) =>
+        {
+            if (request.Method == HttpMethod.Get)
+            {
+                await releaseLookup.Task.WaitAsync(token);
+                return new(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("""{"id":"resp_late","status":"completed","usage":{"input_tokens":99,"output_tokens":1}}""")
+                };
+            }
+            return new(HttpStatusCode.OK)
+            {
+                Content = new StringContent("""{"id":"resp_late","store":true,"status":"completed","output":[{"type":"message","status":"completed","role":"assistant","content":[{"type":"output_text","text":"好"}]}],"usage":{"input_tokens":3}}""")
+            };
+        }));
+        var ready = new TextModelClient(lateService, lateLedger.BeginText).WriteAsync(writer, "写词");
+        try
+        {
+            if (await ready.WaitAsync(TimeSpan.FromSeconds(2)) != "好" ||
+                !await lateLedger.FlushAsync() ||
+                await new UsageLedger(Path.Combine(directory, "late"), () => now).ReadAsync(0) is not { Input: 3, UnknownInput: 0, UnknownOutput: 1 })
+                throw new Exception("台词和已确认的输入用量应先就绪，原单在后台核对缺项。");
+        }
+        finally { releaseLookup.TrySetResult(); }
+        if (await lateLedger.FlushOnExitAsync(TimeSpan.FromSeconds(3)) != (true, 0) ||
+            await lateLedger.ReadAsync(0) is not { Input: 3, Output: 1, UnknownInput: 0 })
+            throw new Exception("后台回查结束应将同一笔的用量补到账本。");
+
+        var noStoreLedger = new UsageLedger(Path.Combine(directory, "not-stored"), () => now);
+        var noStoreLookups = 0;
+        using var noStoreService = new HttpClient(new TestHttpHandler(request =>
+        {
+            if (request.Method == HttpMethod.Get) noStoreLookups++;
+            var response = new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_not_stored\"}}\n\n" +
+                    """data: {"type":"response.completed","response":{"store":false,"status":"completed","output":[{"type":"message","status":"completed","role":"assistant","content":[{"type":"output_text","text":"好"}]}]}}""" +
+                    "\n\n")
+            };
+            response.Headers.Add("x-request-id", "echo-test-key");
+            return Task.FromResult(response);
+        }));
+        if (await new TextModelClient(noStoreService, noStoreLedger.BeginText).WriteAsync(writer, "写词") != "好" ||
+            await noStoreLedger.FlushOnExitAsync(TimeSpan.FromSeconds(3)) != (true, 0) ||
+            noStoreLookups != 0 || await noStoreLedger.ReadAsync(0) is not { UnknownInput: 1, UnknownOutput: 1 })
+            throw new Exception("服务明确不保存结果时，应直接登记缺项且不查原单。");
+        if (File.ReadAllText(Directory.GetFiles(Path.Combine(directory, "not-stored")).Single())
+            .Contains("test-key", StringComparison.Ordinal))
+            throw new Exception("服务误将访问密钥回显在编号里时，密钥不能进账本或日志。");
+    }
+
+    private static async Task CheckMissingReasons(string directory, DateTime now)
+    {
+        var diagnostics = new List<string>();
+        var ledger = new UsageLedger(directory, () => now, message =>
+        {
+            if (message.Contains("，输入 ", StringComparison.Ordinal)) diagnostics.Add(message);
+        });
+        using var stop = new CancellationTokenSource();
+        using var http = new HttpClient(new TestHttpHandler(async (_, token) =>
+        {
+            await Task.Delay(Timeout.Infinite, token);
+            throw new InvalidOperationException("测试应在回包前取消请求。");
+        }));
+        var settings = new JsonObject
+        {
+            ["model"] = "writer", ["apiType"] = ModelChoice.ChatCompletions,
+            ["endpoint"] = "https://test.invalid/chat"
+        };
+        var draft = new ModelChoice("writer", "writer", settings);
+        var writing = new TextModelClient(http, ledger.BeginText).WriteAsync(draft, "测试写词", stop.Token);
+        if (!await ledger.FlushAsync()) throw new Exception("应记录已发请求。");
+        if ((await ledger.ReadAsync(0)).MissingTextReasons.GetValueOrDefault("没有结束记录（旧账或仍在等待）") != 1)
+            throw new Exception("请求等待回包时，应显示没有结束记录。");
+        var interruptedExit = await ledger.FlushOnExitAsync(TimeSpan.Zero);
+        if (interruptedExit != (true, 1))
+            throw new Exception("退出等待到时后，应保存现有记录并指出还有一笔未结账。");
+        var closing = ledger.FlushOnExitAsync(TimeSpan.FromSeconds(3));
+        if (closing.IsCompleted) throw new Exception("退出时应允许正在处理的取消先写入账本。");
+        stop.Cancel();
+        try { await writing; }
+        catch (OperationCanceledException) { }
+        if (await closing != (true, 0)) throw new Exception("应记录取消结果。");
+        var file = Directory.EnumerateFiles(directory, "*.jsonl").Single();
+        var rows = File.ReadLines(file).Where(line => line.Length > 0).Select(line => JsonNode.Parse(line)).ToArray();
+        if (rows.Length != 2 || (string)rows[1]["Kind"] != "textUsage" ||
+            (string)rows[1]["Id"] != (string)rows[0]["Id"] || (string)rows[1]["UsageReason"] != "请求取消")
+            throw new Exception("已发后取消的写词请求应留下同一编号及未知用量的原因。");
+        if (!diagnostics.Single().Contains($"请求 {(string)rows[0]["Id"]}，", StringComparison.Ordinal) ||
+            !diagnostics.Single().Contains("请求取消", StringComparison.Ordinal))
+            throw new Exception("诊断日志应能按同一编号查到原因。");
+
+        const string partialReply = """{"choices":[{"message":{"content":"好"}}],"usage":{"prompt_tokens":7}}""";
+        var cases = new (Func<Task<HttpResponseMessage>> Send, string Reason)[]
+        {
+            (() => Task.FromException<HttpResponseMessage>(new OperationCanceledException("传输超时", new TimeoutException())), "等待超时"),
+            (() => Task.FromException<HttpResponseMessage>(new HttpRequestException()), "网络或连接失败"),
+            (() => Reply(HttpStatusCode.TooManyRequests, "{}"), "服务拒绝（状态码 429）"),
+            (() => Reply(HttpStatusCode.OK, "{"), "服务回复无法读取"),
+            (() => Reply(HttpStatusCode.OK, partialReply), "服务未返回完整用量"),
+            (() => Reply(HttpStatusCode.OK, partialReply.Replace("\"prompt_tokens\":7", "\"prompt_tokens\":0,\"completion_tokens\":0")), null),
+        };
+        foreach (var (send, reason) in cases)
+        {
+            using var service = new HttpClient(new TestHttpHandler(_ => send()));
+            try { await new TextModelClient(service, ledger.BeginText).WriteAsync(draft, "测试写词"); }
+            catch (Exception error) when (error is OperationCanceledException or HttpRequestException or System.Text.Json.JsonException) { }
+            if (reason == null ? diagnostics[^1].Contains("未知", StringComparison.Ordinal) :
+                !diagnostics[^1].Contains(reason, StringComparison.Ordinal))
+                throw new Exception($"写词日志的用量和原因有误，预期：{reason ?? "用量完整"}。");
+        }
+
+        using var denied = new HttpClient(new TestHttpHandler(_ => Reply(HttpStatusCode.TooManyRequests, "{}")));
+        try
+        {
+            await new BackgroundSearchClient(denied, ledger.BeginText).Search(new("球队", "甲队", "", "队史"), "2026-11-02",
+                new("test", "", "https://test.invalid/responses", ModelChoice.Responses), _ => { }, default);
+        }
+        catch (BackgroundSearchRejected) { }
+        if (!await ledger.FlushAsync()) throw new Exception("重新打开前应写完真实账本中的测试记录。");
+        var totals = await new UsageLedger(directory, () => now).ReadAsync(0);
+        if (totals.Input != 7 || totals.Output != 0 || totals.UnknownInput != 6 || totals.UnknownOutput != 7 ||
+            totals.MissingTextReasons.Values.Sum() != 7 || totals.MissingTextReasons.GetValueOrDefault("请求取消") != 1 ||
+            totals.MissingTextReasons.GetValueOrDefault("服务拒绝（状态码 429）") != 2 ||
+            totals.MissingTextReasons.ContainsKey("没有结束记录（旧账或仍在等待）"))
+            throw new Exception("重开账本后应保留原因、部分用量和确认为零的用量，原因按请求计数一次。");
+        if (!totals.MissingTextNote().Contains("服务拒绝（状态码 429） 2 笔", StringComparison.Ordinal))
+            throw new Exception("用量页面应显示来自账本的具体原因和笔数。");
+
+        const string completedBackground = """{"status":"completed","output":[{"type":"web_search_call","status":"completed","action":{"type":"search"}},{"type":"message","role":"assistant","status":"completed","content":CONTENT}]}""";
+        var badBackgroundReplies = new[]
+        {
+            """{"status":"failed","output":[]}""",
+            completedBackground.Replace("CONTENT", "{}"),
+            completedBackground.Replace("CONTENT", """[{"type":"output_text","text":"LONG"}]""").Replace("LONG", new string('长', 6001)),
+            completedBackground.Replace("CONTENT", """[{"type":"output_text","text":"2024-01-01 | 甲队 | - | 测试资料","annotations":[{"type":"url_citation","start_index":"24","end_index":27}]}]"""),
+        };
+        foreach (var reply in badBackgroundReplies)
+        {
+            var before = diagnostics.Count;
+            using var badBackground = new HttpClient(new TestHttpHandler(_ => Reply(HttpStatusCode.OK, reply)));
+            var rejectedReply = false;
+            try
+            {
+                await new BackgroundSearchClient(badBackground, ledger.BeginBackgroundSearch).Search(new("球队", "甲队", "", "队史"),
+                    "2026-11-02", new("test", "", "https://test.invalid/responses", ModelChoice.Responses), _ => { }, default);
+            }
+            catch (System.Text.Json.JsonException) { rejectedReply = true; }
+            if (!rejectedReply || diagnostics.Count != before + 1 || !diagnostics[^1].StartsWith("背景搜索词元用量：", StringComparison.Ordinal) ||
+                !diagnostics[^1].Contains("服务回复无法读取", StringComparison.Ordinal))
+                throw new Exception("背景搜索应在核对服务回复后记录准确的用量原因。");
+        }
+
+        var connectionLog = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var connectionLedger = new UsageLedger(Path.Combine(directory, "connection"), () => now,
+            result => connectionLog.TrySetResult(result));
+        var connection = new ModelConnectionTest(ModelChoices.Text, new TextModelClient(http, connectionLedger.BeginText), null,
+            TimeSpan.FromMilliseconds(100));
+        await connection.TestAsync(settings);
+        if (!(await connectionLog.Task.WaitAsync(TimeSpan.FromSeconds(3))).Contains("连接测试等待超时", StringComparison.Ordinal) ||
+            !await connectionLedger.FlushAsync())
+            throw new Exception("测试连接自身的限时应记录超时，不能混作手动取消。");
+
+        static Task<HttpResponseMessage> Reply(HttpStatusCode status, string body) =>
+            Task.FromResult(new HttpResponseMessage(status) { Content = new StringContent(body) });
     }
 
     private static async Task CheckBackgroundAttribution(string directory, DateTime now)
@@ -405,7 +645,7 @@ internal static class UsageCheck
 
         File.AppendAllText(Directory.GetFiles(directory).Single(), "{");
         now = now.AddDays(-8);
-        await Task.WhenAll(Enumerable.Range(0, 24).Select(i => Task.Run(() => ledger.BeginText(false)()(1, 2))));
+        await Task.WhenAll(Enumerable.Range(0, 24).Select(i => Task.Run(() => ledger.BeginText(false).Sent()(1, 2))));
         await ledger.ReadAsync(0);
         all = await new UsageLedger(directory, () => now).ReadAsync(0);
         if (all.Warning.Length == 0 || all.Input != 120000024 || all.Output != 51 || all.Voice != 2)

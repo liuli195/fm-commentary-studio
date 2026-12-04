@@ -46,7 +46,8 @@ internal sealed class TextModelClient
     }
 
     internal async Task<string> WriteAsync(ModelChoice choice, string prompt,
-        CancellationToken cancellation = default, bool connectionTest = false, bool backgroundWork = false, Guid? matchId = null)
+        CancellationToken cancellation = default, bool connectionTest = false, bool backgroundWork = false,
+        Guid? matchId = null, Func<string> explainCancellation = null, Func<bool> finishSentRequest = null)
     {
         if (choice == null || string.IsNullOrWhiteSpace(choice.Model) ||
             !Uri.TryCreate(choice.Endpoint, UriKind.Absolute, out var endpoint) ||
@@ -70,7 +71,7 @@ internal sealed class TextModelClient
         {
             case ModelChoice.Responses:
                 payload["input"] = ResponsesProtocol.Input(prompt);
-                payload["store"] = false;
+                payload["stream"] = true;
                 if (connectionTest) payload["max_output_tokens"] = testOutputLimit;
                 break;
             case ModelChoice.ChatCompletions:
@@ -84,86 +85,199 @@ internal sealed class TextModelClient
                 throw new InvalidDataException("请在模型配置中选择支持的接口类型。");
         }
         request.Content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json");
+        return await SendWithUsageAsync(http, request, choice.ApiType,
+            beginUsage?.Invoke(connectionTest || backgroundWork, choice.Model, connectionTest ? null : matchId), cancellation,
+            response => new TextModelRejection(choice, response.StatusCode),
+            (root, output) => ReadLine(choice.ApiType, root, output, connectionTest), explainCancellation, finishSentRequest).ConfigureAwait(false);
+    }
+
+    private static string ReadLine(string format, JsonElement root, JsonElement[] output, bool connectionTest)
+    {
+        if (format == ModelChoice.Responses)
+        {
+            var status = ResponsesProtocol.StringAt(root, "status");
+            var allowPartial = connectionTest && status == "incomplete" &&
+                root.TryGetProperty("incomplete_details", out var details) &&
+                ResponsesProtocol.StringAt(details, "reason") == "max_output_tokens";
+            if (output == null || status != "completed" && !allowPartial)
+                throw new InvalidDataException("写词服务未返回完成的台词。");
+            var text = string.Concat(output.Where(item => ResponsesProtocol.StringAt(item, "type") == "message" &&
+                ResponsesProtocol.StringAt(item, "role") == "assistant" &&
+                (ResponsesProtocol.StringAt(item, "status") is "completed" ||
+                 allowPartial && ResponsesProtocol.StringAt(item, "status") == "incomplete"))
+                .SelectMany(item => ResponsesProtocol.ReadArray(item, "content"))
+                .Where(part => ResponsesProtocol.StringAt(part, "type") == "output_text")
+                .Select(part => ResponsesProtocol.StringAt(part, "text"))).Trim();
+            if (text.Length == 0 || connectionTest && !text.EnumerateRunes().Any(Rune.IsLetterOrDigit))
+                throw new InvalidDataException("写词服务没有返回可用台词。");
+            return text;
+        }
+        if (format == ModelChoice.AnthropicMessages)
+        {
+            if (ResponsesProtocol.StringAt(root, "type") == "message" && ResponsesProtocol.StringAt(root, "role") == "assistant")
+            {
+                var text = string.Concat(ResponsesProtocol.ReadArray(root, "content")
+                    .Where(part => ResponsesProtocol.StringAt(part, "type") == "text")
+                    .Select(part => ResponsesProtocol.StringAt(part, "text"))).Trim();
+                if (text.Length > 0) return text;
+            }
+        }
+        else if (root.ValueKind == JsonValueKind.Object &&
+            root.TryGetProperty("choices", out var choices) && choices.ValueKind == JsonValueKind.Array &&
+            choices.GetArrayLength() > 0 && choices[0].ValueKind == JsonValueKind.Object &&
+            choices[0].TryGetProperty("message", out var message) &&
+            ResponsesProtocol.StringAt(message, "content")?.Trim() is { Length: > 0 } line)
+            return line;
+        throw new InvalidDataException("写词服务没有返回可用台词。");
+    }
+
+    internal static async Task<T> SendWithUsageAsync<T>(HttpClient http, HttpRequestMessage request, string format,
+        RecordTextDispatch tracking, CancellationToken cancellation, Func<HttpResponseMessage, Exception> reject,
+        Func<JsonElement, JsonElement[], T> read, Func<string> explainCancellation, Func<bool> finishSentRequest = null)
+    {
         cancellation.ThrowIfCancellationRequested();
-        var dispatch = beginUsage?.Invoke(connectionTest || backgroundWork, choice.Model, connectionTest ? null : matchId);
-        var pending = http.SendAsync(request, cancellation);
-        var finishUsage = dispatch?.Invoke();
+        if (tracking != null)
+            request.Headers.TryAddWithoutValidation("X-Client-Request-Id", tracking.Id.ToString());
+        using var stopRead = new CancellationTokenSource();
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(stopRead.Token);
+        limit.CancelAfter(http.Timeout);
+        using var stop = cancellation.Register(() =>
+        {
+            if (finishSentRequest?.Invoke() == true) stopRead.CancelAfter(TimeSpan.FromSeconds(2));
+            else stopRead.Cancel();
+        });
+        var token = limit.Token;
+        cancellation.ThrowIfCancellationRequested();
+        var pending = http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token);
+        var finish = tracking?.Sent();
+        TextReceipt receipt = null;
         (int? Input, int? Output) usage = default;
+        HttpStatusCode? rejected = null;
+        string reason = null;
         try
         {
             using var response = await pending.ConfigureAwait(false);
-            if (!response.IsSuccessStatusCode)
+            var credential = request.Headers.Authorization?.Parameter ??
+                (request.Headers.TryGetValues("x-api-key", out var keys) ? keys.FirstOrDefault() : null);
+            var requestId = SafeIdentifier(response.Headers.TryGetValues("x-request-id", out var ids) ? ids.FirstOrDefault() : null, credential) ??
+                SafeIdentifier(response.Headers.TryGetValues("request-id", out ids) ? ids.FirstOrDefault() : null, credential);
+            receipt = new((int)response.StatusCode, requestId);
+            tracking?.Receipt(receipt);
+            if (!response.IsSuccessStatusCode) rejected = response.StatusCode;
+            (JsonElement Root, JsonElement[] Items) reply = default;
+            try
             {
-                usage = await ReadRejectedUsage(response, choice.ApiType, cancellation).ConfigureAwait(false);
-                throw new TextModelRejection(choice, response.StatusCode);
+                using var stream = await response.Content.ReadAsStreamAsync(token).ConfigureAwait(false);
+                reply = await ResponsesProtocol.ReadOutputAsync(stream, response.Content.Headers.ContentType?.MediaType, token,
+                    http.MaxResponseContentBufferSize,
+                    (root, final) =>
+                    {
+                        var responseId = SafeIdentifier(ResponsesProtocol.StringAt(root, "id"), credential) ?? receipt.ResponseId;
+                        var stored = root.TryGetProperty("store", out var state) &&
+                            state.ValueKind is JsonValueKind.True or JsonValueKind.False ? state.GetBoolean() : receipt.Stored;
+                        var next = receipt with { ResponseId = responseId, Stored = stored };
+                        if (next != receipt) tracking?.Receipt(next);
+                        receipt = next;
+                        if (final)
+                        {
+                            var measured = ReadUsage(root, format);
+                            usage = (measured.Input ?? usage.Input, measured.Output ?? usage.Output);
+                        }
+                    }).ConfigureAwait(false);
             }
-            if (choice.ApiType == ModelChoice.Responses)
-            {
-                var (root, output) = ResponsesProtocol.ReadOutput(await response.Content.ReadAsStringAsync(cancellation).ConfigureAwait(false),
-                    response.Content.Headers.ContentType?.MediaType);
-                usage = ReadUsage(root, choice.ApiType);
-                var status = root.ValueKind == JsonValueKind.Object && root.TryGetProperty("status", out var state) ? state.GetString() : null;
-                var allowPartial = connectionTest && status == "incomplete" &&
-                    root.TryGetProperty("incomplete_details", out var details) && details.ValueKind == JsonValueKind.Object &&
-                    details.TryGetProperty("reason", out var reason) && reason.ValueKind == JsonValueKind.String &&
-                    reason.GetString() == "max_output_tokens";
-                if (output == null || status != "completed" && !allowPartial)
-                    throw new InvalidDataException("写词服务未返回完成的台词。");
-                var text = string.Concat(output.Where(item => item.TryGetProperty("type", out var type) && type.GetString() == "message" &&
-                    item.TryGetProperty("role", out var role) && role.GetString() == "assistant" &&
-                    item.TryGetProperty("status", out var itemStatus) &&
-                    (itemStatus.GetString() == "completed" || allowPartial && itemStatus.GetString() == "incomplete"))
-                    .SelectMany(item => item.GetProperty("content").EnumerateArray())
-                    .Where(part => part.GetProperty("type").GetString() == "output_text")
-                    .Select(part => part.GetProperty("text").GetString())).Trim();
-                if (text.Length == 0 || connectionTest && !text.EnumerateRunes().Any(Rune.IsLetterOrDigit))
-                    throw new InvalidDataException("写词服务没有返回可用台词。");
-                return text;
-            }
-            using var body = await response.Content.ReadAsStreamAsync(cancellation).ConfigureAwait(false);
-            using var result = await JsonDocument.ParseAsync(body, cancellationToken: cancellation).ConfigureAwait(false);
-            if (anthropic)
-            {
-                var root = result.RootElement;
-                usage = ReadUsage(root, choice.ApiType);
-                if (root.ValueKind == JsonValueKind.Object && root.TryGetProperty("type", out var kind) && kind.GetString() == "message" &&
-                    root.TryGetProperty("role", out var role) && role.GetString() == "assistant" &&
-                    root.TryGetProperty("content", out var parts) && parts.ValueKind == JsonValueKind.Array)
-                {
-                    var text = string.Concat(parts.EnumerateArray().Where(part => part.ValueKind == JsonValueKind.Object &&
-                        part.TryGetProperty("type", out var type) && type.GetString() == "text")
-                        .Select(part => part.GetProperty("text").GetString())).Trim();
-                    if (text.Length > 0) return text;
-                }
-                throw new InvalidDataException("写词服务没有返回可用台词。");
-            }
-            usage = ReadUsage(result.RootElement, choice.ApiType);
-            if (result.RootElement.ValueKind == JsonValueKind.Object &&
-                result.RootElement.TryGetProperty("choices", out var choices) && choices.ValueKind == JsonValueKind.Array &&
-                choices.GetArrayLength() > 0 && choices[0].ValueKind == JsonValueKind.Object &&
-                choices[0].TryGetProperty("message", out var message) && message.ValueKind == JsonValueKind.Object &&
-                message.TryGetProperty("content", out var content) && content.ValueKind == JsonValueKind.String &&
-                content.GetString()?.Trim() is { Length: > 0 } line)
-                return line;
-            throw new InvalidDataException("写词服务没有返回可用台词。");
+            catch (Exception error) when (rejected.HasValue &&
+                (error is JsonException or HttpRequestException or IOException ||
+                 error is OperationCanceledException && !cancellation.IsCancellationRequested)) { }
+            if (rejected.HasValue) throw reject(response);
+            return read(reply.Root, reply.Items);
+        }
+        catch (Exception error)
+        {
+            reason = error is BackgroundSearchUnavailable && rejected == null ? "服务不支持背景搜索" :
+                error is OperationCanceledException && limit.IsCancellationRequested && !cancellation.IsCancellationRequested ?
+                "等待超时" : UsageFailure(error, cancellation, rejected, explainCancellation);
+            throw;
         }
         finally
         {
-            finishUsage?.Invoke(usage.Input, usage.Output);
+            if (finish != null)
+            {
+                if ((!usage.Input.HasValue || !usage.Output.HasValue) && format == ModelChoice.Responses &&
+                    receipt is { ResponseId: not null, Stored: not false } && !rejected.HasValue)
+                {
+                    if (usage.Input.HasValue || usage.Output.HasValue)
+                        tracking.Receipt(receipt with { Input = usage.Input, Output = usage.Output });
+                    _ = FinishStoredUsageAsync(http, request.RequestUri, request.Headers.Authorization, receipt.ResponseId,
+                        usage, reason, finish);
+                }
+                else
+                    finish(usage.Input, usage.Output, reason);
+            }
         }
     }
 
-    internal static async Task<(int? Input, int? Output)> ReadRejectedUsage(HttpResponseMessage response, string format,
-        CancellationToken cancellation)
+    private static async Task FinishStoredUsageAsync(HttpClient http, Uri endpoint, AuthenticationHeaderValue authorization,
+        string responseId, (int? Input, int? Output) usage, string reason, RecordTextCompletion finish)
     {
         try
         {
-            var (root, _) = ResponsesProtocol.ReadOutput(await response.Content.ReadAsStringAsync(cancellation).ConfigureAwait(false),
-                response.Content.Headers.ContentType?.MediaType);
-            return ReadUsage(root, format);
+            var recovered = await ReadStoredUsageAsync(http, endpoint, authorization, responseId).ConfigureAwait(false);
+            usage = (usage.Input ?? recovered.Input, usage.Output ?? recovered.Output);
         }
-        catch (JsonException) { return default; }
+        finally
+        {
+            if (!usage.Input.HasValue || !usage.Output.HasValue)
+                reason = reason == null ? "服务用量待核对" : $"{reason}，服务用量待核对";
+            finish(usage.Input, usage.Output, reason);
+        }
     }
+
+    private static async Task<(int? Input, int? Output)> ReadStoredUsageAsync(HttpClient http,
+        Uri endpoint, AuthenticationHeaderValue authorization, string responseId)
+    {
+        var path = endpoint.AbsolutePath.TrimEnd('/');
+        if (!path.EndsWith("/responses", StringComparison.Ordinal) || responseId is "." or "..") return default;
+        var uri = new UriBuilder(endpoint) { Path = path + "/" + Uri.EscapeDataString(responseId) };
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        try
+        {
+            while (true)
+            {
+                using var lookup = new HttpRequestMessage(HttpMethod.Get, uri.Uri);
+                lookup.Headers.Authorization = authorization;
+                using var response = await http.SendAsync(lookup, timeout.Token).ConfigureAwait(false);
+                if (!response.IsSuccessStatusCode) return default;
+                using var body = await response.Content.ReadAsStreamAsync(timeout.Token).ConfigureAwait(false);
+                using var document = await JsonDocument.ParseAsync(body, cancellationToken: timeout.Token).ConfigureAwait(false);
+                var result = document.RootElement;
+                if (ResponsesProtocol.StringAt(result, "id") != responseId) return default;
+                var status = ResponsesProtocol.StringAt(result, "status");
+                if (status is "completed" or "failed" or "incomplete" or "cancelled")
+                    return ReadUsage(result, ModelChoice.Responses);
+                if (status is not ("queued" or "in_progress")) return default;
+                await Task.Delay(TimeSpan.FromSeconds(1), timeout.Token).ConfigureAwait(false);
+            }
+        }
+        catch (Exception error) when (error is HttpRequestException or IOException or JsonException or OperationCanceledException or ObjectDisposedException) { }
+        return default;
+    }
+
+    private static string SafeIdentifier(string value, string credential) =>
+        value is { Length: > 0 and <= 96 } && value.All(c => c is >= 'a' and <= 'z' or >= 'A' and <= 'Z'
+            or >= '0' and <= '9' or '_' or '-' or '.' or ':') && value != credential &&
+            (credential is not { Length: >= 8 } || !value.Contains(credential, StringComparison.Ordinal)) ? value : null;
+
+    internal static string UsageFailure(Exception error, CancellationToken cancellation, HttpStatusCode? rejected,
+        Func<string> explainCancellation = null) =>
+        rejected.HasValue ? $"服务拒绝（状态码 {(int)rejected.Value}）" : error switch
+        {
+            OperationCanceledException when cancellation.IsCancellationRequested => explainCancellation?.Invoke() ?? "请求取消",
+            OperationCanceledException { InnerException: TimeoutException } or TimeoutException => "等待超时",
+            OperationCanceledException => "请求中断",
+            InvalidDataException or JsonException => "服务回复无法读取",
+            HttpRequestException or IOException => "网络或连接失败",
+            _ => "请求处理失败"
+        };
 
     internal static (int? Input, int? Output) ReadUsage(JsonElement root, string format)
     {

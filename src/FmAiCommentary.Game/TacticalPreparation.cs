@@ -13,7 +13,14 @@ internal sealed class TacticalPreparation
     private readonly HashSet<(int Clock, int Index)> seen = new();
     private (CommentaryCue Original, double Seconds, double? EndsAt)? followUp;
     private readonly HashSet<string> dispatched = new(StringComparer.Ordinal);
-    private CancellationTokenSource writingCancellation;
+    private sealed class WritingRequest
+    {
+        internal readonly CancellationTokenSource Stop = new();
+        internal string Reason;
+        internal bool FinishSentRequest;
+    }
+
+    private WritingRequest writingRequest;
     private Task<LiveLine> writing;
     private CommentaryCue writingTopic;
     private CommentaryCue writingDiagnostic;
@@ -69,7 +76,8 @@ internal sealed class TacticalPreparation
         if (followUp is { } state)
         {
             if (ReferenceEquals(state.Original, writingTopic))
-                CancelWriting(reason);
+                CancelWriting(reason, finishSentRequest: reason is "原播报未自然结束" or "原播报结束时声音未就绪" or
+                    "没有适用的播放时机" or "超过接话窗口" or "重点播报接管");
             else if (reason != null && Speech is { Started: false } audio && ReferenceEquals(audio.Cue.TacticalTopic, state.Original))
                 audio.DiagnosticCancellation = reason;
             else if (reason != null && followUpDiagnostic != null)
@@ -94,6 +102,11 @@ internal sealed class TacticalPreparation
 
     internal bool TryStartWriting(MatchCommentary match, MatchSnapshot frame, double now, int statisticsRevision,
         Func<(CommentaryCue Cue, string OriginalText)?, CancellationToken, Task<LiveLine>> write,
+        double followUpSeconds = PluginConfiguration.DefaultHighlightFollowUpWindow) =>
+        TryStartWriting(match, frame, now, statisticsRevision, (topic, token, _, _) => write(topic, token), followUpSeconds);
+
+    internal bool TryStartWriting(MatchCommentary match, MatchSnapshot frame, double now, int statisticsRevision,
+        Func<(CommentaryCue Cue, string OriginalText)?, CancellationToken, Func<string>, Func<bool>, Task<LiveLine>> write,
         double followUpSeconds = PluginConfiguration.DefaultHighlightFollowUpWindow)
     {
         var whole = wholeOffered;
@@ -139,8 +152,8 @@ internal sealed class TacticalPreparation
         { TacticalTopic = writingTopic };
         followUpDiagnostic = writingTopic == null ? null : writingDiagnostic;
         ReportDiagnostic?.Invoke(writingDiagnostic, now, "开始写词", phase);
-        writingCancellation = new CancellationTokenSource();
-        writing = write(topic, writingCancellation.Token);
+        var request = writingRequest = new WritingRequest();
+        writing = write(topic, request.Stop.Token, () => Volatile.Read(ref request.Reason), () => request.FinishSentRequest);
         return true;
     }
 
@@ -210,7 +223,7 @@ internal sealed class TacticalPreparation
         _ => "写词仍未完成",
     };
 
-    internal void CancelWriting(string reason = null)
+    internal void CancelWriting(string reason = null, bool finishSentRequest = false)
     {
         if (reason != null && writingDiagnostic != null)
             ReportDiagnostic?.Invoke(writingDiagnostic, null, "未播放", $"{reason}，{WritingResult()}");
@@ -218,9 +231,14 @@ internal sealed class TacticalPreparation
             _ = pending.ContinueWith(task => _ = task.Exception, TaskContinuationOptions.OnlyOnFaulted);
         else
             _ = writing?.Exception;
-        writingCancellation?.Cancel();
-        writingCancellation?.Dispose();
-        writingCancellation = null;
+        if (writingRequest is { } request)
+        {
+            if (reason != null) Volatile.Write(ref request.Reason, $"请求取消（{reason}）");
+            request.FinishSentRequest = finishSentRequest;
+            request.Stop.Cancel();
+            request.Stop.Dispose();
+            writingRequest = null;
+        }
         writing = null;
         writingTopic = null;
         writingDiagnostic = null;
