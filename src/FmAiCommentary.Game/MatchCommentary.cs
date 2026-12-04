@@ -284,6 +284,7 @@ internal sealed class CommentaryCue
     internal HashSet<string> FailedRecordings { get; set; }
     internal LiveLine LiveLine { get; init; }
     internal CommentaryCue TacticalTopic { get; init; }
+    internal (string Phase, int Home, int Away)? FollowUpContext { get; set; }
     internal double PlaybackDelay { get; set; }
     internal int SignalIndex { get; init; } = -1;
     internal int? ReviewReasonClock { get; init; }
@@ -521,6 +522,12 @@ internal sealed class MatchCommentary
             (cue.TacticalTopic != null || WithinWindow(frame.Clock, context.Clock, TacticalTeamStatistics.MaximumAge)) &&
             (cue.TacticalTopic != null || cue.LiveLine is not { CanDeferAcrossHighlight: false } ||
                 !statisticsRevision.HasValue || !context.StatisticsRevision.HasValue || statisticsRevision == context.StatisticsRevision));
+
+    internal bool FollowUpApplies(CommentaryCue original, MatchSnapshot frame) =>
+        original.FollowUpContext is { } context && !frame.LineupVisible && !frame.FastForwarding &&
+        frame.Mode != MatchMode.Replay && !shootout.Started &&
+        context.Home == frame.HomeGoals && context.Away == frame.AwayGoals &&
+        context.Phase == TacticalContentPhase(frame) && TacticalTopicApplies(original);
 
     internal bool TacticalTopicApplies(CommentaryCue source)
     {
@@ -807,6 +814,7 @@ internal sealed class MatchCommentary
             return;
         if (goalAcrossBoundary is { } confirmed && ReferenceEquals(confirmed.Cue, failed))
             goalAcrossBoundary = (fallback, confirmed.Home, confirmed.Away);
+        fallback.FollowUpContext ??= failed.FollowUpContext;
         pending.Insert(0, fallback);
     }
 
@@ -1431,9 +1439,9 @@ internal sealed class MatchCommentary
         var fastForwarding = tacticalFrame is { FastForwarding: true };
         var kickoffAfterIntroduction = !playing && introductionPlayed &&
             pending.Any(cue => cue.Scene == CommentaryScene.Kickoff);
-        if (followUpOriginal != null && TacticalTopicApplies(followUpOriginal) &&
-            tacticalFrame is { FastForwarding: false, Mode: not MatchMode.Replay })
-            DiscardPending(cue => QueuePriority(cue).Tier < 2, "精彩接话窗口");
+        if (followUpOriginal != null && tacticalFrame is { } frameForFollowUp &&
+            FollowUpApplies(followUpOriginal, frameForFollowUp))
+            DiscardPending(cue => !IsPriorityPlayback(cue), "精彩接话窗口");
         var nextIndex = -1;
         CommentaryCue next = null;
         for (var i = 0; i < pending.Count + (readyTactical == null ? 0 : 1); i++)
@@ -2751,6 +2759,8 @@ internal sealed class MatchCommentary
         CommentaryScene.BrilliantSecondHalfAway => 1,
         _ => 0,
     };
+
+    internal static bool IsPriorityPlayback(CommentaryCue cue) => QueuePriority(cue).Tier == 2;
 
     private static (int Tier, int Scene) QueuePriority(CommentaryCue cue) =>
         cue.SecondHalfRestart ? (2, Priority(CommentaryScene.SecondHalfRestartLevel)) :

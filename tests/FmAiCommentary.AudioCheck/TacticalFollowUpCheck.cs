@@ -278,6 +278,33 @@ internal static class TacticalFollowUpCheck
         Check(pendingToken.IsCancellationRequested && resetFlow.Speech == null,
             "Leaving the match cancels writing and ignores late results.");
 
+        // The file reader used by the game supplies the same window for old and new configurations.
+        var configPath = System.IO.Path.GetTempFileName();
+        try
+        {
+            foreach (var (json, seconds) in new[]
+            {
+                ("{}", 1.0),
+                ("""{"highlightFollowUpWindowSeconds":0.75}""", 0.75),
+            })
+            {
+                System.IO.File.WriteAllText(configPath, json);
+                Check(PluginConfiguration.Load(configPath).HighlightFollowUpWindowSeconds == seconds,
+                    "Read the fallback or configured follow-up window through the game configuration entry.");
+            }
+            foreach (var invalid in new[] { """{"highlightFollowUpWindowSeconds":-1}""", """{"highlightFollowUpWindowSeconds":"late"}""" })
+            {
+                System.IO.File.WriteAllText(configPath, invalid);
+                try
+                {
+                    PluginConfiguration.Load(configPath);
+                    throw new InvalidOperationException("Invalid windows must follow existing interval validation.");
+                }
+                catch (System.IO.InvalidDataException) { }
+            }
+        }
+        finally { System.IO.File.Delete(configPath); }
+
         foreach (var (readyAt, window, newHighlight, expected) in new[]
         {
             (11.99, 1.0, false, (CommentaryScene?)CommentaryScene.TacticalAnalysis),
@@ -330,6 +357,32 @@ internal static class TacticalFollowUpCheck
             if (!newHighlight)
                 Check(Next(Frame(1704), 14.5) == null, "Neither the follow-up nor skipped ordinary cues can be replayed.");
         }
+
+        var choiceFlow = new TacticalPreparation();
+        var sameRound = new MatchCommentary(reportHighlightQueued: choiceFlow.OfferHighlight);
+        var twoResults = new MatchSnapshot(1812, 0, 0, MatchMode.Highlights, new[]
+        {
+            new MatchSignal(10, 1800, "EventDefaultShot", team: "Home"),
+            new MatchSignal(11, 1801, "EventShotHitsPost", team: "Home"),
+            new MatchSignal(12, 1810, "EventDefaultShot", team: "Away"),
+            new MatchSignal(13, 1812, "EventGoodSaveHeld", team: "Away"),
+        });
+        var winner = choiceFlow.Observe(sameRound, twoResults, 20, false, _ => true, _ => true, true, true, out _).Next;
+        Check(winner?.Scene == CommentaryScene.Woodwork, "The first, higher-priority fixed result wins.");
+        sameRound.MarkPlaybackStarted(winner, 20);
+        choiceFlow.RememberHighlightText(winner, "第一脚打在门柱。");
+        var failedWriter = new TaskCompletionSource<LiveLine>();
+        Check(choiceFlow.TryStartWriting(sameRound, twoResults, 20, 0, (topic, _) =>
+        {
+            Check(ReferenceEquals(topic?.Cue, winner) && topic.Value.OriginalText == "第一脚打在门柱。",
+                "The last reported event must not overwrite the selected fixed result.");
+            return failedWriter.Task;
+        }), "Start only the selected result's follow-up.");
+        choiceFlow.EndOriginal(winner, 25, natural: true);
+        failedWriter.SetException(new InvalidOperationException("simulated writer failure"));
+        var recovered = choiceFlow.Observe(sameRound, Frame(1830, 14, "EventRestartThrowIn"), 25.1, false,
+            cue => cue.Scene == CommentaryScene.ThrowInAwarded, _ => true, true, true, out _).Next;
+        Check(recovered != null, "A writer failure releases the slot in the same selection round.");
 
         Console.WriteLine("Tactical playback: shared topic preparation, bounded highlight follow-up, real opening interval and paid speech verified.");
     }

@@ -250,6 +250,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
                 Record(playbackTimeline.Note(cue, cue.QueuedAt, DateTimeOffset.UtcNow, "入队", "组 走势"));
             }, reportHighlightQueued: tacticalPreparation.OfferHighlight,
             reportConfirmedGoal: (cue, frame) => background.ObserveIncident(backgroundScope, frame, cue));
+        tacticalPreparation.ReportFollowUp = Record;
         configPath = Path.Combine(directory, "config.json");
         LoadConfiguration();
         var audioRoot = Path.Combine(directory, "audio");
@@ -1041,7 +1042,8 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
 
     private void Poll(float now)
     {
-        nextPoll = now + (liveSpeech != null || tacticalPreparation.HasFollowUp ? 0.05f : 0.25f);
+        nextPoll = tacticalPreparation.InFollowUpWindow ? now :
+            now + (liveSpeech != null || tacticalPreparation.HasFollowUp ? 0.05f : 0.25f);
         if (matchView == null || !matchView.gameObject.activeInHierarchy)
         {
             matchView = null;
@@ -1392,7 +1394,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
         if (tacticalBudget?.CanRequest != true || voice == null)
         {
             if (liveSpeech == null)
-                tacticalPreparation.CancelFollowUp();
+                tacticalPreparation.CancelFollowUp("配音设置或额度不可用");
             tacticalPreparation.CancelWriting();
             tacticalPreparation.ForgetHighlight();
             tacticalOpportunity = false;
@@ -1465,7 +1467,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
     [HideFromIl2Cpp]
     private void DiscardUnplayedAnalysis()
     {
-        tacticalPreparation.CancelFollowUp();
+        tacticalPreparation.CancelFollowUp("比赛资料或设置已更新");
         tacticalPreparation.CancelWriting();
         commentary.DiscardTacticalAnalysis();
         if (liveSpeech is { Started: false })

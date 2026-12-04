@@ -9,7 +9,7 @@ namespace FmAiCommentary;
 internal sealed class TacticalPreparation
 {
     private bool wholeOffered;
-    private (CommentaryCue Cue, string Phase, int Home, int Away, string Text)? highlight;
+    private (CommentaryCue Cue, string Text)? highlight;
     private readonly HashSet<(int Clock, int Index)> seen = new();
     private (CommentaryCue Original, double Seconds, double? EndsAt)? followUp;
     private readonly HashSet<string> dispatched = new(StringComparer.Ordinal);
@@ -20,6 +20,8 @@ internal sealed class TacticalPreparation
 
     internal bool IsWriting => writing != null;
     internal bool HasFollowUp => followUp.HasValue;
+    internal bool InFollowUpWindow => followUp?.EndsAt.HasValue == true;
+    internal Action<string> ReportFollowUp { get; set; }
     internal LiveSpeechAudio Speech { get; private set; }
 
     internal void OfferWhole() => wholeOffered = true;
@@ -27,16 +29,14 @@ internal sealed class TacticalPreparation
 
     internal void OfferHighlight(CommentaryCue cue, MatchSnapshot frame, string phase)
     {
-        var key = HighlightIdentity(cue);
-        if (seen.Contains(key))
-            return;
-        highlight = (cue, phase, frame.HomeGoals, frame.AwayGoals, null);
+        if (!seen.Contains(HighlightIdentity(cue)))
+            cue.FollowUpContext = (phase, frame.HomeGoals, frame.AwayGoals);
     }
 
     internal void RememberHighlightText(CommentaryCue cue, string text)
     {
-        if (highlight is { } topic && ReferenceEquals(topic.Cue, cue))
-            highlight = string.IsNullOrWhiteSpace(text) ? null : (topic.Cue, topic.Phase, topic.Home, topic.Away, text);
+        if (cue.FollowUpContext.HasValue && !seen.Contains(HighlightIdentity(cue)) && !string.IsNullOrWhiteSpace(text))
+            highlight = (cue, text);
     }
 
     internal void ForgetHighlight() => highlight = null;
@@ -48,14 +48,19 @@ internal sealed class TacticalPreparation
         if (natural)
             followUp = (cue, state.Seconds, now + state.Seconds);
         else
-            CancelFollowUp();
+            CancelFollowUp("原播报未自然结束");
         return true;
     }
 
-    internal void CancelFollowUp()
+    internal void CancelFollowUp(string reason = null)
     {
-        if (followUp is { } state && ReferenceEquals(state.Original, writingTopic))
-            CancelWriting();
+        if (followUp is { } state)
+        {
+            if (reason != null)
+                ReportFollowUp?.Invoke($"精彩接话取消：{state.Original.Source}，{state.Original.Clock}，{reason}");
+            if (ReferenceEquals(state.Original, writingTopic))
+                CancelWriting();
+        }
         followUp = null;
     }
 
@@ -87,9 +92,7 @@ internal sealed class TacticalPreparation
             return false;
         }
 
-        if (highlight is { } pending && (pending.Home != frame.HomeGoals ||
-            pending.Away != frame.AwayGoals || pending.Phase != phase ||
-            !match.TacticalTopicApplies(pending.Cue) || frame.Clock < pending.Cue.Clock || frame.Clock - pending.Cue.Clock > TacticalTeamStatistics.MaximumAge))
+        if (highlight is { } pending && (!match.FollowUpApplies(pending.Cue, frame) || frame.Clock < pending.Cue.Clock))
             ForgetHighlight();
 
         (CommentaryCue Cue, string OriginalText)? topic = null;
@@ -121,7 +124,7 @@ internal sealed class TacticalPreparation
             writingContext.Home != frame.HomeGoals || writingContext.Away != frame.AwayGoals ||
             !match.TacticalTopicApplies(writingTopic))
         {
-            CancelFollowUp();
+            CancelFollowUp("比赛资料已过时");
             CancelWriting();
             return;
         }
@@ -139,7 +142,7 @@ internal sealed class TacticalPreparation
         }
         if (line.Text.Length > maxCharacters)
         {
-            CancelFollowUp();
+            CancelFollowUp("正文超过当前配置上限");
             reportError(new InvalidDataException("智能解说正文超过当前配置上限，跳过配音。"));
             return;
         }
@@ -154,7 +157,7 @@ internal sealed class TacticalPreparation
             !match.TacticalLineObsolete(cue, now))
             Speech = prepare(cue);
         if (Speech == null)
-            CancelFollowUp();
+            CancelFollowUp("台词不可配音或资料已过时");
     }
 
     internal void CancelWriting()
@@ -198,13 +201,20 @@ internal sealed class TacticalPreparation
             ? LiveSpeechTransition.Inspect(waiting, now, permitted,
                 keepTiming && !playing && !snapshot.FastForwarding && snapshot.Mode != MatchMode.Replay)
             : null;
-        if (followUp is { } active &&
-            (!keepTiming || snapshot.FastForwarding || snapshot.Mode == MatchMode.Replay ||
-             snapshot.HomeGoals != writingContext.Home || snapshot.AwayGoals != writingContext.Away ||
-             !match.TacticalTopicApplies(active.Original) ||
-             active.EndsAt is double deadline && (now > deadline || now == deadline && readiness != LiveSpeechReadiness.Ready) ||
-             readiness is LiveSpeechReadiness.Unavailable or LiveSpeechReadiness.Repeated))
-            CancelFollowUp();
+        if (followUp is { } active)
+        {
+            if (!keepTiming || !match.FollowUpApplies(active.Original, snapshot))
+                CancelFollowUp("没有适用的播放时机");
+            else if (readiness is LiveSpeechReadiness.Unavailable or LiveSpeechReadiness.Repeated)
+                CancelFollowUp("声音不可用或台词重复");
+            else if (writing is { IsFaulted: true } or { IsCanceled: true })
+                CancelFollowUp("写词失败或取消");
+            else if (writing is { IsCompletedSuccessfully: true, Result: null })
+                CancelFollowUp("写词留白");
+            else if (active.EndsAt is double deadline &&
+                (now > deadline || now == deadline && readiness != LiveSpeechReadiness.Ready))
+                CancelFollowUp("超过接话窗口");
+        }
         if (followUpSpeech && !followUp.HasValue)
             readiness = LiveSpeechReadiness.Expired;
 
@@ -214,10 +224,10 @@ internal sealed class TacticalPreparation
         if (followUp is { } current)
         {
             var selectedFollowUp = ReferenceEquals(decision.Next?.TacticalTopic, current.Original);
-            if (selectedFollowUp || decision.Next is { } next && MatchCommentary.BroadcastTier(next.Scene) == 2 ||
-                !match.TacticalTopicApplies(current.Original))
+            var priorityTookOver = decision.Next is { } next && MatchCommentary.IsPriorityPlayback(next);
+            if (selectedFollowUp || priorityTookOver || !match.FollowUpApplies(current.Original, snapshot))
             {
-                CancelFollowUp();
+                CancelFollowUp(selectedFollowUp ? null : priorityTookOver ? "重点播报接管" : "比赛资料已过时");
                 if (followUpSpeech && !selectedFollowUp)
                     readiness = LiveSpeechReadiness.Expired;
             }
