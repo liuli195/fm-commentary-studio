@@ -957,6 +957,12 @@ public sealed partial class MatchPlaybackProbe
             {
                 button.SetEnabled(!pending);
                 button.style.opacity = pending ? 0.55f : 1f;
+                var panel = button.panel;
+                VisualElement underMouse = null;
+                if (!pending && panel != null &&
+                    PointerDeviceState.GetPanel(PointerId.mousePointerId, panel.contextType)?.Pointer == panel.Pointer)
+                    underMouse = panel.Pick(PointerDeviceState.GetPointerPosition(PointerId.mousePointerId, panel.contextType));
+                SetSecondaryHover(button, underMouse != null && (underMouse.Pointer == button.Pointer || button.Contains(underMouse)));
             }
         }
     }
@@ -967,6 +973,12 @@ public sealed partial class MatchPlaybackProbe
         var button = AddSettingsButton(row, title, action);
         ClearThemeFrame(button);
         SettingsOutline(button, new Color32(72, 85, 85, 255), 7);
+        button.style.color = (Color)new Color32(239, 244, 242, 255);
+        button.style.unityFontStyleAndWeight = FontStyle.Normal;
+        button.RegisterCallback<PointerEnterEvent>((Action<PointerEnterEvent>)(e => SetSecondaryHover(e.currentTarget.TryCast<Button>(), true)),
+            TrickleDown.NoTrickleDown);
+        button.RegisterCallback<PointerLeaveEvent>((Action<PointerLeaveEvent>)(e => SetSecondaryHover(e.currentTarget.TryCast<Button>(), false)),
+            TrickleDown.NoTrickleDown);
         button.style.width = StyleKeyword.Auto;
         button.style.flexShrink = button.style.flexGrow = 0;
         button.style.paddingTop = button.style.paddingBottom = 7;
@@ -974,6 +986,13 @@ public sealed partial class MatchPlaybackProbe
         button.style.marginLeft = button.style.marginTop = button.style.marginBottom = 0;
         button.style.marginRight = 12;
         return button;
+    }
+
+    [HideFromIl2Cpp]
+    private static void SetSecondaryHover(Button button, bool hovered)
+    {
+        button.style.backgroundColor = hovered && button.enabledInHierarchy
+            ? (Color)new Color32(41, 54, 52, 255) : Color.clear;
     }
 
     [HideFromIl2Cpp]
