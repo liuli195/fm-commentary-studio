@@ -1428,14 +1428,12 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
                         tacticalOpportunity = false;
                         tacticalInput = input;
                     }
-                    var file = savedCareer.CurrentFile;
-                    var saved = savedHistory.Ready(file);
-                    var scope = CreateBackgroundScope(file, saved);
-                    var reality = tactics.BackgroundAtOpening(background, scope, snapshot, topic?.Cue, phase, roster, saved);
-                    Record($"智能解说写词资料：比赛时刻 {snapshot.Clock}，本场现实资料 {reality.Length} 条，编号 [{string.Join(",", reality.Select(f => f.TraceId))}]。");
+                    var scope = backgroundScope;
+                    var materials = tactics.BackgroundAtOpening(background, scope, snapshot, topic?.Cue, phase, roster, scope?.Saved);
+                    Record($"智能解说写词资料：比赛时刻 {snapshot.Clock}，存档履历 {materials.Saved.Length} 条，本场现实资料 {materials.Reality.Length} 条，编号 [{string.Join(",", materials.Reality.Select(f => f.TraceId))}]。");
                     var draft = await tactics.WriteAsync(adaptiveWriter, writer, snapshot, phase, fixtureText, roster,
                         token, configuration.CommentaryStyle, topic, configuration.TacticalAnalysisMaxCharacters,
-                        matchDate.Date, saved, reality, scope).ConfigureAwait(false);
+                        matchDate.Date, materials).ConfigureAwait(false);
                     modelLog.Enqueue(draft == null ? $"智能解说写词结果：比赛时刻 {snapshot.Clock}，未形成可播台词。" :
                         $"智能解说写词结果：比赛时刻 {snapshot.Clock}，台词 {draft.Id}，引用现实资料 {draft.QuotedBackground.Length} 条，编号 [{string.Join(",", draft.QuotedBackground.Select(f => f.TraceId))}]。");
                     return draft;
@@ -2125,7 +2123,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
     {
         var fixture = ReadLeagueFixture();
         return BackgroundScope.For(fixtureText, matchDate.Date, roster, saved, fixture)
-            .ForCareer(file, backgroundSession + "/" + savedCareer.Generation, fixture);
+            .ForCareer(file, backgroundSession + "/" + savedCareer.Generation, fixture, savedCareer);
     }
 
     [HideFromIl2Cpp]

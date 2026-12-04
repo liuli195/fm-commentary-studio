@@ -26,7 +26,15 @@ internal sealed class SaveHistorySession
     private bool leftWorld;
     private SaveFileVersion selected;
     private SaveFileVersion active;
-    internal SaveFileVersion CurrentFile => !pending && active != null && SaveFileVersion.Read(active.Path) == active ? active : null;
+    internal SaveFileVersion CurrentFile
+    {
+        get
+        {
+            var loaded = active;
+            return !pending && loaded != null && SaveFileVersion.Read(loaded.Path) == loaded &&
+                !pending && loaded == active ? loaded : null;
+        }
+    }
     internal bool Pending => pending;
     internal long Generation { get; private set; }
 

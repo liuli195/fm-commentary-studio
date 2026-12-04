@@ -136,11 +136,11 @@ internal sealed class TacticalCommentary
         return (latest.Team, latest.PlayerText);
     }
 
-    internal BackgroundFact[] BackgroundAtOpening(MatchBackground background, BackgroundScope scope, MatchSnapshot frame,
+    internal MatchBackgroundMaterials BackgroundAtOpening(MatchBackground background, BackgroundScope scope, MatchSnapshot frame,
         CommentaryCue highlight, string phase, IReadOnlyList<MatchPlayer> players, SavedMatchHistory saved)
     {
-        if (scope == null || frame.Mode == MatchMode.Replay || frame.FastForwarding ||
-            highlight != null && !MatchCommentary.IsConfirmedHighlight(highlight)) return background.Ready(scope);
+        if (scope?.SaveStillCurrent != true || frame.Mode == MatchMode.Replay || frame.FastForwarding ||
+            highlight != null && !MatchCommentary.IsConfirmedHighlight(highlight)) return background.ForWriting(scope);
         var topic = BackgroundPlayer(frame, highlight);
         var player = players.FirstOrDefault(p => p.Name == topic.Name && p.Side == topic.Side);
         var person = saved != null && BackgroundScope.ValidDate(saved.SavedDate) && string.CompareOrdinal(saved.SavedDate, scope.Date) <= 0
@@ -155,7 +155,7 @@ internal sealed class TacticalCommentary
         if (highlight != null)
         {
             signal = $"镜头/{highlight.SignalIndex}/{highlight.Clock}";
-            if (MatchCommentary.IsScoredGoal(highlight.Scene)) return background.Ready(scope);
+            if (MatchCommentary.IsScoredGoal(highlight.Scene)) return background.ForWriting(scope);
             if (person != null)
             {
                 var justCameOn = observations.Values.Any(s => MatchSignal.IsConfirmedSubstitution(s.Code) &&
@@ -197,23 +197,19 @@ internal sealed class TacticalCommentary
     internal async Task<LiveLine> WriteAsync(TextModelClient writer, ModelChoice model, MatchSnapshot frame,
         string phase, FixtureDisplayNames? fixture, IReadOnlyList<MatchPlayer> players, CancellationToken cancellation = default, string style = null,
         (CommentaryCue Cue, string OriginalText)? highlight = null,
-        int maxCharacters = PluginConfiguration.DefaultTacticalAnalysisMaxCharacters, string matchDate = null, SavedMatchHistory saved = null,
-        IReadOnlyList<BackgroundFact> real = null, BackgroundScope scope = null)
+        int maxCharacters = PluginConfiguration.DefaultTacticalAnalysisMaxCharacters, string matchDate = null, MatchBackgroundMaterials materials = null)
     {
         var previousComments = spoken.ToArray();
         var previousFacts = spokenFacts.Values.ToArray();
-        var facts = (real ?? Array.Empty<BackgroundFact>()).Where(f => f?.Applies(f.Subject, matchDate) == true).DistinctBy(f => f.EvidenceKey).ToArray();
+        var facts = (materials?.Reality ?? Array.Empty<BackgroundFact>()).Where(f => f?.Applies(f.Subject, matchDate) == true).DistinctBy(f => f.EvidenceKey).ToArray();
         var playerRows = players.Select(player => new { 球队 = player.Side, 球员编号 = player.Id, 姓名 = player.Name }).ToArray();
-        var topicPlayer = BackgroundPlayer(frame, highlight?.Cue);
-        var opponentSide = topicPlayer.Side == "Home" ? "Away" : "Home";
-        var opponentName = opponentSide == "Home" ? fixture?.Home : fixture?.Away;
         var currentStatistics = CurrentStatisticsRevision(frame) > 0;
         var evidence = JsonSerializer.Serialize(new
         {
             现场来源 = "当前比赛画面与已播记录", 比赛日期 = matchDate,
             场次编号 = frame.Identity?.Match, 赛季 = frame.Identity?.Season > 0 ? frame.Identity?.Season : null,
             赛事编号 = frame.Identity?.Competition > 0 ? frame.Identity?.Competition : null,
-            存档资料 = saved?.For(matchDate, topicPlayer, players, opponentName, scope?.Team(opponentSide)?.GameId ?? 0) ?? Array.Empty<object>(),
+            存档资料 = materials?.Saved ?? Array.Empty<SavedMatchFact>(),
             现实资料 = facts
                 .Select((f, index) => new { 资料编号 = index + 1, 对象 = f.Subject.Name, 类别 = f.Subject.Kind, 主题 = f.Subject.Question, 发生日期 = f.EventDate,
                     本场已播 = (spokenFacts.ContainsKey(f.EvidenceKey) || f.EquivalentKeys.Any(spokenFacts.ContainsKey)), 事实 = f.Text, 来源标题 = f.SourceTitle, 来源网址 = f.Url, 查证时间 = f.CheckedUtc }),

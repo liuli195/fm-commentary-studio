@@ -61,16 +61,31 @@ internal static class TacticalFollowUpCheck
         var saved = new SavedMatchHistory("2027-02-02", new[] { sample });
         var names = new[] { new MatchPlayer(42, "Home", "林海") };
         var offlineRoster = MatchPlayer.UpdateRoster(Array.Empty<MatchPlayer>(), names);
-        Check(offlineRoster.Length == 1 && saved.For("2027-02-03", ("Home", "林海"), offlineRoster).Length == 1,
+        Check(offlineRoster.Length == 1 && saved.For("2027-02-03", offlineRoster).Length == 1,
             "With no selected voice the live roster did not reach saved match history.");
-        var cue = ("Home", "林海");
-        Check(saved.For(null, cue, names).Length == 0 && saved.For("2027-02-01", cue, names).Length == 0 &&
-            saved.For("2027-02-03", cue, names.Append(new MatchPlayer(54, "Away", "林海")).ToArray()).Length == 0 &&
-            saved.For("2027-02-03", default, names).Length == 0 &&
-            saved.For("2027-02-03", cue, new[] { new MatchPlayer(81, "Home", "林海") }).Length == 0,
-            "Missing date, rewind, duplicate names, no topic and another identity must omit saved history.");
+        Check(saved.For(null, names).Length == 0 && saved.For("2027-02-01", names).Length == 0 &&
+            saved.For("2027-02-03", names.Append(new MatchPlayer(42, "Away", "同编号")).ToArray()).Length == 0 &&
+            saved.For("2027-02-03", Array.Empty<MatchPlayer>()).Length == 0 &&
+            saved.For("2027-02-03", new[] { new MatchPlayer(81, "Home", "林海") }).Length == 0,
+            "Missing date, rewind, duplicate IDs, empty roster and another identity must omit saved history.");
         using var temp = new TemporarySaveForCommentary();
         var reader = new SaveHistoryReader(System.IO.Path.Combine(temp.Path, "absent"));
+        var expanded = new TaskCompletionSource<SavedMatchHistory>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var previous = new SaveHistoryReader(temp.Path, (_, selected, _) => selected.Length == 1 ? Task.FromResult(saved) : expanded.Task);
+        var version = SaveFileVersion.Read(temp.Path);
+        previous.Prepare(version, names);
+        await BackgroundPreparationCheck.Until(() => previous.Ready(version) == saved, "The initial saved roster did not finish.");
+        var extra = new MatchPlayer(81, "Away", "迟到球员");
+        previous.Prepare(version, names.Append(extra).ToArray());
+        Check(previous.Ready(version) == saved, "Expanding the same save's squad dropped the already verified history while rereading.");
+        var progress = new System.Collections.Generic.List<string>();
+        previous.ReportStatus(version, 2, "2027-02-03", progress.Add);
+        Check(progress.Single().Contains("正在读取，仍使用已就绪履历"), "The pending roster extension was reported as a successful new read.");
+        var replacement = saved with { Rows = new[] { sample, new SavedLeagueAppearance(extra.Id, 77, "另一队", 1) } };
+        expanded.SetResult(replacement);
+        await BackgroundPreparationCheck.Until(() => previous.Ready(version) == replacement, "The expanded result did not replace the previous history.");
+        previous.Reset();
+        Check(previous.Ready(version) == null, "A reset kept private saved history.");
         var statuses = new System.Collections.Generic.List<string>();
         var file = SaveFileVersion.Read(temp.Path);
         reader.Prepare(file, offlineRoster);
@@ -107,9 +122,9 @@ internal static class TacticalFollowUpCheck
         {
             using var json = System.Text.Json.JsonDocument.Parse(await request.Content.ReadAsStringAsync());
             var prompt = json.RootElement.GetProperty("messages")[0].GetProperty("content").GetString();
-            Check(prompt.Contains("海港") == expectSaved && prompt.Contains("2027-02-02") == expectSaved &&
+            Check(prompt.Contains("海港") && prompt.Contains("2027-02-02") &&
                 prompt.Contains("2027-02-03") &&
-                prompt.Contains("游戏内信息和现实信息有冲突时，以游戏内信息为准。"), "Only a relevant topic receives dated history.");
+                prompt.Contains("游戏内信息和现实信息有冲突时，以游戏内信息为准。"), "Every normal writing request receives the current match history.");
             var reply = System.Text.Json.JsonSerializer.Serialize(new { text = expectSaved ? text : "无", direction = "平静地说。", parameters = new { }, canDeferAcrossHighlight = true });
             return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(System.Text.Json.JsonSerializer.Serialize(
                 new { choices = new[] { new { message = new { content = reply } } } })) };
@@ -117,17 +132,17 @@ internal static class TacticalFollowUpCheck
         var model = new ModelChoice("test", "test", System.Text.Json.Nodes.JsonNode.Parse("""{"endpoint":"https://example.invalid","model":"test"}""").AsObject());
         var writing = new TacticalCommentary();
         var generated = await writing.WriteAsync(new TextModelClient(writerHttp), model, source, "上半场", null, names,
-            highlight: offered, matchDate: "2027-02-03", saved: saved);
+            highlight: offered, matchDate: "2027-02-03", materials: new(saved.For("2027-02-03", names), Array.Empty<BackgroundFact>()));
         Check(generated?.Text == text, "Saved history should be playable using the original slot.");
         var recentShot = Frame(1002, 9, "EventDefaultShot");
         writing.Observe(recentShot);
         Check((await writing.WriteAsync(new TextModelClient(writerHttp), model, recentShot, "上半场", null, names,
-            matchDate: "2027-02-03", saved: saved))?.Text == text, "A whole-match opportunity can follow a recent named shot.");
+            matchDate: "2027-02-03", materials: new(saved.For("2027-02-03", names), Array.Empty<BackgroundFact>())))?.Text == text, "A whole-match opportunity can follow a recent named shot.");
         expectSaved = false;
         var touch = Frame(1400, 10, "EventRunPastOpponent");
         writing.Observe(touch);
         Check(await writing.WriteAsync(new TextModelClient(writerHttp), model, touch, "上半场", null, names,
-            matchDate: "2027-02-03", saved: saved) == null, "An unrelated touch cannot revive the old subject and may stay silent.");
+            matchDate: "2027-02-03", materials: new(saved.For("2027-02-03", names), Array.Empty<BackgroundFact>())) == null, "An unrelated touch cannot revive the old subject and may stay silent.");
         written.SetResult(generated);
         preparation.AdvanceWriting(match, Frame(1080), 34, 0, Send, _ => throw new InvalidOperationException());
         using var paid = preparation.Speech;

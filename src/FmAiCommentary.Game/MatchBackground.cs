@@ -43,16 +43,21 @@ internal sealed record BackgroundFact(BackgroundSubject Subject, string EventDat
         SourceTitle.Length <= 300 && Url?.Length <= 2000 && Uri.TryCreate(Url, UriKind.Absolute, out var uri) &&
         uri.Scheme == Uri.UriSchemeHttps && uri.UserInfo.Length == 0 && !uri.IsLoopback;
 }
+internal sealed record MatchBackgroundMaterials(SavedMatchFact[] Saved, BackgroundFact[] Reality);
+
 internal sealed record BackgroundScope(string Date, BackgroundSubject[] Subjects)
 {
     internal string Career { get; init; }
-    internal BackgroundScope ForCareer(SaveFileVersion file, string session, LeagueFixture? identity)
+    private SaveFileVersion SavedVersion { get; init; }
+    private SaveHistorySession SaveSession { get; init; }
+    internal bool SaveStillCurrent => SavedVersion == null || SaveSession?.CurrentFile == SavedVersion;
+    internal BackgroundScope ForCareer(SaveFileVersion file, string session, LeagueFixture? identity, SaveHistorySession saveSession = null)
     {
         if (file != null)
-            return this with { Career = BaseVoiceCache.VoiceKey(file.Path + "/" + file.Size + "/" + file.Written.Ticks) };
+            return this with { SavedVersion = file, SaveSession = saveSession, Career = BaseVoiceCache.VoiceKey(file.Path + "/" + file.Size + "/" + file.Written.Ticks) };
         // Only public work can survive an unknown career. Require the game's own match, season, club and competition identities.
         var verified = identity is { MatchId: > 0, Season: > 0, TeamId: > 0, CompetitionId: > 0 } && ValidDate(Date) && Fixture() != null;
-        return this with { Career = verified ? "public/" + JsonSerializer.Serialize(identity) : session, PublicOnly = true };
+        return this with { Career = verified ? "public/" + JsonSerializer.Serialize(identity) : session, PublicOnly = true, SavedVersion = null, Saved = null, SavedFacts = Array.Empty<SavedMatchFact>() };
     }
     private bool PublicOnly { get; init; }
     internal BackgroundSubject[] KnownPeople { get; init; } = Array.Empty<BackgroundSubject>();
@@ -78,6 +83,7 @@ internal sealed record BackgroundScope(string Date, BackgroundSubject[] Subjects
     }
 
     internal SavedMatchHistory Saved { get; init; }
+    internal SavedMatchFact[] SavedFacts { get; init; } = Array.Empty<SavedMatchFact>();
     internal IReadOnlyList<MatchPlayer> Roster { get; init; } = Array.Empty<MatchPlayer>();
     internal IEnumerable<BackgroundSubject> Preparation()
     {
@@ -94,13 +100,11 @@ internal sealed record BackgroundScope(string Date, BackgroundSubject[] Subjects
         var confirmed = PublicOnly ? Array.Empty<MatchPlayer>() : Roster.Where(p => BackgroundScope.Person(p, Roster, Saved) != null).ToArray();
         return new { 比赛日期 = Date, 主队 = Team("Home")?.Name, 客队 = Team("Away")?.Name,
             赛事 = Subjects.FirstOrDefault(s => s.Kind == "赛事")?.Name,
-            已核实球员 = confirmed.Select(p =>
+            存档资料 = SavedFacts.Where(row => confirmed.Any(p => p.Id == row.球员编号)), 已核实球员 = confirmed.Select(p =>
             {
                 var person = Saved.People.First(row => row.PlayerId == p.Id);
                 var club = Team(p.Side);
-                return new { 姓名 = person.FullName, 出生日期 = person.BirthDate, 游戏内球队 = club?.Name,
-                    已保存联赛履历 = Saved.Rows?.Where(row => row?.PlayerId == p.Id && row.Appearances > 0)
-                        .Select(row => new { 历史球队 = row.Club, 归档年份标记_赛季起止未核实 = row.ArchiveYear, 该条联赛出场数 = row.Appearances }).Distinct().ToArray() };
+                return new { 球员编号 = p.Id, 姓名 = person.FullName, 出生日期 = person.BirthDate, 游戏内球队 = club?.Name };
             }).ToArray() };
     }
 
@@ -225,6 +229,11 @@ internal sealed class MatchBackground : IDisposable
             }
             if (scope != null && current != null && !current.KnownPeople.SequenceEqual(scope.KnownPeople))
                 recover = true;
+            if (scope?.Saved != null)
+            {
+                var reuse = current?.MatchKey == scope.MatchKey && ReferenceEquals(scope.Saved, current.Saved) && ReferenceEquals(scope.Roster, current.Roster);
+                scope = scope with { SavedFacts = reuse ? current.SavedFacts : scope.Saved.For(scope.Date, scope.Roster) };
+            }
             current = scope;
             if (scope == null) return;
             foreach (var subject in scope.Preparation())
@@ -260,11 +269,11 @@ internal sealed class MatchBackground : IDisposable
         }
     }
 
-    internal BackgroundFact[] Opening(BackgroundScope scope, BackgroundSubject question, string signal, BackgroundSubject formerClub = null, string occasion = null)
+    internal MatchBackgroundMaterials Opening(BackgroundScope scope, BackgroundSubject question, string signal, BackgroundSubject formerClub = null, string occasion = null)
     {
         lock (gate)
         {
-            if (scope == null || scope.MatchKey != current?.MatchKey) return Array.Empty<BackgroundFact>();
+            if (scope == null || scope.MatchKey != current?.MatchKey) return ForWriting(scope);
             if (formerClub != null && question?.Key != formerClub.Key)
                 IncludeAvailable(scope.MatchKey, formerClub, scope.Date);
 
@@ -278,8 +287,15 @@ internal sealed class MatchBackground : IDisposable
                 }
                 else report($"背景资料复用：{question.Kind}，{question.Question}。");
             }
-            return Ready(scope);
+            return ForWriting(scope);
         }
+    }
+
+    internal MatchBackgroundMaterials ForWriting(BackgroundScope scope)
+    {
+        lock (gate)
+            return scope?.SaveStillCurrent == false ? new(Array.Empty<SavedMatchFact>(), Ready(scope).Where(f => f.Subject.Kind != "球员").ToArray()) :
+                new(scope != null && scope.MatchKey == current?.MatchKey ? current.SavedFacts : Array.Empty<SavedMatchFact>(), Ready(scope));
     }
 
     internal BackgroundFact[] Ready(BackgroundScope scope)
@@ -439,6 +455,12 @@ internal sealed class MatchBackground : IDisposable
                     if (settings == null || searchUnavailable || configured != settings || current?.MatchKey != work.MatchKey ||
                         work.After > utc() || retryAfter > utc()) continue;
                 token.ThrowIfCancellationRequested();
+                if (!scope.SaveStillCurrent)
+                {
+                    Defer(work, revision, TimeSpan.FromSeconds(2));
+                    report("背景查询暂缓：存档版本已变化，等待本场资料刷新。");
+                    continue;
+                }
                 if (work.Gap) SavePending(work with { After = utc().AddMinutes(2) });
                 var watch = System.Diagnostics.Stopwatch.StartNew();
                 var applied = 0;

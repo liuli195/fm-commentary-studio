@@ -86,33 +86,42 @@ internal static class BackgroundPreparationCheck
 
     private static async Task WriterGets(BackgroundFact[] facts, bool expected)
     {
-        var names = new[] { new MatchPlayer(32, "Home", "林海") };
+        var names = new[] { new MatchPlayer(32, "Home", "林海"), new MatchPlayer(45, "Away", "小江") };
         var frame = new MatchSnapshot(1500, 1, 0, MatchMode.Highlights, Array.Empty<MatchSignal>());
         var topic = new CommentaryCue(CommentaryScene.Woodwork, "EventShotHitsPost", 1500, 15) { Team = "Home", Player = "林海" };
-        var saved = new SavedMatchHistory("2026-10-08", new[] { new SavedLeagueAppearance(32, 1, "旧甲", 1), new(32, 2, "旧乙", 1), new(32, 3, "旧丙", 1), new(32, 5, "旧东家", 8) });
+        var saved = new SavedMatchHistory("2026-10-08", new[] { new SavedLeagueAppearance(32, 1, "旧甲", 1), new(32, 2, "旧乙", 1), new(32, 3, "旧丙", 1), new(32, 5, "旧东家", 8), new(45, 6, "另一旧主", 4, 2023), new(45, 6, "另一旧主", 11, 2024) });
         using var writing = new HttpClient(new TestHttpHandler(async request =>
         {
             using var json = JsonDocument.Parse(await request.Content.ReadAsStringAsync());
             var prompt = json.RootElement.GetProperty("messages")[0].GetProperty("content").GetString();
-            if (!prompt.Contains("\"效力过的球队\":\"旧东家\"") || !prompt.Contains("2026-10-08") || !prompt.Contains("2026-10-10") ||
+            if (!prompt.Contains("另一旧主") || !prompt.Contains("2023") || !prompt.Contains("2024") || !prompt.Contains("旧丙") || !prompt.Contains("\"效力过的球队\":\"旧东家\"") || !prompt.Contains("2026-10-08") || !prompt.Contains("2026-10-10") ||
                 prompt.Contains("https://example.org/archive") != expected || prompt.Contains("1998-10-10") != expected ||
                 !prompt.Contains("游戏内信息和现实信息有冲突时，以游戏内信息为准。"))
-                throw new InvalidDataException("The production writer mixed or lost the dated sources.");
+                throw new InvalidDataException("The real writer lost another squad member’s history or a separate archived season.");
             return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(
                 new { choices = new[] { new { message = new { content = """{"text":"无","direction":"平静","parameters":{}}""" } } } })) };
         }));
         var model = new ModelChoice("writer", "writer", System.Text.Json.Nodes.JsonNode.Parse("""{"endpoint":"https://example.invalid","model":"writer"}""").AsObject());
         await new TacticalCommentary().WriteAsync(new TextModelClient(writing), model, frame, "上半场", new FixtureDisplayNames("主场", "旧东家", "示例杯"), names,
-            highlight: (topic, ""), matchDate: "2026-10-10", saved: saved, real: facts);
+            highlight: (topic, ""), matchDate: "2026-10-10", materials: new(saved.For("2026-10-10", names), facts));
     }
 
     private static async Task CheckRosterSearch(string root)
     {
         var players = new[] { new MatchPlayer(1, "Home", "队长") { KnownRealPlayer = true, Captain = true },
-            new MatchPlayer(2, "Home", "前锋") { KnownRealPlayer = true }, new MatchPlayer(3, "Away", "门将") { KnownRealPlayer = true } };
-        var saved = new SavedMatchHistory("2026-10-08", new[] { new SavedLeagueAppearance(2, 10, "北城", 8) },
-            new[] { new SavedPersonIdentity(1,"Captain One","1990-01-01"), new(2,"Star Player","1998-01-02"), new(3,"Other Star","1999-02-03") });
-        var scope = BackgroundScope.For(new("南岸", "北城", "示例杯"), "2026-10-10", players, saved);
+            new MatchPlayer(2, "Home", "前锋") { KnownRealPlayer = true }, new MatchPlayer(3, "Away", "门将") { KnownRealPlayer = true },
+            new MatchPlayer(4, "Home", "同名"), new MatchPlayer(5, "Away", "同名"), new MatchPlayer(6, "Home", "新星") };
+        var saved = new SavedMatchHistory("2026-10-08", new[] { new SavedLeagueAppearance(2, 10, "北城", 8),
+            new(4, 20, "虚构青年队", 3, 2024), new(5, 30, "虚构二队", 5, 2024), new(6, 40, "虚构三队", 1, 2025) },
+            new[] { new SavedPersonIdentity(1,"Captain One","1990-01-01"), new(2,"Star Player","1998-01-02"), new(3,"Other Star","1999-02-03"),
+                new(4,"Generated Home","2004-01-01"), new(5,"Generated Away","2005-02-02"), new(6,"Generated Star","2005-03-03") });
+        var savePath = Path.Combine(root, "version-check.fm");
+        File.WriteAllText(savePath, "offline test");
+        var career = new SaveHistorySession();
+        career.Loading(savePath, false);
+        career.Observe(true, false);
+        var scope = BackgroundScope.For(new("南岸", "北城", "示例杯"), "2026-10-10", players, saved)
+            .ForCareer(career.CurrentFile, "offline-test", null, career);
         var questions = new ConcurrentQueue<string>();
         using var http = new HttpClient(new TestHttpHandler(async req =>
         {
@@ -122,7 +131,13 @@ internal static class BackgroundPreparationCheck
             var topic = q.RootElement.GetProperty("问题").GetString();
             questions.Enqueue(topic);
             if (topic != "本场焦点球员") return Cited(name, statement: name + "曾举办决赛。");
-            var context = q.RootElement.GetProperty("本场游戏资料").GetRawText();
+            var game = q.RootElement.GetProperty("本场游戏资料");
+            var publicRows = game.GetProperty("存档资料").EnumerateArray().ToArray();
+            var identities = game.GetProperty("已核实球员").EnumerateArray().ToArray();
+            if (identities.Any(row => row.GetProperty("球员编号").GetInt32() is 4 or 5 or 6) || publicRows.Length != 1 || publicRows[0].GetProperty("球员编号").GetInt32() != 2 ||
+                !identities.Any(row => row.GetProperty("球员编号").GetInt32() == 2 && row.GetProperty("姓名").GetString() == "Star Player"))
+                throw new InvalidDataException("Search used private game players or could not join public history to the confirmed person.");
+            var context = game.GetRawText();
             if (!new[] { "Captain One", "Star Player", "Other Star", "1998-01-02" }.All(n => context.Contains(n)) ||
                 !q.RootElement.TryGetProperty("本场已有资料", out var existing) || existing.GetArrayLength() == 0)
                 throw new InvalidDataException("The real search request lost roster or existing sources.");
@@ -130,19 +145,58 @@ internal static class BackgroundPreparationCheck
             using var b = Cited("Other Star","1999-02-03",statement: "门将在决赛扑出点球。",eventDate: "2025-01-13");
             var response = System.Text.Json.Nodes.JsonNode.Parse(await a.Content.ReadAsStringAsync());
             var second = System.Text.Json.Nodes.JsonNode.Parse(await b.Content.ReadAsStringAsync());
+            using var c = Cited("Captain One","1990-01-01",statement: "队长在决赛打入制胜球。",eventDate: "2025-01-14");
+            var third = System.Text.Json.Nodes.JsonNode.Parse(await c.Content.ReadAsStringAsync());
+            if (json.RootElement.GetProperty("instructions").GetString().Contains("最多两人")) throw new InvalidDataException("The request still limits verified players.");
+            response["output"].AsArray().Add(third["output"][1].DeepClone());
             response["output"].AsArray().Add(second["output"][1].DeepClone());
             return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(response.ToJsonString()) };
         }));
         var logs = new ConcurrentQueue<string>();
         using var research = new MatchBackground(Path.Combine(root, "roster-search"), new BackgroundSearchClient(http), logs.Enqueue);
         research.Prepare(scope, new("model", "", "https://example.invalid/v1/responses", ModelChoice.Responses));
-        await Until(() => research.Ready(scope).Count(f => f.Subject.Name is "Star Player" or "Other Star") == 2, "The model never received the full verified squads to choose a non-captain for this fixture.");
+        await Until(() => research.Ready(scope).Count(f => f.Subject.Kind == "球员") == 3, "The verified third player was not delivered by the actual roster query.");
+        var materials = research.ForWriting(scope);
+        if (materials.Saved.Length != 4 || materials.Saved.Select(row => row.资料键).Distinct().Count() != 4 ||
+            !ReferenceEquals(materials.Saved, research.ForWriting(scope).Saved))
+            throw new InvalidDataException("The shared match snapshot lost one of two separately identified players with the same name.");
+        using var writerHttp = new HttpClient(new TestHttpHandler(async req =>
+        {
+            using var json = JsonDocument.Parse(await req.Content.ReadAsStringAsync());
+            var prompt = json.RootElement.GetProperty("messages")[0].GetProperty("content").GetString();
+            if (!materials.Saved.All(row => prompt.Contains(row.资料键)) || !materials.Reality.All(f => prompt.Contains(f.Text)))
+                throw new InvalidDataException("A later event did not receive the same complete local and public material.");
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(new { choices = new[] { new { message = new { content = """{"text":"无","direction":"平静","parameters":{}}""" } } } })) };
+        }));
+        var writer = new TacticalCommentary();
+        var model = new ModelChoice("test", "test", System.Text.Json.Nodes.JsonNode.Parse("""{"endpoint":"https://example.invalid","model":"test"}""").AsObject());
+        foreach (var signal in new[] { new MatchSignal(1, 250, "EventDefaultShot", team: "Home", playerText: "前锋"),
+            new MatchSignal(2, 500, "EventGoalieCatchBall", team: "Away", playerText: "门将") })
+        {
+            var frame = new MatchSnapshot(signal.Clock, 0, 0, MatchMode.Highlights, new[] { signal });
+            await writer.WriteAsync(new TextModelClient(writerHttp), model, frame, "上半场", new("南岸","北城","示例杯"), players,
+                matchDate: scope.Date, materials: writer.BackgroundAtOpening(research, scope, frame, null, "上半场", players, saved));
+        }
+        var otherScope = scope with { Career = "另一存档" };
+        if (research.ForWriting(otherScope).Saved.Length != 0) throw new InvalidDataException("A different career inherited the private snapshot.");
         var change = new MatchSnapshot(1000, 0, 0, MatchMode.Highlights, new[] {
             new MatchSignal(5, 1000, "EventSubstitution", "换上门将", team: "Away", playerText: "门将") });
         research.ObserveIncident(scope, change);
         research.ObserveIncident(scope, change);
         await Until(() => questions.Count(q => q == "是否曾效力对手") == 1, "A confirmed substitution without a writing opportunity never registered its background question.");
-        if (questions.Any(q => q is "球队历史" or "本场比赛的赛前背景") || !questions.Contains("双方交锋往事") || questions.Count(q => q == "本场焦点球员") != 1)
+        research.Opening(scope, scope.Fixture(), "fixture");
+        await Until(() => research.Ready(scope).Any(f => f.Subject.Key == scope.Fixture().Key), "The dated fixture source never became ready.");
+        File.AppendAllText(savePath, "changed before next poll");
+        var lateFrame = new MatchSnapshot(1250, 0, 0, MatchMode.Idle, Array.Empty<MatchSignal>());
+        var afterChange = writer.BackgroundAtOpening(research, scope, lateFrame, null, "上半场", players, saved);
+        if (afterChange.Saved.Length != 0 || afterChange.Reality.Any(f => f.Subject.Kind == "球员") || !afterChange.Reality.Any(f => f.Subject.Key == scope.Fixture().Key) ||
+            !afterChange.Reality.Any(f => f.Subject.Question == "双方交锋往事"))
+            throw new InvalidDataException("A save rewritten between preparation and writing exposed private history or lost verified public pair history.");
+        var before = questions.Count;
+        research.Opening(scope, scope.Team("Away") with { Question = "近期新闻" }, "queued-before-next-poll");
+        await Until(() => questions.Count > before || logs.Any(m => m.Contains("存档版本已变化")), "The pending search was not inspected.");
+        if (questions.Count != before) throw new InvalidDataException("The background worker sent outdated saved evidence before the next poll.");
+        if (questions.Any(q => q == "球队历史") || questions.Count(q => q == "本场比赛的赛前背景") != 1 || !questions.Contains("双方交锋往事") || questions.Count(q => q == "本场焦点球员") != 1)
             throw new InvalidDataException("The pre-match queue still substitutes generic team or captain lookups for the fixture.");
     }
 
@@ -471,7 +525,7 @@ internal static class BackgroundPreparationCheck
         {
             reload.Prepare(scope, settings);
             await Until(() => requested.Task.IsCompleted || reload.Ready(scope).Length != 0, "Cached former club never checked.");
-            if (!requested.Task.IsCompleted || reload.Opening(scope, subject, "next-shot").Length != 0)
+            if (!requested.Task.IsCompleted || reload.Opening(scope, subject, "next-shot").Reality.Length != 0)
                 throw new InvalidDataException("A legacy wrong-club cached story reached the next writing opportunity.");
         }
         finally { waiting.TrySetResult(Cited(subject.Name, subject.Born, includeSource: false)); }

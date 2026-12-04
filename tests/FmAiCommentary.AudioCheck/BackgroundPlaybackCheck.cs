@@ -35,7 +35,7 @@ internal static class BackgroundPlaybackCheck
                 return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(new { choices = new[] { new { message = new { content } } } })) };
             }));
             var line = await writer.WriteAsync(new TextModelClient(http), model, frame, "上半场", new("南岸", "北城", "示例杯"),
-                Array.Empty<MatchPlayer>(), matchDate: "2026-10-10", real: facts);
+                Array.Empty<MatchPlayer>(), matchDate: "2026-10-10", materials: new(Array.Empty<SavedMatchFact>(), facts));
             if (line?.QuotedBackground.Length != 1 || line.QuotedBackground[0].Subject.Name != club)
                 throw new InvalidDataException("An explicit source ID must mark only its own club, leaving the other club available.");
             writer.MarkSpoken(line);
@@ -158,7 +158,7 @@ internal static class BackgroundPlaybackCheck
                     var phase = match.TacticalPhase(source);
                     var facts = writer.BackgroundAtOpening(research, scope, source, topic?.Cue, phase, players, saved);
                     return draft = writer.WriteAsync(new TextModelClient(localWriter), model, source, phase, fixture, players, token,
-                        highlight: topic, matchDate: scope.Date, saved: saved, real: facts);
+                        highlight: topic, matchDate: scope.Date, materials: facts);
                 })) throw new InvalidDataException("The real opening did not accept " + question + " pass " + pass);
                 var line = await draft;
                 if (pass == 0)
@@ -202,7 +202,7 @@ internal static class BackgroundPlaybackCheck
                         new { choices = new[] { new { message = new { content = repeated } } } })) });
                 }));
                 if (await writer.WriteAsync(new TextModelClient(repeatHttp), model, source, "上半场", fixture, players,
-                    matchDate: scope.Date, real: line.QuotedBackground) != null)
+                    matchDate: scope.Date, materials: new(Array.Empty<SavedMatchFact>(), line.QuotedBackground)) != null)
                     throw new InvalidDataException("Repeating the same already-spoken fact under a different opening was allowed.");
             }
             if (news)
@@ -229,7 +229,7 @@ internal static class BackgroundPlaybackCheck
                     return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(
                         new { choices = new[] { new { message = new { content = "{\"text\":\"无\",\"direction\":\"平静\",\"parameters\":{}}" } } } })) };
                 }));
-                await opening.WriteAsync(new TextModelClient(check), model, next, "上半场", fixture, players, matchDate: nextMatch.Date, real: ready);
+                await opening.WriteAsync(new TextModelClient(check), model, next, "上半场", fixture, players, matchDate: nextMatch.Date, materials: ready);
                 var cache = Path.Combine(directory, "three-kinds-" + question);
                 var latest = Directory.EnumerateFiles(cache, "2026-10-01*.json", SearchOption.AllDirectories).Single();
                 var row = JsonSerializer.Deserialize<BackgroundFact>(File.ReadAllText(latest));
@@ -242,7 +242,7 @@ internal static class BackgroundPlaybackCheck
                 await BackgroundPreparationCheck.Until(() => reloadLog.Any(entry => entry.Contains("复用：球员，近期新闻")), "News cache did not reload offline.");
                 expectTwoDates = true;
                 ready = opening.BackgroundAtOpening(reload, nextMatch, next, null, "上半场", players, saved);
-                await opening.WriteAsync(new TextModelClient(check), model, next, "上半场", fixture, players, matchDate: nextMatch.Date, real: ready);
+                await opening.WriteAsync(new TextModelClient(check), model, next, "上半场", fixture, players, matchDate: nextMatch.Date, materials: ready);
             }
         }
         Console.WriteLine("Background playback: a confirmed substitution followed by a shot, pair of clubs and half-time fixture contexts all reached the shared speech selector; no late opening or repeated fact.");

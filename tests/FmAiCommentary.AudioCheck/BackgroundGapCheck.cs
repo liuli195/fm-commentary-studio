@@ -119,7 +119,7 @@ internal static class BackgroundGapCheck
         b.Prepare(scope, enabled);
         Check(Count("近期新闻") == before, "The elapsed time alone started a new search.");
         fail = true;
-        Check(b.Opening(scope, news, "team/5").Any(f => f.Subject.Question == news.Question),
+        Check(b.Opening(scope, news, "team/5").Reality.Any(f => f.Subject.Question == news.Question),
             "Refreshing discarded the earlier verified story before the network replied.");
         await BackgroundPreparationCheck.Until(() => log.Any(x => x.Contains("503")), "A news refresh failure was not recorded.");
         fail = false;

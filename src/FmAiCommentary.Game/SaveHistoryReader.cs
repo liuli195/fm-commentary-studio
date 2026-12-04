@@ -14,35 +14,48 @@ internal sealed class SaveHistoryReader
     private SaveFileVersion requested;
     private int[] ids = Array.Empty<int>();
     private Task<SavedMatchHistory> reading;
+    private SavedMatchHistory previous;
     private CancellationTokenSource stop;
     private string lastStatus;
 
-    internal SaveHistoryReader(string pluginDirectory) => directory = Path.Combine(pluginDirectory, "save-reader");
+    private readonly Func<SaveFileVersion, int[], CancellationToken, Task<SavedMatchHistory>> read;
+    internal SaveHistoryReader(string pluginDirectory, Func<SaveFileVersion, int[], CancellationToken, Task<SavedMatchHistory>> read = null)
+    {
+        directory = Path.Combine(pluginDirectory, "save-reader");
+        this.read = read ?? Read;
+    }
 
     internal void Prepare(SaveFileVersion file, MatchPlayer[] roster)
     {
         if (file == null || roster.Length == 0)
+        {
+            if (requested != null) Reset();
             return;
+        }
         var selected = roster.Select(p => p.Id).Where(id => id > 0).Distinct().OrderBy(id => id).ToArray();
         if (selected.Length == 0 || (requested == file && ids.SequenceEqual(selected)))
             return;
+        var retained = requested == file && ids.All(selected.Contains) ? Ready(file) : null;
         Reset();
+        previous = retained;
         requested = file;
         ids = selected;
         stop = new CancellationTokenSource(TimeSpan.FromSeconds(90));
         var token = stop.Token;
-        reading = Task.Run(() => Read(file, selected, token), token);
+        reading = Task.Run(() => read(file, selected, token), token);
     }
 
     internal SavedMatchHistory Ready(SaveFileVersion file) =>
-        file != null && file == requested && reading?.IsCompletedSuccessfully == true ? reading.Result : null;
+        file != null && file == requested ? (reading?.IsCompletedSuccessfully == true ? reading.Result : null) ?? previous : null;
 
     internal void ReportStatus(SaveFileVersion file, int players, string date, Action<string> report)
     {
         var history = Ready(file);
         string status = file == null ? "等待已确认存档" : players == 0 ? "等待本场名单" :
-            history != null ? $"读取成功，球员身份 {history.People?.Length ?? 0} 条，联赛履历 {history.Rows?.Length ?? 0} 条" :
+            history != null && reading?.IsCompletedSuccessfully == true && reading.Result != null ? $"读取成功，球员身份 {history.People?.Length ?? 0} 条，联赛履历 {history.Rows?.Length ?? 0} 条" :
             reading?.IsCompleted == true ? "读取未成功" : "正在读取";
+        if (previous != null && file == requested && (reading?.IsCompletedSuccessfully != true || reading.Result == null))
+            status += "，仍使用已就绪履历";
         status += BackgroundScope.ValidDate(date) ? "，比赛日期已确认。" : "，比赛日期待确认。";
         if (status == lastStatus) return;
         lastStatus = status;
@@ -56,6 +69,7 @@ internal sealed class SaveHistoryReader
         stop?.Dispose();
         stop = null;
         reading = null;
+        previous = null;
         requested = null;
     }
 

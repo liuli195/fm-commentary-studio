@@ -7,6 +7,13 @@ namespace FmAiCommentary;
 
 internal sealed record SavedLeagueAppearance(int PlayerId, int ClubId, string Club, int Appearances, int? ArchiveYear = null);
 internal sealed record SavedPersonIdentity(int PlayerId, string FullName, string BirthDate);
+internal sealed record SavedMatchFact(string 存档日期, int 球员编号, string 球员, string 本场球队位置, int 历史球队编号,
+    string 效力过的球队, int 该条历史记录的联赛出场数, int? 归档年份标记_赛季起止未核实)
+{
+    public string 来源 => "同一存档的已保存联赛出场履历";
+    public string 资料键 => $"save/{球员编号}/{历史球队编号}/{归档年份标记_赛季起止未核实}/{该条历史记录的联赛出场数}";
+}
+
 internal sealed record SavedMatchHistory(string SavedDate, SavedLeagueAppearance[] Rows, SavedPersonIdentity[] People = null)
 {
     internal static string CalendarDate(int year, int month, int day) => new DateTime(year, month, day).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
@@ -19,25 +26,15 @@ internal sealed record SavedMatchHistory(string SavedDate, SavedLeagueAppearance
         return clubs.Length == 1 ? clubs[0] : null;
     }
 
-    internal object[] For(string matchDate, (string Side, string Name) topic, IReadOnlyList<MatchPlayer> roster,
-        string opponent = null, long opponentId = 0)
+    internal SavedMatchFact[] For(string matchDate, IReadOnlyList<MatchPlayer> roster)
     {
-        if (!DateTime.TryParseExact(SavedDate, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var saved) ||
-            !DateTime.TryParseExact(matchDate, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var match) ||
-            saved > match || string.IsNullOrWhiteSpace(topic.Name) || Rows == null)
-            return Array.Empty<object>();
-        var matches = roster.Where(p => p.Name == topic.Name).Take(2).ToArray();
-        if (matches.Length != 1 || matches[0].Side != topic.Side || matches[0].Id <= 0 ||
-            roster.Count(p => p.Id == matches[0].Id) != 1)
-            return Array.Empty<object>();
-        var person = matches[0];
-        var former = FormerClub(person.Id, opponent, opponentId);
-        return Rows.Where(r => r != null && r.PlayerId == person.Id && r.ClubId > 0 && !string.IsNullOrWhiteSpace(r.Club) && r.Appearances > 0)
-            .OrderByDescending(r => r.ClubId == former).DistinctBy(r => r.ClubId).Take(3).Select(r => (object)new
-            {
-                来源 = "同一存档的已保存联赛出场履历", 存档日期 = SavedDate, 球员编号 = person.Id, 球员 = person.Name,
-                历史球队编号 = r.ClubId, 效力过的球队 = r.Club, 该条历史记录的联赛出场数 = r.Appearances,
-                归档年份标记_赛季起止未核实 = r.ArchiveYear,
-            }).ToArray();
+        if (!BackgroundScope.ValidDate(SavedDate) || !BackgroundScope.ValidDate(matchDate) ||
+            string.CompareOrdinal(SavedDate, matchDate) > 0 || Rows == null) return Array.Empty<SavedMatchFact>();
+        var players = roster.Where(p => p.Id > 0 && !string.IsNullOrWhiteSpace(p.Name) && p.Side is "Home" or "Away" &&
+            roster.Count(row => row.Id == p.Id) == 1).ToDictionary(p => p.Id);
+        return Rows.Where(row => row != null && players.ContainsKey(row.PlayerId) && row.ClubId > 0 &&
+                !string.IsNullOrWhiteSpace(row.Club) && row.Appearances > 0).Distinct()
+            .Select(row => new SavedMatchFact(SavedDate, row.PlayerId, players[row.PlayerId].Name, players[row.PlayerId].Side,
+                row.ClubId, row.Club, row.Appearances, row.ArchiveYear)).ToArray();
     }
 }
