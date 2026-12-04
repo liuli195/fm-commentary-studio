@@ -58,8 +58,15 @@ public sealed partial class MatchPlaybackProbe
 
     private void UpdateSettingsPanel()
     {
+        UpdateDiagnosticExport();
         var keyboard = Keyboard.current;
-        if (keyboard?.f8Key.wasPressedThisFrame == true)
+        var settingsPressed = SettingsHotkey.Instance.WasPressed(keyboard?.f8Key.wasPressedThisFrame == true);
+        if (diagnosticOverlay != null && (settingsPressed || keyboard?.escapeKey.wasPressedThisFrame == true))
+        {
+            CloseDiagnosticExport();
+            return;
+        }
+        if (settingsPressed)
         {
             if (panelOpen) CloseSettingsPanel();
             else
@@ -155,8 +162,8 @@ public sealed partial class MatchPlaybackProbe
         matchHistory = null;
         settingsTab = SettingsTab.Services;
         openChoiceList = null;
-        connectionTests[(int)ModelChoices.Text] = new(ModelChoices.Text, adaptiveWriter, speech);
-        connectionTests[(int)ModelChoices.Voice] = new(ModelChoices.Voice, adaptiveWriter, speech);
+        connectionTests[(int)ModelChoices.Text] = new(ModelChoices.Text, adaptiveWriter, speech, report: Record);
+        connectionTests[(int)ModelChoices.Voice] = new(ModelChoices.Voice, adaptiveWriter, speech, report: Record);
         settingsPanel = new VisualElement();
         settingsPanel.style.position = Position.Absolute;
         SizeSettingsPanel();
@@ -177,6 +184,7 @@ public sealed partial class MatchPlaybackProbe
     private void CloseSettingsPanel()
     {
         CloseProtocolMenu();
+        RemoveDiagnosticOverlay();
         if (settingsPanel != null && !settingsPanel.WasCollected && settingsPanel.parent != null)
             settingsPanel.RemoveFromHierarchy();
         foreach (var test in connectionTests) test?.Reset();
@@ -269,8 +277,7 @@ public sealed partial class MatchPlaybackProbe
                 AddSettingsHint(actions, "已有录音可以继续播放。");
             }
         }
-        if (settingsTab != SettingsTab.Usage || !string.IsNullOrEmpty(configMessage))
-            RenderSettingsFooter();
+        RenderSettingsFooter();
         SizeSettingsChrome();
     }
 
@@ -302,6 +309,7 @@ public sealed partial class MatchPlaybackProbe
         footer.style.borderTopColor = SettingsRule;
         footer.style.paddingTop = footer.style.paddingBottom = 16;
         footer.style.minHeight = 68;
+        AddSecondaryButton(footer, "导出日志", 96, OpenDiagnosticExport);
         var settingsSaveStatus = SettingsLabel(configMessage, 36);
         settingsSaveStatus.style.whiteSpace = WhiteSpace.Normal;
         settingsSaveStatus.style.flexGrow = 1;
@@ -312,11 +320,7 @@ public sealed partial class MatchPlaybackProbe
             var save = AddSettingsButton(footer, "保存设置", SaveSettings);
             save.style.width = 96;
             save.style.flexShrink = 0;
-            save.style.backgroundImage = StyleKeyword.None;
-            save.style.backgroundColor = SettingsAccent;
-            save.style.color = new Color(0.10f, 0.16f, 0.10f);
-            SettingsOutline(save, Color.clear, 7);
-            save.style.borderLeftWidth = save.style.borderRightWidth = save.style.borderTopWidth = save.style.borderBottomWidth = 0;
+            StyleSettingsPrimary(save);
             save.style.marginLeft = 10;
             save.style.marginTop = save.style.marginRight = save.style.marginBottom = 0;
             save.style.paddingLeft = save.style.paddingRight = 18;

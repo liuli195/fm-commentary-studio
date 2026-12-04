@@ -62,7 +62,10 @@ internal sealed class LiveSpeechAudio : IDisposable
     internal SpeechRequestUsage? Dispatched { get; private set; }
     internal bool Started { get; set; }
     internal bool Deferred { get; set; }
-    internal double? FirstSoundMs { get; private set; }
+    private double? firstSoundMs;
+    internal double? FirstSoundMs { get { lock (sync) return firstSoundMs; } }
+    internal bool ReadinessReported { get; set; }
+    internal string DiagnosticCancellation { get; set; }
     internal bool HasPlayedAll(int playerPosition)
     {
         lock (sync)
@@ -125,7 +128,7 @@ internal sealed class LiveSpeechAudio : IDisposable
                 if (firstSound < 0 && Math.Abs((int)sample) >= 100)
                 {
                     firstSound = written;
-                    FirstSoundMs = elapsed.Elapsed.TotalMilliseconds;
+                    firstSoundMs = elapsed.Elapsed.TotalMilliseconds;
                 }
                 samples[written++] = sample / 32768f;
                 lowByte = -1;

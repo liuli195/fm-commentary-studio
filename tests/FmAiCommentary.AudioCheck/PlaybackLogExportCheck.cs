@@ -1,0 +1,186 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using FmAiCommentary;
+
+internal static class PlaybackLogExportCheck
+{
+    internal static async Task Run()
+    {
+        Check(PlaybackLog.CapacityBytes == 33_554_432, "Live diagnostics must be capped at 32 MiB.");
+        const string firstMatch = "a0000000000000000000000000000000";
+        const string secondMatch = "b0000000000000000000000000000000";
+        var root = Directory.CreateTempSubdirectory("fm-diagnostic-export-").FullName;
+        try
+        {
+            var source = Path.Combine(root, "probe.log");
+            File.WriteAllLines(source, new[]
+            {
+                $"已读到比赛事件：EventVarResultRefIsGoal，18299，编号 1445，场次 {firstMatch}，2026-12-04T11:00:00.0000000+00:00，运行秒 30.000，模式 Highlight，快进 False",
+                $"比赛资料：场次 {firstMatch}，游戏场次 123，日期 2027-02-03，主队 海港，客队 青岛，赛事 联赛",
+                $"比赛资料：场次 {firstMatch}，游戏场次 123，日期 2027-02-03，主队 海港，客队 青岛，赛事 联赛 {{\"raw\":\"fake-raw-json\"}}",
+                $"比赛播放状态：Highlight，速度 1.25，18299，场次 {firstMatch}",
+                $"现场比分：1 比 0，比赛时刻 18299，Highlight，场次 {firstMatch}",
+                "插件开始加载：2026-12-04T10:59:00.0000000+00:00，插件 0.1.0，加载器 6.0.0，应用版本 未取得，引擎 6000.3.18f1",
+                $"播放时序：2026-12-04T11:00:01.0000000+00:00，运行秒 31.000，开播，VarGoalConfirmed，EventVarResultRefIsGoal，比赛时刻 18299，候选 55，事件 1445，场次 {firstMatch}，组 重点",
+                "游戏版本：27.1.1+2511875",
+                "未知旧日志，sample-private-legacy",
+                @"2026-12-04T11:10:00.0000000+00:00 | 旧记录：［已隐藏］，备份/fake-forward-tail/private.fm",
+                @"2026-12-04T11:10:00.0000000+00:00 | 旧记录：［已隐藏］，备份\fake-backward-tail\private.fm",
+            });
+            var log = new PlaybackLog(source, _ => { });
+            log.Enqueue("比赛资料：场次甲，海港对阵青岛");
+            log.Enqueue(@"模型故障：API Key: sample-private-key，https://example.invalid/api，路径 C:\Users\fake-person\secret.fm");
+            log.Enqueue("模型错误：Authorization: Bearer fake-authorization-value");
+            log.Enqueue("模型错误：{\"api_key\":\"fake-json-value\"}");
+            log.Enqueue(@"音频错误：C:\资料，备份\fake-user\private.fm");
+            log.Enqueue(@"音频错误：无法打开C:\Users\fake-adjacent\career.fm");
+            log.Enqueue(@"旧导出：［已隐藏］，备份\fake-path-tail\private.fm");
+            log.Enqueue("场次乙，选定快照前");
+            var chosen = Path.Combine(root, "比赛反馈");
+            var saving = log.ExportAsync(chosen, "本场诊断.log");
+            log.Enqueue("场次乙，选定快照后");
+            var result = await saving;
+            var exported = File.ReadAllText(result);
+            Check(result == Path.Combine(chosen, "本场诊断.log") && exported.Contains("记录时间：") &&
+                exported.Contains("场次甲") && exported.Contains("选定快照前") &&
+                exported.Contains($"编号 1445，场次 {firstMatch}") && exported.Contains("游戏版本：27.1.1") &&
+                exported.Contains("主队 海港，客队 青岛") && exported.Contains($"尚无结局：场次 {firstMatch}，候选 55") &&
+                exported.Contains("记录时间：2026-12-04T10:59:00") && exported.Contains("应用版本 未取得") &&
+                exported.Contains($"速度 1.25，18299，场次 {firstMatch}") && exported.Contains($"Highlight，场次 {firstMatch}") &&
+                !exported.Contains("选定快照后"),
+                "Saving in the chosen directory must copy the retained records at the requested instant.");
+            Check(!exported.Contains("sample-private") && !exported.Contains("example.invalid") &&
+                !exported.Contains("fake-person") && !exported.Contains("fake-authorization-value") &&
+                !exported.Contains("fake-json-value") && !exported.Contains("fake-user") &&
+                !exported.Contains("fake-raw-json") && !exported.Contains("fake-adjacent") &&
+                !exported.Contains("fake-path-tail") && !exported.Contains("fake-forward-tail") &&
+                !exported.Contains("fake-backward-tail") && exported.Contains("未导出 2 条"),
+                "Both current and uncertain historical private content must stay out of exports.");
+            Check(log.TryFlush(TimeSpan.FromSeconds(3)) && File.ReadAllText(source).Contains("选定快照后") &&
+                !File.ReadAllText(source).Contains("sample-private-key"), "Logging must continue and omit sensitive values.");
+
+            var unavailable = Path.Combine(root, "not-a-folder");
+            File.WriteAllText(unavailable, "已有内容");
+            try
+            {
+                await log.ExportAsync(unavailable);
+                throw new InvalidDataException("An unavailable destination cannot report success.");
+            }
+            catch (IOException) { }
+            Check(File.ReadAllText(unavailable) == "已有内容" &&
+                File.Exists(await log.ExportAsync(chosen)), "A failed export must preserve the data and allow retry.");
+
+            var restart = Path.Combine(root, "rotating.log");
+            var limited = new PlaybackLog(restart, _ => { }, maxBytes: 1024);
+            limited.Enqueue("插件开始加载：版本 A");
+            limited.Enqueue("比赛资料：场次乙");
+            for (var i = 0; i < 50; i++)
+                limited.Enqueue($"滚动条目 {i:D2}，{new string('球', 19)}");
+            Check(limited.TryFlush(TimeSpan.FromSeconds(3)), "The queued records must finish before restarting.");
+            var reopened = new PlaybackLog(restart, _ => { }, maxBytes: 1024);
+            reopened.Enqueue("重启后继续记录");
+            var tail = File.ReadAllText(await reopened.ExportAsync(chosen));
+            Check(new FileInfo(restart).Length <= 1024 && tail.Contains("较早日志已按容量上限淘汰") &&
+                tail.Contains("插件开始加载：版本 A") && tail.Contains("滚动条目 49") &&
+                tail.Contains("重启后继续记录") && !tail.Contains("滚动条目 00") && !tail.Contains('\uFFFD'),
+                "Rotation and restart must preserve recent complete Chinese records and show the gap.");
+
+            var multi = Path.Combine(root, "multi.log");
+            var acrossRestart = new PlaybackLog(multi, _ => { }, maxBytes: 2600);
+            acrossRestart.Enqueue("插件开始加载：版本 A");
+            acrossRestart.Enqueue("游戏版本：27.1.1+2511875");
+            acrossRestart.Enqueue($"比赛资料：场次 {firstMatch}，海港对阵青岛");
+            acrossRestart.Enqueue($"比赛资料：场次 {secondMatch}，北京对阵天津");
+            for (var i = 0; i < 13; i++)
+                acrossRestart.Enqueue($"中间过程 {i}，{new string('球', 31)}");
+            acrossRestart.Enqueue($"比赛事件：场次 {firstMatch}，确认进球");
+            acrossRestart.Enqueue($"比赛事件：场次 {secondMatch}，比赛结束");
+            Check(acrossRestart.TryFlush(TimeSpan.FromSeconds(3)), "All fixture records must be saved before restart.");
+            var afterRestart = new PlaybackLog(multi, _ => { }, maxBytes: 2600);
+            afterRestart.Enqueue("插件开始加载：版本 B");
+            afterRestart.Enqueue("游戏版本：27.2.0+9999999");
+            for (var i = 0; i < 12; i++)
+                afterRestart.Enqueue($"重启后的记录 {i}，{new string('赛', 12)}");
+            var matches = File.ReadAllText(await afterRestart.ExportAsync(chosen));
+            Check(matches.Contains("较早日志已按容量上限淘汰") && matches.Contains("游戏版本：27.1.1") &&
+                matches.Contains("游戏版本：27.2.0") &&
+                matches.Contains($"场次 {firstMatch}，确认进球") && matches.Contains($"场次 {firstMatch}，海港对阵青岛") &&
+                matches.Contains($"场次 {secondMatch}，比赛结束") && matches.Contains($"场次 {secondMatch}，北京对阵天津"),
+                "A rollover after restarting must keep metadata for retained events from both matches.");
+
+            var quietFile = Path.Combine(root, "quiet.log");
+            var quiet = new PlaybackLog(quietFile, _ => { }, maxBytes: 1024);
+            quiet.Enqueue($"比赛资料：场次 {firstMatch}，海港对阵青岛");
+            quiet.Enqueue($"比赛资料：场次 {secondMatch}，北京对阵天津");
+            for (var i = 0; i < 4; i++) quiet.Enqueue($"换场前后台任务 {i}，{new string('赛', 15)}");
+            quiet.Enqueue($"比赛事件：场次 {firstMatch}，上一场结束记录迟到");
+            for (var i = 0; i < 40; i++) quiet.Enqueue($"背景任务 {i}，{new string('赛', 15)}");
+            quiet.Enqueue($"比赛事件：场次 {secondMatch}，比赛恢复");
+            var quietExport = File.ReadAllText(await quiet.ExportAsync(chosen));
+            Check(quietExport.Contains("较早日志已按容量上限淘汰") && quietExport.Contains("北京对阵天津") &&
+                quietExport.Contains("比赛恢复"), "Background-only rotation must keep context for the currently observed match.");
+
+            await CheckOverload(root, chosen);
+            var broken = Path.Combine(root, "broken.log");
+            Directory.CreateDirectory(broken);
+            var warnings = new List<string>();
+            var recoverable = new PlaybackLog(broken, warnings.Add, writeRetry: TimeSpan.Zero);
+            recoverable.Enqueue("受阻记录");
+            Check(recoverable.TryFlush(TimeSpan.FromSeconds(3)) && warnings.Count == 1, "Log failures should be visible.");
+            Directory.Delete(broken);
+            recoverable.Enqueue("恢复后记录");
+            var recovered = File.ReadAllText(await recoverable.ExportAsync(chosen));
+            Check(recovered.Contains("遗漏 1 条记录") && recovered.Contains("恢复后记录") && !recovered.Contains("受阻记录"),
+                "The same writer must recover and report the missing records.");
+            Check(!Directory.EnumerateFiles(chosen).Any(path => path.EndsWith(".tmp", StringComparison.Ordinal)),
+                "Export must leave only complete final files in the chosen folder.");
+            Console.WriteLine("诊断日志检查通过：滚动、重启、恢复、过滤及快照导出。");
+        }
+        finally
+        {
+            foreach (var file in Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories))
+                File.Delete(file);
+            foreach (var directory in Directory.EnumerateDirectories(root))
+                Directory.Delete(directory);
+            Directory.Delete(root);
+        }
+    }
+
+    private static async Task CheckOverload(string root, string target)
+    {
+        var blocked = Path.Combine(root, "blocked.log");
+        Directory.CreateDirectory(blocked);
+        using var entered = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        var log = new PlaybackLog(blocked, _ => { entered.Set(); release.Wait(TimeSpan.FromSeconds(3)); },
+            writeRetry: TimeSpan.Zero, pendingLimit: 2);
+        log.Enqueue("首次受阻");
+        Check(entered.Wait(TimeSpan.FromSeconds(3)), "The writer must hold the write failure while building the queue backlog.");
+        Task<string> export;
+        try
+        {
+            log.Enqueue("点击前第一条");
+            log.Enqueue("点击前第二条");
+            for (var i = 0; i < 3; i++) log.Enqueue("点击前超过暂存上限");
+            export = log.ExportAsync(target);
+            for (var i = 0; i < 7; i++) log.Enqueue("点击后超过暂存上限");
+            Directory.Delete(blocked);
+        }
+        finally { release.Set(); }
+        var snapshot = File.ReadAllText(await export);
+        Check(snapshot.Contains("遗漏 3 条记录") && !snapshot.Contains("遗漏 7 条记录") &&
+            snapshot.Contains("点击前第二条"), "Snapshot exclusions must follow the click boundary, even when the writer is overloaded.");
+        Check(log.TryFlush(TimeSpan.FromSeconds(3)) && File.ReadAllText(blocked).Contains("遗漏 7 条记录"),
+            "The live log must later account for drops after the save.");
+    }
+
+    private static void Check(bool passed, string message)
+    {
+        if (!passed)
+            throw new InvalidDataException(message);
+    }
+}
