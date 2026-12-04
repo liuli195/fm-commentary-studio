@@ -2840,6 +2840,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
 
     private void OnDestroy()
     {
+        SettingsHotkey.Instance.Detach();
         SaveLoadObserver.Detach();
         matchDate.Reset();
         savedHistory?.Reset();
