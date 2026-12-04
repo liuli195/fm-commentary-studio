@@ -111,6 +111,10 @@ internal static class MatchPhasePlaybackCheck
         Check(Step(new MatchSnapshot(11608, 0, 1, MatchMode.Highlights, new[] { nextHalf }), 21.814).Next?.Scene ==
             CommentaryScene.SecondHalfRestartOneGoal, "The unspoken control report must still identify the second-half kickoff.");
 
+        Check(Step(new MatchSnapshot(11609, 0, 1, MatchMode.Highlights,
+            new[] { new MatchSignal(930, 11523, "EventHalfTimeWhistle") }), 22).Next == null,
+            "The first formal interval confirmation arriving after the kickoff must stay silent.");
+
         var interval = Frame(11542, MatchMode.Idle, new MatchSignal(828, 11522, "EventDismalHalf"));
         var levelRestart = Frame(11608, MatchMode.Highlights, new MatchSignal(829, 11608, "EventKickOff"));
         match.Reset();
@@ -135,8 +139,6 @@ internal static class MatchPhasePlaybackCheck
             "A second report of the same interval must not revive a missed halftime opening.");
         Check(Step(levelRestart, 31).Next?.Scene == CommentaryScene.SecondHalfRestartLevel,
             "A missed halftime report must keep the kickoff and discard the stale summary.");
-        Check(Step(Frame(11609, MatchMode.Highlights, new MatchSignal(831, 11523, "EventHalfTimeWhistle")), 32).Next == null,
-            "An interval confirmation first seen after the kickoff must not open a late halftime line.");
 
         match.Reset();
         var closing = Frame(23147, MatchMode.Idle, new MatchSignal(1854, 23147, "EventFullTimePlayerDominating"));
