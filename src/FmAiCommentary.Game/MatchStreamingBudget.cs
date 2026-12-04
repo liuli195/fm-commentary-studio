@@ -31,7 +31,14 @@ internal sealed class MatchStreamingBudget
 
     internal bool CanFit(int characters)
     {
-        lock (gate) return CheckAvailable(characters);
+        lock (gate) return !stopped && characters > 0 && characters <= Limit - Used;
+    }
+
+    internal void StopIfUnaffordable(int characters)
+    {
+        lock (gate)
+            if (characters > Limit - Used)
+                stopped = true;
     }
 
     private bool CheckAvailable(int characters)

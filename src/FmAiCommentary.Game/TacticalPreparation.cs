@@ -199,9 +199,10 @@ internal sealed class TacticalPreparation
     internal CommentaryDecision Observe(MatchCommentary match, MatchSnapshot snapshot, double now, bool playing,
         Func<CommentaryCue, bool> hasRecording, Predicate<LiveLine> permitted, bool keepTiming,
         bool allowTactics, out LiveSpeechReadiness? readiness, Predicate<LiveLine> canPrepare = null,
-        double? followUpNow = null)
+        double? followUpNow = null, Action<LiveLine> onRejectedDraft = null)
     {
         var windowTime = followUpNow ?? now;
+        (CommentaryCue Source, LiveLine Line)? rejectedDraft = null;
         var followUpSpeech = Speech is { Started: false, Cue.TacticalTopic: not null };
         readiness = Speech is { Started: false } waiting
             ? LiveSpeechTransition.Inspect(waiting, now, permitted,
@@ -220,7 +221,11 @@ internal sealed class TacticalPreparation
                 CancelFollowUp("写词失败或取消");
             else if (writing is { IsCompletedSuccessfully: true } completed &&
                 (completed.Result == null || canPrepare?.Invoke(completed.Result) == false))
+            {
+                if (completed.Result != null)
+                    rejectedDraft = (active.Original, completed.Result);
                 CancelFollowUp(completed.Result == null ? "写词留白" : "台词不可配音");
+            }
         }
         if (followUpSpeech && !followUp.HasValue)
             readiness = LiveSpeechReadiness.Expired;
@@ -228,10 +233,12 @@ internal sealed class TacticalPreparation
         var decision = match.Observe(snapshot, now, playing, hasRecording,
             readiness == LiveSpeechReadiness.Ready && (!followUpSpeech || followUp?.EndsAt.HasValue == true)
                 ? Speech.Cue : null, allowTactics, followUp?.EndsAt.HasValue == true ? followUp.Value.Original : null);
+        var priorityTookOver = decision.Next is { } next && MatchCommentary.IsPriorityPlayback(next);
+        if (rejectedDraft is { } rejected && !priorityTookOver && match.FollowUpApplies(rejected.Source, snapshot))
+            onRejectedDraft?.Invoke(rejected.Line);
         if (followUp is { } current)
         {
             var selectedFollowUp = ReferenceEquals(decision.Next?.TacticalTopic, current.Original);
-            var priorityTookOver = decision.Next is { } next && MatchCommentary.IsPriorityPlayback(next);
             if (selectedFollowUp || priorityTookOver || !match.FollowUpApplies(current.Original, snapshot))
             {
                 CancelFollowUp(selectedFollowUp ? null : priorityTookOver ? "重点播报接管" : "比赛资料已过时");

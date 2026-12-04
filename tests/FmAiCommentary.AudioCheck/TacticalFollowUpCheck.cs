@@ -189,8 +189,11 @@ internal static class TacticalFollowUpCheck
             "The actual tactical opening starts the unchanged interval.");
         Check(!preparation.ReserveSpeech(line.Speech, budget, 1), "A paid sentence must not be charged again.");
         var shortBudget = new MatchStreamingBudget(MatchStreamingBudget.YuanPerCharacter * 2);
-        Check(!shortBudget.CanFit(3) && !shortBudget.CanRequest && shortBudget.Used == 0 && !shortBudget.TryReserve(1),
-            "Preflight rejection must stop an insufficient match budget without charging.");
+        Check(!shortBudget.CanFit(3) && shortBudget.CanRequest && shortBudget.Used == 0,
+            "Preflight must not change the budget while confirming whether the candidate is still valid.");
+        shortBudget.StopIfUnaffordable(3);
+        Check(!shortBudget.CanRequest && shortBudget.Used == 0 && !shortBudget.TryReserve(1),
+            "A still-valid unaffordable draft stops an insufficient budget without charging.");
 
         var invalidated = new TacticalPreparation();
         var invalidatedMatch = new MatchCommentary(reportHighlightQueued: invalidated.OfferHighlight);

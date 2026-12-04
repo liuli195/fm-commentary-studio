@@ -1346,7 +1346,8 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
             cue => voiceLock.ForCue(cue, requestedVoiceSignature).HasRecording(cue),
             line => CanUseLiveSentence(line) && !recentCommentary.WouldRepeat(line.Speech, now),
             keepTacticalTiming, tacticalBudget?.CanRequest == true, out var readiness, CanPrepareTacticalLine,
-            followUpNow: immediateFollowUp ? followUpDeadline : Time.realtimeSinceStartupAsDouble);
+            followUpNow: immediateFollowUp ? followUpDeadline : Time.realtimeSinceStartupAsDouble,
+            onRejectedDraft: StopTacticalIfUnaffordable);
         if (commentary.WaitingForGoalDetails(now))
             nextPoll = Math.Min(nextPoll, now + 0.05f);
         if (liveSpeech is { Started: true })
@@ -1454,7 +1455,7 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
     private LiveSpeechAudio PrepareTacticalSpeech(CommentaryCue cue, ModelChoice voice, float now)
     {
         var line = cue.LiveLine;
-        if (!CanPrepareTacticalLine(line))
+        if (!CanUseTacticalText(line))
             return null;
 
         var capture = configuration?.CaptureLiveSpeech == true && tacticalTraceCount < 4;
@@ -1507,11 +1508,21 @@ public sealed class MatchPlaybackProbe : MonoBehaviour
     }
 
     [HideFromIl2Cpp]
-    private bool CanPrepareTacticalLine(LiveLine line) =>
+    private bool CanPrepareTacticalLine(LiveLine line) => CanUseTacticalText(line) &&
+        tacticalBudget?.CanFit(DoubaoSpeechClient.EstimateBillableCharacters(line.Text)) == true;
+
+    [HideFromIl2Cpp]
+    private void StopTacticalIfUnaffordable(LiveLine line)
+    {
+        if (CanUseTacticalText(line))
+            tacticalBudget?.StopIfUnaffordable(DoubaoSpeechClient.EstimateBillableCharacters(line.Text));
+    }
+
+    [HideFromIl2Cpp]
+    private bool CanUseTacticalText(LiveLine line) =>
         line.Text.Length <= configuration.TacticalAnalysisMaxCharacters &&
         CanUseLiveSentence(line) && tacticalPreparation.CanDispatch(line.Speech) &&
-        !recentCommentary.WouldRepeat(line.Speech, Time.unscaledTime) &&
-        tacticalBudget?.CanFit(DoubaoSpeechClient.EstimateBillableCharacters(line.Text)) == true;
+        !recentCommentary.WouldRepeat(line.Speech, Time.unscaledTime);
 
     [HideFromIl2Cpp]
     private bool CanUseLiveSentence(LiveLine line) =>
