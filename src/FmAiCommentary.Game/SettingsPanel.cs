@@ -232,14 +232,19 @@ public sealed partial class MatchPlaybackProbe
             if (settingsTab == SettingsTab.Services) RenderServices();
             else if (settingsTab == SettingsTab.Style)
             {
-                settingsBody.Add(SettingsLabel("保存后用于新写的解说词。已有录音可以继续播放。", 28));
+                AddSettingsHint(settingsBody, "保存后用于新写的解说词。");
                 AddSettingsInput(settingsBody, settingsDraft, "commentaryStyle", "解说风格", multiline: true);
-                AddSettingsButton(settingsBody, "恢复默认风格", () =>
+                var actions = SettingsBar(settingsBody);
+                actions.style.alignItems = Align.Center;
+                actions.style.flexWrap = Wrap.Wrap;
+                actions.style.marginTop = 8;
+                AddSecondaryButton(actions, "恢复默认风格", () =>
                 {
                     settingsDraft["commentaryStyle"] = PluginConfiguration.DefaultStyle;
                     configMessage = "已恢复默认文字，保存后生效。";
                     RenderSettings();
                 });
+                AddSettingsHint(actions, "已有录音可以继续播放。");
             }
         }
         if (settingsTab != SettingsTab.Usage || !string.IsNullOrEmpty(configMessage))
@@ -916,15 +921,16 @@ public sealed partial class MatchPlaybackProbe
         var row = SettingsBar(parent);
         row.style.justifyContent = Justify.FlexStart;
         row.style.flexWrap = Wrap.Wrap;
+        row.style.alignItems = Align.Center;
         var index = (int)kind;
         var test = connectionTests[index];
-        connectionButtons[index] = AddSettingsButton(row, "测试连接", () =>
+        connectionButtons[index] = AddSecondaryButton(row, "测试连接", () =>
         {
             _ = test.TestAsync(draft);
             RefreshConnections();
         });
-        connectionLabels[index] = SettingsLabel(test.Status, 32);
-        row.Add(connectionLabels[index]);
+        connectionLabels[index] = AddSettingsHint(row, "");
+        connectionLabels[index].style.display = DisplayStyle.None;
         RefreshConnections();
     }
 
@@ -932,12 +938,59 @@ public sealed partial class MatchPlaybackProbe
     {
         for (var index = 0; index < connectionTests.Length; index++)
         {
-            if (connectionLabels[index] == null) continue;
+            var label = connectionLabels[index];
+            if (label == null) continue;
             var test = connectionTests[index];
-            SetSettingsText(connectionLabels[index], test.Status);
-            if (connectionButtons[index].enabledSelf == test.Pending)
-                connectionButtons[index].SetEnabled(!test.Pending);
+            var status = test.Status;
+            var message = status == "尚未测试" ? "" : status;
+            if (label.text != message)
+            {
+                label.text = message;
+                label.style.display = message.Length == 0 ? DisplayStyle.None : DisplayStyle.Flex;
+                Color tone = status == "连接成功" ? new Color32(188, 232, 142, 255) :
+                    status.StartsWith("连接失败", StringComparison.Ordinal) ? (Color)new Color32(255, 192, 174, 255) : SettingsMuted;
+                label.style.color = tone;
+            }
+            var button = connectionButtons[index];
+            var pending = test.Pending;
+            if (button.enabledSelf == pending)
+            {
+                button.SetEnabled(!pending);
+                button.style.opacity = pending ? 0.55f : 1f;
+            }
         }
+    }
+
+    [HideFromIl2Cpp]
+    private Button AddSecondaryButton(VisualElement row, string title, Action action)
+    {
+        var button = AddSettingsButton(row, title, action);
+        ClearThemeFrame(button);
+        SettingsOutline(button, new Color32(72, 85, 85, 255), 7);
+        button.style.width = StyleKeyword.Auto;
+        button.style.flexShrink = button.style.flexGrow = 0;
+        button.style.paddingTop = button.style.paddingBottom = 7;
+        button.style.paddingLeft = button.style.paddingRight = 12;
+        button.style.marginLeft = button.style.marginTop = button.style.marginBottom = 0;
+        button.style.marginRight = 12;
+        return button;
+    }
+
+    [HideFromIl2Cpp]
+    private Label AddSettingsHint(VisualElement parent, string text)
+    {
+        var hint = SettingsLabel(text, 20);
+        hint.style.height = StyleKeyword.Auto;
+        hint.style.minHeight = 20;
+        hint.style.minWidth = 0;
+        hint.style.maxWidth = Length.Percent(100);
+        hint.style.flexShrink = 1;
+        hint.style.whiteSpace = WhiteSpace.Normal;
+        hint.style.fontSize = 13;
+        hint.style.unityFontStyleAndWeight = FontStyle.Normal;
+        hint.style.color = SettingsMuted;
+        parent.Add(hint);
+        return hint;
     }
 
     [HideFromIl2Cpp]
