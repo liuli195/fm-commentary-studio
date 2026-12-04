@@ -904,7 +904,10 @@ public sealed partial class MatchPlaybackProbe
         titleRow.style.minHeight = 32;
         titleRow.style.marginBottom = narrowPanel ? 15 : 20;
         var heading = SettingsLabel(title, 31);
+        ClearLabelSpacing(heading);
         heading.style.fontSize = 20;
+        heading.style.width = 80;
+        heading.style.marginBottom = 1;
         heading.style.unityFontStyleAndWeight = FontStyle.Bold;
         heading.style.unityTextAlign = TextAnchor.MiddleLeft;
         titleRow.Add(heading);
@@ -1107,13 +1110,15 @@ public sealed partial class MatchPlaybackProbe
     private Label AddSettingsHint(VisualElement parent, string text)
     {
         var hint = SettingsLabel(text, 20);
+        ClearLabelSpacing(hint);
         hint.style.height = StyleKeyword.Auto;
-        hint.style.minHeight = 20;
+        hint.style.minHeight = 20.15f;
         hint.style.minWidth = 0;
         hint.style.maxWidth = Length.Percent(100);
         hint.style.flexShrink = 1;
         hint.style.whiteSpace = WhiteSpace.Normal;
         hint.style.fontSize = 13;
+        hint.style.unityTextAlign = TextAnchor.MiddleLeft;
         hint.style.unityFontStyleAndWeight = FontStyle.Normal;
         hint.style.color = SettingsMuted;
         parent.Add(hint);
