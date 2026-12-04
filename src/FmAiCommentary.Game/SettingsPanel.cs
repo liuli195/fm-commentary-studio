@@ -542,6 +542,8 @@ public sealed partial class MatchPlaybackProbe
             teams.pickingMode = PickingMode.Ignore;
             teams.style.fontSize = 14;
             teams.style.unityTextAlign = TextAnchor.MiddleLeft;
+            date.style.marginTop = date.style.marginBottom = date.style.paddingTop = date.style.paddingBottom = 0;
+            teams.style.marginTop = teams.style.marginBottom = teams.style.paddingTop = teams.style.paddingBottom = 0;
             StyleMatchButton(button, match.Id == selectedUsageMatch);
             if (match.Id == selectedUsageMatch)
                 selectedMatchButton = button;
