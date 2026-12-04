@@ -11,7 +11,7 @@ internal enum ModelChoices { Text, Voice }
 
 internal sealed class ModelChoice
 {
-    internal const string ChatCompletions = "chat-completions", Responses = "responses";
+    internal const string ChatCompletions = "chat-completions", Responses = "responses", AnthropicMessages = "anthropic-messages";
     internal string ApiType { get; }
     internal string Id { get; }
     internal string Name { get; }
@@ -131,7 +131,7 @@ internal sealed class PluginConfiguration
                 throw new InvalidDataException("请检查豆包配音模型和音色编号。");
         foreach (var model in TextModels)
         {
-            if (model.ApiType is not (ModelChoice.ChatCompletions or ModelChoice.Responses or "anthropic-messages"))
+            if (model.ApiType is not (ModelChoice.ChatCompletions or ModelChoice.Responses or ModelChoice.AnthropicMessages))
                 throw new InvalidDataException("解说模型的接口类型无效。");
             if (model.Endpoint != "" && (!Uri.TryCreate(model.Endpoint, UriKind.Absolute, out var uri) ||
                 uri.Scheme is not ("http" or "https") || uri.Host.Length == 0))

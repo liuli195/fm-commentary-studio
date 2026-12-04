@@ -12,7 +12,7 @@ using System.Threading.Tasks;
 
 namespace FmAiCommentary;
 
-internal enum SpeechPurpose { Recording, Starter, Adaptive, Streaming }
+internal enum SpeechPurpose { Recording, Starter, Adaptive, Streaming, ConnectionTest }
 
 internal readonly record struct SpeechRequestUsage(Guid RequestId, SpeechPurpose Purpose, int Characters, string Result = null,
     string Diagnostic = null);

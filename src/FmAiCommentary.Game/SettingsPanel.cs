@@ -22,7 +22,8 @@ public sealed partial class MatchPlaybackProbe
     private VisualElement serviceColumns;
     private bool narrowPanel;
     private readonly List<(TextField Input, JsonObject Row, string Key)> settingsInputs = new();
-    private readonly string[] connectionStatus = { "尚未测试", "尚未测试" };
+    private readonly ModelConnectionTest[] connectionTests = new ModelConnectionTest[2];
+    private readonly Button[] connectionButtons = new Button[2];
     private readonly Label[] connectionLabels = new Label[2];
 
     private void UpdateSettingsPanel()
@@ -46,6 +47,7 @@ public sealed partial class MatchPlaybackProbe
             return;
         }
         ReadSettingsInputs();
+        RefreshConnections();
         SizeSettingsPanel();
     }
 
@@ -70,7 +72,8 @@ public sealed partial class MatchPlaybackProbe
         settingsDraft = configuration == null ? null : PluginConfiguration.EditServices(configuration);
         settingsTab = SettingsTab.Services;
         openChoiceList = null;
-        Array.Fill(connectionStatus, "尚未测试");
+        connectionTests[(int)ModelChoices.Text] = new(ModelChoices.Text, adaptiveWriter, speech);
+        connectionTests[(int)ModelChoices.Voice] = new(ModelChoices.Voice, adaptiveWriter, speech);
         settingsPanel = new VisualElement();
         settingsPanel.style.position = Position.Absolute;
         SizeSettingsPanel();
@@ -89,9 +92,11 @@ public sealed partial class MatchPlaybackProbe
     {
         if (settingsPanel != null && !settingsPanel.WasCollected && settingsPanel.parent != null)
             settingsPanel.RemoveFromHierarchy();
+        foreach (var test in connectionTests) test?.Reset();
         settingsInputs.Clear();
         serviceColumns = null;
         Array.Clear(connectionLabels, 0, connectionLabels.Length);
+        Array.Clear(connectionButtons, 0, connectionButtons.Length);
         settingsPanel = null;
         settingsHost = null;
         settingsDraft = null;
@@ -103,6 +108,7 @@ public sealed partial class MatchPlaybackProbe
         serviceColumns = null;
         settingsInputs.Clear();
         Array.Clear(connectionLabels, 0, connectionLabels.Length);
+        Array.Clear(connectionButtons, 0, connectionButtons.Length);
         settingsPanel.Clear();
         var heading = SettingsBar(settingsPanel);
         var titleLabel = SettingsLabel("比赛解说设置", 44);
@@ -158,7 +164,7 @@ public sealed partial class MatchPlaybackProbe
         AddSettingsInput(writingSection, writer, "endpoint", "服务地址");
         AddSettingsInput(writingSection, writer, "model", "模型名称");
         var formats = new[] { (ModelChoice.Responses, "OpenAI（响应接口）"), (ModelChoice.ChatCompletions, "OpenAI（聊天接口）"),
-            ("anthropic-messages", "Anthropic（消息接口）") };
+            (ModelChoice.AnthropicMessages, "Anthropic（消息接口）") };
         var format = writer["apiType"].GetValue<string>().Trim();
         writingSection.Add(SettingsLabel("接口类型", 22));
         AddSettingsButton(writingSection, formats.First(item => item.Item1 == format).Item2 + " ▼",
@@ -172,12 +178,12 @@ public sealed partial class MatchPlaybackProbe
                     ToggleSettingsList("apiType");
                 });
         AddSettingsInput(writingSection, writer, "apiKey", "访问密钥（如需）", password: true);
-        AddConnectionRow(writingSection, ModelChoices.Text);
+        AddConnectionRow(writingSection, ModelChoices.Text, writer);
         var voice = RenderModelChoice(voiceSection, "配音模型", "voiceProfiles", "activeVoiceProfile", ModelChoices.Voice);
         voiceSection.Add(SettingsLabel("豆包语音合成模型 3.0", 24));
         AddSettingsInput(voiceSection, voice, "voice", "音色编号");
         AddSettingsInput(voiceSection, voice, "apiKey", "配音密钥", password: true);
-        AddConnectionRow(voiceSection, ModelChoices.Voice);
+        AddConnectionRow(voiceSection, ModelChoices.Voice, voice);
     }
 
     [HideFromIl2Cpp]
@@ -232,33 +238,45 @@ public sealed partial class MatchPlaybackProbe
         {
             if (row[key].GetValue<string>() == input.value) continue;
             row[key] = input.value;
-            if (key != "commentaryStyle") ResetConnection(row.ContainsKey("provider") ? ModelChoices.Voice : ModelChoices.Text);
+            if (key != "commentaryStyle") ResetConnection(ReferenceEquals(row.Parent, settingsDraft["voiceProfiles"]) ? ModelChoices.Voice : ModelChoices.Text);
         }
     }
 
     [HideFromIl2Cpp]
-    private void AddConnectionRow(VisualElement parent, ModelChoices kind)
+    private void AddConnectionRow(VisualElement parent, ModelChoices kind, JsonObject draft)
     {
         var row = SettingsBar(parent);
         row.style.justifyContent = Justify.FlexStart;
         row.style.flexWrap = Wrap.Wrap;
-        AddSettingsButton(row, "测试连接", () => TestSettingsConnection(kind));
-        connectionLabels[(int)kind] = SettingsLabel(connectionStatus[(int)kind], 32);
-        row.Add(connectionLabels[(int)kind]);
+        var index = (int)kind;
+        var test = connectionTests[index];
+        connectionButtons[index] = AddSettingsButton(row, "测试连接", () =>
+        {
+            _ = test.TestAsync(draft);
+            RefreshConnections();
+        });
+        connectionLabels[index] = SettingsLabel(test.Status, 32);
+        row.Add(connectionLabels[index]);
+        RefreshConnections();
     }
 
-    [HideFromIl2Cpp]
-    private void TestSettingsConnection(ModelChoices kind)
+    private void RefreshConnections()
     {
-        connectionStatus[(int)kind] = "连接测试尚未接入。";
-        SetSettingsText(connectionLabels[(int)kind], connectionStatus[(int)kind]);
+        for (var index = 0; index < connectionTests.Length; index++)
+        {
+            if (connectionLabels[index] == null) continue;
+            var test = connectionTests[index];
+            SetSettingsText(connectionLabels[index], test.Status);
+            if (connectionButtons[index].enabledSelf == test.Pending)
+                connectionButtons[index].SetEnabled(!test.Pending);
+        }
     }
 
     [HideFromIl2Cpp]
     private void ResetConnection(ModelChoices kind)
     {
-        connectionStatus[(int)kind] = "尚未测试";
-        if (connectionLabels[(int)kind] != null) SetSettingsText(connectionLabels[(int)kind], connectionStatus[(int)kind]);
+        connectionTests[(int)kind].Reset();
+        RefreshConnections();
     }
 
     private void SaveSettings()
@@ -311,7 +329,7 @@ public sealed partial class MatchPlaybackProbe
     }
 
     [HideFromIl2Cpp]
-    private void AddSettingsButton(VisualElement parent, string title, Action action, bool selected = false)
+    private Button AddSettingsButton(VisualElement parent, string title, Action action, bool selected = false)
     {
         var button = new Button((Action)(() =>
         {
@@ -325,5 +343,6 @@ public sealed partial class MatchPlaybackProbe
         button.style.color = selected ? new Color(0.77f, 0.93f, 0.66f) : Color.white;
         button.style.backgroundColor = selected ? new Color(0.17f, 0.23f, 0.18f) : new Color(0.14f, 0.18f, 0.18f);
         parent.Add(button);
+        return button;
     }
 }

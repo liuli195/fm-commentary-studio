@@ -209,6 +209,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         {
             var type = usage.Purpose switch
             {
+                SpeechPurpose.ConnectionTest => "连接测试",
                 SpeechPurpose.Starter => "打底",
                 SpeechPurpose.Adaptive => "普通补录",
                 SpeechPurpose.Streaming => "流式",
@@ -221,8 +222,8 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
                 modelLog.Enqueue($"豆包错误：{usage.RequestId}，{type}，{usage.Diagnostic}");
         });
         background = new MatchBackground(Path.Combine(directory, "background"), new BackgroundSearchClient(speechHttp), modelLog.Enqueue);
-        adaptiveWriter = new TextModelClient(speechHttp, (input, output) =>
-            modelLog.Enqueue($"写词用量：输入 {input} 词元，输出 {output} 词元。"));
+        adaptiveWriter = new TextModelClient(speechHttp, _ => (input, output) =>
+            modelLog.Enqueue($"写词用量：输入 {input?.ToString() ?? "未知"} 词元，输出 {output?.ToString() ?? "未知"} 词元。"));
         voiceLock = new MatchVoiceLock(recordings, baseVoiceCache.RememberLastVoice);
         readingPreviousVoice = Task.Run(ReadPreviousStarters);
         commentary = new MatchCommentary(
