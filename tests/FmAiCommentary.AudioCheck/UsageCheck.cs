@@ -389,6 +389,15 @@ internal static class UsageCheck
             UsageTotals.Display(10_000_000_000) != "100 亿" || UsageTotals.Display(123_456_789_012) != "1,234.57 亿")
             throw new Exception("跨日的时间范围或大数字有误。");
 
+        static float Width(string text) => text.Length;
+        if (UsageTotals.Fit(123_456_789, 11, Width) != "123,456,789" ||
+            UsageTotals.Fit(12_345_678, 9, Width) != "1,234.6 万" ||
+            UsageTotals.Fit(1_000_000, 4, Width) != "1 百万" ||
+            UsageTotals.Fit(10_000_000, 4, Width) != "1 千万" ||
+            UsageTotals.Fit(99_999_999, 3, Width) != "1 亿" ||
+            UsageTotals.Fit(123_456_789, 1, Width) != "1 亿")
+            throw new Exception("数字应优先显示能放下的精确值，再按实际宽度选择尽量准确的缩写。");
+
         File.AppendAllText(Directory.GetFiles(directory).Single(), "{");
         now = now.AddDays(-8);
         await Task.WhenAll(Enumerable.Range(0, 24).Select(i => Task.Run(() => ledger.BeginText(false)()(1, 2))));

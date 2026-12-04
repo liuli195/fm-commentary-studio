@@ -15,13 +15,12 @@ namespace FmAiCommentary;
 public sealed partial class MatchPlaybackProbe
 {
     private int usageDays = 30;
-    private bool fullUsage;
     private int usageRevision;
     private DateTime usageDate;
     private float nextUsageRefresh;
     private Task<UsageTotals> usageRead;
     private Label usagePeriod, usageWarning;
-    private readonly Label[] usageValues = new Label[6];
+    private readonly (Label Label, UsageNumber Number)[] usageValues = new (Label, UsageNumber)[6];
     private bool retryUsage;
     private bool showMatchUsage;
     private Guid? selectedUsageMatch;
@@ -139,7 +138,6 @@ public sealed partial class MatchPlaybackProbe
         LoadSettingsFont();
         settingsDraft = configuration == null ? null : PluginConfiguration.EditServices(configuration);
         usageDays = 30;
-        fullUsage = false;
         showMatchUsage = false;
         selectedUsageMatch = null;
         matchHistory = null;
@@ -309,7 +307,7 @@ public sealed partial class MatchPlaybackProbe
         var filters = SettingsBar(toolbar);
         filters.style.backgroundColor = new Color(0.07f, 0.09f, 0.10f);
         SettingsOutline(filters, SettingsRule, 7);
-        filters.style.paddingLeft = filters.style.paddingRight = 3;
+        filters.style.paddingLeft = filters.style.paddingRight = filters.style.paddingTop = filters.style.paddingBottom = 4;
         foreach (var (days, label) in new[] { (7, "最近 7 天"), (30, "最近 30 天"), (0, "全部") })
             AddUsageChoice(filters, label, () => { usageDays = days; RenderSettings(); }, usageDays == days, segment: true);
 
@@ -345,7 +343,7 @@ public sealed partial class MatchPlaybackProbe
             for (int i = 0; i < 2; i++)
             {
                 var label = SettingsLabel("…", 48);
-                usageValues[rowIndex * 2 + i] = label;
+                usageValues[rowIndex * 2 + i] = (label, new UsageNumber(label, smallUnit: true));
                 label.enableRichText = true;
                 if (i == 0)
                 {
@@ -365,7 +363,6 @@ public sealed partial class MatchPlaybackProbe
         var note = MatchDetailText(foot, "场均用量 = 总用量 ÷ 比赛场数。词元是解说模型计量文字的单位。");
         note.style.fontSize = 13;
         note.style.color = SettingsMuted;
-        AddUsageNumberToggle(foot, RenderSettings);
         usageWarning = SettingsLabel("", 44);
         usageWarning.style.display = DisplayStyle.None;
         usageWarning.style.whiteSpace = WhiteSpace.Normal;
@@ -401,14 +398,13 @@ public sealed partial class MatchPlaybackProbe
                 for (int row = 0; row < rows.Length; row++)
                 {
                     var (total, unknown) = rows[row];
-                    [HideFromIl2Cpp]
-                    string Format(decimal n) => fullUsage || row == 2 ? n.ToString("#,0.##") : UsageTotals.Display(n);
                     var partial = unknown == 0 ? "" : $"（另有 {unknown} 笔未知）";
                     var unit = row == 2 ? "估算计费字符" : "词元";
-                    var suffix = $" <size=12><color=#B4C2C2>{unit}</color></size>";
-                    usageValues[row * 2].text = totals.Readable ? Format(total) + suffix + partial : "未知";
-                    usageValues[row * 2 + 1].text = !totals.Readable ? "未知" : totals.Matches == 0 ? "—" :
-                        Format((decimal)total / totals.Matches) + suffix + (unknown == 0 ? "" : "（已知部分）");
+                    var sum = usageValues[row * 2];
+                    sum.Number.Set(sum.Label, totals.Readable ? total : null, "", unit, partial, "未知");
+                    var average = usageValues[row * 2 + 1];
+                    average.Number.Set(average.Label, totals.Readable && totals.Matches > 0 ? (decimal)total / totals.Matches : null,
+                        "", unit, unknown == 0 ? "" : "（已知部分）", totals.Readable ? "—" : "未知");
                 }
                 usageWarning.text = totals.Warning;
                 retryUsage = !totals.Readable;
@@ -569,9 +565,6 @@ public sealed partial class MatchPlaybackProbe
         var date = MatchDetailText(meta, match.Start.ToString("yyyy-MM-dd HH:mm"));
         date.style.color = SettingsMuted;
         date.style.fontSize = 13;
-        if (match.Models.Any(row => row.Kind != "voice" &&
-            (row.Input >= 10000 && row.MissingInput < row.Requests || row.Output >= 10000 && row.MissingOutput < row.Requests)))
-            AddUsageNumberToggle(meta, ShowMatchDetails);
         var score = SettingsBar(matchDetails);
         score.style.justifyContent = Justify.FlexStart;
         score.style.alignItems = Align.Center;
@@ -627,38 +620,76 @@ public sealed partial class MatchPlaybackProbe
             requests.style.color = SettingsMuted;
             var amounts = MatchTableColumn(line, 5);
             if (voice)
-                MatchDetailText(amounts, row.Amount(row.Voice, row.MissingVoice) + " 估算计费字符").style.unityTextAlign = TextAnchor.MiddleRight;
+                AddMatchAmount(amounts, "", "估算计费字符", row.Requests, row.Voice, row.MissingVoice);
             else
             {
-                AddMatchTokens(amounts, "输入", row, row.Input, row.MissingInput);
-                AddMatchTokens(amounts, "输出", row, row.Output, row.MissingOutput);
+                AddMatchAmount(amounts, "输入 ", "词元", row.Requests, row.Input, row.MissingInput);
+                AddMatchAmount(amounts, "输出 ", "词元", row.Requests, row.Output, row.MissingOutput);
             }
         }
     }
 
     [HideFromIl2Cpp]
-    private void AddMatchTokens(VisualElement parent, string kind, MatchModelUsage row, long known, long missing)
+    private void AddMatchAmount(VisualElement parent, string prefix, string unit, long requests, long known, long missing)
     {
-        var exact = row.Amount(known, missing);
-        var shown = exact;
-        if (!fullUsage && known >= 10000 && missing < row.Requests)
-            shown = UsageTotals.Display(known) + (missing == 0 ? "" : $"（另有 {missing} 笔未记录）");
-        var label = MatchDetailText(parent, $"{kind} {shown} 词元");
+        var label = MatchDetailText(parent, "");
         label.style.unityTextAlign = TextAnchor.MiddleRight;
-        if (shown != exact) label.tooltip = $"{kind} {exact} 词元";
+        new UsageNumber(label).Set(label, missing < requests ? known : null, prefix, unit,
+            missing == 0 ? "" : $"（另有 {missing} 笔未记录）", prefix + "未记录 " + unit);
     }
 
-    [HideFromIl2Cpp]
-    private void AddUsageNumberToggle(VisualElement parent, Action refresh)
+    private sealed class UsageNumber
     {
-        var numbers = AddSettingsButton(parent, fullUsage ? "按万、亿显示" : "显示完整数字", () =>
+        private readonly bool smallUnit;
+        private decimal? value;
+        private string prefix, unit, note;
+        private float measuredWidth = -1;
+
+        internal UsageNumber(Label label, bool smallUnit = false)
         {
-            fullUsage = !fullUsage;
-            refresh();
-        });
-        ClearThemeFrame(numbers);
-        numbers.style.fontSize = 13;
-        numbers.style.color = SettingsAccent;
+            this.smallUnit = smallUnit;
+            label.RegisterCallback<GeometryChangedEvent>((Action<GeometryChangedEvent>)OnGeometry, TrickleDown.NoTrickleDown);
+        }
+
+        internal void Set(Label label, decimal? number, string prefix, string unit, string note, string unavailable)
+        {
+            value = number;
+            this.prefix = prefix;
+            this.unit = unit;
+            this.note = note;
+            measuredWidth = -1;
+            var exact = number?.ToString("#,0.##", System.Globalization.CultureInfo.InvariantCulture);
+            label.text = label.tooltip = number.HasValue ? $"{prefix}{exact} {unit}{note}" : unavailable;
+            Fit(label);
+        }
+
+        private void OnGeometry(GeometryChangedEvent change)
+        {
+            if (change.elementTarget?.TryCast<Label>() is { } label) Fit(label);
+        }
+
+        private void Fit(Label label)
+        {
+            var width = label.contentRect.width;
+            if (!value.HasValue || !float.IsFinite(width) || width <= 0 || Math.Abs(width - measuredWidth) < 0.1f) return;
+            measuredWidth = width;
+            float Measure(string text) => label.MeasureTextSize(text, 0, VisualElement.MeasureMode.Undefined,
+                0, VisualElement.MeasureMode.Undefined).x;
+            var number = UsageTotals.Fit(value.Value, width, Measure);
+            var lastLine = prefix + number;
+            var text = lastLine;
+            if (prefix.Length > 0 && Measure(lastLine) > width)
+            {
+                text = prefix.TrimEnd() + "\n" + number;
+                lastLine = number;
+            }
+            var suffix = smallUnit ? $"<size=12><color=#B4C2C2>{unit}</color></size>" : unit;
+            var unitFits = Measure(lastLine + " " + suffix) <= width;
+            text += (unitFits ? " " : "\n") + suffix;
+            lastLine = unitFits ? lastLine + " " + suffix : suffix;
+            if (note.Length > 0) text += (Measure(lastLine + note) <= width ? "" : "\n") + note;
+            if (label.text != text) label.text = text;
+        }
     }
 
     [HideFromIl2Cpp]
@@ -757,9 +788,7 @@ public sealed partial class MatchPlaybackProbe
             protocolMenu = menu;
             menu.DropDown(formatButton.worldBound, formatButton, true);
         });
-        ClearThemeFrame(formatButton);
-        SettingsOutline(formatButton, SettingsRule, 6);
-        formatButton.style.backgroundColor = new Color(0.07f, 0.09f, 0.10f);
+        StyleSettingsField(formatButton, formatButton);
         formatButton.style.flexDirection = FlexDirection.Row;
         formatButton.style.alignItems = Align.Center;
         formatButton.style.justifyContent = Justify.SpaceBetween;
@@ -861,10 +890,10 @@ public sealed partial class MatchPlaybackProbe
             text.style.fontSize = 16;
             text.style.unityTextAlign = TextAnchor.MiddleLeft;
         }
-        var background = new Color(0.14f, 0.18f, 0.18f);
-        editor.style.backgroundImage = StyleKeyword.None;
-        editor.style.backgroundColor = background;
-        text.style.backgroundColor = background;
+        ClearThemeFrame(input);
+        for (VisualElement layer = text; layer != null && layer.Pointer != editor.Pointer; layer = layer.parent)
+            ClearThemeFrame(layer);
+        StyleSettingsField(input, editor);
         text.style.color = Color.white;
         text.cursorColor = Color.white;
         parent.Add(input);
@@ -986,6 +1015,26 @@ public sealed partial class MatchPlaybackProbe
     }
 
     [HideFromIl2Cpp]
+    private static void StyleSettingsField(VisualElement owner, VisualElement surface)
+    {
+        ClearThemeFrame(surface);
+        SettingsOutline(surface, SettingsRule, 6);
+        surface.style.backgroundColor = new Color(0.07f, 0.09f, 0.10f);
+        owner.RegisterCallback<FocusInEvent>((Action<FocusInEvent>)(e => SetFieldBorder(e.currentTarget.TryCast<VisualElement>(), SettingsAccent)),
+            TrickleDown.NoTrickleDown);
+        owner.RegisterCallback<FocusOutEvent>((Action<FocusOutEvent>)(e => SetFieldBorder(e.currentTarget.TryCast<VisualElement>(), SettingsRule)),
+            TrickleDown.NoTrickleDown);
+    }
+
+    [HideFromIl2Cpp]
+    private static void SetFieldBorder(VisualElement owner, Color color)
+    {
+        VisualElement surface = owner.TryCast<TextField>()?.textInput;
+        var style = (surface ?? owner).style;
+        style.borderLeftColor = style.borderRightColor = style.borderTopColor = style.borderBottomColor = color;
+    }
+
+    [HideFromIl2Cpp]
     private void AddUsageChoice(VisualElement parent, string title, Action action, bool selected, bool segment = false)
     {
         var button = AddSettingsButton(parent, title, action);
@@ -994,8 +1043,14 @@ public sealed partial class MatchPlaybackProbe
         button.style.color = selected ? SettingsAccent : SettingsMuted;
         button.style.backgroundColor = selected ? new Color(0.15f, 0.20f, 0.17f) : Color.clear;
         button.style.paddingLeft = button.style.paddingRight = segment ? 8 : 14;
-        button.style.marginRight = segment ? 0 : 6;
-        button.style.marginBottom = 0;
+        button.style.marginTop = button.style.marginBottom = button.style.marginLeft = button.style.marginRight = 0;
+        if (segment)
+        {
+            if (parent.childCount > 1) button.style.marginLeft = 4;
+            button.style.height = button.style.minHeight = button.style.maxHeight = 32;
+            button.style.paddingTop = button.style.paddingBottom = 0;
+        }
+        else button.style.marginRight = 6;
         button.style.fontSize = segment ? 13 : 15;
     }
 
