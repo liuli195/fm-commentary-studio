@@ -3742,9 +3742,20 @@ using (var speechClient = new System.Net.Http.HttpClient(new TestHttpHandler(asy
             Position = "goal",
             Delivery = sampleDelivery.Delivery with { Pitch = 3 },
         };
-        StarterDrafts.Write(Path.Combine(legacyPitchFolder.FullName, draftKey, "ordinary.json"), new[] { legacyLine });
-        var cache = new BaseVoiceCache(voiceRoot, TimeSpan.Zero);
-        await cache.PrepareAsync("existing-voice", new[] { legacyLine }, (_, _) => Task.FromResult(bytes));
+        var draftDirectory = Directory.CreateDirectory(Path.Combine(legacyPitchFolder.FullName, draftKey));
+        File.WriteAllText(Path.Combine(draftDirectory.FullName, "ordinary.json"),
+            System.Text.Json.JsonSerializer.Serialize(new[]
+            {
+                new
+                {
+                    Scene = (int)CommentaryScene.Goal, legacyLine.Text, Position = "goal", legacyLine.Direction,
+                    Delivery = new { Speed = 1.14, Volume = 1.05, Pitch = 3 },
+                },
+            }));
+        var oldIdentity = "goal\n" + legacyLine.Text + "\n" + BaseVoiceLine.CommentaryBackground + "\n" +
+            legacyLine.Direction + "\n" + """{"speed":1.14,"volume":1.05,"pitch":3}""";
+        var oldPool = Directory.CreateDirectory(Path.Combine(voiceRoot, BaseVoiceCache.VoiceKey("existing-voice")));
+        File.WriteAllBytes(Path.Combine(oldPool.FullName, "goal-" + BaseVoiceCache.VoiceKey(oldIdentity) + ".wav"), bytes);
 
         var reopened = new StarterDrafts(legacyPitchFolder.FullName, draftKey).Ordinary;
         if (reopened.Single() != legacyLine)
