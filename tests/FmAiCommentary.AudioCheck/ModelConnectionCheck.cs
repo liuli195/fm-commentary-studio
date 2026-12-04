@@ -26,8 +26,74 @@ internal static class ModelConnectionCheck
         (int?, int?) usage = default;
         var client = new TextModelClient(http, _ => (i, o) => usage = (i, o));
         Check(await client.WriteAsync(new ModelChoice("a", "a", draft), "开球") == "开球！" && usage == (16, 4), "消息回复和缓存输入用量");
+        await CheckIncompleteResponses();
+        await CheckOutputLimits();
         await CheckButtons();
         Console.WriteLine("模型连接检查通过。");
+    }
+
+    private static async Task CheckIncompleteResponses()
+    {
+        var draft = new JsonObject { ["apiType"] = "responses", ["model"] = "test", ["endpoint"] = "https://writer.invalid/write" };
+        var choice = new ModelChoice("test", "test", draft);
+        foreach (var (status, hasUsage, text, test, succeeds) in new[]
+        {
+            ("failed", true, "", false, false), ("incomplete", true, "好", false, false),
+            ("failed", false, "", true, false), ("incomplete", true, "好", true, true),
+            ("incomplete", true, "", true, false),
+        })
+        {
+            var message = new { type = "message", role = "assistant", status = "incomplete", content = new[] { new { type = "output_text", text } } };
+            var frame = System.Text.Json.JsonSerializer.Serialize(new { type = "response." + status, response = new { status,
+                usage = hasUsage ? new { input_tokens = 12, output_tokens = 10 } : null, output = new[] { message } } });
+            using var http = new HttpClient(new TestHttpHandler(_ => Task.FromResult(Reply("data: " + frame + "\n\n"))));
+            int reports = 0;
+            (int?, int?) counts = default;
+            var writer = new TextModelClient(http, _ => (input, output) => { reports++; counts = (input, output); });
+            if (test)
+            {
+                var connection = new ModelConnectionTest(ModelChoices.Text, writer, null);
+                await connection.TestAsync(draft);
+                Check((connection.Status == "连接成功") == succeeds, "测试不完整的回包时，必须已经返回可用正文");
+            }
+            else
+            {
+                try { await writer.WriteAsync(choice, "一句话"); throw new Exception("普通写词接受了失败回包"); }
+                catch (Exception error) when (error is System.Text.Json.JsonException or InvalidDataException) { }
+            }
+            Check(reports == 1 && counts == (hasUsage ? ((int?)12, (int?)10) : default), "失败或中断回包需要一次性报告服务实际返回的用量");
+        }
+    }
+
+    private static async Task CheckOutputLimits()
+    {
+        foreach (var (format, host, field) in new[]
+        {
+            ("responses", "writer.invalid", "max_output_tokens"), ("anthropic-messages", "writer.invalid", "max_tokens"),
+            ("chat-completions", "api.openai.com", "max_completion_tokens"), ("chat-completions", "api.deepseek.com", "max_tokens"),
+            ("chat-completions", "custom.invalid", (string)null),
+        })
+        {
+            JsonObject body = null;
+            using var http = new HttpClient(new TestHttpHandler(async request =>
+            {
+                body = JsonNode.Parse(await request.Content.ReadAsStringAsync()).AsObject();
+                return Reply(format switch
+                {
+                    "responses" => """{"status":"completed","output":[{"type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"好"}]}]}""",
+                    "anthropic-messages" => """{"type":"message","role":"assistant","content":[{"type":"text","text":"好"}]}""",
+                    _ => """{"choices":[{"message":{"content":"好"}}]}""",
+                });
+            }));
+            var draft = new JsonObject { ["apiType"] = format, ["model"] = "test", ["apiKey"] = "sample", ["endpoint"] = $"https://{host}/write" };
+            var check = new ModelConnectionTest(ModelChoices.Text, new TextModelClient(http), null);
+            await check.TestAsync(draft);
+            Check(check.Status == "连接成功", "有效回复应连通");
+            if (field != null)
+                Check((int?)body[field] is >= 16 and <= 256, $"连接测试需使用服务的输出上限 {format} {field}");
+            else
+                Check(body.Count == 2, "自填聊天服务只接收通用请求字段");
+        }
     }
 
     private static async Task CheckButtons()
@@ -39,6 +105,9 @@ internal static class ModelConnectionCheck
         var held = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
         var timedOut = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
         var requests = 0;
+        var samples = new byte[DoubaoSpeechClient.SampleRate / 2];
+        for (var i = 0; i < samples.Length; i += 2)
+            BitConverter.TryWriteBytes(samples.AsSpan(i), (short)(4000 * Math.Sin(i * 0.06)));
         using var http = new HttpClient(new TestHttpHandler(async request =>
         {
             if (request.RequestUri.Host == "deepseek.invalid")
@@ -58,7 +127,7 @@ internal static class ModelConnectionCheck
             }
             Check(request.RequestUri.AbsolutePath.Contains("/sample-voice/") &&
                 request.Headers.GetValues("X-Api-Key").Single() == "voice-sample", "配音用当前音色和密钥");
-            return Reply("""{"event":"audio","audio":"AQI="}""" + "\n" +
+            return Reply($$"""{"event":"audio","audio":"{{Convert.ToBase64String(samples)}}"}""" + "\n" +
                 """{"event":"final","is_final":true,"reason":"TTS_STREAM_FINAL_REASON_CLOSED"}""");
         }));
         var charges = new System.Collections.Generic.List<SpeechRequestUsage>();
@@ -83,8 +152,14 @@ internal static class ModelConnectionCheck
         await voice.TestAsync(voiceDraft);
         Check(voice.Status == "连接成功" && text.Pending && charges.Count == 2 &&
             charges[0].Purpose == SpeechPurpose.ConnectionTest && charges[0].Characters == 2, "两项测试独立，配音按实际字符上报");
+        foreach (var invalid in new[] { new byte[samples.Length], new byte[] { 1, 2 } })
+        {
+            samples = invalid;
+            await voice.TestAsync(voiceDraft);
+            Check(voice.Status.Contains("连接失败") && voice.Status.Contains("音频"), "完全无声或只有一个采样的音频不能算连通");
+        }
         text.Reset();
-        Check(text.Status == "尚未测试" && voice.Status == "连接成功", "修改只清本项");
+        Check(text.Status == "尚未测试" && voice.Status.Contains("连接失败"), "修改只清本项");
         for (var n = 2; n <= 4; n++)
         {
             await text.TestAsync(writerDraft);

@@ -41,14 +41,16 @@ internal static class ResponsesProtocol
                     if (payload == "[DONE]") break;
                     using var doc = JsonDocument.Parse(payload);
                     var frame = doc.RootElement;
-                    switch (StringAt(frame, "type"))
+                    var eventType = StringAt(frame, "type");
+                    switch (eventType)
                     {
                         case "response.output_item.done" when frame.TryGetProperty("output_index", out var index) &&
                             index.TryGetInt32(out var slot) && slot >= 0 && frame.TryGetProperty("item", out var item):
                             done[slot] = item.Clone();
                             break;
-                        case "response.completed" when frame.TryGetProperty("response", out var response):
+                        case "response.completed" or "response.failed" or "response.incomplete" when frame.TryGetProperty("response", out var response):
                             var result = response.Clone();
+                            if (eventType != "response." + StringAt(result, "status")) return (result, null);
                             return (result, result.TryGetProperty("output", out var items) &&
                                 items.ValueKind == JsonValueKind.Array && items.GetArrayLength() > 0
                                 ? items.EnumerateArray().ToArray() : done.Values.ToArray());

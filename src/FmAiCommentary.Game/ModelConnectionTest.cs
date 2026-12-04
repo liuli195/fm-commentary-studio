@@ -26,7 +26,7 @@ internal sealed class ModelConnectionTest
     }
 
     internal string Status => status;
-    internal bool Pending => status == "正在测试…";
+    internal bool Pending { get { lock (gate) return active != null; } }
 
     internal void Reset()
     {
@@ -52,10 +52,19 @@ internal sealed class ModelConnectionTest
         try
         {
             var choice = new ModelChoice("", "", draft);
-            Task request = kind == ModelChoices.Text
-                ? writer.WriteAsync(choice, "只答好", attempt.Token, connectionTest: true)
-                : speech.SynthesizeAsync(choice, "好", attempt.Token, purpose: SpeechPurpose.ConnectionTest);
-            await request.WaitAsync(attempt.Token).ConfigureAwait(false);
+            if (kind == ModelChoices.Text)
+                await writer.WriteAsync(choice, "只答好", attempt.Token, connectionTest: true)
+                    .WaitAsync(attempt.Token).ConfigureAwait(false);
+            else
+            {
+                var bytes = await speech.SynthesizeAsync(choice, "好", attempt.Token, purpose: SpeechPurpose.ConnectionTest)
+                    .WaitAsync(attempt.Token).ConfigureAwait(false);
+                using var stream = new MemoryStream(bytes, writable: false);
+                var audio = WavePcm.Read(stream);
+                // Allow a short syllable, but reject a fragment shorter than 50 ms.
+                if (audio.Samples.Length < audio.SampleRate * audio.Channels / 20 || VoiceAudioQuality.Rejection(audio) != null)
+                    throw new VoiceServiceException(VoiceServiceFailure.InvalidAudio);
+            }
             result = "连接成功";
         }
         catch (Exception error)

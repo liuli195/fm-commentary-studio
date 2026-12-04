@@ -272,9 +272,13 @@ internal sealed class PluginConfiguration
                     var required = kind == ModelChoices.Text ? ("endpoint", "model") : ("voice", "apiKey");
                     var complete = !string.IsNullOrWhiteSpace(Read<string>(row, required.Item1)) &&
                         !string.IsNullOrWhiteSpace(Read<string>(row, required.Item2));
+                    var missingWriterKey = kind == ModelChoices.Text && Read<string>(row, "apiType").Trim() == ModelChoice.AnthropicMessages &&
+                        string.IsNullOrWhiteSpace(Read<string>(row, "apiKey"));
+                    complete &= !missingWriterKey;
                     if (id == selected && complete && Read<string>(document, activeKey) == "") changedSelection = true;
                     if (!complete && (changed || id == selected && (changedSelection || firstSetup)))
-                        throw new InvalidDataException(kind == ModelChoices.Text ? "请填写解说模型的服务地址和模型名称。" :
+                        throw new InvalidDataException(missingWriterKey ? "请填写解说模型的访问密钥。" :
+                            kind == ModelChoices.Text ? "请填写解说模型的服务地址和模型名称。" :
                             "请填写配音模型的音色编号和配音密钥。");
                 }
                 if (!firstSetup && !changedRows && !changedSelection) return;

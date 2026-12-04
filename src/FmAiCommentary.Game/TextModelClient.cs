@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Net;
@@ -63,15 +64,26 @@ internal sealed class TextModelClient
         }
         else if (!string.IsNullOrWhiteSpace(choice.ApiKey))
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", choice.ApiKey);
-        var messages = new[] { new { role = "user", content = prompt } };
-        var payload = choice.ApiType switch
+        const int testOutputLimit = 256;
+        var payload = new Dictionary<string, object> { ["model"] = choice.Model };
+        switch (choice.ApiType)
         {
-            ModelChoice.Responses => JsonSerializer.Serialize(new { model = choice.Model, input = ResponsesProtocol.Input(prompt), store = false }),
-            ModelChoice.ChatCompletions => JsonSerializer.Serialize(new { model = choice.Model, messages }),
-            ModelChoice.AnthropicMessages => JsonSerializer.Serialize(new { model = choice.Model, messages, max_tokens = 4096 }),
-            _ => throw new InvalidDataException("请在模型配置中选择支持的接口类型。"),
-        };
-        request.Content = new StringContent(payload, Encoding.UTF8, "application/json");
+            case ModelChoice.Responses:
+                payload["input"] = ResponsesProtocol.Input(prompt);
+                payload["store"] = false;
+                if (connectionTest) payload["max_output_tokens"] = testOutputLimit;
+                break;
+            case ModelChoice.ChatCompletions:
+            case ModelChoice.AnthropicMessages:
+                payload["messages"] = new[] { new { role = "user", content = prompt } };
+                if (anthropic) payload["max_tokens"] = connectionTest ? testOutputLimit : 4096;
+                else if (connectionTest && endpoint.Host == "api.openai.com") payload["max_completion_tokens"] = testOutputLimit;
+                else if (connectionTest && endpoint.Host == "api.deepseek.com") payload["max_tokens"] = testOutputLimit;
+                break;
+            default:
+                throw new InvalidDataException("请在模型配置中选择支持的接口类型。");
+        }
+        request.Content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json");
         cancellation.ThrowIfCancellationRequested();
         var pending = http.SendAsync(request, cancellation);
         var finishUsage = beginUsage?.Invoke(connectionTest);
@@ -86,11 +98,14 @@ internal sealed class TextModelClient
                 var (root, output) = ResponsesProtocol.ReadOutput(await response.Content.ReadAsStringAsync(cancellation).ConfigureAwait(false),
                     response.Content.Headers.ContentType?.MediaType);
                 usage = ReadUsage(root, "input_tokens", "output_tokens");
-                if (output == null || !root.TryGetProperty("status", out var status) || status.GetString() != "completed")
+                var status = root.ValueKind == JsonValueKind.Object && root.TryGetProperty("status", out var state) ? state.GetString() : null;
+                var allowPartial = connectionTest && status == "incomplete";
+                if (output == null || status != "completed" && !allowPartial)
                     throw new InvalidDataException("写词服务未返回完成的台词。");
                 var text = string.Concat(output.Where(item => item.TryGetProperty("type", out var type) && type.GetString() == "message" &&
                     item.TryGetProperty("role", out var role) && role.GetString() == "assistant" &&
-                    item.TryGetProperty("status", out var state) && state.GetString() == "completed")
+                    item.TryGetProperty("status", out var itemStatus) &&
+                    (itemStatus.GetString() == "completed" || allowPartial && itemStatus.GetString() == "incomplete"))
                     .SelectMany(item => item.GetProperty("content").EnumerateArray())
                     .Where(part => part.GetProperty("type").GetString() == "output_text")
                     .Select(part => part.GetProperty("text").GetString())).Trim();

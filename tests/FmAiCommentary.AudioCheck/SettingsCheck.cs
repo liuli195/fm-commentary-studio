@@ -28,6 +28,7 @@ internal static class SettingsCheck
 
             CheckOptionalModelFields(path);
             CheckIndependentSaving(path);
+            CheckWriterKey(path);
             var text = new string('球', 49) + "。";
             var reply = JsonSerializer.Serialize(new { text, direction = "自然", parameters = new { } });
             Check(DoubaoSpeechClient.EstimateBillableCharacters(text) == 99 &&
@@ -70,6 +71,27 @@ internal static class SettingsCheck
             try { PluginConfiguration.Load(path); throw new Exception($"Current {section}.{field.Key} accepted null."); }
             catch (InvalidDataException) { }
         }
+    }
+
+    private static void CheckWriterKey(string path)
+    {
+        File.WriteAllText(path, """{"activeTextModel":"local","textModels":[{"id":"local","apiType":"responses","endpoint":"http://localhost/write","model":"local"},{"id":"other","apiType":"anthropic-messages","endpoint":"https://writer.invalid/messages","model":"claude"}]}""");
+        var config = PluginConfiguration.Load(path);
+        var draft = PluginConfiguration.EditServices(config);
+        draft["textModels"][0]["model"] = "local2";
+        config = config.SaveSettings(path, draft, saveServices: true);
+        Check(config.SelectedTextModel.Model == "local2", "未修改的旧消息配置不影响本地免密模型保存");
+        draft = PluginConfiguration.EditServices(config);
+        draft["activeTextModel"] = "other";
+        foreach (var key in new[] { "", "  " })
+        {
+            draft["textModels"][1]["apiKey"] = key;
+            try { config.SaveSettings(path, draft, saveServices: true); throw new Exception("缺少密钥的消息接口被保存"); }
+            catch (InvalidDataException error) { Check(error.Message.Contains("密钥"), "缺项提示需要指明密钥"); }
+            Check(PluginConfiguration.Load(path).ActiveTextModel == "local", "校验失败改变已选模型");
+        }
+        draft["textModels"][1]["apiKey"] = "sample";
+        Check(config.SaveSettings(path, draft, saveServices: true).SelectedTextModel.ApiType == "anthropic-messages", "有效的消息配置可保存");
     }
 
     private static void CheckIndependentSaving(string path)
