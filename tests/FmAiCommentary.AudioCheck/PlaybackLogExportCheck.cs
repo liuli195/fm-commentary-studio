@@ -28,6 +28,8 @@ internal static class PlaybackLogExportCheck
                 $"播放时序：2026-12-04T11:00:01.0000000+00:00，运行秒 31.000，开播，VarGoalConfirmed，EventVarResultRefIsGoal，比赛时刻 18299，候选 55，事件 1445，场次 {firstMatch}，组 重点",
                 "游戏版本：27.1.1+2511875",
                 "未知旧日志，sample-private-legacy",
+                @"2026-12-04T11:10:00.0000000+00:00 | 旧记录：［已隐藏］，备份/fake-forward-tail/private.fm",
+                @"2026-12-04T11:10:00.0000000+00:00 | 旧记录：［已隐藏］，备份\fake-backward-tail\private.fm",
             });
             var log = new PlaybackLog(source, _ => { });
             log.Enqueue("比赛资料：场次甲，海港对阵青岛");
@@ -55,7 +57,8 @@ internal static class PlaybackLogExportCheck
                 !exported.Contains("fake-person") && !exported.Contains("fake-authorization-value") &&
                 !exported.Contains("fake-json-value") && !exported.Contains("fake-user") &&
                 !exported.Contains("fake-raw-json") && !exported.Contains("fake-adjacent") &&
-                !exported.Contains("fake-path-tail") && exported.Contains("未导出 2 条"),
+                !exported.Contains("fake-path-tail") && !exported.Contains("fake-forward-tail") &&
+                !exported.Contains("fake-backward-tail") && exported.Contains("未导出 2 条"),
                 "Both current and uncertain historical private content must stay out of exports.");
             Check(log.TryFlush(TimeSpan.FromSeconds(3)) && File.ReadAllText(source).Contains("选定快照后") &&
                 !File.ReadAllText(source).Contains("sample-private-key"), "Logging must continue and omit sensitive values.");

@@ -222,17 +222,25 @@ internal sealed class PlaybackLog
             ? HeadersForRetainedMatches(existing, start, line)
             : Array.Empty<string>();
         var metadataBudget = Math.Min(keepBytes + maxBytes / 5, maxBytes - lineBytes);
+        var currentFixture = headers.LastOrDefault(item => item.Contains("比赛资料：", StringComparison.Ordinal));
+        if (currentFixture != null && ByteCount(currentFixture) <= metadataBudget)
+            metadataBudget -= ByteCount(currentFixture);
+        else
+            currentFixture = null;
         try
         {
             using (var compacted = new StreamWriter(new FileStream(temporary, FileMode.CreateNew)))
             {
                 foreach (var header in headers)
                 {
+                    if (header == currentFixture)
+                        continue;
                     if (ByteCount(header) > metadataBudget)
-                        break;
+                        continue;
                     compacted.WriteLine(header);
                     metadataBudget -= ByteCount(header);
                 }
+                if (currentFixture != null) compacted.WriteLine(currentFixture);
                 foreach (var previous in existing.Skip(start))
                     if (!includeMetadata || previous != Rollover) compacted.WriteLine(previous);
                 compacted.Write(line);
@@ -280,7 +288,7 @@ internal sealed class PlaybackLog
 
     private static string WithoutPrivateFields(string record)
     {
-        if (!PrivateField.IsMatch(record))
+        if (!record.Contains("［已隐藏］", StringComparison.Ordinal) && !PrivateField.IsMatch(record))
             return record;
         var separator = record.IndexOf(TimestampSeparator, StringComparison.Ordinal);
         if (separator < 0)
