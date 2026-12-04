@@ -17,12 +17,16 @@ internal sealed class ModelConnectionTest
     private CancellationTokenSource active;
     private volatile string status = "尚未测试";
 
-    internal ModelConnectionTest(ModelChoices kind, TextModelClient writer, DoubaoSpeechClient speech, TimeSpan? limit = null)
+    private readonly Action<string> report;
+
+    internal ModelConnectionTest(ModelChoices kind, TextModelClient writer, DoubaoSpeechClient speech, TimeSpan? limit = null,
+        Action<string> report = null)
     {
         this.kind = kind;
         this.writer = writer;
         this.speech = speech;
         this.limit = limit ?? TimeSpan.FromSeconds(10);
+        this.report = report;
     }
 
     internal string Status => status;
@@ -51,6 +55,8 @@ internal sealed class ModelConnectionTest
             attempt.CancelAfter(limit);
             status = "正在测试…";
         }
+        var elapsed = System.Diagnostics.Stopwatch.StartNew();
+        Exception failure = null;
         string result;
         try
         {
@@ -73,6 +79,7 @@ internal sealed class ModelConnectionTest
         }
         catch (Exception error)
         {
+            failure = error;
             result = "连接失败：" + (error switch
             {
                 OperationCanceledException => "等待超时，请检查网络后重试。",
@@ -93,6 +100,15 @@ internal sealed class ModelConnectionTest
                 _ => "服务未返回有效内容，请检查接口类型后重试。",
             });
         }
+        var outcome = failure switch
+        {
+            TextModelRejection rejected => $"服务拒绝（状态 {(int)rejected.StatusCode}）",
+            VoiceServiceException voice => $"配音失败（{voice.Failure}）",
+            OperationCanceledException => "超时或取消",
+            null => "成功",
+            _ => failure.GetType().Name,
+        };
+        report?.Invoke(FormattableString.Invariant($"模型连接测试：{DateTimeOffset.UtcNow:O}，{(kind == ModelChoices.Text ? "写词" : "配音")}，{outcome}，耗时 {elapsed.Elapsed.TotalSeconds:F3} 秒"));
         lock (gate)
         {
             if (ReferenceEquals(active, reset))

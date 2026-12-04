@@ -29,8 +29,8 @@ internal static class LiveSpeechTransitionCheck
 
         var timeline = new PlaybackTimeline();
         var at = new DateTimeOffset(2026, 11, 28, 0, 0, 0, TimeSpan.Zero);
-        var timelineCue = new CommentaryCue(CommentaryScene.ShortPass, "pass", 400, 1);
-        timeline.Begin(timelineCue, 1, at, "日常");
+        var timelineCue = new CommentaryCue(CommentaryScene.ShortPass, "pass", 400, 1) { SignalIndex = 73 };
+        var opened = timeline.Begin(timelineCue, 1, at, "日常");
         var ended = timeline.End(3.25, at.AddSeconds(2.25), "播完");
         var nextStart = timeline.Begin(timelineCue, 10, at.AddSeconds(9), "日常");
         var stopped = timeline.End(10.25, at.AddSeconds(9.25), "中断");
@@ -38,6 +38,15 @@ internal static class LiveSpeechTransitionCheck
             !nextStart.Contains("距上句开口 9.000 秒") ||
             !nextStart.Contains("距上句结束 6.750 秒") || !nextStart.Contains("2026-11-28T00:00:09"))
             throw new InvalidDataException("Playback timing must expose actual starts, endings and elapsed gaps.");
+        if (!opened.Contains("事件 73") || !ended.Contains("事件 73") ||
+            !opened.Contains("候选 ") || !ended.Contains("候选 "))
+            throw new InvalidDataException("The same original event and candidate must be visible from opening to ending.");
+        var sameClockCue = new CommentaryCue(CommentaryScene.ShortPass, "pass", 400, 1) { SignalIndex = 74 };
+        var nextEvent = timeline.Note(sameClockCue, 1, at, "入队", "");
+        if (!nextEvent.Contains("事件 74") || nextEvent.Contains($"候选 {timelineCue.DiagnosticId}，") ||
+            PlaybackTimeline.SentenceFingerprint("传向身后！", default) !=
+            PlaybackTimeline.SentenceFingerprint(null, new SpokenLine(SpokenLine.TextKey("传向身后。"))))
+            throw new InvalidDataException("Same-clock events stay distinct and matching fixed and live words share a fingerprint.");
         var voice = new ModelChoice("sample", "示例", new JsonObject
         {
             ["provider"] = "doubao-voice",

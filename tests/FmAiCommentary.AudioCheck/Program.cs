@@ -13,6 +13,12 @@ using System.Threading;
 using System.Threading.Tasks;
 using FmAiCommentary;
 
+if (args.SequenceEqual(new[] { "--check-diagnostic-export" }))
+{
+    await PlaybackLogExportCheck.Run();
+    return;
+}
+
 if (args.SequenceEqual(new[] { "--check-usage" }))
 {
     await UsageCheck.Run();
@@ -3843,6 +3849,8 @@ using (var speechClient = new System.Net.Http.HttpClient(new TestHttpHandler(asy
             200 when response.Contains("???", StringComparison.Ordinal) => "状态 200，服务日志编号 service-unreadable-audio",
             _ => null,
         };
+        if (speechUsage[^1].ResponseStatus != status)
+            throw new InvalidDataException("Shared diagnostics can use the numeric service status without recording any raw provider fields.");
         if (expectedDiagnostic != null && speechUsage[^1].Diagnostic != expectedDiagnostic)
             throw new InvalidDataException("A rejected Doubao request lost safe diagnostics or reported private fields.");
     }
@@ -4666,6 +4674,8 @@ if (signoffOnly?.Scene != CommentaryScene.FullTimeChampionsLeagueSignoff ||
     referenceRecordings.Select(signoffOnly.Scene, signoffOnly.AudioPosition)?.Name != "champions-league-signoff.wav")
     throw new InvalidDataException("Missing result audio prevented the independently available closing recording.");
 Console.WriteLine("Playback routing: verified game input through matching decoded audio for crosses, lead context and closing.");
+
+await PlaybackLogExportCheck.Run();
 
 var loggingDirectory = Directory.CreateTempSubdirectory("fm-ai-log-check-");
 var logPath = Path.Combine(loggingDirectory.FullName, "probe.log");
