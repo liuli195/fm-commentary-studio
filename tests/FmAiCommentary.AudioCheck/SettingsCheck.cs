@@ -26,6 +26,7 @@ internal static class SettingsCheck
             try { PluginConfiguration.Load(path); throw new Exception("An invalid voice was allowed to become active."); }
             catch (InvalidDataException error) { Check(!error.Message.Contains("secret-example"), "A secret leaked in an error."); }
 
+            CheckOptionalModelFields(path);
             CheckIndependentSaving(path);
             var text = new string('球', 49) + "。";
             var reply = JsonSerializer.Serialize(new { text, direction = "自然", parameters = new { } });
@@ -41,6 +42,34 @@ internal static class SettingsCheck
             Console.WriteLine("Settings: first launch, old libraries, editing, read-only recovery and billable text passed.");
         }
         finally { temp.Delete(true); }
+    }
+
+    private static void CheckOptionalModelFields(string path)
+    {
+        const string old = """
+            {"textModels":[{"id":"w","name":null,"apiType":null,"endpoint":null,"model":null,"apiKey":null}],
+             "voiceProfiles":[{"id":"v","name":null,"provider":null,"endpoint":null,"model":null,"voice":null,"apiKey":null}]}
+            """;
+        File.WriteAllText(path, old);
+        PluginConfiguration.Load(path);
+        var saved = JsonNode.Parse(File.ReadAllText(path));
+        var writer = saved["textModels"][0];
+        var voice = saved["voiceProfiles"][0];
+        Check((string)writer["name"] == "w" && (string)writer["apiType"] == "chat-completions" &&
+            (string)writer["endpoint"] == "" && (string)writer["model"] == "" && (string)writer["apiKey"] == "" &&
+            (string)voice["name"] == "v" && (string)voice["provider"] == DoubaoSpeechClient.Provider &&
+            (string)voice["model"] == DoubaoSpeechClient.Model && (string)voice["voice"] == "" &&
+            (string)voice["apiKey"] == "" && (string)voice["libraryOrigin"] == "" && !voice.AsObject().ContainsKey("endpoint"),
+            "Legacy null fields must be written with their explicit defaults.");
+        foreach (var section in new[] { "textModels", "voiceProfiles" })
+        foreach (var field in JsonNode.Parse(old)[section][0].AsObject().Where(pair => pair.Value == null))
+        {
+            var current = JsonNode.Parse(saved.ToJsonString());
+            current[section][0][field.Key] = null;
+            File.WriteAllText(path, current.ToJsonString());
+            try { PluginConfiguration.Load(path); throw new Exception($"Current {section}.{field.Key} accepted null."); }
+            catch (InvalidDataException) { }
+        }
     }
 
     private static void CheckIndependentSaving(string path)

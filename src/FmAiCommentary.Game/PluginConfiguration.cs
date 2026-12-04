@@ -204,10 +204,9 @@ internal sealed class PluginConfiguration
             {
                 if (item is not JsonObject row) throw new InvalidDataException($"{name} 的模型条目无效。");
                 var id = Read<string>(row, "id");
-                if (old && row["apiKey"] == null) row["apiKey"] = "";
                 if (name == "voiceProfiles" && row.ContainsKey("endpoint"))
                 {
-                    var origin = Read<string>(row, "endpoint").Trim();
+                    var origin = old && row["endpoint"] == null ? "" : Read<string>(row, "endpoint").Trim();
                     if (row.ContainsKey("libraryOrigin") && Read<string>(row, "libraryOrigin") != origin)
                         throw new InvalidDataException("配音旧库归属有冲突。");
                     row["libraryOrigin"] = origin;
@@ -215,7 +214,7 @@ internal sealed class PluginConfiguration
                 }
                 foreach (var field in Defaults[name][0].AsObject())
                 {
-                    if (!row.ContainsKey(field.Key))
+                    if (!row.ContainsKey(field.Key) || old && row[field.Key] == null)
                         row[field.Key] = field.Key == "name" ? JsonValue.Create(id) : Copy(field.Value);
                     Read<string>(row, field.Key);
                 }
