@@ -19,7 +19,9 @@ public sealed partial class MatchPlaybackProbe
     private DateTime usageDate;
     private float nextUsageRefresh;
     private Task<UsageTotals> usageRead;
-    private Label usagePeriod, usageWarning;
+    private const string UsageAverageNote = "场均用量 = 总用量 ÷ 比赛场数。词元是解说模型计量文字的单位。";
+    private Label usagePeriod, usageWarning, usageFootnote;
+    private readonly Label[] usageMissingNotes = new Label[3];
     private readonly (Label Label, UsageNumber Number)[] usageValues = new (Label, UsageNumber)[6];
     private bool retryUsage;
     private bool showMatchUsage;
@@ -356,18 +358,18 @@ public sealed partial class MatchPlaybackProbe
         foreach (var (days, label) in new[] { (7, "最近 7 天"), (30, "最近 30 天"), (0, "全部") })
             AddUsageChoice(filters, label, () => { usageDays = days; RenderSettings(); }, usageDays == days, segment: true);
 
-        static void Cell(VisualElement row, Label label, int column)
+        static void Cell(VisualElement row, VisualElement cell, int column)
         {
             // The reference table uses these same proportions at 908, 654 and 440 pixels.
-            label.style.width = Length.Percent(column == 0 ? 31f : column == 1 ? 36.8f : 32.2f);
-            label.style.height = StyleKeyword.Auto;
-            label.style.minWidth = 0;
-            label.style.marginLeft = label.style.marginRight = label.style.marginTop = label.style.marginBottom = 0;
-            label.style.paddingLeft = label.style.paddingRight = 7;
-            label.style.paddingTop = label.style.paddingBottom = 0;
-            label.style.unityTextAlign = column == 0 ? TextAnchor.MiddleLeft : TextAnchor.MiddleRight;
-            label.style.whiteSpace = WhiteSpace.Normal;
-            row.Add(label);
+            cell.style.width = Length.Percent(column == 0 ? 31f : column == 1 ? 36.8f : 32.2f);
+            cell.style.height = StyleKeyword.Auto;
+            cell.style.minWidth = 0;
+            cell.style.marginLeft = cell.style.marginRight = cell.style.marginTop = cell.style.marginBottom = 0;
+            cell.style.paddingLeft = cell.style.paddingRight = 7;
+            cell.style.paddingTop = cell.style.paddingBottom = 0;
+            cell.style.unityTextAlign = column == 0 ? TextAnchor.MiddleLeft : TextAnchor.MiddleRight;
+            cell.style.whiteSpace = WhiteSpace.Normal;
+            row.Add(cell);
         }
         var header = SettingsBar(settingsBody);
         header.style.minHeight = 53.1f;
@@ -403,10 +405,33 @@ public sealed partial class MatchPlaybackProbe
                 {
                     label.style.fontSize = 18;
                     label.style.unityFontStyleAndWeight = FontStyle.Bold;
+                    var totalCell = new VisualElement();
+                    Cell(row, totalCell, 1);
+                    totalCell.style.justifyContent = Justify.Center;
+                    ClearLabelSpacing(label);
+                    label.style.height = StyleKeyword.Auto;
+                    label.style.whiteSpace = WhiteSpace.Normal;
+                    label.style.unityTextAlign = TextAnchor.MiddleRight;
                     label.style.color = SettingsAccent;
+                    totalCell.Add(label);
+                    var missing = usageMissingNotes[rowIndex] = SettingsLabel("", 18);
+                    ClearLabelSpacing(missing);
+                    missing.style.height = StyleKeyword.Auto;
+                    missing.style.minHeight = 18;
+                    missing.style.marginTop = 4;
+                    missing.style.fontSize = 12;
+                    missing.style.color = SettingsMuted;
+                    missing.style.unityFontStyleAndWeight = FontStyle.Normal;
+                    missing.style.unityTextAlign = TextAnchor.MiddleRight;
+                    missing.style.whiteSpace = WhiteSpace.Normal;
+                    missing.style.display = DisplayStyle.None;
+                    totalCell.Add(missing);
                 }
-                else label.style.fontSize = 14;
-                Cell(row, label, i + 1);
+                else
+                {
+                    label.style.fontSize = 14;
+                    Cell(row, label, 2);
+                }
             }
         }
         var foot = SettingsBar(settingsBody);
@@ -415,9 +440,9 @@ public sealed partial class MatchPlaybackProbe
         foot.style.borderTopWidth = 1;
         foot.style.borderTopColor = SettingsRule;
         foot.style.paddingTop = 18;
-        var note = MatchDetailText(foot, "场均用量 = 总用量 ÷ 比赛场数。词元是解说模型计量文字的单位。");
-        note.style.fontSize = 13;
-        note.style.color = SettingsMuted;
+        usageFootnote = MatchDetailText(foot, UsageAverageNote);
+        usageFootnote.style.fontSize = 13;
+        usageFootnote.style.color = SettingsMuted;
         usageWarning = SettingsLabel("", 44);
         usageWarning.style.display = DisplayStyle.None;
         usageWarning.style.whiteSpace = WhiteSpace.Normal;
@@ -443,28 +468,34 @@ public sealed partial class MatchPlaybackProbe
         }
         if (usageRead?.IsCompleted == true)
         {
-            retryUsage = true;
-            if (usageRead.IsCompletedSuccessfully)
+            var totals = usageRead.IsCompletedSuccessfully ? usageRead.Result : null;
+            var readable = totals?.Readable == true;
+            if (totals != null)
             {
-                var totals = usageRead.Result;
-                var matches = !totals.Readable ? "场数未知" : totals.Warning.Length > 0 ? $"可读记录 {totals.Matches:N0} 场" : $"共 {totals.Matches:N0} 场";
+                var matches = !readable ? "场数未知" : totals.Warning.Length > 0 ? $"可读记录 {totals.Matches:N0} 场" : $"共 {totals.Matches:N0} 场";
                 usagePeriod.text = $"{totals.Start:yyyy-MM-dd} 至 {totals.End:yyyy-MM-dd} · {matches}";
-                var rows = new[] { (totals.Input, totals.UnknownInput), (totals.Output, totals.UnknownOutput), (totals.Voice, totals.UnknownVoice) };
-                for (int row = 0; row < rows.Length; row++)
-                {
-                    var (total, unknown) = rows[row];
-                    var partial = unknown == 0 ? "" : $"（另有 {unknown} 笔未知）";
-                    var unit = row == 2 ? "估算计费字符" : "词元";
-                    var sum = usageValues[row * 2];
-                    sum.Number.Set(sum.Label, totals.Readable ? total : null, "", unit, partial, "未知");
-                    var average = usageValues[row * 2 + 1];
-                    average.Number.Set(average.Label, totals.Readable && totals.Matches > 0 ? (decimal)total / totals.Matches : null,
-                        "", unit, unknown == 0 ? "" : "（已知部分）", totals.Readable ? "—" : "未知");
-                }
-                usageWarning.text = totals.Warning;
-                retryUsage = !totals.Readable;
             }
-            else usageWarning.text = "暂时无法读取用量，将稍后重试。";
+            else usagePeriod.text = "场数未知";
+            var rows = new[] { (totals?.Input, totals?.UnknownInput), (totals?.Output, totals?.UnknownOutput), (totals?.Voice, totals?.UnknownVoice) };
+            var hasMissing = false;
+            for (int row = 0; row < rows.Length; row++)
+            {
+                var (total, unknown) = rows[row];
+                var missing = usageMissingNotes[row];
+                var showMissing = readable && unknown > 0;
+                missing.text = showMissing ? $"{unknown:N0} 次请求未记录用量" : "";
+                missing.style.display = showMissing ? DisplayStyle.Flex : DisplayStyle.None;
+                hasMissing |= showMissing;
+                var unit = row == 2 ? "估算计费字符" : "词元";
+                var sum = usageValues[row * 2];
+                sum.Number.Set(sum.Label, readable ? total : null, "", unit, "", "未知");
+                var average = usageValues[row * 2 + 1];
+                average.Number.Set(average.Label, readable && totals.Matches > 0 ? (decimal?)total / totals.Matches : null,
+                    "", unit, "", readable ? "—" : "未知");
+            }
+            usageFootnote.text = hasMissing ? "总用量只合计有记录的用量。场均用量是这部分总量除以所选比赛场数。" : UsageAverageNote;
+            usageWarning.text = totals?.Warning ?? "暂时无法读取用量，将稍后重试。";
+            retryUsage = !readable;
             usageWarning.style.display = string.IsNullOrEmpty(usageWarning.text) ? DisplayStyle.None : DisplayStyle.Flex;
             usageRead = null;
         }
