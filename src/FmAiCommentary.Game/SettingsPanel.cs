@@ -602,9 +602,10 @@ public sealed partial class MatchPlaybackProbe
             heading.style.fontSize = 12;
             heading.style.unityTextAlign = weight == 4 ? TextAnchor.MiddleLeft : TextAnchor.MiddleRight;
         }
-        var modelRows = SettingsColumn(matchDetails);
+        var modelRows = new VisualElement();
         modelRows.style.borderBottomWidth = 1;
         modelRows.style.borderBottomColor = SettingsRule;
+        matchDetails.Add(modelRows);
         foreach (var row in match.Models)
         {
             var line = SettingsBar(modelRows);
