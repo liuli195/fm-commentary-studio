@@ -23,7 +23,7 @@ internal static class AdaptiveLineWriter
         "有旧台词时换一个表达角度，避免只改一两个字。同一场景需要多条时，每条须独立可播，几条之间也要明显不同。只确认进球、未提供比分时，省去比分播报。";
 
     private const string ParameterField =
-        "parameters：配音参数对象。可填写 speed（语速，0.5 至 2）、volume（音量，0.5 至 2）或 pitch（音高，-12 至 12 的整数）。使用默认设置时返回空对象 {}。";
+        "parameters：配音参数对象。只可填写 speed（语速，0.5 至 2）或 volume（音量，0.5 至 2）。使用默认设置时返回空对象 {}。音高使用服务默认值，语气指令也不要要求改变音高。";
 
     private static readonly string DeliveryFields =
         "text：实际播出的中文台词，按该任务的篇幅和名称要求填写。\n" +
@@ -190,13 +190,15 @@ internal static class AdaptiveLineWriter
         var delivery = new VoiceDelivery();
         foreach (var field in parameters.EnumerateObject())
         {
+            // Older writing prompts allowed pitch; accept the field without applying it.
+            if (field.NameEquals("pitch"))
+                continue;
             if (field.Value.ValueKind != JsonValueKind.Number)
                 throw InvalidResult();
             delivery = field.Name switch
             {
                 "speed" when field.Value.TryGetDouble(out var speed) => delivery with { Speed = speed },
                 "volume" when field.Value.TryGetDouble(out var volume) => delivery with { Volume = volume },
-                "pitch" when field.Value.TryGetInt32(out var pitch) => delivery with { Pitch = pitch },
                 _ => throw InvalidResult(),
             };
         }

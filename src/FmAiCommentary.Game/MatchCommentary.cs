@@ -284,6 +284,7 @@ internal sealed class CommentaryCue
     internal HashSet<string> FailedRecordings { get; set; }
     internal LiveLine LiveLine { get; init; }
     internal CommentaryCue TacticalTopic { get; init; }
+    internal (string Phase, int Home, int Away)? FollowUpContext { get; set; }
     internal double PlaybackDelay { get; set; }
     internal int SignalIndex { get; init; } = -1;
     internal int? ReviewReasonClock { get; init; }
@@ -393,6 +394,7 @@ internal sealed class MatchCommentary
     private bool penaltyUnderReview;
     private (int Clock, double At)? lastDisallowedPlayback;
     private CommentaryCue readyTactical;
+    private CommentaryCue followUpOriginal;
     private (string Kind, string Team, int Clock)? activeSetPiece;
     private (string Kind, string Team)? unmatchedGoalSetPiece;
     private string recentGoalSetPiece;
@@ -516,9 +518,16 @@ internal sealed class MatchCommentary
         TacticalTopicApplies(cue.TacticalTopic) &&
         (frame.Mode == MatchMode.Replay ||
             context.Home == frame.HomeGoals && context.Away == frame.AwayGoals &&
-            context.Phase == TacticalContentPhase(frame) && WithinWindow(frame.Clock, context.Clock, TacticalTeamStatistics.MaximumAge) &&
-            (cue.LiveLine is not { CanDeferAcrossHighlight: false } ||
+            context.Phase == TacticalContentPhase(frame) &&
+            (cue.TacticalTopic != null || WithinWindow(frame.Clock, context.Clock, TacticalTeamStatistics.MaximumAge)) &&
+            (cue.TacticalTopic != null || cue.LiveLine is not { CanDeferAcrossHighlight: false } ||
                 !statisticsRevision.HasValue || !context.StatisticsRevision.HasValue || statisticsRevision == context.StatisticsRevision));
+
+    internal bool FollowUpApplies(CommentaryCue original, MatchSnapshot frame) =>
+        original.FollowUpContext is { } context && !frame.LineupVisible && !frame.FastForwarding &&
+        frame.Mode != MatchMode.Replay && !shootout.Started &&
+        context.Home == frame.HomeGoals && context.Away == frame.AwayGoals &&
+        context.Phase == TacticalContentPhase(frame) && TacticalTopicApplies(original);
 
     internal bool TacticalTopicApplies(CommentaryCue source)
     {
@@ -539,7 +548,10 @@ internal sealed class MatchCommentary
     }
 
     internal bool CanContinueTactical(CommentaryCue cue, MatchSnapshot frame, bool normalTacticalTiming) =>
-        frame.FastForwarding || normalTacticalTiming && TacticalPhase(frame) != null && TacticalContentApplies(cue, frame);
+        frame.FastForwarding || normalTacticalTiming && TacticalContentApplies(cue, frame) &&
+        (cue.TacticalTopic is { } original
+            ? FollowUpApplies(original, frame) && !goalUnderReview && !penaltyUnderReview
+            : TacticalPhase(frame) != null);
 
     internal bool HasTacticalHighlight(double now) => goalUnderReview || penaltyUnderReview || WaitingForGoalDetails(now) ||
         pending.Any(other => BroadcastTier(other.Scene) == 2 && !HasExpired(other, now)) ||
@@ -552,7 +564,7 @@ internal sealed class MatchCommentary
         tacticalFrame is { } frame && TacticalPhase(frame) == null || HasTacticalHighlight(now);
 
     internal bool TacticalLineObsolete(CommentaryCue cue, double now, CommentaryCue selected = null, CommentaryCue playing = null) =>
-        cue.LiveLine is { CanDeferAcrossHighlight: false } && (HasTacticalHighlight(now) ||
+        cue.TacticalTopic == null && cue.LiveLine is { CanDeferAcrossHighlight: false } && (HasTacticalHighlight(now) ||
             cue.TacticalContext is { } context && context.HighlightRevision != TacticalHighlightRevision ||
             selected != null && BroadcastTier(selected.Scene) == 2 || playing != null && BroadcastTier(playing.Scene) == 2);
 
@@ -562,8 +574,11 @@ internal sealed class MatchCommentary
     internal bool HasPendingPlayback(CommentaryCue cue) => pending.Contains(cue);
 
     internal bool CanStartPreparedTactical(CommentaryCue cue, double now) =>
-        !WaitingForTacticalOpening(now) && !(now - lastPlaybackStarted < MinimumPlaybackGap) &&
-        RoutineIntervalReason(cue, now, "开播前") == null;
+        (cue.TacticalTopic is { } original
+            ? tacticalFrame is { } frame && FollowUpApplies(original, frame) &&
+                !goalUnderReview && !penaltyUnderReview && !WaitingForGoalDetails(now)
+            : !WaitingForTacticalOpening(now)) &&
+        !(now - lastPlaybackStarted < MinimumPlaybackGap) && RoutineIntervalReason(cue, now, "开播前") == null;
 
     private double routineInterval = PluginConfiguration.DefaultRoutineInterval;
     private double stateOfPlayInterval = PluginConfiguration.DefaultStateOfPlayInterval;
@@ -582,6 +597,12 @@ internal sealed class MatchCommentary
 
     internal static bool IsFastForwarding(MatchMode mode, float speed, float? normalHighlightSpeed) =>
         speed > 0 && (mode == MatchMode.Idle || mode == MatchMode.Highlights && speed > normalHighlightSpeed);
+
+    internal static bool IsPlaybackClockJump(int previousClock, int clock, bool automaticAdvance)
+    {
+        var change = (long)clock - previousClock;
+        return change <= -250 || change >= 250 && !automaticAdvance;
+    }
 
     internal static bool CanUseTacticalPlaybackSpeed(MatchMode mode, float speed, float? normalHighlightSpeed) =>
         mode == MatchMode.Idle && speed == 0 ||
@@ -805,6 +826,7 @@ internal sealed class MatchCommentary
             return;
         if (goalAcrossBoundary is { } confirmed && ReferenceEquals(confirmed.Cue, failed))
             goalAcrossBoundary = (fallback, confirmed.Home, confirmed.Away);
+        fallback.FollowUpContext ??= failed.FollowUpContext;
         pending.Insert(0, fallback);
     }
 
@@ -869,9 +891,10 @@ internal sealed class MatchCommentary
     }
 
     internal CommentaryDecision Observe(MatchSnapshot frame, double now, bool playing, Func<CommentaryCue, bool> hasRecording,
-        CommentaryCue readyTactical = null, bool allowTactics = true)
+        CommentaryCue readyTactical = null, bool allowTactics = true, CommentaryCue followUpOriginal = null)
     {
         this.readyTactical = readyTactical;
+        this.followUpOriginal = followUpOriginal;
         tacticalFrame = frame;
         tacticsAllowed = allowTactics;
         if (!tacticsAllowed)
@@ -1117,7 +1140,10 @@ internal sealed class MatchCommentary
                 continue;
             }
             if (signal.Code == "EventTeamHadBetterOfHalfWinning" && signal.Clock is >= 11250 and < 12000)
+            {
                 lastHalfTransitionClock ??= signal.Clock;
+                continue;
+            }
             if (IsFoul(signal.Code) || MatchSignal.IsKickoff(signal.Code) ||
                 signal.Code == "EventRestartPenalty" || IsFreeKickAward(signal.Code))
                 lastPenaltyIncidentBreak = Math.Max(lastPenaltyIncidentBreak ?? signal.Clock, signal.Clock);
@@ -1165,6 +1191,7 @@ internal sealed class MatchCommentary
                 ? CommentaryScene.FoulFreeKickSequence
                 : ResolveCornerOutcome(signal) ?? WeatherScene(signal.Code, now) ?? Classify(signal, frame);
             TrackBuildUp(signal, scene);
+            var possessionBeforeSignal = possessionPhase;
             TrackPossession(signal, scene);
             if (!pass && scene.HasValue && scene != CommentaryScene.PassInterceptedSequence &&
                 (IsDribble(scene.Value) || IsBuildUp(scene.Value) || IsCross(scene.Value) ||
@@ -1233,9 +1260,12 @@ internal sealed class MatchCommentary
                 {
                     redCardQuietUntil = now + 4;
                     DiscardPending(_ => true, "红牌优先");
-                    stopCurrent |= playing;
-                    playing = false;
-                    current = null;
+                    if (!frame.FastForwarding)
+                    {
+                        stopCurrent |= playing;
+                        playing = false;
+                        current = null;
+                    }
                 }
             }
             if (scene == CommentaryScene.RefereeVerbalWarning && now - refereeCalledPlayerAt < 10)
@@ -1297,8 +1327,17 @@ internal sealed class MatchCommentary
                     continue;
                 openingClaimed = true;
             }
-            (int Index, int Clock)? shotAttempt = lastShotIndex is int shotIndex && WithinWindow(signal.Clock, lastShotClock, 8)
-                ? (shotIndex, lastShotClock.Value) : null;
+            (int Index, int Clock)? shotAttempt = null;
+            if (lastShotIndex is int shotIndex && lastShotClock is int shotClock)
+            {
+                var shot = (shotIndex, shotClock);
+                bool MatchesParry(CommentaryCue cue) => cue is { Scene: CommentaryScene.ParriedSave } &&
+                    cue.ShotAttempt == shot && cue.PossessionPhase == possessionBeforeSignal;
+                if (WithinWindow(signal.Clock, shotClock, 8) ||
+                    scene == CommentaryScene.HeldSave && WithinWindow(signal.Clock, shotClock, 9) &&
+                    (MatchesParry(lastStartedCue) || pending.Any(MatchesParry)))
+                    shotAttempt = shot;
+            }
             if ((scene is CommentaryScene.PenaltySave or CommentaryScene.PenaltyMissWoodwork || MatchSignal.IsPenaltyMiss(signal.Code)) &&
                 lastPenaltyAttempt is { } penalty && signal.Index > penalty.Index && WithinWindow(signal.Clock, penalty.Clock, 24))
                 shotAttempt = penalty;
@@ -1435,14 +1474,25 @@ internal sealed class MatchCommentary
         DiscardPending(cue => PlaybackRepeatReason(cue, now) != null, "同类事件已有播报");
         DiscardPending(cue => RoutineIntervalReason(cue, now, "开播前"));
         var fastForwarding = tacticalFrame is { FastForwarding: true };
+        DiscardPending(cue => IsHalftimeScene(cue.Scene) && (cue.QueuedAt < now || playing),
+            "错过中场播报时机");
         var kickoffAfterIntroduction = !playing && introductionPlayed &&
             pending.Any(cue => cue.Scene == CommentaryScene.Kickoff);
+        if (followUpOriginal != null && tacticalFrame is { } frameForFollowUp &&
+            FollowUpApplies(followUpOriginal, frameForFollowUp))
+            DiscardPending(cue => !IsPriorityPlayback(cue), "精彩接话窗口");
         var nextIndex = -1;
-        for (var i = 0; i < pending.Count; i++)
+        CommentaryCue next = null;
+        for (var i = 0; i < pending.Count + (readyTactical == null ? 0 : 1); i++)
         {
-            var cue = pending[i];
+            var cue = i == pending.Count ? readyTactical : pending[i];
+            var prepared = ReferenceEquals(cue, readyTactical);
+            if (prepared && (playing || stopCurrent || protectingIntroduction || kickoffAfterIntroduction ||
+                tacticalFrame is not { FastForwarding: false, Mode: not MatchMode.Replay } readyFrame ||
+                !TacticalContentApplies(cue, readyFrame) || TacticalLineObsolete(cue, now)))
+                continue;
             var candidate = cue.Scene;
-            if (fastForwarding && candidate != CommentaryScene.Kickoff && !IsFullTime(candidate) ||
+            if (fastForwarding && candidate != CommentaryScene.Kickoff && !IsFullTime(candidate) && !IsHalftimeScene(candidate) ||
                 cue.QueuedAt + cue.PlaybackDelay > now ||
                 IsAddedTime(candidate) && (goalUnderReview || penaltyUnderReview) ||
                 WaitingForGoalDetails(now) && Priority(candidate) < 95 ||
@@ -1459,18 +1509,12 @@ internal sealed class MatchCommentary
             if ((permitted == null || permitted(cue)) &&
                 (candidate != CommentaryScene.TacticalAnalysis || !playing && CanStartPreparedTactical(cue, now)) &&
                 (!playing || protectingIntroduction || IsFullTime(candidate) || IsHalftimeScene(candidate) || CanInterrupt(cue)) &&
-                (nextIndex < 0 || QueuePriority(cue).CompareTo(QueuePriority(pending[nextIndex])) > 0))
+                (next == null || QueuePriority(cue).CompareTo(QueuePriority(next)) > 0))
+            {
+                next = cue;
                 nextIndex = i;
+            }
         }
-
-        var next = nextIndex < 0 ? null : pending[nextIndex];
-        // A prepared voice competes with the queued recordings before either can be taken.
-        if (readyTactical is { } ready && !playing && !stopCurrent && !protectingIntroduction && !kickoffAfterIntroduction &&
-            !fastForwarding && tacticalFrame is { Mode: not MatchMode.Replay } readyFrame &&
-            (permitted == null || permitted(ready)) && CanStartPreparedTactical(ready, now) &&
-            TacticalContentApplies(ready, readyFrame) && !TacticalLineObsolete(ready, now) &&
-            (next == null || QueuePriority(ready).CompareTo(QueuePriority(next)) > 0))
-            next = ready;
         if (next == null)
             return new CommentaryDecision(null, stopCurrent: stopCurrent);
         if (!ReferenceEquals(next, readyTactical))
@@ -1845,8 +1889,10 @@ internal sealed class MatchCommentary
     {
         var decision = ClosingTakesPriority ? TakeNext(now, playing, cue => IsFullTime(cue.Scene)) : TakeNext(now, playing);
         return decision.Next != null ? decision : new CommentaryDecision(null,
-            fadeCurrent: playing && current != CommentaryScene.TacticalAnalysis && !IsOpeningIntroductionPlaying(playing) && !IsFullTime(current) && !IsSecondHalfRestart(current) &&
-                         !(current == CommentaryScene.Kickoff && tacticalFrame is { Mode: MatchMode.Idle, FastForwarding: true } && !finalWhistleClaimed) &&
+            fadeCurrent: playing && tacticalFrame is not { FastForwarding: true } &&
+                         tacticalFrame?.Clock != tacticalIntervalClock &&
+                         current != CommentaryScene.TacticalAnalysis && !IsOpeningIntroductionPlaying(playing) &&
+                         !IsFullTime(current) && !IsSecondHalfRestart(current) &&
                          !(current.HasValue && IsHalftimeScene(current.Value)));
     }
 
@@ -2546,7 +2592,8 @@ internal sealed class MatchCommentary
             reportSkip?.Invoke(cue, "同类事件已在队列中");
             return;
         }
-        if (tacticalFrame is { FastForwarding: false, Mode: not MatchMode.Replay } frame && IsConfirmedHighlight(cue))
+        if (tacticalFrame is { FastForwarding: false, Mode: not MatchMode.Replay } frame &&
+            TacticalIntervalElapsed(cue.QueuedAt) && IsConfirmedHighlight(cue))
             reportHighlightQueued?.Invoke(cue, frame, TacticalContentPhase(frame));
         if (cue.LiveLine == null && !RecordingAvailable(cue, hasRecording))
         {
@@ -2616,7 +2663,7 @@ internal sealed class MatchCommentary
         if (!(MatchSignal.IsPass(signal.Code) || IsKeeperClaim(signal.Code) || scene.HasValue &&
             (IsBuildUp(scene.Value) || IsAttackWarning(scene.Value) || IsShotAction(scene.Value) ||
                 IsDefensiveResult(scene.Value) || IsDribble(scene.Value) ||
-                scene is CommentaryScene.LooseBallRecovery or CommentaryScene.HeldSave or
+                scene is CommentaryScene.LooseBallRecovery or CommentaryScene.ParriedSave or CommentaryScene.HeldSave or
                     CommentaryScene.GoalkeeperDistribution or CommentaryScene.GoalkeeperClearance)))
             return;
         var team = signal.Team is "Home" or "Away" ? signal.Team : null;
@@ -2753,6 +2800,8 @@ internal sealed class MatchCommentary
         CommentaryScene.BrilliantSecondHalfAway => 1,
         _ => 0,
     };
+
+    internal static bool IsPriorityPlayback(CommentaryCue cue) => QueuePriority(cue).Tier == 2;
 
     private static (int Tier, int Scene) QueuePriority(CommentaryCue cue) =>
         cue.SecondHalfRestart ? (2, Priority(CommentaryScene.SecondHalfRestartLevel)) :
@@ -3586,12 +3635,14 @@ internal sealed class MatchCommentary
 
     private void QueueHalftime(MatchSnapshot frame, MatchSignal signal, double now, Func<CommentaryCue, bool> hasRecording)
     {
-        if (signal.Code == "EventHalfTimeWhistle" && !halftimeWhistleSeen && !secondHalfKickoffClock.HasValue)
+        if (secondHalfKickoffClock.HasValue)
+            return;
+        if (signal.Code == "EventHalfTimeWhistle" && !halftimeWhistleSeen)
         {
             lastHalfTransitionClock = signal.Clock;
             halftimeWhistleSeen = true;
         }
-        if (now - lastHalftimePlayback < 20 || pending.Any(cue => IsHalftimeScene(cue.Scene)))
+        if (tacticalIntervalClock.HasValue)
             return;
         secondHalfStarted = true;
         lastHalfTransitionClock ??= signal.Clock;

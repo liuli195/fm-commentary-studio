@@ -2526,9 +2526,13 @@ match.Reset();
 match.Observe(firstPass, 0, false, _ => true);
 var idleWhistle = new MatchSnapshot(11250, 0, 0, MatchMode.Idle,
     new[] { new MatchSignal(30, 11250, "EventHalfTimeWhistle") });
-var idleHalfCue = match.Observe(idleWhistle, 1, true, _ => true).Next;
+var occupiedHalf = match.Observe(idleWhistle, 1, true, _ => true);
+if (occupiedHalf.Next != null || occupiedHalf.FadeCurrent || occupiedHalf.StopCurrent)
+    throw new InvalidDataException("A halftime report must not cut a sentence already playing.");
+match.Reset();
+var idleHalfCue = match.Observe(idleWhistle, 1, false, _ => true).Next;
 if (idleHalfCue?.Scene != CommentaryScene.HalfTimeScoreless)
-    throw new InvalidDataException("A confirmed halftime whistle outside highlights did not replace the live action.");
+    throw new InvalidDataException("A confirmed halftime whistle outside highlights must play when the player is free.");
 match.MarkPlaybackStarted(idleHalfCue, 1);
 if (match.Observe(idleWhistle, 2, true, _ => true).FadeCurrent ||
     match.Observe(idleWhistle, 3, false, _ => true).Next != null)
@@ -3721,7 +3725,6 @@ var sampleDirection = sampleDelivery.Direction;
 var expectedInstruction = "你是足球解说员，请保持激情和快速的解说风格。 " + sampleDirection;
 var speechStatus = System.Net.HttpStatusCode.OK;
 var speechResponse = completedResponse;
-int? expectedPitch = null;
 var speechUsage = new List<SpeechRequestUsage>();
 var speechHeaders = new List<Guid>();
 using (var speechClient = new System.Net.Http.HttpClient(new TestHttpHandler(async request =>
@@ -3734,7 +3737,7 @@ using (var speechClient = new System.Net.Http.HttpClient(new TestHttpHandler(asy
         body["language_code"].GetValue<string>() != "zh" ||
         body["voice_settings"]["speed"].GetValue<double>() != 1.14 ||
         body["voice_settings"]["volume"].GetValue<double>() != 1.05 ||
-        body["voice_settings"]["pitch"]?.GetValue<int>() != expectedPitch ||
+        body["voice_settings"].AsObject().ContainsKey("pitch") ||
         body["voice_settings"]["instructions"][0].GetValue<string>() != expectedInstruction ||
         body["output_format"]["format"].GetValue<string>() != "pcm" ||
         body["output_format"]["sample_rate"].GetValue<int>() != 24000 ||
@@ -3756,10 +3759,54 @@ using (var speechClient = new System.Net.Http.HttpClient(new TestHttpHandler(asy
     var speechAudio = WavePcm.Read(speechFile);
     if (speechAudio.SampleRate != 24000 || speechAudio.Channels != 1 || !speechAudio.Samples.SequenceEqual(audio.Samples))
         throw new InvalidDataException("The Doubao response did not reach the recording decoder.");
-    expectedPitch = 3;
-    await speech.SynthesizeAsync(doubaoProfile, "进了！<回放>&继续", default, sampleDirection,
-        sampleDelivery.Delivery with { Pitch = expectedPitch }, purpose: SpeechPurpose.Adaptive);
-    expectedPitch = null;
+    var legacyPitchFolder = Directory.CreateTempSubdirectory("fm-legacy-pitch-");
+    try
+    {
+        const string draftKey = "legacy-pitch";
+        var voiceRoot = Path.Combine(legacyPitchFolder.FullName, "voice");
+        var legacyLine = sampleDelivery with
+        {
+            Text = "进了！<回放>&继续",
+            Position = "goal",
+            Delivery = sampleDelivery.Delivery with { Pitch = 3 },
+        };
+        var draftDirectory = Directory.CreateDirectory(Path.Combine(legacyPitchFolder.FullName, draftKey));
+        File.WriteAllText(Path.Combine(draftDirectory.FullName, "ordinary.json"),
+            System.Text.Json.JsonSerializer.Serialize(new[]
+            {
+                new
+                {
+                    Scene = (int)CommentaryScene.Goal, legacyLine.Text, Position = "goal", legacyLine.Direction,
+                    Delivery = new { Speed = 1.14, Volume = 1.05, Pitch = 3 },
+                },
+            }));
+        var oldIdentity = "goal\n" + legacyLine.Text + "\n" + BaseVoiceLine.CommentaryBackground + "\n" +
+            legacyLine.Direction + "\n" + """{"speed":1.14,"volume":1.05,"pitch":3}""";
+        var oldPool = Directory.CreateDirectory(Path.Combine(voiceRoot, BaseVoiceCache.VoiceKey("existing-voice")));
+        File.WriteAllBytes(Path.Combine(oldPool.FullName, "goal-" + BaseVoiceCache.VoiceKey(oldIdentity) + ".wav"), bytes);
+
+        var reopened = new StarterDrafts(legacyPitchFolder.FullName, draftKey).Ordinary;
+        if (reopened.Single() != legacyLine)
+            throw new InvalidDataException("An existing draft must retain its original recording identity after restart.");
+        var reopenedCache = new BaseVoiceCache(voiceRoot, TimeSpan.Zero);
+        var reuses = 0;
+        var cached = await reopenedCache.PrepareAsync("existing-voice", reopened, (_, _) =>
+        {
+            reuses++;
+            return Task.FromResult(bytes);
+        });
+        if (cached.Ready != 1 || reuses != 0)
+            throw new InvalidDataException("Audio generated with an old pitch setting must remain reusable.");
+
+        var prepared = await reopenedCache.PrepareAsync("different-voice", reopened,
+            (line, cancellation) => speech.SynthesizeAsync(doubaoProfile, line, cancellation, SpeechPurpose.Adaptive));
+        if (prepared.Ready != 1)
+            throw new InvalidDataException("A missing recording for an old draft must be synthesized without a pitch override.");
+    }
+    finally
+    {
+        legacyPitchFolder.Delete(recursive: true);
+    }
     foreach (var (status, response, expectedFailure) in new[]
     {
         (401, "", VoiceServiceFailure.InvalidCredentials),

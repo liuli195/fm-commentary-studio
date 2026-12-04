@@ -28,6 +28,28 @@ internal sealed class MatchStreamingBudget
         }
     }
 
+    internal bool CanFit(int characters)
+    {
+        lock (gate) return !stopped && characters > 0 && characters <= Limit - Used;
+    }
+
+    internal void StopIfUnaffordable(int characters)
+    {
+        lock (gate)
+            if (characters > Limit - Used)
+                stopped = true;
+    }
+
+    private bool CheckAvailable(int characters)
+    {
+        if (stopped || characters <= 0)
+            return false;
+        if (characters <= Limit - Used)
+            return true;
+        stopped = true;
+        return false;
+    }
+
     internal void Release(int characters)
     {
         lock (gate)
@@ -41,13 +63,8 @@ internal sealed class MatchStreamingBudget
     {
         lock (gate)
         {
-            if (stopped || characters <= 0)
+            if (!CheckAvailable(characters))
                 return false;
-            if (characters > Limit - Used)
-            {
-                stopped = true;
-                return false;
-            }
             Used += characters;
             return true;
         }

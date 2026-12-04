@@ -20,6 +20,9 @@ internal static class AdaptiveBatchCheck
         {
             var body = JsonNode.Parse(await request.Content.ReadAsStringAsync());
             var prompt = body["messages"][0]["content"].GetValue<string>();
+            if (prompt.Contains("pitch", StringComparison.Ordinal) ||
+                !prompt.Contains("语气指令也不要要求改变音高", StringComparison.Ordinal))
+                throw new InvalidDataException("Fixed recording prompts must use the speech service's default pitch.");
             string content;
             if (prompt.Contains("【任务 01｜需要 1 条】", StringComparison.Ordinal))
             {
@@ -32,12 +35,12 @@ internal static class AdaptiveBatchCheck
                 content = """
                     [
                       {"taskId":"02","text":"球进网了！","direction":"兴奋。","parameters":{}},
-                      {"taskId":"01","text":"给出去，人往前，球又回来了！","direction":"跟着跑动推进。","parameters":{"speed":1.15}}
+                      {"taskId":"01","text":"给出去，人往前，球又回来了！","direction":"跟着跑动推进。","parameters":{"speed":1.15,"volume":0.9,"pitch":-3}}
                     ]
                     """;
             }
             else
-                content = """{"text":"好一个二过一！","direction":"眼看着球一路传回来。","parameters":{}}""";
+                content = """{"text":"好一个二过一！","direction":"眼看着球一路传回来。","parameters":{"speed":0.92,"volume":1.1,"pitch":"旧格式忽略"}}""";
             return new HttpResponseMessage(HttpStatusCode.OK)
             {
                 Content = new StringContent(JsonSerializer.Serialize(new { choices = new[] { new { message = new { content } } } })),
@@ -57,6 +60,9 @@ internal static class AdaptiveBatchCheck
         if (urgent.Text != "好一个二过一！" || first[0].Single().Position != ordinary.Position ||
             first[1].Single().Position != goal.Position || first[1].Single().Text != "球进网了！")
             throw new InvalidDataException("A mixed batch must route fixed highlights and ordinary lines to their task.");
+        if (urgent.Delivery != new VoiceDelivery(0.92, 1.1) ||
+            first[0].Single().Delivery != new VoiceDelivery(1.15, 0.9))
+            throw new InvalidDataException("An old pitch setting must not affect the speed and volume of fixed recordings.");
         Console.WriteLine("Shared writer: verified urgent single and mixed fixed recording batch.");
     }
 

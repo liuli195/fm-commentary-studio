@@ -89,7 +89,7 @@ dotnet run --project tests/FmAiCommentary.AudioCheck -- --check-game-settings sr
 
 新装默认开启联网搜索，旧配置保留已明确的选择。使用响应接口且服务支持搜索时，插件会用当前解说模型查现实背景。要关闭搜索，可在配置文件中将 `backgroundSearch.enabled`（后台网页搜索开关）设为 `false`（关闭）。[设置和用量说明](docs/install-windows.md#智能解说的背景资料)
 
-首版配音使用豆包语音合成 3.0。在火山引擎同一个项目内开通 3.0，把可用于 3.0 的音色编号填入 `voice`（音色编号），再填该项目的 `apiKey`（调用密钥）。保留样例里的 `provider`（服务提供方）和 `model`（模型名）。配音先用一句话交代足球解说的背景，再由每条打底单独指定语气和语速，必要时也可指定音量和音高。未设置的参数由服务使用默认值。选择配音后，插件会在后台请求缺少的打底录音，已开赛的比赛继续用本场音色。密钥留空时只读取本机已有录音。 [火山引擎 3.0 语音接口](https://docs.volcengine.com/docs/doubao-voice/seed-tts-3-0-http-streaming?lang=zh)
+首版配音使用豆包语音合成 3.0。在火山引擎同一个项目内开通 3.0，把可用于 3.0 的音色编号填入 `voice`（音色编号），再填该项目的 `apiKey`（调用密钥）。保留样例里的 `provider`（服务提供方）和 `model`（模型名）。配音先用一句话交代足球解说的背景，再由每条打底单独指定语气、语速和音量。新配音使用豆包的默认音高，未设置的语速和音量也使用服务默认值。选择配音后，插件会在后台请求缺少的打底录音，已开赛的比赛继续用本场音色。密钥留空时只读取本机已有录音。 [火山引擎 3.0 语音接口](https://docs.volcengine.com/docs/doubao-voice/seed-tts-3-0-http-streaming?lang=zh)
 
 ## 保护本机参考资料
 

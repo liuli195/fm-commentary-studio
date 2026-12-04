@@ -44,10 +44,12 @@ internal sealed class PluginConfiguration
     internal const double DefaultRoutineInterval = 18;
     internal const double DefaultStateOfPlayInterval = 25;
     internal const double DefaultTacticalAnalysisInterval = 25;
+    internal const double DefaultHighlightFollowUpWindow = 1;
     internal const int DefaultTacticalAnalysisMaxCharacters = 100;
     internal double RoutineCommentaryIntervalSeconds { get; }
     internal double StateOfPlayIntervalSeconds { get; }
     internal double TacticalAnalysisIntervalSeconds { get; }
+    internal double HighlightFollowUpWindowSeconds { get; }
     internal int TacticalAnalysisMaxCharacters { get; }
     private static readonly JsonSerializerOptions Formatting = new() { WriteIndented = true, Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
     internal bool Enabled { get; }
@@ -86,6 +88,7 @@ internal sealed class PluginConfiguration
         RoutineCommentaryIntervalSeconds = ReadInterval(root, "routineCommentaryIntervalSeconds");
         StateOfPlayIntervalSeconds = ReadInterval(root, "stateOfPlayIntervalSeconds");
         TacticalAnalysisIntervalSeconds = ReadInterval(root, "tacticalAnalysisIntervalSeconds");
+        HighlightFollowUpWindowSeconds = ReadInterval(root, "highlightFollowUpWindowSeconds");
         TacticalAnalysisMaxCharacters = Read<int>(root, "tacticalAnalysisMaxBillableCharacters");
         MatchStreamingBudgetCharacters = Read<int>(root, "matchStreamingBudgetCharacters");
         if (TacticalAnalysisMaxCharacters < 0 || MatchStreamingBudgetCharacters < 0)

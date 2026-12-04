@@ -581,7 +581,9 @@ internal static class BackgroundPreparationCheck
         var match = new MatchCommentary(reportHighlightQueued: preparation.OfferHighlight);
         var frame = new MatchSnapshot(1000, 0, 0, MatchMode.Highlights,
             new[] { new MatchSignal(1, 1000, "EventShotHitsPost", team: "Home", playerText: "替补前锋") });
-        preparation.Observe(match, frame, 30, false, _ => false, _ => true, true, true, out _);
+        var original = preparation.Observe(match, frame, 30, false, _ => true, _ => true, true, true, out _).Next;
+        match.MarkPlaybackStarted(original, 30);
+        preparation.RememberHighlightText(original, "这脚打在门柱上了！");
         var writing = new TacticalCommentary();
         if (!preparation.TryStartWriting(match, frame, 30, 0, (topic, _) =>
         {

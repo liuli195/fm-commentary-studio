@@ -8,11 +8,10 @@ namespace FmAiCommentary;
 
 internal sealed class TacticalPreparation
 {
-    private long order;
-    private long? wholeOrder;
-    private long highlightOrder;
-    private (CommentaryCue Cue, string Phase, int Home, int Away, string Text)? highlight;
+    private bool wholeOffered;
+    private (CommentaryCue Cue, string Text)? highlight;
     private readonly HashSet<(int Clock, int Index)> seen = new();
+    private (CommentaryCue Original, double Seconds, double? EndsAt)? followUp;
     private readonly HashSet<string> dispatched = new(StringComparer.Ordinal);
     private CancellationTokenSource writingCancellation;
     private Task<LiveLine> writing;
@@ -20,28 +19,53 @@ internal sealed class TacticalPreparation
     private (string Phase, int Home, int Away, int Clock, long HighlightRevision, int? StatisticsRevision) writingContext;
 
     internal bool IsWriting => writing != null;
+    internal bool HasFollowUp => followUp.HasValue;
+    internal double? FollowUpDeadline => followUp?.EndsAt;
+    internal bool FollowUpHasNoWait => followUp is { Seconds: 0 };
+    internal Action<string> ReportFollowUp { get; set; }
     internal LiveSpeechAudio Speech { get; private set; }
 
-    internal void OfferWhole() => wholeOrder ??= ++order;
-    internal void ConsumeWhole() => wholeOrder = null;
+    internal void OfferWhole() => wholeOffered = true;
+    internal void ConsumeWhole() => wholeOffered = false;
 
     internal void OfferHighlight(CommentaryCue cue, MatchSnapshot frame, string phase)
     {
-        var key = HighlightIdentity(cue);
-        if (seen.Contains(key))
-            return;
-        if (highlight is not { } previous || HighlightIdentity(previous.Cue) != key)
-            highlightOrder = ++order;
-        highlight = (cue, phase, frame.HomeGoals, frame.AwayGoals, null);
+        if (!seen.Contains(HighlightIdentity(cue)))
+            cue.FollowUpContext = (phase, frame.HomeGoals, frame.AwayGoals);
     }
 
     internal void RememberHighlightText(CommentaryCue cue, string text)
     {
-        if (highlight is { } topic && ReferenceEquals(topic.Cue, cue))
-            highlight = (topic.Cue, topic.Phase, topic.Home, topic.Away, text);
+        if (cue.FollowUpContext.HasValue && !seen.Contains(HighlightIdentity(cue)) && !string.IsNullOrWhiteSpace(text))
+            highlight = (cue, text);
     }
 
     internal void ForgetHighlight() => highlight = null;
+
+    internal bool EndOriginal(CommentaryCue cue, double now, bool natural)
+    {
+        if (followUp is not { } state || !ReferenceEquals(state.Original, cue))
+            return false;
+        if (!natural)
+            CancelFollowUp("原播报未自然结束");
+        else if (state.Seconds == 0 && Speech is not { Ready: true })
+            CancelFollowUp("原播报结束时声音未就绪");
+        else
+            followUp = (cue, state.Seconds, now + state.Seconds);
+        return true;
+    }
+
+    internal void CancelFollowUp(string reason = null)
+    {
+        if (followUp is { } state)
+        {
+            if (reason != null)
+                ReportFollowUp?.Invoke($"精彩接话取消：{state.Original.Source}，{state.Original.Clock}，{reason}");
+            if (ReferenceEquals(state.Original, writingTopic))
+                CancelWriting();
+        }
+        followUp = null;
+    }
 
     private static (int Clock, int Index) HighlightIdentity(CommentaryCue cue) =>
         cue.ShotAttempt is { } shot ? (shot.Clock, shot.Index) : (cue.Clock, cue.SignalIndex);
@@ -49,34 +73,41 @@ internal sealed class TacticalPreparation
     internal void Reset()
     {
         CancelWriting();
-        order = 0;
-        wholeOrder = null;
+        ConsumeWhole();
+        CancelFollowUp();
         ForgetHighlight();
         seen.Clear();
         dispatched.Clear();
     }
 
     internal bool TryStartWriting(MatchCommentary match, MatchSnapshot frame, double now, int statisticsRevision,
-        Func<(CommentaryCue Cue, string OriginalText)?, CancellationToken, Task<LiveLine>> write)
+        Func<(CommentaryCue Cue, string OriginalText)?, CancellationToken, Task<LiveLine>> write,
+        double followUpSeconds = PluginConfiguration.DefaultHighlightFollowUpWindow)
     {
-        if (IsWriting || Speech != null || !match.CanQueueTactical(now) || match.TacticalPhase(frame) is not { } phase)
+        var whole = wholeOffered;
+        ConsumeWhole();
+        var started = highlight is { Text: not null };
+        if (IsWriting || Speech != null || !match.TacticalIntervalElapsed(now) ||
+            match.TacticalPhase(frame) is not { } phase)
+        {
+            if (started)
+                ForgetHighlight();
             return false;
+        }
 
-        if (highlight is { } pending && (pending.Home != frame.HomeGoals ||
-            pending.Away != frame.AwayGoals || pending.Phase != phase ||
-            !match.TacticalTopicApplies(pending.Cue) || frame.Clock < pending.Cue.Clock || frame.Clock - pending.Cue.Clock > TacticalTeamStatistics.MaximumAge))
+        if (highlight is { } pending && (!match.FollowUpApplies(pending.Cue, frame) ||
+            frame.Clock < pending.Cue.Clock || frame.Clock - pending.Cue.Clock > TacticalTeamStatistics.MaximumAge))
             ForgetHighlight();
 
         (CommentaryCue Cue, string OriginalText)? topic = null;
-        if (highlight is { } selected && (!wholeOrder.HasValue || highlightOrder < wholeOrder))
+        if (highlight is { } selected && !string.IsNullOrWhiteSpace(selected.Text))
         {
             topic = (selected.Cue, selected.Text);
             seen.Add(HighlightIdentity(selected.Cue));
+            followUp = (selected.Cue, followUpSeconds, null);
             ForgetHighlight();
         }
-        else if (wholeOrder.HasValue)
-            ConsumeWhole();
-        else
+        else if (!whole || !match.CanQueueTactical(now))
             return false;
 
         writingContext = (phase, frame.HomeGoals, frame.AwayGoals, topic?.Cue.Clock ?? frame.Clock,
@@ -97,11 +128,11 @@ internal sealed class TacticalPreparation
             writingContext.Home != frame.HomeGoals || writingContext.Away != frame.AwayGoals ||
             !match.TacticalTopicApplies(writingTopic))
         {
+            CancelFollowUp("比赛资料已过时");
             CancelWriting();
             return;
         }
-        if (!writing.IsCompleted ||
-            writing.IsCompletedSuccessfully && writing.Result != null && !match.CanQueueTactical(now))
+        if (!writing.IsCompleted)
             return;
         if (writing.IsFaulted)
             reportError(writing.Exception.GetBaseException());
@@ -109,9 +140,13 @@ internal sealed class TacticalPreparation
         var topic = writingTopic;
         CancelWriting();
         if (line == null)
+        {
+            CancelFollowUp();
             return;
+        }
         if (DoubaoSpeechClient.EstimateBillableCharacters(line.Text) > maxCharacters)
         {
+            CancelFollowUp("正文超过当前配置上限");
             reportError(new InvalidDataException("智能解说正文超过当前配置上限，跳过配音。"));
             return;
         }
@@ -125,6 +160,8 @@ internal sealed class TacticalPreparation
         if (match.TacticalContentApplies(cue, frame, statisticsRevision) &&
             !match.TacticalLineObsolete(cue, now))
             Speech = prepare(cue);
+        if (Speech == null)
+            CancelFollowUp("台词不可配音或资料已过时");
     }
 
     internal void CancelWriting()
@@ -144,6 +181,7 @@ internal sealed class TacticalPreparation
     {
         var speech = Speech;
         Speech = null;
+        CancelFollowUp();
         return speech;
     }
 
@@ -165,13 +203,54 @@ internal sealed class TacticalPreparation
 
     internal CommentaryDecision Observe(MatchCommentary match, MatchSnapshot snapshot, double now, bool playing,
         Func<CommentaryCue, bool> hasRecording, Predicate<LiveLine> permitted, bool keepTiming,
-        bool allowTactics, out LiveSpeechReadiness? readiness)
+        bool allowTactics, out LiveSpeechReadiness? readiness, Predicate<LiveLine> canPrepare = null,
+        double? followUpNow = null, Action<LiveLine> onRejectedDraft = null)
     {
+        var windowTime = followUpNow ?? now;
+        (CommentaryCue Source, LiveLine Line)? rejectedDraft = null;
+        var followUpSpeech = Speech is { Started: false, Cue.TacticalTopic: not null };
         readiness = Speech is { Started: false } waiting
             ? LiveSpeechTransition.Inspect(waiting, now, permitted,
                 keepTiming && !playing && !snapshot.FastForwarding && snapshot.Mode != MatchMode.Replay)
             : null;
-        return match.Observe(snapshot, now, playing, hasRecording,
-            readiness == LiveSpeechReadiness.Ready ? Speech.Cue : null, allowTactics);
+        if (followUp is { } active)
+        {
+            if (!keepTiming || !match.FollowUpApplies(active.Original, snapshot))
+                CancelFollowUp("没有适用的播放时机");
+            else if (readiness is LiveSpeechReadiness.Unavailable or LiveSpeechReadiness.Repeated)
+                CancelFollowUp("声音不可用或台词重复");
+            else if (active.EndsAt is double deadline &&
+                (windowTime > deadline || windowTime == deadline && readiness != LiveSpeechReadiness.Ready))
+                CancelFollowUp("超过接话窗口");
+            else if (writing is { IsFaulted: true } or { IsCanceled: true })
+                CancelFollowUp("写词失败或取消");
+            else if (writing is { IsCompletedSuccessfully: true } completed &&
+                (completed.Result == null || canPrepare?.Invoke(completed.Result) == false))
+            {
+                if (completed.Result != null)
+                    rejectedDraft = (active.Original, completed.Result);
+                CancelFollowUp(completed.Result == null ? "写词留白" : "台词不可配音");
+            }
+        }
+        if (followUpSpeech && !followUp.HasValue)
+            readiness = LiveSpeechReadiness.Expired;
+
+        var decision = match.Observe(snapshot, now, playing, hasRecording,
+            readiness == LiveSpeechReadiness.Ready && (!followUpSpeech || followUp?.EndsAt.HasValue == true)
+                ? Speech.Cue : null, allowTactics, followUp?.EndsAt.HasValue == true ? followUp.Value.Original : null);
+        var priorityTookOver = decision.Next is { } next && MatchCommentary.IsPriorityPlayback(next);
+        if (rejectedDraft is { } rejected && !priorityTookOver && match.FollowUpApplies(rejected.Source, snapshot))
+            onRejectedDraft?.Invoke(rejected.Line);
+        if (followUp is { } current)
+        {
+            var selectedFollowUp = ReferenceEquals(decision.Next?.TacticalTopic, current.Original);
+            if (selectedFollowUp || priorityTookOver || !match.FollowUpApplies(current.Original, snapshot))
+            {
+                CancelFollowUp(selectedFollowUp ? null : priorityTookOver ? "重点播报接管" : "比赛资料已过时");
+                if (followUpSpeech && !selectedFollowUp)
+                    readiness = LiveSpeechReadiness.Expired;
+            }
+        }
+        return decision;
     }
 }

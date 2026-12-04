@@ -54,6 +54,44 @@ internal static class MatchPhasePlaybackCheck
         var cut = Step(fast, 2.25, true);
         Check(cut.Next == null && !cut.FadeCurrent && !cut.StopCurrent,
             "Ordinary fast-forward must let an already spoken kickoff finish.");
+        Check(!MatchCommentary.IsPlaybackClockJump(400, 1300, automaticAdvance: true) &&
+            MatchCommentary.IsPlaybackClockJump(1300, 400, automaticAdvance: true) &&
+            MatchCommentary.IsPlaybackClockJump(400, 650, automaticAdvance: false) &&
+            !MatchCommentary.IsPlaybackClockJump(400, 649, automaticAdvance: false),
+            "A forward advance during automatic fast-forward must differ from a rewind or a jump at normal speed.");
+        foreach (var scene in new[] { CommentaryScene.ThrowInAwarded, CommentaryScene.PassingSequence,
+            CommentaryScene.Woodwork, CommentaryScene.TacticalAnalysis, CommentaryScene.Kickoff,
+            CommentaryScene.FullTimeLevel })
+        {
+            match.Reset();
+            Step(new MatchSnapshot(400, 0, 0, MatchMode.Highlights, Array.Empty<MatchSignal>())
+                { Identity = (41, 2027, 10) }, 10);
+            match.MarkPlaybackStarted(new CommentaryCue(scene, "test", 400, 10), 10);
+            var duringFast = Step(new MatchSnapshot(1300, 0, 0, MatchMode.Idle, Array.Empty<MatchSignal>())
+                { Identity = (41, 2027, 10), FastForwarding = true }, 11, playing: true);
+            Check(duringFast.Next == null && !duringFast.FadeCurrent && !duringFast.StopCurrent,
+                $"Automatic fast-forward cut an already spoken {scene}.");
+        }
+
+        match.Reset();
+        Step(Frame(400, MatchMode.Highlights), 10);
+        match.MarkPlaybackStarted(new CommentaryCue(CommentaryScene.ThrowInAwarded, "test", 400, 10), 10);
+        Step(Frame(1300, MatchMode.Idle), 11, true);
+        Check(Step(Frame(400, MatchMode.Replay), 12, true).FadeCurrent,
+            "Entering an actual replay still ends the live fixed recording.");
+
+        match.Reset();
+        Step(Frame(400, MatchMode.Highlights), 10);
+        match.MarkPlaybackStarted(new CommentaryCue(CommentaryScene.TacticalAnalysis, "test", 400, 10), 10);
+        var redDuringFast = new MatchSnapshot(410, 0, 0, MatchMode.Highlights,
+            new[] { new MatchSignal(12, 410, "EventSecondYellowCardForAbusingOfficial") }) { FastForwarding = true };
+        var redDecision = Step(redDuringFast, 11, playing: true);
+        Check(redDecision.Next == null && !redDecision.FadeCurrent && !redDecision.StopCurrent,
+            "A red card must not stop a sentence while fast-forward prevents the next one opening.");
+
+        StartIntroduction();
+        Step(kickoff, 0.45, true);
+        match.MarkPlaybackStarted(Step(Frame(3, MatchMode.Highlights), 2).Next, 2);
         var earlyGoal = new MatchSnapshot(15, 1, 0, MatchMode.Highlights,
             new[] { new MatchSignal(2, 15, "EventGoalScored", team: "Home") });
         var goal = Step(earlyGoal, 2.5, true).Next ?? Step(earlyGoal, 2.6, true).Next;
@@ -63,6 +101,44 @@ internal static class MatchPhasePlaybackCheck
         match.Reset();
         Check(Step(Frame(1000, MatchMode.Idle, new MatchSignal(0, 5, "EventStartMatch")), 1).Next == null,
             "An old start signal must not announce kickoff on a late first read.");
+
+        var control = new MatchSignal(928, 11522, "EventTeamHadBetterOfHalfWinning");
+        var nextHalf = new MatchSignal(929, 11608, "EventKickOff");
+        match.Reset();
+        Step(Frame(11542, MatchMode.Idle), 20);
+        Check(Step(new MatchSnapshot(11603, 0, 1, MatchMode.Highlights, new[] { control }), 21).Next == null,
+            "A first-half control report arriving on the second-half view must not start a fixed summary.");
+        Check(Step(new MatchSnapshot(11608, 0, 1, MatchMode.Highlights, new[] { nextHalf }), 21.814).Next?.Scene ==
+            CommentaryScene.SecondHalfRestartOneGoal, "The unspoken control report must still identify the second-half kickoff.");
+
+        Check(Step(new MatchSnapshot(11609, 0, 1, MatchMode.Highlights,
+            new[] { new MatchSignal(930, 11523, "EventHalfTimeWhistle") }), 22).Next == null,
+            "The first formal interval confirmation arriving after the kickoff must stay silent.");
+
+        var interval = Frame(11542, MatchMode.Idle, new MatchSignal(828, 11522, "EventDismalHalf"));
+        var levelRestart = Frame(11608, MatchMode.Highlights, new MatchSignal(829, 11608, "EventKickOff"));
+        match.Reset();
+        var intervalLine = Step(interval, 30).Next;
+        Check(intervalLine?.Scene == CommentaryScene.HalfTimeScoreless && intervalLine.Source == "EventDismalHalf",
+            "The confirmed halftime report must start immediately during fast-forward when the player is free.");
+        if (intervalLine != null)
+            match.MarkPlaybackStarted(intervalLine, 30);
+        var duringInterval = Step(Frame(11543, MatchMode.Idle), 31, playing: true);
+        Check(duringInterval.Next == null && !duringInterval.FadeCurrent && !duringInterval.StopCurrent,
+            "Fast-forward must let the confirmed halftime line finish.");
+        Check(Step(levelRestart, 39).Next?.Scene == CommentaryScene.SecondHalfRestartLevel,
+            "The later kickoff must use the usual second-half scene.");
+
+        match.Reset();
+        match.MarkPlaybackStarted(new CommentaryCue(CommentaryScene.TippedSave, "test", 11515, 29), 29);
+        var occupied = Step(interval, 30, playing: true);
+        Check(occupied.Next == null && !occupied.FadeCurrent && !occupied.StopCurrent,
+            "A confirmed halftime report during fast-forward must leave a current recording alone.");
+        var repeatedInterval = Frame(11543, MatchMode.Idle, new MatchSignal(830, 11523, "EventHalfTimeWhistle"));
+        Check(Step(repeatedInterval, 30.5).Next == null,
+            "A second report of the same interval must not revive a missed halftime opening.");
+        Check(Step(levelRestart, 31).Next?.Scene == CommentaryScene.SecondHalfRestartLevel,
+            "A missed halftime report must keep the kickoff and discard the stale summary.");
 
         match.Reset();
         var closing = Frame(23147, MatchMode.Idle, new MatchSignal(1854, 23147, "EventFullTimePlayerDominating"));
