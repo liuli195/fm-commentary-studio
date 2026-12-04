@@ -15,46 +15,59 @@ internal sealed class PlaybackLog
     internal const int CapacityBytes = 32 * 1024 * 1024;
     private const string Rollover = "较早日志已按容量上限淘汰。";
     private const string TimestampSeparator = " | ";
-    private static readonly Regex PrivateValue = new(
-        @"(?i)(?:[a-z][a-z0-9+.-]*://|[a-z]:[\\/]|\\\\)[^，；\r\n]+|(?:bearer\s+|(?:api[-_ ]?key|access[-_ ]?token|authorization|密钥|令牌)\s*[:=：]\s*)[^，；\s""']+|(?<![\w])/(?:home|Users|tmp|var|mnt|private)/[^，；\r\n]+",
+    private static readonly Regex PrivateField = new(
+        @"(?i)://|\b[a-z]:[\\/]|\\\\|(?<!\w)/(?:users|home|tmp|mnt|var|private)/|\b(?:authorization|bearer|api[-_ ]?key|access[-_ ]?token|client[-_ ]?secret)\b|(?:密钥|令牌)\s*[:=：]",
         RegexOptions.CultureInvariant);
+    private static readonly Regex RecordCategory = new(@"^[\p{IsCJKUnifiedIdeographs}]{1,20}(?=：)", RegexOptions.CultureInvariant);
     private static readonly Regex LegacyEvent = new(
-        @"^已读到比赛事件：[A-Za-z0-9_]+，-?\d+，编号 \d+$", RegexOptions.CultureInvariant);
+        @"^已读到比赛事件：[A-Za-z0-9_]+，-?\d+，编号 \d+(?:，场次 [0-9a-f]{32}，[0-9T:+.\-]+，运行秒 [0-9.]+，模式 [A-Za-z0-9_]+，快进 (?:True|False))?$",
+        RegexOptions.CultureInvariant);
     private static readonly Regex LegacyState = new(
         @"^(?:比赛播放状态：[A-Za-z0-9_]+，速度 [0-9.,]+，\d+|现场比分：\d+ 比 \d+，比赛时刻 \d+，[A-Za-z0-9_]+|插件已加载，[0-9T:+.\-]+)$",
         RegexOptions.CultureInvariant);
 
     private static readonly Regex LegacyPlayback = new(
-        @"^(?:播放时序：[0-9T:+.\-]+，运行秒 [0-9.]+，(?:开播|结束|入队|淡出|延后|声音就绪|请求|取消|配音已发出)，[A-Za-z0-9_]+，[A-Za-z0-9_\-]+，比赛时刻 -?\d+|已开播：[A-Za-z0-9_\-.]+\.wav，[A-Za-z0-9_]+，[A-Za-z0-9_\-]+，\d+)",
+        @"^(?:播放时序：[0-9T:+.\-]+，运行秒 [0-9.]+，[^\s，]{1,12}，[A-Za-z0-9_]+，[A-Za-z0-9_\-]+，比赛时刻 -?\d+(?:，候选 \d+，(?:回放)?事件 (?:未取得|\d+)(?:，原候选 \d+)?，场次 [0-9a-f]{32})?|已开播：[A-Za-z0-9_\-.]+\.wav，[A-Za-z0-9_]+，[A-Za-z0-9_\-]+，\d+)",
+        RegexOptions.CultureInvariant);
+
+    private static readonly Regex LegacyMetadata = new(
+        @"^(?:比赛资料：场次 [a-f0-9]{32}，游戏场次 (?:未取得|\d+)，日期 (?:未取得|[\d\-]+)，主队 [^，\r\n]+，客队 [^，\r\n]+，赛事 [^\r\n]+|插件开始加载：[0-9T:+.\-]+，插件 [\da-zA-Z.\-]+，加载器 [\da-zA-Z.\-]+，应用版本 [\da-zA-Z.\-]+，引擎 [\da-zA-Z.\-]+|游戏版本：[\da-zA-Z.+\-]+)$",
         RegexOptions.CultureInvariant);
 
     private readonly string path;
     private readonly Action<string> warn;
     private readonly int maxBytes;
     private readonly TimeSpan writeRetry;
+    private readonly int pendingLimit;
     private readonly object fileGate = new();
     private DateTimeOffset retryAt;
     private int unwritten;
-    private string startupLine, fixtureLine;
-    private readonly ConcurrentQueue<(string Message, TaskCompletionSource<string[]> Snapshot)> pending = new();
+    private readonly object submissionGate = new();
+    private readonly ConcurrentQueue<(string Message, TaskCompletionSource<string[]> Snapshot, int Entries)> pending = new();
     private int pendingCount, dropped, draining;
 
-    internal PlaybackLog(string path, Action<string> warn, int maxBytes = CapacityBytes, TimeSpan? writeRetry = null)
+    internal PlaybackLog(string path, Action<string> warn, int maxBytes = CapacityBytes, TimeSpan? writeRetry = null,
+        int pendingLimit = 4096)
     {
         this.path = path;
         this.warn = warn;
         this.maxBytes = maxBytes;
         this.writeRetry = writeRetry ?? TimeSpan.FromSeconds(2);
+        this.pendingLimit = pendingLimit;
     }
 
     internal void Enqueue(string message)
     {
-        if (Interlocked.Increment(ref pendingCount) <= 4096)
-            pending.Enqueue(($"{DateTimeOffset.UtcNow:O}{TimestampSeparator}{SingleLine(message)}", null));
-        else
+        var line = $"{DateTimeOffset.UtcNow:O}{TimestampSeparator}{SingleLine(message)}";
+        lock (submissionGate)
         {
-            Interlocked.Decrement(ref pendingCount);
-            Interlocked.Increment(ref dropped);
+            if (Volatile.Read(ref pendingCount) < pendingLimit)
+            {
+                QueueDropNotice();
+                QueueLine(line);
+            }
+            else
+                dropped++;
         }
         StartDrain();
     }
@@ -67,7 +80,11 @@ internal sealed class PlaybackLog
         if (Path.GetFileName(requestedName) != requestedName || !requestedName.EndsWith(".log", StringComparison.OrdinalIgnoreCase))
             throw new ArgumentException("诊断日志文件名无效。", nameof(fileName));
         var request = new TaskCompletionSource<string[]>(TaskCreationOptions.RunContinuationsAsynchronously);
-        pending.Enqueue((null, request));
+        lock (submissionGate)
+        {
+            QueueDropNotice();
+            pending.Enqueue((null, request, 0));
+        }
         StartDrain();
         var source = await request.Task.ConfigureAwait(false);
         return await Task.Run(() => SaveExport(directory, requestedName, source)).ConfigureAwait(false);
@@ -93,37 +110,46 @@ internal sealed class PlaybackLog
                         continue;
                     }
                     Interlocked.Decrement(ref pendingCount);
-                    Write(item.Message, includeMetadata: true);
+                    Write(item.Message, includeMetadata: true, item.Entries);
                 }
-                ReportDropped();
+                lock (submissionGate)
+                    QueueDropNotice();
             } while (!pending.IsEmpty);
         }
         finally
         {
             Volatile.Write(ref draining, 0);
-            if (!pending.IsEmpty || Volatile.Read(ref dropped) != 0)
+            lock (submissionGate)
+                QueueDropNotice();
+            if (!pending.IsEmpty)
                 StartDrain();
         }
     }
 
-    private void ReportDropped()
+    private void QueueLine(string line, int entries = 1)
     {
-        var lost = Interlocked.Exchange(ref dropped, 0);
-        if (lost > 0)
-            Write($"日志暂存已满，遗漏 {lost} 条记录。", includeMetadata: true);
+        Interlocked.Increment(ref pendingCount);
+        pending.Enqueue((line, null, entries));
+    }
+
+    private void QueueDropNotice()
+    {
+        if (dropped == 0)
+            return;
+        QueueLine($"日志暂存已满，遗漏 {dropped} 条记录。", dropped);
+        dropped = 0;
     }
 
     private void ReadSnapshot(TaskCompletionSource<string[]> completion)
     {
         try
         {
-            ReportDropped();
             lock (fileGate)
             {
                 // Verify access with the read itself. File.Exists would hide permission failures.
                 string[] lines;
                 try { lines = File.ReadAllLines(path); }
-                catch (FileNotFoundException) when (unwritten == 0) { lines = Array.Empty<string>(); }
+                catch (FileNotFoundException) { lines = Array.Empty<string>(); }
                 if (unwritten > 0)
                     lines = lines.Append($"当前日志写入受阻，已知遗漏 {unwritten} 条记录。").ToArray();
                 completion.SetResult(lines);
@@ -140,31 +166,29 @@ internal sealed class PlaybackLog
 
     internal void Write(string message) => Write(message, includeMetadata: false);
 
-    private void Write(string message, bool includeMetadata)
+    private void Write(string message, bool includeMetadata, int entries = 1)
     {
         lock (fileGate)
         {
             if (DateTimeOffset.UtcNow < retryAt)
             {
-                unwritten++;
+                unwritten += entries;
                 return;
             }
             try
             {
-                var safe = includeMetadata ? PrivateValue.Replace(message, "［已隐藏］") : message;
-                if (includeMetadata)
-                {
-                    if (safe.Contains($"{TimestampSeparator}插件开始加载：")) startupLine = safe;
-                    if (safe.Contains($"{TimestampSeparator}比赛资料：")) fixtureLine = safe;
-                }
+                var safe = includeMetadata ? WithoutPrivateFields(message) : message;
                 if (unwritten > 0)
+                {
                     Append($"日志恢复，写入故障期间遗漏 {unwritten} 条记录。", includeMetadata);
+                    unwritten = 0;
+                }
                 Append(safe, includeMetadata);
-                unwritten = 0;
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException)
             {
-                var firstFailure = unwritten++ == 0;
+                var firstFailure = unwritten == 0;
+                unwritten += entries;
                 retryAt = DateTimeOffset.UtcNow + writeRetry;
                 if (firstFailure)
                     warn("无法写入本场播报日志，解说继续运行。");
@@ -188,27 +212,30 @@ internal sealed class PlaybackLog
     private void KeepRecentLines(string line, int lineBytes, bool includeMetadata)
     {
         var temporary = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(path)), Path.GetRandomFileName());
-        var metadata = includeMetadata ? string.Join(Environment.NewLine,
-            new[] { Rollover, startupLine, fixtureLine }.Where(item => item != null && item + Environment.NewLine != line)) + Environment.NewLine : "";
-        var prefix = Encoding.UTF8.GetBytes(metadata);
-        if (prefix.Length > maxBytes - lineBytes)
-            prefix = Array.Empty<byte>();
+        var existing = File.ReadAllLines(path);
+        var keepBytes = Math.Max(0, maxBytes - maxBytes / 5 - lineBytes);
+        var start = existing.Length;
+        while (start > 0 && ByteCount(existing[start - 1]) <= keepBytes)
+            keepBytes -= ByteCount(existing[--start]);
+
+        var headers = includeMetadata && start > 0
+            ? HeadersForRetainedMatches(existing, start, line)
+            : Array.Empty<string>();
+        var metadataBudget = Math.Min(keepBytes + maxBytes / 5, maxBytes - lineBytes);
         try
         {
-            using (var previous = File.OpenRead(path))
-            using (var compacted = File.Open(temporary, FileMode.CreateNew))
+            using (var compacted = new StreamWriter(new FileStream(temporary, FileMode.CreateNew)))
             {
-                compacted.Write(prefix);
-                var keepBytes = Math.Max(0, maxBytes - Math.Max(maxBytes / 5, prefix.Length) - lineBytes);
-                var start = Math.Max(0, previous.Length - keepBytes);
-                if (start > 0)
+                foreach (var header in headers)
                 {
-                    previous.Position = start - 1;
-                    int next;
-                    while ((next = previous.ReadByte()) >= 0 && next != '\n') { }
+                    if (ByteCount(header) > metadataBudget)
+                        break;
+                    compacted.WriteLine(header);
+                    metadataBudget -= ByteCount(header);
                 }
-                previous.CopyTo(compacted);
-                compacted.Write(Encoding.UTF8.GetBytes(line));
+                foreach (var previous in existing.Skip(start))
+                    if (!includeMetadata || previous != Rollover) compacted.WriteLine(previous);
+                compacted.Write(line);
             }
             File.Move(temporary, path, overwrite: true);
         }
@@ -218,12 +245,49 @@ internal sealed class PlaybackLog
         }
     }
 
+    private static readonly Regex MatchId = new(@"场次 ([a-f0-9]{32})", RegexOptions.CultureInvariant);
+    private static readonly Regex CueStage = new(
+        @"播放时序：[^，]+，运行秒 [^，]+，(?<stage>入队|开始写词|写词返回|配音已发出|请求|声音就绪|交给播放器|延后|开播|流式开播|淡出|被接管|结束|取消|未播放|流式结束|开播失败)，.*?候选 (?<id>\d+)，.*?场次 (?<match>[a-f0-9]{32})",
+        RegexOptions.CultureInvariant);
+
+    private static string[] HeadersForRetainedMatches(string[] records, int cutoff, string newest)
+    {
+        var retainedMatches = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var record in records.Skip(cutoff).Append(newest))
+            if (MatchId.Match(record) is { Success: true } id) retainedMatches.Add(id.Value);
+        var metadata = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var record in records.Take(cutoff))
+        {
+            if (record.Contains("插件开始加载：", StringComparison.Ordinal)) metadata["start"] = record;
+            if (record.Contains("游戏版本：", StringComparison.Ordinal)) metadata["version"] = record;
+            if (record.Contains("比赛资料：", StringComparison.Ordinal) &&
+                MatchId.Match(record) is { Success: true } id && retainedMatches.Contains(id.Value))
+                metadata[id.Value] = record;
+        }
+        return new[] { Rollover }.Concat(metadata.Values).ToArray();
+    }
+
+    private static int ByteCount(string line) => Encoding.UTF8.GetByteCount(line) + Environment.NewLine.Length;
+
+    private static string WithoutPrivateFields(string record)
+    {
+        if (!PrivateField.IsMatch(record))
+            return record;
+        var separator = record.IndexOf(TimestampSeparator, StringComparison.Ordinal);
+        if (separator < 0)
+            return "含隐私字段的记录已省略。";
+        var timestamp = record[..(separator + TimestampSeparator.Length)];
+        var category = RecordCategory.Match(record[timestamp.Length..]).Value;
+        return $"{timestamp}{(category.Length == 0 ? "" : category + "：")}含隐私字段的记录已省略。";
+    }
+
     private static string SaveExport(string directory, string fileName, string[] source)
     {
         var lines = new List<string>();
         var earliest = DateTimeOffset.MaxValue;
         var latest = DateTimeOffset.MinValue;
         var limitedLegacy = 0;
+        var active = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var line in source)
         {
             var separator = line.IndexOf(TimestampSeparator, StringComparison.Ordinal);
@@ -231,17 +295,24 @@ internal sealed class PlaybackLog
             {
                 if (time < earliest) earliest = time;
                 if (time > latest) latest = time;
-                lines.Add(PrivateValue.Replace(line, "［已隐藏］"));
+                lines.Add(WithoutPrivateFields(line));
             }
             else if (line == Rollover || line.StartsWith("日志恢复，", StringComparison.Ordinal) ||
                 line.StartsWith("日志暂存已满，", StringComparison.Ordinal) ||
                 line.StartsWith("当前日志写入受阻，", StringComparison.Ordinal) ||
-                LegacyEvent.IsMatch(line) || LegacyState.IsMatch(line))
-                lines.Add(line);
+                LegacyEvent.IsMatch(line) || LegacyState.IsMatch(line) || LegacyMetadata.IsMatch(line))
+                lines.Add(WithoutPrivateFields(line));
             else if (LegacyPlayback.Match(line) is { Success: true } legacy)
             {
-                lines.Add(legacy.Value);
+                lines.Add(WithoutPrivateFields(legacy.Value));
                 if (legacy.Length != line.Length) limitedLegacy++;
+            }
+            if (CueStage.Match(line) is { Success: true } cue)
+            {
+                var key = $"场次 {cue.Groups["match"].Value}，候选 {cue.Groups["id"].Value}";
+                var stage = cue.Groups["stage"].Value;
+                if (stage is "结束" or "取消" or "未播放" or "流式结束" or "开播失败") active.Remove(key);
+                else active[key] = stage;
             }
         }
 
@@ -257,7 +328,9 @@ internal sealed class PlaybackLog
                 using var writer = new StreamWriter(file);
                 writer.WriteLine($"足球经理解说诊断 · 导出时间 {DateTimeOffset.Now:O}");
                 writer.WriteLine(earliest == DateTimeOffset.MaxValue ? "记录时间：未取得。" : $"记录时间：{earliest:O} 至 {latest:O}。");
-                writer.WriteLine($"保留 {lines.Count} 条记录。仍在进行的播报可能尚无结局。");
+                writer.WriteLine($"保留 {lines.Count} 条记录。按保留记录查到 {active.Count} 条候选尚无结局。");
+                foreach (var (candidate, stage) in active.Take(20))
+                    writer.WriteLine($"尚无结局：{candidate}，最后一步 {stage}");
                 if (limitedLegacy > 0)
                     writer.WriteLine($"有 {limitedLegacy} 条旧记录仅保留可确认的时间、场景和事件字段。");
                 if (source.Length != lines.Count)

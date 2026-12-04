@@ -446,7 +446,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         catch (Exception error)
         {
             enabled = false;
-            Record("验证已停止：" + error.Message);
+            Record($"验证已停止：{error.GetType().Name}");
         }
     }
 
@@ -2404,14 +2404,14 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
             adaptiveJobStop = null;
             if (canceled)
                 failure = null;
-            if (failure is VoiceServiceException { Failure: VoiceServiceFailure.InvalidAudio } rejected &&
+            if (failure is VoiceServiceException { Failure: VoiceServiceFailure.InvalidAudio } &&
                 adaptiveConfigurationGeneration == configurationGeneration)
             {
                 adaptiveAudioRejected.Add(adaptiveRequest.Position);
                 adaptiveRetry.Reset();
                 adaptiveDraft = null;
                 adaptivePrepared = null;
-                Record($"补录未通过录音检查，本次运行跳过：{adaptiveRequest.Position}，{rejected.Message}");
+                Record($"补录未通过录音检查，本次运行跳过：{adaptiveRequest.Position}");
                 return;
             }
             if (failure is VoiceServiceException { Failure: VoiceServiceFailure.Capacity } &&
