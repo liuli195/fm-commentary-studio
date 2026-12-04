@@ -265,15 +265,21 @@ internal sealed class MatchBackground : IDisposable
             var question = scope.Saved.FormerClub(player.Id, opponent.Name, opponent.GameId).HasValue
                 ? person with { Question = "近期新闻" }
                 : person with { Question = "是否曾效力对手", Hint = opponent.Name, Context = opponent.Key };
-            Opening(scope, question, signal, occasion: $"{eventName}，{scope.Team(side)?.Name}的{person.Name}面对{opponent.Name}，本场比分{frame.HomeGoals}:{frame.AwayGoals}");
+            RegisterGap(scope, question, signal, formerClub: null, occasion: $"{eventName}，{scope.Team(side)?.Name}的{person.Name}面对{opponent.Name}，本场比分{frame.HomeGoals}:{frame.AwayGoals}");
         }
     }
 
     internal MatchBackgroundMaterials Opening(BackgroundScope scope, BackgroundSubject question, string signal, BackgroundSubject formerClub = null, string occasion = null)
     {
+        RegisterGap(scope, question, signal, formerClub, occasion);
+        return ForWriting(scope);
+    }
+
+    private void RegisterGap(BackgroundScope scope, BackgroundSubject question, string signal, BackgroundSubject formerClub, string occasion)
+    {
         lock (gate)
         {
-            if (scope == null || scope.MatchKey != current?.MatchKey) return ForWriting(scope);
+            if (scope == null || scope.MatchKey != current?.MatchKey) return;
             if (formerClub != null && question?.Key != formerClub.Key)
                 IncludeAvailable(scope.MatchKey, formerClub, scope.Date);
 
@@ -287,14 +293,14 @@ internal sealed class MatchBackground : IDisposable
                 }
                 else report($"背景资料复用：{question.Kind}，{question.Question}。");
             }
-            return ForWriting(scope);
         }
     }
 
     internal MatchBackgroundMaterials ForWriting(BackgroundScope scope)
     {
+        var publicOnly = scope?.SaveStillCurrent == false;
         lock (gate)
-            return scope?.SaveStillCurrent == false ? new(Array.Empty<SavedMatchFact>(), Ready(scope).Where(f => f.Subject.Kind != "球员").ToArray()) :
+            return publicOnly ? new(Array.Empty<SavedMatchFact>(), Ready(scope).Where(f => f.Subject.Kind != "球员").ToArray()) :
                 new(scope != null && scope.MatchKey == current?.MatchKey ? current.SavedFacts : Array.Empty<SavedMatchFact>(), Ready(scope));
     }
 
