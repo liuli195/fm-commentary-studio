@@ -13,6 +13,12 @@ using System.Threading;
 using System.Threading.Tasks;
 using FmAiCommentary;
 
+if (args.SequenceEqual(new[] { "--check-diagnostic-export" }))
+{
+    await PlaybackLogExportCheck.Run();
+    return;
+}
+
 if (args.SequenceEqual(new[] { "--check-usage" }))
 {
     await UsageCheck.Run();
@@ -4666,6 +4672,8 @@ if (signoffOnly?.Scene != CommentaryScene.FullTimeChampionsLeagueSignoff ||
     referenceRecordings.Select(signoffOnly.Scene, signoffOnly.AudioPosition)?.Name != "champions-league-signoff.wav")
     throw new InvalidDataException("Missing result audio prevented the independently available closing recording.");
 Console.WriteLine("Playback routing: verified game input through matching decoded audio for crosses, lead context and closing.");
+
+await PlaybackLogExportCheck.Run();
 
 var loggingDirectory = Directory.CreateTempSubdirectory("fm-ai-log-check-");
 var logPath = Path.Combine(loggingDirectory.FullName, "probe.log");
