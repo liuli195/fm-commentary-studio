@@ -139,7 +139,7 @@ internal sealed class BackgroundPageReader : IDisposable
         var servers = NetworkInterface.GetAllNetworkInterfaces().Where(n => n.OperationalStatus == OperationalStatus.Up &&
                 n.NetworkInterfaceType is not (NetworkInterfaceType.Loopback or NetworkInterfaceType.Tunnel))
             .SelectMany(n => n.GetIPProperties().DnsAddresses)
-            .Where(ip => !IsProxyAlias(ip) && !IPAddress.IsLoopback(ip) && !ip.Equals(IPAddress.Any) && !ip.Equals(IPAddress.IPv6Any))
+            .Where(ip => ip.AddressFamily == AddressFamily.InterNetwork && !IsProxyAlias(ip) && !IPAddress.IsLoopback(ip) && !ip.Equals(IPAddress.Any))
             .Distinct().Take(2).Select(ip => new NameServer(ip)).ToArray();
         if (servers.Length == 0) return Array.Empty<IPAddress>();
         var settings = new LookupClientOptions(servers) { Retries = 0, Timeout = TimeSpan.FromSeconds(1), ThrowDnsErrors = false };

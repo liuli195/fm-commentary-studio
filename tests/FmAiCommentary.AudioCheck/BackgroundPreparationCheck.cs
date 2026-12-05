@@ -366,6 +366,9 @@ internal static class BackgroundPreparationCheck
         birthSubject = "Sample Player's brother";
         if ((await Search()).Facts.Length != 0)
             throw new InvalidDataException("A relative's birthdate cannot identify the player.");
+        birthSubject = "Senior Sample Player";
+        if ((await Search()).Facts.Length != 0)
+            throw new InvalidDataException("A name suffix cannot identify a different player.");
     }
 
     private static async Task WriterGets(BackgroundFact[] facts, bool expected)
