@@ -246,7 +246,7 @@ internal sealed class MatchBackground : IDisposable
                 }
             });
             if (revision == null) report("已记录本次确认保存的背景库版本。");
-            else report($"本场背景整理完成：原有相关条目 {existingCount}，通用选材 {revision.General.Length} 条，球员清单 {revision.ByPlayer.Count} 份。");
+            else report($"本场背景整理完成：原有相关条目 {existingCount}，模型返回通用编号 {revision.General.Length} 个，球员清单 {revision.ByPlayer.Count} 份。");
         }
         catch (OperationCanceledException) { report("背景整理已取消或超时，沿用已有资料。"); }
         catch (BackgroundSearchRejected error) { report($"背景服务拒绝请求（{(int?)error.StatusCode}），沿用已有资料。"); }

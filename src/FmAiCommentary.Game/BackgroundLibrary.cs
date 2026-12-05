@@ -38,6 +38,8 @@ internal sealed record LibraryChange(string Action, string Id, string Subject, s
 internal sealed record BackgroundRevision(LibraryChange[] Players, LibraryChange[] Teams, LibraryChange[] Competitions,
     string[] General, Dictionary<int, string[]> ByPlayer)
 {
+    internal IEnumerable<LibraryChange> Changes() => (Players ?? Array.Empty<LibraryChange>())
+        .Concat(Teams ?? Array.Empty<LibraryChange>()).Concat(Competitions ?? Array.Empty<LibraryChange>());
     public string[] Checked { get; init; }
     [System.Text.Json.Serialization.JsonIgnore]
     internal bool Searched { get; init; }
@@ -140,7 +142,6 @@ internal sealed record BackgroundLibrary(Dictionary<string, LibraryEntry> Entrie
         var known = previousEntries.ToDictionary(e => e.Id, e => e.Id);
         var objects = Objects(scope);
         var changed = new HashSet<string>();
-        var length = 0;
         var missingWebEvidence = revision.ToolFailed;
         foreach (var (kind, changes) in new[] { ("player", revision.Players), ("team", revision.Teams), ("competition", revision.Competitions) })
         foreach (var row in changes)
@@ -168,9 +169,6 @@ internal sealed record BackgroundLibrary(Dictionary<string, LibraryEntry> Entrie
                 kind == "player" && row.Source == "web" && !scope.Roster.Any(p => p.KnownRealPlayer && p.Id.ToString() == row.Subject) ||
                 row.Source == "web" && row.Freshness is not ("recent" or "long"))
                 throw new InvalidDataException("背景正文、对象或来源格式错误。");
-            var size = row.Text.EnumerateRunes().Count();
-            length += size;
-            if (size > 100 || length > 400) throw new InvalidDataException("背景整理正文超过字数。");
             var id = row.Action == "add" ? Guid.NewGuid().ToString("N") : row.Id;
             known[row.Id] = id;
             entries[id] = new(id, kind, row.Subject, row.Text, row.Source, row.Title,

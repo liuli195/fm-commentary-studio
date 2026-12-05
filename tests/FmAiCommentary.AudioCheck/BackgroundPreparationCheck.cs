@@ -40,11 +40,11 @@ internal static class BackgroundPreparationCheck
             throw new InvalidDataException("A nonpublic redirect must be rejected before dispatch.");
     }
 
-    private static async Task CheckSharedFlashLibrary(string directory, string format, string model, bool failure = false, string unfinished = null)
+    private static async Task CheckSharedFlashLibrary(string directory, string format, string model, bool failure = false, string unfinished = null, string recovery = null)
     {
         var flash = model == "deepseek-flash";
         var supportsSearch = flash || format != ModelChoice.ChatCompletions;
-        var folder = Path.Combine(directory, model + "-" + format + "-" + failure + "-" + unfinished);
+        var folder = Path.Combine(directory, model + "-" + format + "-" + failure + "-" + unfinished + "-" + recovery);
         Directory.CreateDirectory(folder);
         var path = Path.Combine(folder, "config.json");
         var config = PluginConfiguration.Load(path).Edit();
@@ -113,6 +113,25 @@ internal static class BackgroundPreparationCheck
                     !instructions.Contains("\"general\":[\"t1\"]"))
                     throw new InvalidDataException("The organizer must see a complete example with typed changes and reference-only selections.");
             }
+            if (recovery != null && attempts == 2)
+            {
+                var rows = Enumerable.Range(0, recovery == "empty" ? 0 : 8).Select(i => new { action = "add", id = "item" + i,
+                    subject = "甲队", text = new string('字', i == 0 ? 55 : 50), source = i < 5 ? "game" : "web",
+                    title = "测试", url = i < 5 ? null : url, freshness = i < 5 ? null : "long" }).ToArray();
+                result = JsonSerializer.Serialize(new { players = Array.Empty<object>(), teams = rows, competitions = Array.Empty<object>(),
+                    general = rows.Select(r => r.id), byPlayer = new { } }, BackgroundLibrary.Json);
+            }
+            if (recovery != null && attempts == 3)
+            {
+                using var input = JsonDocument.Parse(body.GetProperty("input")[0].GetProperty("content")[0].GetProperty("text").GetString());
+                if (hasTool || input.RootElement.GetProperty("allowWeb").GetBoolean() || input.RootElement.GetProperty("nativeSearch").ValueKind != JsonValueKind.Null ||
+                    input.RootElement.GetProperty("saved").GetArrayLength() != 1 || input.RootElement.GetProperty("existing").EnumerateArray().Any(r => r.GetProperty("source").GetString() != "game"))
+                    throw new InvalidDataException("Recovery must use only current game evidence and existing game rows, without search.");
+                result = JsonSerializer.Serialize(new { players = Array.Empty<object>(),
+                    teams = new[] { new { action = "add", id = "game", subject = "甲队", text = "存档中的已知履历。", source = "game", title = "存档", url = (string)null, freshness = (string)null },
+                        new { action = "add", id = "web", subject = "甲队", text = story, source = "web", title = "不应加入", url, freshness = "long" } },
+                    competitions = Array.Empty<object>(), general = new[] { "game", "web" }, byPlayer = new { } });
+            }
             if (isFlashSearch) result = "A short source summary.";
             var sources = failure ? Array.Empty<object>() : new object[] { new { type = "url", url, title = "队史" } };
             object reply = format switch
@@ -139,6 +158,13 @@ internal static class BackgroundPreparationCheck
             throw new InvalidDataException("Search usage or provider call fallback did not match the wire fields.");
         using var reopened = new MatchBackground(folder, new BackgroundSearchClient(http), log.Enqueue);
         reopened.Prepare(scope, null);
+        if (recovery != null)
+        {
+            await Until(() => reopened.ForWriting(scope, 0).Render(500).Contains("存档中的已知履历。"), "The recovered game item did not reach the reopened library.");
+            if (attempts != 3 || (await BackgroundPlaybackCheck.Write(reopened, scope, 0)).Contains(story))
+                throw new InvalidDataException("Retry only once and never authorize a new web row from game-only recovery.");
+            return;
+        }
         if (!failure && supportsSearch && unfinished == null) await Until(() => reopened.ForWriting(scope, 0).Render(500).Contains(story), "Flash material missing after reopening: " + format);
         var written = await BackgroundPlaybackCheck.Write(reopened, scope, 0);
         if (written.Contains(story) != (!failure && supportsSearch && unfinished == null) || attempts != (flash && !failure ? 2 : 1))
@@ -182,6 +208,8 @@ internal static class BackgroundPreparationCheck
             await CheckSharedFlashLibrary(directory, ModelChoice.ChatCompletions, "deepseek-flash", unfinished: "tool_calls");
             await CheckSharedFlashLibrary(directory, ModelChoice.AnthropicMessages, "deepseek-flash", unfinished: "tool_use");
             await CheckSharedFlashLibrary(directory, ModelChoice.AnthropicMessages, "deepseek-flash", unfinished: "pause_turn");
+            foreach (var reason in new[] { "405", "empty" })
+                await CheckSharedFlashLibrary(directory, ModelChoice.Responses, "deepseek-flash", recovery: reason);
             await BackgroundGapCheck.Run(directory);
         }
         finally { if (Directory.Exists(directory)) Directory.Delete(directory, true); }
