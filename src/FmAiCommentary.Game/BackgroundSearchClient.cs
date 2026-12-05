@@ -237,11 +237,13 @@ internal sealed class BackgroundSearchClient
             throw new JsonException("背景服务未返回完成的消息。");
         var blocks = ResponsesProtocol.ReadArray(root, "content");
         var results = blocks.Where(block => StringAt(block, "type") == "web_search_tool_result").ToArray();
-        report($"背景搜索用量：网页查询 {ReadSearchUsage(root, results.Length, flash)} 次。");
-        if (!reviewOnly && results.Length == 0)
-            throw new BackgroundSearchSkipped();
         var sources = results.SelectMany(result => OptionalArray(result, "content"))
             .Where(source => StringAt(source, "type") == "web_search_result").ToArray();
+        var fallback = flash ? results.Count(result =>
+            OptionalArray(result, "content").Any(source => StringAt(source, "type") == "web_search_result")) : results.Length;
+        report($"背景搜索用量：网页查询 {ReadSearchUsage(root, fallback, flash)} 次。");
+        if (!reviewOnly && results.Length == 0)
+            throw new BackgroundSearchSkipped();
         var errors = results.SelectMany(result => result.TryGetProperty("content", out var content) &&
             content.ValueKind == JsonValueKind.Object ? new[] { content } : OptionalArray(result, "content"))
             .Where(content => StringAt(content, "type") == "web_search_tool_result_error");
@@ -281,7 +283,8 @@ internal sealed class BackgroundSearchClient
         var reported = OptionalArray(message, "server_tool_calls").SelectMany(step => OptionalArray(step, "calls"))
             .Where(call => StringAt(call, "type") == "deepseek_web_search" && StringAt(call, "kind") == "search").ToArray();
         var completed = reported.Where(call => StringAt(call, "status") == "completed").ToArray();
-        report($"背景搜索用量：网页查询 {ReadSearchUsage(root, completed.Length, flash: true)} 次。");
+        var searches = completed.Count(call => OptionalArray(call, "sources").Any());
+        report($"背景搜索用量：网页查询 {ReadSearchUsage(root, searches, flash: true)} 次。");
         if (!reviewOnly && reported.Length == 0) throw new BackgroundSearchSkipped();
         if (!reviewOnly && completed.Length == 0) throw new JsonException("背景服务未完成搜索。");
         var sources = completed.SelectMany(call => OptionalArray(call, "sources")).ToArray();
@@ -389,7 +392,7 @@ internal sealed class BackgroundSearchClient
         root.TryGetProperty("usage", out var usage) && usage.ValueKind == JsonValueKind.Object &&
         usage.TryGetProperty("server_tool_use", out var tools) && tools.ValueKind == JsonValueKind.Object &&
         (tools.TryGetProperty(flash ? "tool_search" : "web_search_requests", out var count) ||
-         tools.TryGetProperty(flash ? "web_search_requests" : "tool_search", out count)) &&
+         !flash && tools.TryGetProperty("tool_search", out count)) &&
         count.ValueKind == JsonValueKind.Number &&
         count.TryGetInt32(out var actual) && actual >= 0 ? actual : fallback;
 
@@ -402,7 +405,8 @@ internal sealed class BackgroundSearchClient
             throw new JsonException("背景服务答复缺少输出。");
         }
         var searches = output.Count(x => StringAt(x, "type") == "web_search_call" &&
-            x.TryGetProperty("action", out var action) && StringAt(action, "type") == "search");
+            x.TryGetProperty("action", out var action) && StringAt(action, "type") == "search" &&
+            (!flash || StringAt(x, "status") == "completed" && OptionalArray(action, "sources").Any()));
         report($"背景搜索用量：网页查询 {ReadSearchUsage(root, searches, flash)} 次。");
         if (!reviewOnly && StringAt(root, "status") == "completed" && !output.Any(x => StringAt(x, "type") == "web_search_call"))
             throw new BackgroundSearchSkipped();
