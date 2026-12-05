@@ -414,8 +414,13 @@ internal sealed class BackgroundSearchClient
                 !citation.TryGetProperty("end_index", out var end) || !ReadCitationIndex(end, out var to) ||
                 from < 0 || to <= from || to >= offsets.Count)
                 continue;
-            if (sources.Any(source => StringAt(source, "url") == url))
-                citations.Add(new(offsets[from], offsets[to], url, StringAt(citation, "title"), SourceExcerpt(sources, url)));
+            var source = sources.FirstOrDefault(item => StringAt(item, "url") == url);
+            if (source.ValueKind == JsonValueKind.Object)
+            {
+                var title = StringAt(citation, "title");
+                if (string.IsNullOrWhiteSpace(title)) title = StringAt(source, "title");
+                citations.Add(new(offsets[from], offsets[to], url, title, SourceExcerpt(sources, url)));
+            }
         }
         return NormalizeSourceRows(text, citations, sources, subject, cutoff);
     }
@@ -468,7 +473,8 @@ internal sealed class BackgroundSearchClient
                 line = string.Join(" | ", fields.Take(4));
                 evidence = evidence.Select(c => c with { Start = line.LastIndexOf('|') + 1, End = line.Length }).ToList();
             }
-            var annotations = evidence.Select(c => new { type = "url_citation", url = c.Url, title = c.Title,
+            var annotations = evidence.Select(c => new { type = "url_citation", url = c.Url,
+                title = string.IsNullOrWhiteSpace(c.Title) && Uri.TryCreate(c.Url, UriKind.Absolute, out var address) ? address.Host : c.Title,
                 start_index = c.Start, end_index = c.End }).ToArray();
             output.Add(JsonSerializer.SerializeToElement(new { text = line, annotations }));
         }
