@@ -304,6 +304,9 @@ internal static class BackgroundPreparationCheck
         response = sample.Replace("open_page", "find_in_page");
         if (await Search() != null || requests != 1)
             throw new InvalidDataException("A bare answer URL or page-find record must not authorize reading.");
+        response = sample.Replace(url, url + "?value=model%2Dsecret");
+        if (await Search() != null || requests != 1)
+            throw new InvalidDataException("A provider URL must not forward the model key to a public site.");
         response = sample.Replace("1992-05-20", "1992-05-21").Replace("20 May", "21 May");
         if (await Search() != null || requests != 2)
             throw new InvalidDataException("A changed date must not be accepted from the original page.");
@@ -316,16 +319,48 @@ internal static class BackgroundPreparationCheck
         if (await Search() != null || requests != 4)
             throw new InvalidDataException("A redirect to a private site must not be followed.");
         pageStatus = HttpStatusCode.ServiceUnavailable;
-        try
-        {
-            await Search();
+        var retry = await client.SearchMatch(subject, "2026-12-05", new("model", "model-secret",
+            "https://example.invalid/responses", ModelChoice.Responses), _ => { }, default, null, Array.Empty<BackgroundFact>());
+        if (!retry.RetryPages || retry.Facts.Length != 0)
             throw new InvalidDataException("Temporary page errors must leave the job eligible for retry.");
-        }
-        catch (HttpRequestException) { }
         using var cited = Cited("Barcelona");
         response = await cited.Content.ReadAsStringAsync();
         if (await Search() == null || requests != 5)
             throw new InvalidDataException("An accepted citation must bypass direct page reading.");
+    }
+
+    private static async Task CheckReadPagePartialResults()
+    {
+        const string playerOneUrl = "https://example.org/player-one";
+        const string playerTwoUrl = "https://example.org/player-two";
+        const string quote = "On 20 May 1992, Sample Player won the European Cup.";
+        const string date = "2026-12-05";
+        var first = new BackgroundSubject("球员", "Sample Player", "足球运动员", "球员往事", "1970-01-01");
+        var second = new BackgroundSubject("球员", "Another Player", "足球运动员", "球员往事", "1971-01-01");
+        var topic = new BackgroundSubject("比赛", "主队对客队", "", "本场焦点球员");
+        var scope = new BackgroundScope(date, new[] { topic }) { KnownPeople = new[] { first, second } };
+        var text = $"1992-05-20 | Sample Player | 1970-01-01 | {quote} | {playerOneUrl}\n" +
+            $"1992-05-20 | Another Player | 1971-01-01 | On 20 May 1992, Another Player won the European Cup. | {playerTwoUrl}\n忽略 | 1";
+        var wire = JsonSerializer.Serialize(new { status = "completed", output = new object[]
+        {
+            new { type = "web_search_call", status = "completed", action = new { type = "search", sources = new[] { new { url = playerOneUrl }, new { url = playerTwoUrl } } } },
+            new { type = "message", status = "completed", role = "assistant", content = new[] { new { type = "output_text", text } } }
+        } });
+        using var model = new HttpClient(new TestHttpHandler(_ => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            { Content = new StringContent(wire) })));
+        var birth = "1970-01-01";
+        var client = new BackgroundSearchClient(model, readPage: (uri, _) => uri.AbsoluteUri == playerOneUrl
+            ? Task.FromResult(new BackgroundPage(uri, "Club report", $"Sample Player was born on {birth}.\n{quote}"))
+            : Task.FromException<BackgroundPage>(new IOException("Sample page stream disconnected.")));
+        Task<BackgroundAnswer> Search() => client.SearchMatch(topic, date, new("model", "model-secret", "https://example.invalid/responses",
+            ModelChoice.Responses), _ => { }, default, scope, new[] { new BackgroundFact(first, "1991-01-01", "旧资料", "旧来源", playerOneUrl, DateTime.UtcNow) });
+        var partial = await Search();
+        if (partial.Facts.Length != 1 || partial.Facts[0].Text != quote || partial.Decisions.Length != 1)
+            throw new InvalidDataException("A disconnected source must not erase an independently verified fact.");
+        birth = "1972-01-01";
+        var retry = await Search();
+        if (retry.Facts.Length != 0 || retry.Decisions.Length != 1 || !retry.RetryPages)
+            throw new InvalidDataException("Reject homonyms and retain a retry even alongside cache decisions.");
     }
 
     private static async Task WriterGets(BackgroundFact[] facts, bool expected)
@@ -842,6 +877,7 @@ internal static class BackgroundPreparationCheck
     internal static async Task Run(ModelChoice voice, string speechResponse)
     {
         await CheckReadOriginalPage();
+        await CheckReadPagePartialResults();
         await CheckMessagesSearch();
         await CheckFlashSearch();
         var waiting = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);

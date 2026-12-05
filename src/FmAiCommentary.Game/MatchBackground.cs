@@ -481,8 +481,9 @@ internal sealed class MatchBackground : IDisposable
                 var applied = 0;
                 report($"{(reviewOnly ? "背景缓存纯整理" : "背景搜索发起")}：{work.Subject.Kind}，{work.Subject.Question}，对象 {work.Subject.Name}。");
                 var answer = await client.SearchMatch(work.Subject, work.Date, settings, report, token, scope, prior,
-                    work.Occasion, reviewOnly, () => stopRequest.IsCancellationRequested ? "背景搜索取消" : "背景搜索等待超时").ConfigureAwait(false);
-                token.ThrowIfCancellationRequested();
+                    work.Occasion, reviewOnly, () => stopRequest.IsCancellationRequested ? "背景搜索取消" : "背景搜索等待超时",
+                    stopRequest.Token).ConfigureAwait(false);
+                stopRequest.Token.ThrowIfCancellationRequested();
                 foreach (var decision in answer.Decisions.OrderBy(d => d.Keep == 0))
                 {
                     var remove = prior[decision.Remove - 1].EvidenceKey;
@@ -507,6 +508,11 @@ internal sealed class MatchBackground : IDisposable
                 }
                 if (!reviewOnly && answer.Facts.Length == 0)
                 {
+                    if (answer.RetryPages)
+                    {
+                        Defer(work, revision, TimeSpan.FromMinutes(2));
+                        continue;
+                    }
                     WriteAtomic(MissFile(folder, work), new Miss(work.Subject.Key, work.Date, utc().AddHours(24)));
                     report("背景搜索没有可核实的事实。");
                 }

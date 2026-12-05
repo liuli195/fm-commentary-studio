@@ -38,7 +38,7 @@ internal sealed class BackgroundSearchRejected : HttpRequestException
     }
 }
 
-internal sealed record BackgroundAnswer(BackgroundFact[] Facts, (int Remove, int Keep)[] Decisions);
+internal sealed record BackgroundAnswer(BackgroundFact[] Facts, (int Remove, int Keep)[] Decisions, bool RetryPages = false);
 internal sealed class BackgroundSearchClient
 {
     private readonly HttpClient http;
@@ -61,7 +61,7 @@ internal sealed class BackgroundSearchClient
 
     internal async Task<BackgroundAnswer> SearchMatch(BackgroundSubject subject, string date, BackgroundSearchSettings settings,
         Action<string> report, CancellationToken token, BackgroundScope scope, BackgroundFact[] existing, string occasion = null,
-        bool reviewOnly = false, Func<string> explainCancellation = null)
+        bool reviewOnly = false, Func<string> explainCancellation = null, CancellationToken? stopRequest = null)
     {
         var empty = new BackgroundAnswer(Array.Empty<BackgroundFact>(), Array.Empty<(int, int)>());
         if (settings.SearchEndpoint == null || string.IsNullOrWhiteSpace(settings.Model)) throw new BackgroundSearchUnavailable();
@@ -108,7 +108,8 @@ internal sealed class BackgroundSearchClient
         var answer = reply.Answer;
         if (reviewOnly || readPage == null || settings.UsesFlashSearch || !subject.SelectsPlayers && answer.Facts.Length > 0)
             return answer;
-        return await CheckOriginalPages(reply, answer, subject, date, scope, existing, report, token).ConfigureAwait(false);
+        return await CheckOriginalPages(reply, answer, subject, date, scope, existing, report, token, stopRequest,
+            settings.Key).ConfigureAwait(false);
     }
 
     private static JsonObject BuildRequest(BackgroundSearchSettings settings, string instructions, string input, bool reviewOnly, bool canReadPage)
@@ -255,7 +256,8 @@ internal sealed class BackgroundSearchClient
     }
 
     private async Task<BackgroundAnswer> CheckOriginalPages(SearchReply reply, BackgroundAnswer answer, BackgroundSubject subject,
-        string cutoff, BackgroundScope scope, BackgroundFact[] existing, Action<string> report, CancellationToken token)
+        string cutoff, BackgroundScope scope, BackgroundFact[] existing, Action<string> report, CancellationToken token,
+        CancellationToken? stopRequest, string key)
     {
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(token);
         limit.CancelAfter(TimeSpan.FromSeconds(5));
@@ -267,6 +269,7 @@ internal sealed class BackgroundSearchClient
             if (limit.IsCancellationRequested) break;
             var row = line.Split('|', 6, StringSplitOptions.TrimEntries);
             if (row.Length != 5 || BackgroundPageReader.PageAddress(row[4]) is not { } address || !reply.Sources.Contains(address)) continue;
+            if (!string.IsNullOrEmpty(key) && Uri.UnescapeDataString(address.AbsoluteUri).Contains(key, StringComparison.Ordinal)) continue;
             var person = subject.SelectsPlayers ? scope?.KnownPeople.FirstOrDefault(p => p.Name == row[1] && p.Born == row[2]) : subject;
             if (person == null || person.Name != row[1] || row[2] != (person.Born ?? "-") || facts.Any(x => x.Subject.Key == person.Key)) continue;
             row[3] = BackgroundPageReader.NormalizeLine(row[3]).Trim('"', '“', '”');
@@ -275,23 +278,39 @@ internal sealed class BackgroundSearchClient
             {
                 if (pages.Count >= 2) continue;
                 try { page = await readPage(address, limit.Token).WaitAsync(limit.Token).ConfigureAwait(false); }
-                catch (OperationCanceledException) when (!token.IsCancellationRequested) { page = new(null, null, null, true); }
+                catch (OperationCanceledException) when (!(stopRequest ?? token).IsCancellationRequested) { page = new(null, null, null, true); }
                 catch (HttpRequestException) { page = new(null, null, null, true); }
-                token.ThrowIfCancellationRequested();
+                catch (IOException) { page = new(null, null, null, true); }
+                (stopRequest ?? token).ThrowIfCancellationRequested();
                 pages.Add(address, page);
                 report(page?.TemporaryFailure == true ? "背景原网页读取暂时失败。" : "背景原网页读取已尝试。");
             }
             temporary |= page?.TemporaryFailure == true;
             if (page?.Url == null || string.IsNullOrWhiteSpace(page.Text)) continue;
+            if (person.Born != null && !PageConfirmsBirthday(person, page.Text)) continue;
             row[4] = page.Url.AbsoluteUri;
             var sources = new[] { JsonSerializer.SerializeToElement(new { url = row[4], title = page.Title, snippet = page.Text }) };
             var verified = NormalizeSourceRows(string.Join(" | ", row), new(), sources, subject, cutoff);
             facts.AddRange(ReadAnswer(verified, subject, cutoff, scope, existing, reviewOnly: false).Facts);
             if (facts.Count > 0 && !subject.SelectsPlayers) break;
         }
-        token.ThrowIfCancellationRequested();
-        if (temporary && facts.Count == 0 && answer.Decisions.Length == 0) throw new HttpRequestException("背景原网页暂不可用。");
-        return new(facts.ToArray(), answer.Decisions);
+        (stopRequest ?? token).ThrowIfCancellationRequested();
+        return new(facts.ToArray(), answer.Decisions, temporary && facts.Count == 0);
+    }
+
+    private static bool PageConfirmsBirthday(BackgroundSubject person, string page)
+    {
+        var dates = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var sentence in EvidenceSentences(page).Where(line => line.Contains(person.Name, StringComparison.Ordinal)))
+        {
+            foreach (Match date in EvidenceDatePattern.Matches(sentence))
+            {
+                if (!Regex.IsMatch(sentence[..date.Index], @"(?:\bborn(?:\s+on)?\s+|出生(?:于)?[：:\s]*)$", RegexOptions.IgnoreCase) ||
+                    !DateOnly.TryParseExact(date.Value, EvidenceDateFormats, CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsed)) continue;
+                dates.Add(parsed.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
+            }
+        }
+        return dates.Count == 1 && dates.Contains(person.Born);
     }
 
     private static Exception RejectSearch(HttpResponseMessage response, JsonElement root)
@@ -470,7 +489,7 @@ internal sealed class BackgroundSearchClient
         var fact = fields[3].TrimEnd('。', '！', '.', '!');
         if (fact.Length < 12 || string.IsNullOrEmpty(fields[1]) || !fact.Contains(fields[1], StringComparison.Ordinal) ||
             fact.EndsWith('?') || fact.EndsWith('？') || string.IsNullOrWhiteSpace(excerpt) ||
-            !Regex.Split(excerpt, @"(?<=[。！？])|(?<=[.!?])(?=\s|$)|[\r\n]+")
+            !EvidenceSentences(excerpt)
                 .Any(sentence => Regex.Replace(sentence, @"^\s*#{1,6}[ \t]+", "").Trim().TrimEnd('。', '！', '.', '!') == fact))
             return false;
         if (subject.IsFormerClub)
@@ -485,6 +504,8 @@ internal sealed class BackgroundSearchClient
         }
         return true;
     }
+
+    private static string[] EvidenceSentences(string text) => Regex.Split(text, @"(?<=[。！？])|(?<=[.!?])(?=\s|$)|[\r\n]+");
 
     private static IEnumerable<JsonElement> OptionalArray(JsonElement root, string name) =>
         root.ValueKind == JsonValueKind.Object && root.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.Array

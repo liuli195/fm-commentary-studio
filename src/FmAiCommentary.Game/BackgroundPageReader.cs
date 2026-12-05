@@ -33,7 +33,7 @@ internal sealed class BackgroundPageReader : IDisposable
 
     internal static Uri PageAddress(string value)
     {
-        if (!Uri.TryCreate(value, UriKind.Absolute, out var address) || address.Scheme is not ("https" or "http") ||
+        if (!Uri.TryCreate(value, UriKind.Absolute, out var address) || address.Scheme != Uri.UriSchemeHttps ||
             !address.IsDefaultPort || address.UserInfo.Length != 0 || address.HostNameType == UriHostNameType.Unknown ||
             address.IsLoopback || !address.IdnHost.Contains('.') && address.HostNameType == UriHostNameType.Dns ||
             IPAddress.TryParse(address.IdnHost, out var ip) && !IsPublic(ip)) return null;
@@ -52,8 +52,7 @@ internal sealed class BackgroundPageReader : IDisposable
             using var reply = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token).ConfigureAwait(false);
             if ((int)reply.StatusCode is 301 or 302 or 303 or 307 or 308)
             {
-                if (reply.Headers.Location is not { } next || !Uri.TryCreate(address, next, out var target) ||
-                    address.Scheme == "https" && target.Scheme != "https") return null;
+                if (reply.Headers.Location is not { } next || !Uri.TryCreate(address, next, out var target)) return null;
                 address = PageAddress(target.AbsoluteUri);
                 continue;
             }
@@ -93,7 +92,9 @@ internal sealed class BackgroundPageReader : IDisposable
         var html = new HtmlDocument { OptionMaxNestedChildNodes = 256 };
         html.LoadHtml(body);
         var heading = html.DocumentNode.SelectSingleNode("//title");
-        var title = heading == null ? address.Host : NormalizeLine(WebUtility.HtmlDecode(heading.InnerText));
+        var title = heading == null ? "" : NormalizeLine(WebUtility.HtmlDecode(heading.InnerText));
+        if (title.Length == 0) title = address.Host;
+        if (title.Length > 300) title = title[..300];
         var content = html.DocumentNode.SelectSingleNode("//article[.//p]") ??
             html.DocumentNode.SelectSingleNode("//main") ?? html.DocumentNode.SelectSingleNode("//body") ?? html.DocumentNode;
         var result = new StringBuilder();
