@@ -61,7 +61,8 @@ internal static class BackgroundPreparationCheck
         const string url = "https://example.org/archive";
         var log = new ConcurrentQueue<string>();
         var scope = BackgroundScope.For(new FixtureDisplayNames("甲队", "乙队", "杯赛"), "2026-10-10",
-            Array.Empty<MatchPlayer>(), null) with { Career = "verification", FixtureId = 10 };
+            new[] { new MatchPlayer(21, "Home", "已确认球员") { KnownRealPlayer = true },
+                new MatchPlayer(22, "Away", "生成球员"), new MatchPlayer(0, "Away", "未确认球员") { KnownRealPlayer = true } }, null) with { Career = "verification", FixtureId = 10 };
         var attempts = 0;
         using var http = new HttpClient(new TestHttpHandler(async request =>
         {
@@ -77,7 +78,9 @@ internal static class BackgroundPreparationCheck
             {
                 var question = format == ModelChoice.Responses ? body.GetProperty("input")[0].GetProperty("content")[0].GetProperty("text").GetString() :
                     body.GetProperty("messages")[0].GetProperty("content").GetString();
-                if (!question.Contains("甲队") || !question.Contains("乙队") || !question.Contains("杯赛") || !question.Contains("自选"))
+                if (!question.Contains("甲队") || !question.Contains("乙队") || !question.Contains("杯赛") || !question.Contains("自选") ||
+                    !question.Contains("如果需要补现实背景，请实际使用网页搜索查一次") || !question.Contains("如现有信息够用可不查") ||
+                    !question.Contains("已确认球员") || question.Contains("生成球员") || question.Contains("未确认球员"))
                     throw new InvalidDataException("The native question must identify the fixture and allow the model to select the topic.");
             }
             if (hasTool != (supportsSearch && (!flash || isFlashSearch)) || hasTool && tools[0].GetProperty("type").GetString() != tool ||

@@ -120,7 +120,7 @@ internal sealed class BackgroundSearchClient
             var teams = $"{scope.Team("Home")?.Name}对{scope.Team("Away")?.Name}";
             var competition = scope.Subjects.FirstOrDefault(s => s.Kind == "赛事")?.Name;
             var match = string.IsNullOrWhiteSpace(competition) ? teams : $"{competition}：{teams}";
-            var question = $"请实际使用网页搜索查一次：{match}这场足球赛，有什么适合解说的非数据话题？从两队或赛事中自选一件，例如当地球迷故事、采访或近期新闻。简短说明并附出处。";
+            string question;
             if (existing.Any(e => e.Source == "web"))
             {
                 var due = recent.Where(e => now - e.CheckedUtc >= TimeSpan.FromDays(7)).OrderBy(e => e.CheckedUtc)
@@ -128,6 +128,14 @@ internal sealed class BackgroundSearchClient
                 var samples = existing.Where(e => e.Source == "web").Take(4).Select(e => e.Text);
                 question = $"{match}。已有现实背景：{string.Join("；", samples)}。可复查的近期资料：{string.Join("；", due)}。" +
                     "请判断是否有必要为本场补查或更新一个非数据话题。已有资料够用就直接回答无需搜索；确有需要请自选对象和角度，实际搜索一次，并简短注明出处。";
+            }
+            else
+            {
+                var players = scope.Roster.Where(p => p.KnownRealPlayer && p.Id > 0 && !string.IsNullOrWhiteSpace(p.Name) &&
+                    p.Name.Length <= 80 && scope.Roster.Count(other => other.Id == p.Id || other.Name == p.Name) == 1)
+                    .Take(6).Select(p => p.Name).ToArray();
+                var options = players.Length == 0 ? "两队或赛事" : $"两队、赛事或球员（{string.Join("、", players)}）";
+                question = $"{match}。如果需要补现实背景，请实际使用网页搜索查一次；如现有信息够用可不查。从{options}中自选一个适合解说的非数据话题，例如当地球迷故事、采访或近期新闻。简短说明并附出处。";
             }
             try { evidence = await Send("", question, true, true).ConfigureAwait(false); }
             catch (BackgroundSearchUnavailable) { report("当前服务拒绝快速模型的内置搜索，沿用游戏或已有资料。"); }
