@@ -40,11 +40,11 @@ internal static class BackgroundPreparationCheck
             throw new InvalidDataException("A nonpublic redirect must be rejected before dispatch.");
     }
 
-    private static async Task CheckSharedFlashLibrary(string directory, string format, string model, bool failure = false)
+    private static async Task CheckSharedFlashLibrary(string directory, string format, string model, bool failure = false, string unfinished = null)
     {
         var flash = model == "deepseek-flash";
         var supportsSearch = flash || format != ModelChoice.ChatCompletions;
-        var folder = Path.Combine(directory, model + "-" + format + "-" + failure);
+        var folder = Path.Combine(directory, model + "-" + format + "-" + failure + "-" + unfinished);
         Directory.CreateDirectory(folder);
         var path = Path.Combine(folder, "config.json");
         var config = PluginConfiguration.Load(path).Edit();
@@ -70,8 +70,11 @@ internal static class BackgroundPreparationCheck
             var body = payload.RootElement;
             var tool = flash ? "deepseek_web_search" : format == ModelChoice.Responses ? "web_search" : "web_search_20250305";
             var hasTool = body.TryGetProperty("tools", out var tools);
-            if (hasTool != supportsSearch || hasTool && tools[0].GetProperty("type").GetString() != tool ||
-                format == ModelChoice.AnthropicMessages && tools[0].GetProperty("name").GetString() != (flash ? "deepseek_web_search" : "web_search") ||
+            var isFlashSearch = flash && attempts == 1;
+            if (isFlashSearch && (body.TryGetProperty("system", out _) || body.TryGetProperty("instructions", out _) || body.GetRawText().Contains("byPlayer")))
+                throw new InvalidDataException("The native search should receive just one question, without the organizer schema.");
+            if (hasTool != (supportsSearch && (!flash || isFlashSearch)) || hasTool && tools[0].GetProperty("type").GetString() != tool ||
+                hasTool && format == ModelChoice.AnthropicMessages && tools[0].GetProperty("name").GetString() != (flash ? "deepseek_web_search" : "web_search") ||
                 request.RequestUri.AbsoluteUri != settings.WriterEndpoint)
                 throw new InvalidDataException("The selected formal model and full configured endpoint must control the tool.");
             var credential = format == ModelChoice.AnthropicMessages
@@ -82,16 +85,28 @@ internal static class BackgroundPreparationCheck
             var result = JsonSerializer.Serialize(new { players = Array.Empty<object>(), teams = new[] { new { action = "add", id = "club",
                 subject = "甲队", text = story, source = "web", title = "队史", url, freshness = "long" } },
                 competitions = Array.Empty<object>(), general = new[] { "club" }, byPlayer = new { } });
+            if (flash && attempts == 2)
+            {
+                var requestText = body.GetRawText();
+                if (!requestText.Contains(url) || !requestText.Contains("nativeSearch")) throw new InvalidDataException("The organizer did not receive search sources.");
+                var instructions = format == ModelChoice.Responses ? body.GetProperty("instructions").GetString() :
+                    format == ModelChoice.AnthropicMessages ? body.GetProperty("system").GetString() :
+                    body.GetProperty("messages")[0].GetProperty("content").GetString();
+                if (!instructions.Contains("\"teams\":[{\"action\":\"add\",\"id\":\"t1\",\"subject\":\"甲队\"") ||
+                    !instructions.Contains("\"general\":[\"t1\"]"))
+                    throw new InvalidDataException("The organizer must see a complete example with typed changes and reference-only selections.");
+            }
+            if (isFlashSearch) result = "A short source summary.";
             var sources = failure ? Array.Empty<object>() : new object[] { new { type = "url", url, title = "队史" } };
             object reply = format switch
             {
                 ModelChoice.Responses => new { status = "completed", output = new object[] {
                     new { type = "web_search_call", status = failure ? "failed" : "completed", action = new { type = "search", sources } },
                     new { type = "message", status = "completed", role = "assistant", content = new[] { new { type = "output_text", text = result } } } } },
-                ModelChoice.ChatCompletions => new { choices = new[] { new { finish_reason = "stop", message = new { role = "assistant",
+                ModelChoice.ChatCompletions => new { choices = new[] { new { finish_reason = !isFlashSearch && unfinished != null ? unfinished : "stop", message = new { role = "assistant",
                     content = result, server_tool_calls = supportsSearch ? new object[] { new { calls = new[] { new { type = "deepseek_web_search", kind = "search",
                         status = failure ? "failed" : "completed", sources } } } } : Array.Empty<object>() } } } },
-                _ => new { type = "message", role = "assistant", stop_reason = "end_turn", usage = new { server_tool_use = new { tool_search = 3, web_search_requests = 2 } }, content = new object[] {
+                _ => new { type = "message", role = "assistant", stop_reason = !isFlashSearch && unfinished != null ? unfinished : "end_turn", usage = new { server_tool_use = new { tool_search = 3, web_search_requests = 2 } }, content = new object[] {
                     new { type = "server_tool_use", name = "web_search" },
                     new { type = "web_search_tool_result", content = failure ? (object)new[] { new { type = "web_search_tool_result_error", error_code = "too_many_requests" } } :
                         new[] { new { type = "web_search_result", url, title = "队史" } } },
@@ -101,15 +116,15 @@ internal static class BackgroundPreparationCheck
         }));
         using var preparing = new MatchBackground(folder, new BackgroundSearchClient(http), log.Enqueue);
         preparing.Prepare(scope, settings);
-        await Until(() => log.Any(m => m.Contains("本场背景整理完成")), "The selected model bypassed shared background preparation: " + format);
+        await Until(() => log.Any(m => m.Contains(unfinished == null ? "本场背景整理完成" : "背景整理失败")), "The selected model bypassed shared background preparation: " + format);
         var expectedCount = !supportsSearch ? 0 : format == ModelChoice.AnthropicMessages ? flash ? 3 : 2 : failure && format == ModelChoice.ChatCompletions ? 0 : 1;
         if (!log.Any(x => x.Contains($"网页查询 {expectedCount} 次")))
             throw new InvalidDataException("Search usage or provider call fallback did not match the wire fields.");
         using var reopened = new MatchBackground(folder, new BackgroundSearchClient(http), log.Enqueue);
         reopened.Prepare(scope, null);
-        if (!failure && supportsSearch) await Until(() => reopened.ForWriting(scope, 0).Render(500).Contains(story), "Flash material missing after reopening: " + format);
+        if (!failure && supportsSearch && unfinished == null) await Until(() => reopened.ForWriting(scope, 0).Render(500).Contains(story), "Flash material missing after reopening: " + format);
         var written = await BackgroundPlaybackCheck.Write(reopened, scope, 0);
-        if (written.Contains(story) != (!failure && supportsSearch) || attempts != 1)
+        if (written.Contains(story) != (!failure && supportsSearch && unfinished == null) || attempts != (flash && !failure ? 2 : 1))
             throw new InvalidDataException("The shared writer failed to distinguish successful and missing Flash material: " + format);
     }
 
@@ -126,6 +141,9 @@ internal static class BackgroundPreparationCheck
             }
             foreach (var format in new[] { ModelChoice.ChatCompletions, ModelChoice.Responses, ModelChoice.AnthropicMessages })
                 await CheckSharedFlashLibrary(directory, format, "deepseek-v4-pro");
+            await CheckSharedFlashLibrary(directory, ModelChoice.ChatCompletions, "deepseek-flash", unfinished: "tool_calls");
+            await CheckSharedFlashLibrary(directory, ModelChoice.AnthropicMessages, "deepseek-flash", unfinished: "tool_use");
+            await CheckSharedFlashLibrary(directory, ModelChoice.AnthropicMessages, "deepseek-flash", unfinished: "pause_turn");
             await BackgroundGapCheck.Run(directory);
         }
         finally { if (Directory.Exists(directory)) Directory.Delete(directory, true); }

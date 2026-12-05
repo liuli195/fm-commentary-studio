@@ -141,6 +141,8 @@ internal static class BackgroundGapCheck
             !File.ReadAllText(Path.Combine(directory, "library.json")).Contains("没有搜索的故事。") &&
             !File.ReadAllText(Path.Combine(directory, "library.json")).Contains("无网换对象及日期。"),
             "Without an actual search result, a new web claim cannot reach the store or writer.");
+        Check((await BackgroundPlaybackCheck.Write(organizer, noWeb, 0)).Contains("新版队史。"),
+            "An ungrounded proposed web addition must not hide relevant local materials on a fresh fixture.");
         stage = 4;
         var failures = log.Count(m => m.Contains("背景整理失败"));
         organizer.Prepare(scope with { FixtureId = 105 }, settings);

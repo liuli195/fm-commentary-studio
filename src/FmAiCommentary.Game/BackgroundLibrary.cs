@@ -123,6 +123,7 @@ internal sealed record BackgroundLibrary(Dictionary<string, LibraryEntry> Entrie
         var objects = Objects(scope);
         var changed = new HashSet<string>();
         var length = 0;
+        var missingWebEvidence = revision.ToolFailed;
         foreach (var (kind, changes) in new[] { ("player", revision.Players), ("team", revision.Teams), ("competition", revision.Competitions) })
         foreach (var row in changes)
         {
@@ -139,7 +140,11 @@ internal sealed record BackgroundLibrary(Dictionary<string, LibraryEntry> Entrie
                 continue;
             }
             if (row.Source == "web" && (!revision.Searched || string.IsNullOrWhiteSpace(row.Title) ||
-                !Uri.TryCreate(row.Url, UriKind.Absolute, out var source) || source.Scheme is not ("http" or "https"))) continue;
+                !Uri.TryCreate(row.Url, UriKind.Absolute, out var source) || source.Scheme is not ("http" or "https")))
+            {
+                missingWebEvidence |= !revision.Searched;
+                continue;
+            }
             if (string.IsNullOrWhiteSpace(row.Text) || row.Subject == null || !objects[kind].Contains(row.Subject) ||
                 row.Source is not ("game" or "web") || row.Source == "game" && scope.Saved == null ||
                 kind == "player" && row.Source == "web" && !scope.Roster.Any(p => p.KnownRealPlayer && p.Id.ToString() == row.Subject) ||
@@ -162,12 +167,15 @@ internal sealed record BackgroundLibrary(Dictionary<string, LibraryEntry> Entrie
         string[] Resolve(string[] ids) => (ids ?? Array.Empty<string>()).Where(id => id != null && known.ContainsKey(id))
             .Select(id => known[id]).Distinct().ToArray();
         var general = Resolve(revision.General);
+        var byPlayer = revision.ByPlayer.Where(pair => objects["player"].Contains(pair.Key.ToString()))
+            .ToDictionary(pair => pair.Key, pair => Resolve(pair.Value));
+        if (missingWebEvidence && general.Length == 0 && byPlayer.Values.All(ids => ids.Length == 0))
+            return (this with { Entries = entries }).WithVersion(scope);
         if (general.Length == 0 && revision.General.Length > 0)
             general = Matches.TryGetValue(scope.MatchKey, out var previous) ? Resolve(previous.General) : Array.Empty<string>();
         var matches = new Dictionary<string, BackgroundSelection>(Matches)
         {
-            [scope.MatchKey] = new(general, revision.ByPlayer.Where(pair => objects["player"].Contains(pair.Key.ToString()))
-                .ToDictionary(pair => pair.Key, pair => Resolve(pair.Value)))
+            [scope.MatchKey] = new(general, byPlayer)
         };
         if (scope.SavedVersionKey != null && scope.SavedVersionKey != scope.Career)
         {

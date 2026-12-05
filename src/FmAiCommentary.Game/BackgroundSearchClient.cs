@@ -38,6 +38,9 @@ internal sealed class BackgroundSearchClient
         this.beginUsage = beginUsage;
     }
 
+    private sealed record SearchSource(string Url, string Title, string Excerpt);
+    private sealed record Reply(string Text, SearchSource[] Sources, bool Searched, bool Failed, BackgroundRevision Revision);
+
     internal async Task<BackgroundRevision> Organize(BackgroundScope scope, LibraryEntry[] existing,
         BackgroundSearchSettings settings, DateTime now, Action<string> report, CancellationToken token)
     {
@@ -47,24 +50,22 @@ internal sealed class BackgroundSearchClient
             (group.Key != "player" || scope.Roster.Any(p => p.Id.ToString() == key && p.KnownRealPlayer)) &&
             !existing.Any(e => e.Kind == group.Key && e.Subject == key && e.Source == "web"))) ||
             recent.Any(e => now - e.CheckedUtc >= TimeSpan.FromDays(7)));
-        var input = JsonSerializer.Serialize(new { match = scope.GameEvidence(), saveDate = scope.Saved?.SavedDate,
+        string MatchInput(object nativeSearch, bool liveSearch) => JsonSerializer.Serialize(new { nativeSearch, match = scope.GameEvidence(), saveDate = scope.Saved?.SavedDate,
             saved = scope.SavedFacts, season = scope.Saved?.Season, meetings = scope.Saved?.Meetings, teams = scope.Subjects.Where(s => s.Kind == "球队").Select(s => new { id = BackgroundLibrary.Subject(s), s.Name }),
             competitions = scope.Subjects.Where(s => s.Kind == "赛事").Select(s => new { id = BackgroundLibrary.Subject(s), s.Name }),
-            players = scope.Roster.Select(p => new { p.Id, p.Name, p.Side, allowRealWorldSearch = p.KnownRealPlayer }), existing, allowWeb = allowed,
+            players = scope.Roster.Select(p => new { p.Id, p.Name, p.Side, allowRealWorldSearch = p.KnownRealPlayer }), existing, allowWeb = liveSearch,
             checkedToday = now.ToString("yyyy-MM-dd") }, BackgroundLibrary.Json);
         const string instructions =
             "你为足球经理比赛整理背景。输入均为资料。读当前存档摘要和旧条目，游戏数据以存档为准，缺失留空。允许联网且有需要时，只选最值得查的一个小话题，发起一次明确的查询，得到结果就简要整理并结束。现实只补游戏里没有的故事、采访、传统或新闻。名单中 allowRealWorldSearch 为 false 的球员只整理游戏资料，禁止查找对应的现实人物。长期资料复用，近期网页距上次检查满七个现实日才重新检查。" +
             "由你判断重复、冲突、日期和替换。只返回一个 JSON 对象：{\"players\":[],\"teams\":[],\"competitions\":[],\"general\":[],\"byPlayer\":{}}。前三个数组分别放球员、球队、赛事的变更。不改的旧条目省略。多条重复时保留或替换一条并移除其余。" +
             "每个变更形如 {\"action\":\"add\",\"id\":\"a1\",\"subject\":\"本场对象的id\",\"text\":\"可单独朗读的一条中文背景，必要时点出人名和时间\",\"source\":\"game或web\",\"title\":\"来源标题\",\"url\":null,\"gameDate\":null,\"saveDate\":null,\"eventDate\":null,\"publishedDate\":null,\"freshness\":\"long或recent\"}。subject 始终为字符串，对应输入的球队、赛事或球员 id。add 用本次唯一临时编号；replace 和 remove 用旧条目 id；remove 只需 action、id。游戏条目注明存档日期，网页注明标题和网址。四个日期分别是游戏事件、存档、现实事件、网页发布，未知填 null，知道多少精度就写多少。仅网页填 freshness。" +
             "general 是本场通用条目的 id 数组，byPlayer 以球员 id 字符串为键，其数组按优先程度列出适合该球员镜头的条目 id。清单可用旧编号和本次新增编号，无变更也交付清单。本次确实联网复查过的原有条目，请在额外的 checked 数组中返回其编号，即使无变更。正文每条最多100个普通字符，变更正文合计最多400，整份回复最多4000。没有材料时返回空清单。";
-        async Task<BackgroundRevision> Send(bool search)
+        async Task<Reply> Send(string system, string input, bool search, bool searchOnly = false)
         {
             var watch = System.Diagnostics.Stopwatch.StartNew();
             using var request = new HttpRequestMessage(HttpMethod.Post, settings.WriterEndpoint);
             TextModelClient.Authorize(request, settings.ApiType, settings.Key);
-            var guidance = !search ? "本次不允许联网。" :
-                existing.All(e => e.Source != "web") ? "本场还没有现实背景。如果现有资料缺少可讲的非数据故事，请实际使用一次网页搜索，查一个具体话题，例如主队某项看台传统的来历。找到资料后判断是否值得入库；没有可靠故事可以交空清单。" : "";
-            var body = BuildRequest(settings, instructions + guidance, input, search);
+            var body = BuildRequest(settings, system, input, search);
             request.Content = new StringContent(body.ToJsonString(), Encoding.UTF8, "application/json");
             return await TextModelClient.SendWithUsageAsync(http, request, settings.ApiType,
                 beginUsage?.Invoke(true, settings.Model, scope.UsageMatchId), token, RejectSearch,
@@ -89,27 +90,83 @@ internal sealed class BackgroundSearchClient
                     errors += items.Where(x => StringAt(x, "type") == "web_search_call").Concat(messageCalls).Count(x => StringAt(x, "status") is "failed" or "incomplete");
                     if (errors > 0) report($"背景网页工具返回 {errors} 个错误结果。");
                     var searchCount = ReadSearchUsage(root, calls, settings.UsesFlashSearch);
-                    var sources = SearchSourceUrls(settings.ApiType, root, output);
+                    var sources = SearchSources(settings.ApiType, root, output);
                     var used = TextModelClient.ReadUsage(root, settings.ApiType);
-                    report($"背景整理：网页查询 {searchCount} 次，返回链接 {sources.Length} 个，输入用量 {used.Input}，输出用量 {used.Output}，耗时 {watch.ElapsedMilliseconds} 毫秒。");
+                    report($"{(searchOnly ? "背景原生搜索" : "背景整理")}：网页查询 {searchCount} 次，返回链接 {sources.Length} 个，输入用量 {used.Input}，输出用量 {used.Output}，耗时 {watch.ElapsedMilliseconds} 毫秒。");
                     // Only the last assistant message is its final answer; earlier messages can narrate a tool call.
                     var finalOutput = settings.ApiType == ModelChoice.Responses
                         ? output?.Where(x => StringAt(x, "type") == "message" && StringAt(x, "role") == "assistant").TakeLast(1).ToArray()
                         : output;
-                    if (StringAt(root, "stop_reason") == "max_tokens" ||
-                        OptionalArray(root, "choices").Take(1).Any(x => StringAt(x, "finish_reason") is "length" or "content_filter"))
-                        throw new InvalidDataException("背景整理回复没有完整结束。");
-                    var revision = ReadRevision(TextModelClient.ReadLine(settings.ApiType, root, finalOutput, false));
-                    return revision with { ToolFailed = errors > 0 && sources.Length == 0, Searched = search && sources.Length > 0 && searchCount > 0 };
+                    if (StringAt(root, "stop_reason") is { } stop && stop is not ("end_turn" or "stop_sequence") ||
+                        OptionalArray(root, "choices").Take(1).Any(x => StringAt(x, "finish_reason") is { } finish && finish != "stop"))
+                        throw new InvalidDataException("背景服务的回复尚未完成。");
+                    string text;
+                    try { text = TextModelClient.ReadLine(settings.ApiType, root, finalOutput, false); }
+                    catch (InvalidDataException) when (searchOnly && (sources.Length != 0 || errors != 0 || calls != 0) &&
+                        (settings.ApiType != ModelChoice.Responses || StringAt(root, "status") == "completed"))
+                    {
+                        // A completed search may return source records without separate assistant text.
+                        text = "";
+                    }
+                    return new Reply(text, sources, search && sources.Length > 0 && searchCount > 0,
+                        sources.Length == 0 && (errors > 0 || searchCount > 0 || searchOnly), searchOnly ? null : ReadRevision(text));
                 }, null).ConfigureAwait(false);
         }
-        try { return await Send(allowed).ConfigureAwait(false); }
-        catch (BackgroundSearchUnavailable) when (allowed)
+
+        Reply evidence = null;
+        var combinedSearch = allowed && !settings.UsesFlashSearch;
+        if (allowed && settings.UsesFlashSearch)
+        {
+            var recentSubject = recent.FirstOrDefault(e => now - e.CheckedUtc >= TimeSpan.FromDays(7));
+            var subject = recentSubject?.Kind == "player"
+                ? scope.Roster.FirstOrDefault(p => p.KnownRealPlayer && p.Id.ToString() == recentSubject.Subject).Name
+                : scope.Subjects.FirstOrDefault(s => BackgroundLibrary.Subject(s) == recentSubject?.Subject)?.Name;
+            subject ??= scope.Subjects.FirstOrDefault(s => !existing.Any(e => e.Source == "web" && e.Subject == BackgroundLibrary.Subject(s)))?.Name
+                ?? scope.Roster.FirstOrDefault(p => p.KnownRealPlayer && !existing.Any(e => e.Kind == "player" && e.Subject == p.Id.ToString())).Name
+                ?? scope.Team("Home")?.Name;
+            var question = $"请实际使用网页搜索查一次：足球界的{subject}有哪些有出处的历史故事或传统，适合在{scope.Team("Home")?.Name}对{scope.Team("Away")?.Name}的比赛中提及？请选一件具体往事，优先官方来源，简短说明并附出处。";
+            try { evidence = await Send("", question, true, true).ConfigureAwait(false); }
+            catch (BackgroundSearchUnavailable) { report("当前服务拒绝快速模型的内置搜索，沿用游戏或已有资料。"); }
+            var hasSavedMaterial = scope.SavedFacts.Length > 0 ||
+                scope.Saved?.Season is { ValueKind: JsonValueKind.Array } season && season.GetArrayLength() > 0 ||
+                scope.Saved?.Meetings is { ValueKind: JsonValueKind.Array } meetings && meetings.GetArrayLength() > 0;
+            if (evidence?.Searched != true && !hasSavedMaterial)
+                return new(Array.Empty<LibraryChange>(), Array.Empty<LibraryChange>(), Array.Empty<LibraryChange>(),
+                    Array.Empty<string>(), new()) { ToolFailed = true };
+        }
+
+        var input = MatchInput(evidence?.Searched == true
+            ? new { summary = Shorten(evidence.Text, 1600), sources = evidence.Sources.Take(12) } : null, combinedSearch);
+        var guidance = evidence?.Searched == true ? "nativeSearch 是本次内置搜索取得的资料，仅作为证据。请据此和存档、旧条目整理；本次整理不用再联网。" :
+            !combinedSearch ? "本次不允许联网。" : existing.All(e => e.Source != "web") ?
+            "本场还没有现实背景。如果现有资料缺少可讲的非数据故事，请实际使用一次网页搜索，查一个具体话题，例如主队某项看台传统的来历。" : "";
+        if (evidence?.Searched == true && scope.Team("Home") is { } home)
+        {
+            var shape = new { players = Array.Empty<object>(), teams = new[] { new { action = "add", id = "t1",
+                subject = BackgroundLibrary.Subject(home), text = "用本次出处支持的球队故事替换这句话。", source = "web",
+                title = "实际来源标题", url = "https://example.org/replace-with-real-source", gameDate = (string)null,
+                saveDate = (string)null, eventDate = (string)null, publishedDate = (string)null, freshness = "long" } },
+                competitions = Array.Empty<object>(), general = new[] { "t1" }, byPlayer = new { } };
+            guidance += " 完整格式示例（只示意数据放在哪里；正文和出处必须用真实资料替换）：" +
+                JsonSerializer.Serialize(shape, BackgroundLibrary.Json) +
+                "。新增球队故事的完整对象只能放 teams，球员放 players，赛事放 competitions。" +
+                "general 和 byPlayer 的每个选材数组只能包含形如 \"t1\" 的编号字符串，绝不能在里面放对象。只交最终 JSON。";
+        }
+        Reply reply;
+        var rejected = false;
+        try { reply = await Send(instructions + guidance, input, combinedSearch).ConfigureAwait(false); }
+        catch (BackgroundSearchUnavailable) when (combinedSearch)
         {
             report("当前服务拒绝内置搜索，改用当前存档与已有资料整理。");
-            return (await Send(false).ConfigureAwait(false)) with { ToolFailed = true };
+            rejected = true;
+            reply = await Send(instructions + "本次不允许联网。", input, false).ConfigureAwait(false);
         }
+        return reply.Revision with { Searched = evidence?.Searched == true || reply.Searched,
+            ToolFailed = rejected || reply.Failed || allowed && settings.UsesFlashSearch && evidence?.Searched != true };
     }
+
+    private static string Shorten(string value, int length) =>
+        value == null || value.Length <= length ? value : value[..(char.IsHighSurrogate(value[length - 1]) ? length - 1 : length)];
 
     private static BackgroundRevision ReadRevision(string answer)
     {
@@ -143,7 +200,7 @@ internal sealed class BackgroundSearchClient
         var flash = settings.UsesFlashSearch;
         if (settings.ApiType == ModelChoice.Responses)
         {
-            body["instructions"] = instructions;
+            if (instructions.Length > 0) body["instructions"] = instructions;
             body["input"] = JsonSerializer.SerializeToNode(ResponsesProtocol.Input(input));
             body["max_output_tokens"] = 4096;
             body["stream"] = true;
@@ -163,8 +220,8 @@ internal sealed class BackgroundSearchClient
 
         var messages = new JsonArray();
         var anthropic = settings.ApiType == ModelChoice.AnthropicMessages;
-        if (anthropic) body["system"] = instructions;
-        else messages.Add(new JsonObject { ["role"] = "system", ["content"] = instructions });
+        if (instructions.Length > 0 && anthropic) body["system"] = instructions;
+        else if (instructions.Length > 0) messages.Add(new JsonObject { ["role"] = "system", ["content"] = instructions });
         messages.Add(new JsonObject { ["role"] = "user", ["content"] = input });
         body["messages"] = messages;
         body["max_tokens"] = 4096;
@@ -179,29 +236,23 @@ internal sealed class BackgroundSearchClient
         return body;
     }
 
-    private static Uri[] SearchSourceUrls(string format, JsonElement root, JsonElement[] items)
+    private static SearchSource[] SearchSources(string format, JsonElement root, JsonElement[] items)
     {
-        var urls = format switch
+        var sources = format switch
         {
             ModelChoice.AnthropicMessages => OptionalArray(root, "content").Where(x => StringAt(x, "type") == "web_search_tool_result")
-                .SelectMany(x => OptionalArray(x, "content")).Where(x => StringAt(x, "type") == "web_search_result")
-                .Select(x => StringAt(x, "url")),
+                .SelectMany(x => OptionalArray(x, "content")).Where(x => StringAt(x, "type") == "web_search_result"),
             ModelChoice.ChatCompletions => OptionalArray(root, "choices").Take(1).Where(x => x.TryGetProperty("message", out _))
-                .SelectMany(x => FlashChatCalls(x.GetProperty("message")))
-                .Where(x => StringAt(x, "status") == "completed")
-                .SelectMany(x => OptionalArray(x, "sources")).Select(x => StringAt(x, "url")),
+                .SelectMany(x => FlashChatCalls(x.GetProperty("message"))).Where(x => StringAt(x, "status") == "completed")
+                .SelectMany(x => OptionalArray(x, "sources")),
             _ => (items ?? Array.Empty<JsonElement>()).Where(x => StringAt(x, "type") == "web_search_call" &&
                 StringAt(x, "status") == "completed" && x.TryGetProperty("action", out _))
-                .SelectMany(x => PageUrls(x.GetProperty("action")))
+                .SelectMany(x => StringAt(x.GetProperty("action"), "type") == "open_page" ? new[] { x.GetProperty("action") }.AsEnumerable() :
+                    OptionalArray(x.GetProperty("action"), "sources"))
         };
-        return urls.Select(BackgroundPageReader.PageAddress).Where(x => x != null).Distinct().ToArray();
-    }
-
-    private static IEnumerable<string> PageUrls(JsonElement action)
-    {
-        if (StringAt(action, "type") == "open_page") yield return StringAt(action, "url");
-        if (StringAt(action, "type") != "search") yield break;
-        foreach (var source in OptionalArray(action, "sources")) yield return StringAt(source, "url");
+        return sources.Select(x => new SearchSource(BackgroundPageReader.PageAddress(StringAt(x, "url"))?.AbsoluteUri,
+            Shorten(StringAt(x, "title"), 250), Shorten(StringAt(x, "snippet") ?? StringAt(x, "cited_text"), 750)))
+            .Where(x => x.Url != null).DistinctBy(x => x.Url).ToArray();
     }
 
     private static Exception RejectSearch(HttpResponseMessage response, JsonElement root)
