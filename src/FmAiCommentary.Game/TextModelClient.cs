@@ -57,9 +57,14 @@ internal sealed class TextModelClient
         this.beginUsage = beginUsage;
     }
 
+    internal static bool UsesDeepSeekFlashCache(string model, string address) => model == "deepseek-flash" &&
+        Uri.TryCreate(address, UriKind.Absolute, out var endpoint) && endpoint.Scheme == "https" &&
+        endpoint.IdnHost == "api.deepseek.com";
+
     internal async Task<string> WriteAsync(ModelChoice choice, string prompt,
         CancellationToken cancellation = default, bool connectionTest = false, bool backgroundWork = false,
-        Guid? matchId = null, Func<string> explainCancellation = null, Func<bool> finishSentRequest = null)
+        Guid? matchId = null, Func<string> explainCancellation = null, Func<bool> finishSentRequest = null,
+        IReadOnlyList<string> promptParts = null)
     {
         if (choice == null || string.IsNullOrWhiteSpace(choice.Model) ||
             !Uri.TryCreate(choice.Endpoint, UriKind.Absolute, out var endpoint) ||
@@ -69,17 +74,18 @@ internal sealed class TextModelClient
         var anthropic = choice.ApiType == ModelChoice.AnthropicMessages;
         Authorize(request, choice.ApiType, choice.ApiKey);
         const int testOutputLimit = 256;
+        var messages = promptParts ?? new[] { prompt };
         var payload = new Dictionary<string, object> { ["model"] = choice.Model };
         switch (choice.ApiType)
         {
             case ModelChoice.Responses:
-                payload["input"] = ResponsesProtocol.Input(prompt);
+                payload["input"] = ResponsesProtocol.Input(messages);
                 payload["stream"] = true;
                 if (connectionTest) payload["max_output_tokens"] = testOutputLimit;
                 break;
             case ModelChoice.ChatCompletions:
             case ModelChoice.AnthropicMessages:
-                payload["messages"] = new[] { new { role = "user", content = prompt } };
+                payload["messages"] = messages.Select(content => new { role = "user", content }).ToArray();
                 if (anthropic) payload["max_tokens"] = connectionTest ? testOutputLimit : 4096;
                 else if (connectionTest && endpoint.Host == "api.openai.com") payload["max_completion_tokens"] = testOutputLimit;
                 else if (connectionTest && endpoint.Host == "api.deepseek.com") payload["max_tokens"] = testOutputLimit;

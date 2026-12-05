@@ -13,9 +13,9 @@ using System.Threading;
 using System.Threading.Tasks;
 using FmAiCommentary;
 
-if (args.SequenceEqual(new[] { "--cache-replay-samples" }))
+if (args.Length == 1 && args[0] is "--cache-replay-samples" or "--cache-replay-samples-optimized")
 {
-    await CacheReplaySamples.Run();
+    await CacheReplaySamples.Run(args[0] == "--cache-replay-samples-optimized");
     return;
 }
 
