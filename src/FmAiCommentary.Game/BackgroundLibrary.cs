@@ -52,6 +52,8 @@ internal sealed record BackgroundRevision(LibraryChange[] Players, LibraryChange
 {
     internal IEnumerable<LibraryChange> Changes() => (Players ?? Array.Empty<LibraryChange>())
         .Concat(Teams ?? Array.Empty<LibraryChange>()).Concat(Competitions ?? Array.Empty<LibraryChange>());
+    internal const int MaxEntryCharacters = 100;
+
     internal bool WithinProseBudget(bool searched)
     {
         var total = 0;
@@ -59,7 +61,7 @@ internal sealed record BackgroundRevision(LibraryChange[] Players, LibraryChange
         {
             var length = row.Text?.EnumerateRunes().Count() ?? 0;
             total += length;
-            if (length > 100 || total > 400) return false;
+            if (length > MaxEntryCharacters || total > 400) return false;
         }
         return true;
     }

@@ -120,6 +120,10 @@ internal static class BackgroundPreparationCheck
                     throw new InvalidDataException("Recovery must use only current game evidence and existing game rows, without search.");
                 result = JsonSerializer.Serialize(new { rows = new object[] {
                     new { kind = "competition", subject = "甲队 vs 乙队", topic = "误放的资料", text = "这是没有输入编号的对阵名。", general = true },
+                    new { kind = "team", subject = "甲队", topic = "无效用途", text = "字段类型错误。", general = "yes" },
+                    new { kind = "team", subject = "甲队", topic = "  ", text = "空白主题。", general = true },
+                    new { kind = "team", subject = "甲队", topic = "缺少正文", general = true },
+                    new { kind = "team", subject = "甲队", topic = "超长单条", text = new string('字', 101), general = true },
                     new { kind = "team", subject = "甲队", topic = "球队往事", text = "存档中的已知履历。", general = true, playerIds = new[] { 21 }, id = "g1" },
                     new { kind = "team", subject = "乙队", topic = "客队往事", text = "客队的另一条存档资料。", general = true },
                     new { kind = "player", subject = "21", topic = "球员往事", text = "另一条存档事实。", general = false, playerIds = new[] { 21 }, id = "g1" },
@@ -167,6 +171,9 @@ internal static class BackgroundPreparationCheck
                     !player.Contains("已选的旧球员故事。") || player.Contains("未选的旧故事。"))
                     throw new InvalidDataException("Game-only replacement must retain just the web choices previously selected for each group.");
             }
+            var persisted = BackgroundLibrary.Load(folder, log.Enqueue).Relevant(scope);
+            if (persisted.Any(row => row.Topic is "无效用途" or "缺少正文" or "超长单条" || row.Text == "空白主题。"))
+                throw new InvalidDataException("Rows with invalid field types, missing text, blank topics or overlong text must not persist.");
             var playerMaterial = await BackgroundPlaybackCheck.Write(reopened, scope, 21, name: "已确认球员");
             if (playerMaterial.Contains("这是没有输入编号的对阵名。") || !playerMaterial.Contains("客队的另一条存档资料。") || !playerMaterial.Contains("另一条存档事实。") || !playerMaterial.Contains("存档中的已知履历。"))
                 throw new InvalidDataException("Duplicate model IDs must not lose either row or its attached player selection.");

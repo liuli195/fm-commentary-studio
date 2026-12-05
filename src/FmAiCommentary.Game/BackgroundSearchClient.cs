@@ -210,8 +210,11 @@ internal sealed class BackgroundSearchClient
             var kind = StringAt(element, "kind");
             if (kind == null || !subjects.TryGetValue(kind, out var allowed) || !element.TryGetProperty("subject", out var subject) ||
                 subject.ValueKind is not (JsonValueKind.String or JsonValueKind.Number) || !allowed.Contains(subject.ToString())) continue;
-            var row = element.Deserialize<RecoveryRow>(BackgroundLibrary.Json);
-            if (row.Source != null && row.Source != "game") continue;
+            RecoveryRow row;
+            try { row = element.Deserialize<RecoveryRow>(BackgroundLibrary.Json); }
+            catch (JsonException) { continue; }
+            if (row == null || string.IsNullOrWhiteSpace(row.Topic) || string.IsNullOrWhiteSpace(row.Text) ||
+                row.Source is not (null or "game") || row.Text.EnumerateRunes().Count() > BackgroundRevision.MaxEntryCharacters) continue;
             var id = Guid.NewGuid().ToString("N");
             changes[kind].Add(new("add", id, subject.ToString(), row.Topic, row.Text, "game", null, null, null));
             if (row.General) general.Add(id);
