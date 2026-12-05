@@ -266,7 +266,6 @@ internal sealed class BackgroundSearchClient
         var temporary = false;
         foreach (var line in reply.Texts.SelectMany(x => (StringAt(x, "text") ?? "").Split('\n')))
         {
-            if (limit.IsCancellationRequested) break;
             var row = line.Split('|', 6, StringSplitOptions.TrimEntries);
             if (row.Length != 5 || BackgroundPageReader.PageAddress(row[4]) is not { } address || !reply.Sources.Contains(address)) continue;
             if (!string.IsNullOrEmpty(key) && Uri.UnescapeDataString(address.AbsoluteUri).Contains(key, StringComparison.Ordinal)) continue;
@@ -274,6 +273,7 @@ internal sealed class BackgroundSearchClient
             if (person == null || person.Name != row[1] || row[2] != (person.Born ?? "-") || facts.Any(x => x.Subject.Key == person.Key)) continue;
             row[3] = BackgroundPageReader.NormalizeLine(row[3]).Trim('"', '“', '”');
             if (FindEvidenceDate(row[3]) == null) continue;
+            if (limit.IsCancellationRequested) { temporary = true; break; }
             if (!pages.TryGetValue(address, out var page))
             {
                 if (pages.Count >= 2) continue;
@@ -301,11 +301,12 @@ internal sealed class BackgroundSearchClient
     private static bool PageConfirmsBirthday(BackgroundSubject person, string page)
     {
         var dates = new HashSet<string>(StringComparer.Ordinal);
+        var birthPhrase = @"(?:^|[\s（(、，,])" + Regex.Escape(person.Name) + @"(?:\s+was born(?:\s+on)?\s+|\s*出生(?:于)?[：:\s]*)$";
         foreach (var sentence in EvidenceSentences(page).Where(line => line.Contains(person.Name, StringComparison.Ordinal)))
         {
             foreach (Match date in EvidenceDatePattern.Matches(sentence))
             {
-                if (!Regex.IsMatch(sentence[..date.Index], @"(?:\bborn(?:\s+on)?\s+|出生(?:于)?[：:\s]*)$", RegexOptions.IgnoreCase) ||
+                if (!Regex.IsMatch(sentence[..date.Index], birthPhrase, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant) ||
                     !DateOnly.TryParseExact(date.Value, EvidenceDateFormats, CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsed)) continue;
                 dates.Add(parsed.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
             }

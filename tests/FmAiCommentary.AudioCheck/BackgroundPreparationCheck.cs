@@ -349,8 +349,9 @@ internal static class BackgroundPreparationCheck
         using var model = new HttpClient(new TestHttpHandler(_ => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
             { Content = new StringContent(wire) })));
         var birth = "1970-01-01";
+        var birthSubject = "Sample Player";
         var client = new BackgroundSearchClient(model, readPage: (uri, _) => uri.AbsoluteUri == playerOneUrl
-            ? Task.FromResult(new BackgroundPage(uri, "Club report", $"Sample Player was born on {birth}.\n{quote}"))
+            ? Task.FromResult(new BackgroundPage(uri, "Club report", $"{birthSubject} was born on {birth}.\n{quote}"))
             : Task.FromException<BackgroundPage>(new IOException("Sample page stream disconnected.")));
         Task<BackgroundAnswer> Search() => client.SearchMatch(topic, date, new("model", "model-secret", "https://example.invalid/responses",
             ModelChoice.Responses), _ => { }, default, scope, new[] { new BackgroundFact(first, "1991-01-01", "旧资料", "旧来源", playerOneUrl, DateTime.UtcNow) });
@@ -361,6 +362,10 @@ internal static class BackgroundPreparationCheck
         var retry = await Search();
         if (retry.Facts.Length != 0 || retry.Decisions.Length != 1 || !retry.RetryPages)
             throw new InvalidDataException("Reject homonyms and retain a retry even alongside cache decisions.");
+        birth = "1970-01-01";
+        birthSubject = "Sample Player's brother";
+        if ((await Search()).Facts.Length != 0)
+            throw new InvalidDataException("A relative's birthdate cannot identify the player.");
     }
 
     private static async Task WriterGets(BackgroundFact[] facts, bool expected)

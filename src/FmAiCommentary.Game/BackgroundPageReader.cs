@@ -18,17 +18,31 @@ internal sealed class BackgroundPageReader : IDisposable
 {
     private const int MaxPageBytes = 2 * 1024 * 1024;
     private readonly HttpClient http;
+    private readonly HttpClient localProxy;
 
-    internal BackgroundPageReader() : this(new SocketsHttpHandler
-    {
-        AllowAutoRedirect = false, UseCookies = false, UseProxy = false, Credentials = null,
-        AutomaticDecompression = DecompressionMethods.All,
-        PooledConnectionLifetime = TimeSpan.FromMinutes(2), ConnectCallback = ConnectPublic
-    }) { }
+    internal BackgroundPageReader() : this(CreateTransport(useProxy: false)) =>
+        localProxy = new HttpClient(CreateTransport(useProxy: true)) { Timeout = TimeSpan.FromSeconds(5) };
 
     internal BackgroundPageReader(HttpMessageHandler transport)
     {
         http = new HttpClient(transport) { Timeout = TimeSpan.FromSeconds(5) };
+    }
+
+    private static SocketsHttpHandler CreateTransport(bool useProxy) => new()
+    {
+        AllowAutoRedirect = false, UseCookies = false, UseProxy = useProxy, Credentials = null,
+        Proxy = useProxy ? HttpClient.DefaultProxy : null,
+        AutomaticDecompression = DecompressionMethods.All, PooledConnectionLifetime = TimeSpan.FromMinutes(2),
+        ConnectCallback = useProxy ? ConnectLocalProxy : ConnectPublic
+    };
+
+    private async Task<HttpClient> SelectTransport(Uri address, CancellationToken token)
+    {
+        if (localProxy == null || address.HostNameType != UriHostNameType.Dns ||
+            HttpClient.DefaultProxy.GetProxy(address) is not { IsLoopback: true } proxy ||
+            proxy.Scheme is not ("http" or "https") || proxy.UserInfo.Length != 0 || HttpClient.DefaultProxy.IsBypassed(address)) return http;
+        var addresses = await Dns.GetHostAddressesAsync(address.IdnHost).WaitAsync(token).ConfigureAwait(false);
+        return addresses.Length != 0 && addresses.All(IsProxyAlias) ? localProxy : http;
     }
 
     internal static Uri PageAddress(string value)
@@ -49,7 +63,8 @@ internal sealed class BackgroundPageReader : IDisposable
             using var request = new HttpRequestMessage(HttpMethod.Get, address);
             request.Headers.UserAgent.ParseAdd("FM-AI-Commentary/1.0");
             request.Headers.Accept.ParseAdd("text/html, application/xhtml+xml, text/plain");
-            using var reply = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token).ConfigureAwait(false);
+            var transport = await SelectTransport(address, token).ConfigureAwait(false);
+            using var reply = await transport.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token).ConfigureAwait(false);
             if ((int)reply.StatusCode is 301 or 302 or 303 or 307 or 308)
             {
                 if (reply.Headers.Location is not { } next || !Uri.TryCreate(address, next, out var target)) return null;
@@ -125,12 +140,33 @@ internal sealed class BackgroundPageReader : IDisposable
         var addresses = await Dns.GetHostAddressesAsync(endpoint.Host).WaitAsync(token).ConfigureAwait(false);
         if (addresses.Length == 0 || addresses.Any(ip => !IsPublic(ip)))
             throw new HttpRequestException("网页地址解析到非公开网络。");
+        return await Connect(addresses, endpoint.Port, token).ConfigureAwait(false);
+    }
+
+    private static async ValueTask<Stream> ConnectLocalProxy(SocketsHttpConnectionContext context, CancellationToken token)
+    {
+        var endpoint = context.DnsEndPoint;
+        var addresses = await Dns.GetHostAddressesAsync(endpoint.Host).WaitAsync(token).ConfigureAwait(false);
+        if (addresses.Length == 0 || addresses.Any(ip => !IPAddress.IsLoopback(ip)))
+            throw new HttpRequestException("网页转发只使用本机代理。");
+        return await Connect(addresses, endpoint.Port, token).ConfigureAwait(false);
+    }
+
+    private static bool IsProxyAlias(IPAddress address)
+    {
+        if (address.IsIPv4MappedToIPv6) address = address.MapToIPv4();
+        var bytes = address.GetAddressBytes();
+        return bytes.Length == 4 && bytes[0] == 198 && bytes[1] is 18 or 19;
+    }
+
+    private static async ValueTask<Stream> Connect(IPAddress[] addresses, int port, CancellationToken token)
+    {
         foreach (var ip in addresses)
         {
             var socket = new Socket(ip.AddressFamily, SocketType.Stream, ProtocolType.Tcp);
             try
             {
-                await socket.ConnectAsync(new IPEndPoint(ip, endpoint.Port), token).ConfigureAwait(false);
+                await socket.ConnectAsync(new IPEndPoint(ip, port), token).ConfigureAwait(false);
                 return new NetworkStream(socket, ownsSocket: true);
             }
             catch (SocketException) { socket.Dispose(); }
@@ -153,5 +189,9 @@ internal sealed class BackgroundPageReader : IDisposable
             !(ip[0] == 203 && ip[1] == 0 && ip[2] == 113);
     }
 
-    public void Dispose() => http.Dispose();
+    public void Dispose()
+    {
+        http.Dispose();
+        localProxy?.Dispose();
+    }
 }
