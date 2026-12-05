@@ -125,7 +125,7 @@ internal static class BackgroundPreparationCheck
         {
             variant = example;
             var fact = await client.Search(subject, "2026-10-10", settings, reports.Enqueue, default);
-            if (example is "native" or "split" or "excerpt"
+            if (example is "native" or "split" or "excerpt" or "misdated"
                 ? fact?.Url != source || fact.EventDate != "1998-10-10" || fact.Text.Contains('|')
                 : fact != null)
                 throw new InvalidDataException("Standard Messages search did not correctly admit or reject the evidence.");
@@ -177,12 +177,13 @@ internal static class BackgroundPreparationCheck
                     body.GetProperty("tools")[0].GetProperty("type").GetString() != "deepseek_web_search" ||
                     body.TryGetProperty("tool_choice", out _))
                     throw new InvalidDataException("Flash search must select its native tool on the exact configured endpoint.");
-                var prefix = "1998-10-10 | 甲队 | - | ";
+                var prefix = variant == "wire-date" ? "2026-10-10 | 甲队 | - | " : "1998-10-10 | 甲队 | - | ";
                 var statement = variant == "unrelated" ? "甲队于1998年10月10日赢得洲际决赛。" : excerpt;
                 var text = prefix + statement;
                 var link = variant == "wrong-url" ? "https://example.org/unrelated" : source;
                 var annotation = new { url = link, title = "官方历史", start_index = prefix.Length, end_index = text.Length };
-                var sources = new[] { new { type = "url", url = source, title = "官方历史", snippet = excerpt } };
+                var sources = new[] { new { type = "url", url = source, title = "官方历史",
+                    snippet = variant == "wire-date" ? "## " + excerpt + "\n档案馆藏" : excerpt } };
                 if (format == ModelChoice.Responses)
                     return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(new
                     {
@@ -219,6 +220,11 @@ internal static class BackgroundPreparationCheck
                 new("deepseek-flash", "same-key", endpoint, format), reports.Enqueue, default);
             if (fact?.Url != source || format == ModelChoice.ChatCompletions && !reports.Any(report => report.Contains("网页查询 3 次")))
                 throw new InvalidDataException("Flash search must recognize the factual evidence and report actual usage.");
+            variant = "wire-date";
+            var corrected = await new BackgroundSearchClient(http).Search(subject, "2026-10-10",
+                new("deepseek-flash", "same-key", endpoint, format), _ => { }, default);
+            if (corrected?.EventDate != "1998-10-10")
+                throw new InvalidDataException("The source's date must replace a copied search cutoff.");
             foreach (var invalid in new[] { "unrelated", "wrong-url" })
             {
                 variant = invalid;

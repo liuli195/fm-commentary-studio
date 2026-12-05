@@ -105,6 +105,8 @@ internal sealed class BackgroundSearchClient
     private static JsonObject BuildRequest(BackgroundSearchSettings settings, string instructions, string input, bool reviewOnly)
     {
         var body = new JsonObject { ["model"] = settings.Model };
+        // A standard search may count the model's reasoning against its answer limit.
+        var outputLimit = reviewOnly || settings.UsesFlashSearch ? 900 : 1800;
         if (settings.ApiType is ModelChoice.AnthropicMessages or ModelChoice.ChatCompletions)
         {
             var messages = new JsonArray();
@@ -114,7 +116,7 @@ internal sealed class BackgroundSearchClient
                 messages.Add(new JsonObject { ["role"] = "system", ["content"] = instructions });
             messages.Add(new JsonObject { ["role"] = "user", ["content"] = input });
             body["messages"] = messages;
-            body["max_tokens"] = 900;
+            body["max_tokens"] = outputLimit;
             if (!reviewOnly)
             {
                 var tool = new JsonObject { ["type"] = settings.UsesFlashSearch ? "deepseek_web_search" : "web_search_20250305" };
@@ -131,7 +133,7 @@ internal sealed class BackgroundSearchClient
 
         body["instructions"] = instructions;
         body["input"] = JsonSerializer.SerializeToNode(ResponsesProtocol.Input(input));
-        body["max_output_tokens"] = 900;
+        body["max_output_tokens"] = outputLimit;
         body["stream"] = true;
         if (!reviewOnly)
         {
@@ -330,29 +332,29 @@ internal sealed class BackgroundSearchClient
             var rowStart = start;
             start += raw.Length + 1;
             var evidence = new List<SearchCitation>();
-            if (fields.Length == 4)
+            var verifiedDate = fields.Length is 4 or 5 ? FindEvidenceDate(fields[3]) : null;
+            if (verifiedDate is { } date && fields.Length == 4)
             {
                 var factStart = rowStart + line.LastIndexOf('|') + 1;
                 var rowEnd = rowStart + line.Length;
                 while (factStart < rowEnd && char.IsWhiteSpace(text[factStart])) factStart++;
                 evidence.AddRange(citations.Where(c => c.End >= rowEnd && c.Start <= factStart &&
                     text.AsSpan(c.Start, c.End - c.Start).Trim().IndexOf('\n') < 0 &&
-                    EvidenceMatches(fields, c.Excerpt, subject))
+                    EvidenceMatches(fields, c.Excerpt, subject, date))
                     .Select(c => c with { Start = Math.Max(c.Start, factStart) - rowStart, End = Math.Min(c.End, rowEnd) - rowStart }));
             }
-            else if (fields.Length == 5)
+            else if (verifiedDate is { } sourceDate && fields.Length == 5)
             {
                 var source = sources.FirstOrDefault(candidate => StringAt(candidate, "url") == fields[4] &&
-                    EvidenceMatches(fields, StringAt(candidate, "snippet"), subject));
+                    EvidenceMatches(fields, StringAt(candidate, "snippet"), subject, sourceDate));
                 if (source.ValueKind == JsonValueKind.Object)
-                {
-                    line = string.Join(" | ", fields.Take(4));
-                    evidence.Add(new(line.LastIndexOf('|') + 1, line.Length, fields[4], StringAt(source, "title")));
-                }
+                    evidence.Add(new(0, 0, fields[4], StringAt(source, "title")));
             }
-            if (subject.IsFormerClub && evidence.Count > 0)
+            if (verifiedDate is { } eventDate && evidence.Count > 0)
             {
-                line = string.Join(" | ", fields.Take(3).Append(subject.Hint));
+                fields[0] = eventDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+                if (subject.IsFormerClub) fields[3] = subject.Hint;
+                line = string.Join(" | ", fields.Take(4));
                 evidence = evidence.Select(c => c with { Start = line.LastIndexOf('|') + 1, End = line.Length }).ToList();
             }
             var annotations = evidence.Select(c => new { type = "url_citation", url = c.Url, title = c.Title,
@@ -362,26 +364,44 @@ internal sealed class BackgroundSearchClient
         return output.ToArray();
     }
 
-    private static bool EvidenceMatches(string[] fields, string excerpt, BackgroundSubject subject)
+    private static readonly Regex EvidenceDatePattern = new(
+        @"(?<![0-9])(?:[0-9]{4}-[0-9]{2}-[0-9]{2}|[0-9]{4}年[0-9]{1,2}月[0-9]{1,2}日|[0-9]{1,2} [A-Za-z]+ [0-9]{4}|[A-Za-z]+ [0-9]{1,2}, [0-9]{4})(?![0-9])",
+        RegexOptions.CultureInvariant);
+    private static readonly string[] EvidenceDateFormats = { "yyyy-MM-dd", "yyyy年M月d日", "d MMMM yyyy", "d MMM yyyy",
+        "MMMM d, yyyy", "MMM d, yyyy" };
+
+    private static DateOnly? FindEvidenceDate(string quote)
+    {
+        DateOnly? verified = null;
+        foreach (Match match in EvidenceDatePattern.Matches(quote))
+        {
+            if (!DateOnly.TryParseExact(match.Value, EvidenceDateFormats, CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsed))
+                continue;
+            if (verified != null && verified != parsed) return null;
+            verified = parsed;
+        }
+        return verified;
+    }
+
+    private static bool EvidenceMatches(string[] fields, string excerpt, BackgroundSubject subject, DateOnly date)
     {
         var fact = fields[3].TrimEnd('。', '！', '？', '.', '!', '?');
         if (fact.Length < 12 || string.IsNullOrEmpty(fields[1]) || !fact.Contains(fields[1], StringComparison.Ordinal) ||
             string.IsNullOrWhiteSpace(excerpt) ||
-            !Regex.Split(excerpt, @"[。！？\r\n]|[.!?](?=\s|$)").Any(sentence => sentence.Trim() == fact) ||
-            !DateOnly.TryParseExact(fields[0], "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var date))
+            !Regex.Split(excerpt, @"[。！？\r\n]|[.!?](?=\s|$)")
+                .Any(sentence => Regex.Replace(sentence, @"^\s*#{1,6}[ \t]+", "").Trim() == fact))
             return false;
-        var chineseDate = date.ToString("yyyy年M月d日", CultureInfo.InvariantCulture);
-        var britishDate = date.ToString("d MMMM yyyy", CultureInfo.InvariantCulture);
-        var americanDate = date.ToString("MMMM d, yyyy", CultureInfo.InvariantCulture);
         if (subject.IsFormerClub)
+        {
+            var chineseDate = date.ToString("yyyy年M月d日", CultureInfo.InvariantCulture);
+            var britishDate = date.ToString("d MMMM yyyy", CultureInfo.InvariantCulture);
+            var americanDate = date.ToString("MMMM d, yyyy", CultureInfo.InvariantCulture);
             return fact == $"{subject.Name}于{chineseDate}曾效力于{subject.Hint}" ||
                 fact == $"{subject.Name}于{chineseDate}曾在{subject.Hint}效力" ||
                 fact.Equals($"{subject.Name} played for {subject.Hint} on {britishDate}", StringComparison.OrdinalIgnoreCase) ||
                 fact.Equals($"{subject.Name} played for {subject.Hint} on {americanDate}", StringComparison.OrdinalIgnoreCase);
-        return fact.Contains(fields[0], StringComparison.Ordinal) ||
-            fact.Contains(chineseDate, StringComparison.Ordinal) ||
-            fact.Contains(britishDate, StringComparison.OrdinalIgnoreCase) ||
-            fact.Contains(americanDate, StringComparison.OrdinalIgnoreCase);
+        }
+        return true;
     }
 
     private static IEnumerable<JsonElement> OptionalArray(JsonElement root, string name) =>
