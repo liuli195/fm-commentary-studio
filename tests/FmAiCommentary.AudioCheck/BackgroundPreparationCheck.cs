@@ -76,6 +76,12 @@ internal static class BackgroundPreparationCheck
                 body.GetProperty("tools")[0].GetProperty("type").GetString() != "web_search_20250305" ||
                 body.GetProperty("messages")[0].GetProperty("role").GetString() != "user")
                 throw new InvalidDataException("Standard Messages search must use the selected writer endpoint, key, model and protocol.");
+            var savedExcerpt = variant switch
+            {
+                "former" => "林海于1998年10月10日曾效力于北城足球俱乐部。",
+                "rumor" => "据称甲队于1998年10月10日赢得洲际决赛的消息不实。",
+                _ => excerpt,
+            };
             return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(new
             {
                 type = "message", role = "assistant", stop_reason = "end_turn",
@@ -85,7 +91,7 @@ internal static class BackgroundPreparationCheck
                     new { type = "server_tool_use", id = "query", name = "web_search" },
                     new { type = "web_search_tool_result", tool_use_id = "query", content = variant == "limited"
                         ? (object)new { type = "web_search_tool_result_error", error_code = "too_many_requests" }
-                        : new[] { new { type = "web_search_result", url = source, title = "官方历史", snippet = excerpt } } },
+                        : new[] { new { type = "web_search_result", url = source, title = "官方历史", snippet = savedExcerpt } } },
                     new { type = "text", text = variant is "split" or "uncited-tail" ? prefix : "" },
                     variant is "native" or "split" or "uncited-tail" or "misdated"
                         ? (object)new { type = "text", text = variant switch
@@ -96,7 +102,8 @@ internal static class BackgroundPreparationCheck
                         : new { type = "text", text = variant switch
                         {
                             "excerpt" => text + " | " + source,
-                            "fake" => prefix + "甲队于1998年10月10日赢得洲际决赛。 | " + source,
+                            "fake" or "rumor" => prefix + "甲队于1998年10月10日赢得洲际决赛。 | " + source,
+                            "former" => "1998-10-10 | 林海 | 1980-04-08 | " + savedExcerpt + " | " + source,
                             _ => text,
                         } },
                     new { type = "text", text = variant == "uncited-tail" ? "并赢得洲际决赛。" : "" },
@@ -105,7 +112,7 @@ internal static class BackgroundPreparationCheck
         }));
         var client = new BackgroundSearchClient(http);
         var settings = new BackgroundSearchSettings("deepseek-v4-pro", "same-key", endpoint, ModelChoice.AnthropicMessages);
-        foreach (var example in new[] { "native", "split", "excerpt", "fake", "uncited", "uncited-tail", "misdated" })
+        foreach (var example in new[] { "native", "split", "excerpt", "fake", "rumor", "uncited", "uncited-tail", "misdated" })
         {
             variant = example;
             var fact = await client.Search(subject, "2026-10-10", settings, reports.Enqueue, default);
@@ -114,6 +121,11 @@ internal static class BackgroundPreparationCheck
                 : fact != null)
                 throw new InvalidDataException("Standard Messages search did not correctly admit or reject the evidence.");
         }
+        variant = "former";
+        var player = new BackgroundSubject("球员", "林海", "北城足球俱乐部", "是否曾效力对手", "1980-04-08");
+        var previousClub = await client.Search(player, "2026-10-10", settings, reports.Enqueue, default);
+        if (previousClub?.VerifiedFormerClub != true || previousClub.Text != player.FormerClubStatement || previousClub.Url != source)
+            throw new InvalidDataException("Messages lost a direct, dated former-club source.");
         variant = "limited";
         try
         {
