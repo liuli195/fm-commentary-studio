@@ -1,0 +1,28 @@
+# 开发和验证
+
+使用 Windows（视窗系统）、Git（版本管理工具）、uv（项目环境管理工具）和 .NET 10 SDK（编译工具）。在仓库根目录运行：
+
+```powershell
+uv sync --locked
+uv run --locked python -m unittest discover -s tests -v
+dotnet run --project tests/FmAiCommentary.AudioCheck
+```
+
+游戏外回放可用一条自己生成的 WAV（音频格式）文件，无需提供实际比赛记录：
+
+```powershell
+uv run --locked python -m src.fm_ai_commentary.replay .local/sample-kickoff.wav
+```
+
+编译游戏插件需要本机已经生成游戏接口的《足球经理 27》。将示例路径换成本机游戏路径，运行：
+
+```powershell
+$env:FM27GameDir = 'D:/SteamLibrary/steamapps/common/Football Manager 27'
+dotnet build src/FmAiCommentary.Game/FmAiCommentary.Game.csproj -c Release
+./tests/check-game-registration.ps1 src/FmAiCommentary.Game/bin/Release/net6.0/FmAiCommentary.dll
+dotnet run --project tests/FmAiCommentary.AudioCheck -- --check-game-settings src/FmAiCommentary.Game/bin/Release/net6.0/FmAiCommentary.dll
+```
+
+仓库的构建与验证入口、提交规则和本机资料存放约定见 [AGENTS.md（协作规则）](../AGENTS.md)。游戏存档、真实日志、生成的音频、个人配置和密钥留在本机。需要本仓范围内的试验材料时，放到已忽略的 `.local/`。
+
+维护版本时，按[发布插件说明](../plugins/fm-commentary-release/release-guide.md)准备正式安装包和发布草稿。设计见[项目方案](plan.md)，用词见[项目术语](../GLOSSARY.md)。
