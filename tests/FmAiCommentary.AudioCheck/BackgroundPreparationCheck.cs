@@ -105,7 +105,9 @@ internal static class BackgroundPreparationCheck
                     format == ModelChoice.AnthropicMessages ? body.GetProperty("system").GetString() :
                     body.GetProperty("messages")[0].GetProperty("content").GetString();
                 if (scope.Saved != null && (!instructions.Contains("\"source\":\"game\"") ||
-                    !instructions.Contains("网页无关也照常整理存档") || !instructions.Contains("旧条目已准确时无需变更")))
+                    !instructions.Contains("网页无关也照常整理存档") || !instructions.Contains("旧条目已准确时无需变更") ||
+                    !instructions.Contains("game 正文只复述 saved、season、meetings 中有记录的事实") ||
+                    !instructions.Contains("出生日期只用于确认身份")))
                     throw new InvalidDataException("An organizer with saved game facts must see their separate example and selection rules.");
                 if (!instructions.Contains("\"teams\":[{\"action\":\"add\",\"id\":\"t1\",\"subject\":\"甲队\"") ||
                     !instructions.Contains("\"general\":[\"t1\"]"))
