@@ -36,6 +36,12 @@ internal sealed class TextModelRejection : HttpRequestException
 
 internal sealed class TextModelClient
 {
+    private readonly record struct TextUsage(int? Input, int? Output, int? CacheRead, int? CacheWrite)
+    {
+        internal TextUsage FillMissing(TextUsage other) => new(
+            Input ?? other.Input, Output ?? other.Output, CacheRead ?? other.CacheRead, CacheWrite ?? other.CacheWrite);
+    }
+
     private readonly HttpClient http;
     private readonly Func<bool, string, Guid?, RecordTextDispatch> beginUsage;
 
@@ -151,7 +157,7 @@ internal sealed class TextModelClient
         var pending = http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token);
         var finish = tracking?.Sent();
         TextReceipt receipt = null;
-        (int? Input, int? Output) usage = default;
+        TextUsage usage = default;
         HttpStatusCode? rejected = null;
         string reason = null;
         try
@@ -179,10 +185,7 @@ internal sealed class TextModelClient
                         if (next != receipt) tracking?.Receipt(next);
                         receipt = next;
                         if (final)
-                        {
-                            var measured = ReadUsage(root, format);
-                            usage = (measured.Input ?? usage.Input, measured.Output ?? usage.Output);
-                        }
+                            usage = ReadUsage(root, format).FillMissing(usage);
                     }).ConfigureAwait(false);
             }
             catch (Exception error) when (rejected.HasValue &&
@@ -205,34 +208,35 @@ internal sealed class TextModelClient
                 if ((!usage.Input.HasValue || !usage.Output.HasValue) && format == ModelChoice.Responses &&
                     receipt is { ResponseId: not null, Stored: not false } && !rejected.HasValue)
                 {
-                    if (usage.Input.HasValue || usage.Output.HasValue)
-                        tracking.Receipt(receipt with { Input = usage.Input, Output = usage.Output });
+                    if (usage != default)
+                        tracking.Receipt(receipt with { Input = usage.Input, Output = usage.Output,
+                            CacheRead = usage.CacheRead, CacheWrite = usage.CacheWrite });
                     _ = FinishStoredUsageAsync(http, request.RequestUri, request.Headers.Authorization, receipt.ResponseId,
                         usage, reason, finish);
                 }
                 else
-                    finish(usage.Input, usage.Output, reason);
+                    finish(usage.Input, usage.Output, reason, usage.CacheRead, usage.CacheWrite);
             }
         }
     }
 
     private static async Task FinishStoredUsageAsync(HttpClient http, Uri endpoint, AuthenticationHeaderValue authorization,
-        string responseId, (int? Input, int? Output) usage, string reason, RecordTextCompletion finish)
+        string responseId, TextUsage usage, string reason, RecordTextCompletion finish)
     {
         try
         {
             var recovered = await ReadStoredUsageAsync(http, endpoint, authorization, responseId).ConfigureAwait(false);
-            usage = (usage.Input ?? recovered.Input, usage.Output ?? recovered.Output);
+            usage = usage.FillMissing(recovered);
         }
         finally
         {
             if (!usage.Input.HasValue || !usage.Output.HasValue)
                 reason = reason == null ? "服务用量待核对" : $"{reason}，服务用量待核对";
-            finish(usage.Input, usage.Output, reason);
+            finish(usage.Input, usage.Output, reason, usage.CacheRead, usage.CacheWrite);
         }
     }
 
-    private static async Task<(int? Input, int? Output)> ReadStoredUsageAsync(HttpClient http,
+    private static async Task<TextUsage> ReadStoredUsageAsync(HttpClient http,
         Uri endpoint, AuthenticationHeaderValue authorization, string responseId)
     {
         var path = endpoint.AbsolutePath.TrimEnd('/');
@@ -279,28 +283,35 @@ internal sealed class TextModelClient
             _ => "请求处理失败"
         };
 
-    internal static (int? Input, int? Output) ReadUsage(JsonElement root, string format)
-    {
-        var chat = format == ModelChoice.ChatCompletions || format == ModelChoice.Responses && root.ValueKind == JsonValueKind.Object &&
-            root.TryGetProperty("choices", out var choices) && choices.ValueKind == JsonValueKind.Array;
-        return chat ? ReadUsage(root, "prompt_tokens", "completion_tokens") :
-            ReadUsage(root, "input_tokens", "output_tokens", format == ModelChoice.AnthropicMessages);
-    }
-
-    private static (int? Input, int? Output) ReadUsage(JsonElement root, string inputField, string outputField, bool includeCache = false)
+    private static TextUsage ReadUsage(JsonElement root, string format)
     {
         if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("usage", out var usage) ||
             usage.ValueKind != JsonValueKind.Object) return default;
-        int? Count(string field) => usage.TryGetProperty(field, out var item) && item.ValueKind == JsonValueKind.Number &&
-            item.TryGetInt32(out var number) && number >= 0 ? number : null;
-        var input = Count(inputField);
-        if (includeCache && input.HasValue)
+        var chat = format == ModelChoice.ChatCompletions || format == ModelChoice.Responses &&
+            root.TryGetProperty("choices", out var choices) && choices.ValueKind == JsonValueKind.Array;
+        var input = UsageCount(usage, chat ? "prompt_tokens" : "input_tokens");
+        var output = UsageCount(usage, chat ? "completion_tokens" : "output_tokens");
+        if (format == ModelChoice.AnthropicMessages)
+        {
+            var cacheRead = UsageCount(usage, "cache_read_input_tokens");
+            var cacheWrite = UsageCount(usage, "cache_creation_input_tokens");
             foreach (var field in new[] { "cache_creation_input_tokens", "cache_read_input_tokens" })
                 if (usage.TryGetProperty(field, out var item) && item.ValueKind != JsonValueKind.Null)
                 {
-                    var count = Count(field);
+                    var count = UsageCount(usage, field);
                     input = count <= int.MaxValue - input ? input + count : null;
                 }
-        return (input, Count(outputField));
+            return new(input, output, cacheRead, cacheWrite);
+        }
+        // Pi's provider mapping covers the alternate cache fields used by compatible services.
+        usage.TryGetProperty(chat ? "prompt_tokens_details" : "input_tokens_details", out var details);
+        var read = UsageCount(details, "cached_tokens");
+        if (chat)
+            read ??= UsageCount(usage, "prompt_cache_hit_tokens") ?? UsageCount(usage, "cached_tokens");
+        return new(input, output, read, UsageCount(details, "cache_write_tokens"));
     }
+
+    private static int? UsageCount(JsonElement usage, string field) =>
+        usage.ValueKind == JsonValueKind.Object && usage.TryGetProperty(field, out var item) &&
+        item.ValueKind == JsonValueKind.Number && item.TryGetInt32(out var number) && number >= 0 ? number : null;
 }

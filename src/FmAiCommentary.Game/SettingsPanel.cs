@@ -23,6 +23,8 @@ public sealed partial class MatchPlaybackProbe
     private Label usagePeriod, usageWarning, usageFootnote;
     private readonly Label[] usageMissingNotes = new Label[3];
     private readonly (Label Label, UsageNumber Number)[] usageValues = new (Label, UsageNumber)[6];
+    private (Label Label, UsageNumber Number) usageCacheMissed, usageCacheRead;
+    private Label usageCacheRate;
     private bool retryUsage;
     private bool showMatchUsage;
     private Guid? selectedUsageMatch;
@@ -364,8 +366,7 @@ public sealed partial class MatchPlaybackProbe
 
         static void Cell(VisualElement row, VisualElement cell, int column)
         {
-            // The reference table uses these same proportions at 908, 654 and 440 pixels.
-            cell.style.width = Length.Percent(column == 0 ? 31f : column == 1 ? 36.8f : 32.2f);
+            cell.style.width = Length.Percent(column == 0 ? 24f : column == 3 ? 23f : column == 4 ? 17f : 18f);
             cell.style.height = StyleKeyword.Auto;
             cell.style.minWidth = 0;
             cell.style.marginLeft = cell.style.marginRight = cell.style.marginTop = cell.style.marginBottom = 0;
@@ -378,7 +379,7 @@ public sealed partial class MatchPlaybackProbe
         var header = SettingsBar(settingsBody);
         header.style.minHeight = 53.1f;
         header.style.paddingTop = header.style.paddingBottom = 17;
-        var titles = new[] { "项目", "总用量", "场均用量" };
+        var titles = new[] { "项目", "缓存未命中量", "缓存命中量", "总用量", "场均用量" };
         for (var i = 0; i < titles.Length; i++)
         {
             var label = SettingsLabel(titles[i], 19);
@@ -400,6 +401,17 @@ public sealed partial class MatchPlaybackProbe
             name.style.color = SettingsMuted;
             name.style.unityFontStyleAndWeight = FontStyle.Bold;
             Cell(row, name, 0);
+            var cacheMissed = new VisualElement();
+            var cacheRead = new VisualElement();
+            Cell(row, cacheMissed, 1);
+            Cell(row, cacheRead, 2);
+            if (rowIndex == 0)
+            {
+                row.style.alignItems = Align.FlexStart;
+                usageCacheMissed = AddCacheNumber(cacheMissed);
+                usageCacheRead = AddCacheNumber(cacheRead);
+                usageCacheRate = AddCacheRate(cacheRead);
+            }
             for (int i = 0; i < 2; i++)
             {
                 var label = SettingsLabel("…", 48);
@@ -410,7 +422,7 @@ public sealed partial class MatchPlaybackProbe
                     label.style.fontSize = 18;
                     label.style.unityFontStyleAndWeight = FontStyle.Bold;
                     var totalCell = new VisualElement();
-                    Cell(row, totalCell, 1);
+                    Cell(row, totalCell, 3);
                     totalCell.style.justifyContent = Justify.Center;
                     ClearLabelSpacing(label);
                     label.style.height = StyleKeyword.Auto;
@@ -434,7 +446,7 @@ public sealed partial class MatchPlaybackProbe
                 else
                 {
                     label.style.fontSize = 14;
-                    Cell(row, label, 2);
+                    Cell(row, label, 4);
                 }
             }
         }
@@ -480,6 +492,10 @@ public sealed partial class MatchPlaybackProbe
                 usagePeriod.text = $"{totals.Start:yyyy-MM-dd} 至 {totals.End:yyyy-MM-dd} · {matches}";
             }
             else usagePeriod.text = "场数未知";
+            var cache = readable ? totals.Cache : default;
+            SetCacheNumber(usageCacheMissed, cache.Missed);
+            SetCacheNumber(usageCacheRead, cache.Read);
+            SetCacheRate(usageCacheRate, cache.HitRate);
             var rows = new[] { (totals?.Input, totals?.UnknownInput), (totals?.Output, totals?.UnknownOutput), (totals?.Voice, totals?.UnknownVoice) };
             var hasMissing = false;
             for (int row = 0; row < rows.Length; row++)
@@ -685,7 +701,7 @@ public sealed partial class MatchPlaybackProbe
         var header = SettingsBar(matchDetails);
         header.style.marginTop = 16;
         header.style.paddingTop = header.style.paddingBottom = 8;
-        foreach (var (title, weight) in new[] { ("本场使用的模型", 4), ("请求次数", 2), ("本场用量", 5) })
+        foreach (var (title, weight) in new[] { ("本场使用的模型", 4), ("请求次数", 2), ("缓存未命中量", 3), ("缓存命中量", 3), ("本场用量", 5) })
         {
             var heading = MatchDetailText(MatchTableColumn(header, weight), title);
             heading.style.color = SettingsMuted;
@@ -713,11 +729,16 @@ public sealed partial class MatchPlaybackProbe
             var requests = MatchDetailText(MatchTableColumn(line, 2), $"{row.Requests:N0} 次");
             requests.style.unityTextAlign = TextAnchor.MiddleRight;
             requests.style.color = SettingsMuted;
+            var cacheMissed = MatchTableColumn(line, 3);
+            var cacheRead = MatchTableColumn(line, 3);
             var amounts = MatchTableColumn(line, 5);
             if (voice)
                 AddMatchAmount(amounts, "", "估算计费字符", row.Requests, row.Voice, row.MissingVoice);
             else
             {
+                SetCacheNumber(AddCacheNumber(cacheMissed), row.Cache.Missed);
+                SetCacheNumber(AddCacheNumber(cacheRead), row.Cache.Read);
+                SetCacheRate(AddCacheRate(cacheRead), row.Cache.HitRate);
                 AddMatchAmount(amounts, "输入 ", "词元", row.Requests, row.Input, row.MissingInput);
                 AddMatchAmount(amounts, "输出 ", "词元", row.Requests, row.Output, row.MissingOutput);
             }
@@ -725,6 +746,41 @@ public sealed partial class MatchPlaybackProbe
         var note = UsageTotals.FormatMissingTextNote(match.MissingTextReasons);
         if (note.Length > 0) MatchDetailText(matchDetails, note).style.color = SettingsMuted;
     }
+
+    [HideFromIl2Cpp]
+    private (Label Label, UsageNumber Number) AddCacheNumber(VisualElement parent)
+    {
+        var label = MatchDetailText(parent, "—");
+        ClearLabelSpacing(label);
+        label.style.minHeight = 0;
+        label.style.fontSize = 16;
+        label.style.unityTextAlign = TextAnchor.MiddleRight;
+        label.style.unityFontStyleAndWeight = FontStyle.Bold;
+        label.style.color = SettingsAccent;
+        label.enableRichText = true;
+        return (label, new UsageNumber(label, smallUnit: true));
+    }
+
+    [HideFromIl2Cpp]
+    private Label AddCacheRate(VisualElement parent)
+    {
+        var label = MatchDetailText(parent, "");
+        ClearLabelSpacing(label);
+        label.style.minHeight = 0;
+        label.style.marginTop = 4;
+        label.style.fontSize = 12;
+        label.style.unityTextAlign = TextAnchor.MiddleRight;
+        label.style.color = SettingsMuted;
+        return label;
+    }
+
+    [HideFromIl2Cpp]
+    private static void SetCacheNumber((Label Label, UsageNumber Number) cell, long? amount) =>
+        cell.Number.Set(cell.Label, amount, "", "词元", "", "—");
+
+    [HideFromIl2Cpp]
+    private static void SetCacheRate(Label label, decimal? rate) =>
+        label.text = rate is decimal value ? $"缓存命中率 {value:0.#%}" : "缓存命中率 —";
 
     [HideFromIl2Cpp]
     private void AddMatchAmount(VisualElement parent, string prefix, string unit, long requests, long known, long missing)
