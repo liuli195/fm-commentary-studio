@@ -119,7 +119,9 @@ internal static class BackgroundPreparationCheck
                     input.RootElement.GetProperty("saved").GetArrayLength() != 1 || input.RootElement.GetProperty("existing").EnumerateArray().Any(r => r.GetProperty("source").GetString() != "game"))
                     throw new InvalidDataException("Recovery must use only current game evidence and existing game rows, without search.");
                 result = JsonSerializer.Serialize(new { rows = new object[] {
+                    new { kind = "competition", subject = "甲队 vs 乙队", topic = "误放的资料", text = "这是没有输入编号的对阵名。", general = true },
                     new { kind = "team", subject = "甲队", topic = "球队往事", text = "存档中的已知履历。", general = true, playerIds = new[] { 21 }, id = "g1" },
+                    new { kind = "team", subject = "乙队", topic = "客队往事", text = "客队的另一条存档资料。", general = true },
                     new { kind = "player", subject = "21", topic = "球员往事", text = "另一条存档事实。", general = false, playerIds = new[] { 21 }, id = "g1" },
                     new { kind = "team", subject = "甲队", topic = "网页", text = story, source = "web", general = true }
                 }, general = new[] { "g1", "g2" } });
@@ -166,7 +168,7 @@ internal static class BackgroundPreparationCheck
                     throw new InvalidDataException("Game-only replacement must retain just the web choices previously selected for each group.");
             }
             var playerMaterial = await BackgroundPlaybackCheck.Write(reopened, scope, 21, name: "已确认球员");
-            if (!playerMaterial.Contains("另一条存档事实。") || !playerMaterial.Contains("存档中的已知履历。"))
+            if (playerMaterial.Contains("这是没有输入编号的对阵名。") || !playerMaterial.Contains("客队的另一条存档资料。") || !playerMaterial.Contains("另一条存档事实。") || !playerMaterial.Contains("存档中的已知履历。"))
                 throw new InvalidDataException("Duplicate model IDs must not lose either row or its attached player selection.");
             if (attempts != 3 || (await BackgroundPlaybackCheck.Write(reopened, scope, 0)).Contains(story))
                 throw new InvalidDataException("Retry only once and never authorize a new web row from game-only recovery.");
