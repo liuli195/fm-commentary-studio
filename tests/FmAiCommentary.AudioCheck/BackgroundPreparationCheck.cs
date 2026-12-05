@@ -267,6 +267,67 @@ internal static class BackgroundPreparationCheck
         }
     }
 
+    private static async Task CheckReadOriginalPage()
+    {
+        const string url = "https://example.org/final";
+        const string quote = "On 20 May 1992, Barcelona won the European Cup.";
+        const string sample = """
+            {"status":"completed","output":[
+              {"type":"web_search_call","status":"completed","action":{"type":"search"}},
+              {"type":"web_search_call","status":"completed","action":{"type":"open_page","url":"https://example.org/final#ws_call_id=sample"}},
+              {"type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","annotations":[],"text":"1992-05-20 | Barcelona | - | On 20 May 1992, Barcelona won the European Cup. | https://example.org/final"}]}
+            ]}
+            """;
+        var response = sample;
+        using var model = new HttpClient(new TestHttpHandler(_ => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            { Content = new StringContent(response) })));
+        var subject = new BackgroundSubject("球队", "Barcelona", "首次夺得欧冠", "队史");
+        var requests = 0;
+        var html = "<article><p>On 20 May 1992, <b>Barcelona</b> won the European Cup.</p></article>";
+        HttpStatusCode pageStatus = HttpStatusCode.OK;
+        Uri redirect = null;
+        using var pages = new BackgroundPageReader(new TestHttpHandler(request =>
+        {
+            if (request.RequestUri.AbsoluteUri != url || request.Headers.Authorization != null || request.Headers.Contains("x-api-key"))
+                throw new InvalidDataException("A page request must use the tool's source without the model credential.");
+            requests++;
+            var reply = new HttpResponseMessage(pageStatus) { Content = new StringContent(html, System.Text.Encoding.UTF8, "text/html") };
+            reply.Headers.Location = redirect;
+            return Task.FromResult(reply);
+        }));
+        var client = new BackgroundSearchClient(model, readPage: pages.Read);
+        Task<BackgroundFact> Search() => client.Search(subject, "2026-12-05",
+            new("model", "model-secret", "https://example.invalid/responses", ModelChoice.Responses), _ => { }, default);
+        var fact = await Search();
+        if (fact?.Text != quote || fact.Url != url || fact.EventDate != "1992-05-20")
+            throw new InvalidDataException("A source from the search tool must be verified against its original page.");
+        response = sample.Replace("open_page", "find_in_page");
+        if (await Search() != null || requests != 1)
+            throw new InvalidDataException("A bare answer URL or page-find record must not authorize reading.");
+        response = sample.Replace("1992-05-20", "1992-05-21").Replace("20 May", "21 May");
+        if (await Search() != null || requests != 2)
+            throw new InvalidDataException("A changed date must not be accepted from the original page.");
+        response = sample;
+        html = "<article><script>" + quote + "</script><p>Another story.</p></article>";
+        if (await Search() != null || requests != 3)
+            throw new InvalidDataException("Script text is not page evidence.");
+        pageStatus = HttpStatusCode.Redirect;
+        redirect = new Uri("https://127.0.0.1/final");
+        if (await Search() != null || requests != 4)
+            throw new InvalidDataException("A redirect to a private site must not be followed.");
+        pageStatus = HttpStatusCode.ServiceUnavailable;
+        try
+        {
+            await Search();
+            throw new InvalidDataException("Temporary page errors must leave the job eligible for retry.");
+        }
+        catch (HttpRequestException) { }
+        using var cited = Cited("Barcelona");
+        response = await cited.Content.ReadAsStringAsync();
+        if (await Search() == null || requests != 5)
+            throw new InvalidDataException("An accepted citation must bypass direct page reading.");
+    }
+
     private static async Task WriterGets(BackgroundFact[] facts, bool expected)
     {
         var names = new[] { new MatchPlayer(32, "Home", "林海"), new MatchPlayer(45, "Away", "小江") };
@@ -780,6 +841,7 @@ internal static class BackgroundPreparationCheck
 
     internal static async Task Run(ModelChoice voice, string speechResponse)
     {
+        await CheckReadOriginalPage();
         await CheckMessagesSearch();
         await CheckFlashSearch();
         var waiting = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);

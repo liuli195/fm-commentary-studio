@@ -118,6 +118,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
     private string retainedMatchVoiceKey;
     private bool voiceGenerationEnabled;
     private HttpClient speechHttp;
+    private BackgroundPageReader backgroundPages;
     private DoubaoSpeechClient speech;
     private BaseVoiceRun readingVoice;
     private Task<(string Key, RecordingCatalog Catalog, bool StarterComplete)?> readingPreviousVoice;
@@ -244,7 +245,9 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
             if (usage.Diagnostic != null && usage.ResponseStatus is int status)
                 Record($"豆包错误：{usage.RequestId}，{type}，服务状态 {status}");
         }, usageLedger.BeginSpeech);
-        background = new MatchBackground(Path.Combine(directory, "background"), new BackgroundSearchClient(speechHttp, usageLedger.BeginBackgroundSearch), Record);
+        backgroundPages = new BackgroundPageReader();
+        background = new MatchBackground(Path.Combine(directory, "background"),
+            new BackgroundSearchClient(speechHttp, usageLedger.BeginBackgroundSearch, backgroundPages.Read), Record);
         adaptiveWriter = new TextModelClient(speechHttp, usageLedger.BeginText);
         voiceLock = new MatchVoiceLock(recordings, baseVoiceCache.RememberLastVoice);
         readingPreviousVoice = Task.Run(ReadPreviousStarters);
@@ -2862,6 +2865,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         readingVoice = null;
         transcriptHttp?.Dispose();
         speechHttp?.Dispose();
+        backgroundPages?.Dispose();
         if (usageLedger != null)
         {
             var (saved, pending) = usageLedger.FlushOnExitAsync(TimeSpan.FromMilliseconds(250)).GetAwaiter().GetResult();

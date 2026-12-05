@@ -20,6 +20,8 @@
     <Compile Include="../../src/FmAiCommentary.Game/MatchFlowContext.cs" Link="MatchFlowContext.cs" />
     <Compile Include="../../src/FmAiCommentary.Game/ResponsesProtocol.cs" Link="ResponsesProtocol.cs" />
     <Compile Include="../../src/FmAiCommentary.Game/BackgroundSearchClient.cs" Link="BackgroundSearchClient.cs" />
+    <Compile Include="../../src/FmAiCommentary.Game/BackgroundPageReader.cs" Link="BackgroundPageReader.cs" />
+    <PackageReference Include="HtmlAgilityPack" Version="1.13.1" />
     <Compile Include="../../src/FmAiCommentary.Game/MatchBackground.cs" Link="MatchBackground.cs" />
     <Compile Include="../../src/FmAiCommentary.Game/SaveHistoryReader.cs" Link="SaveHistoryReader.cs" />
     <Compile Include="../../src/FmAiCommentary.Game/SaveHistorySession.cs" Link="SaveHistorySession.cs" />

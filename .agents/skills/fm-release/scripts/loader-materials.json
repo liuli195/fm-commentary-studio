@@ -1,4 +1,8 @@
 {
+  "HtmlAgilityPack-LICENSE.txt": {
+    "sha256": "601b80e87b30b47c7b5389d3077fda67a37e7cb6b200405e4524217989c1fe92",
+    "url": "https://raw.githubusercontent.com/zzzprojects/html-agility-pack/248dea385ee4ebe16b6bb8e8ec63836029d4b780/LICENSE"
+  },
   "AsmResolver-LICENSE.txt": {
     "sha256": "1c967bb945d9e86f79e49dda29e834d49ff3cb203c9a98878e7661b3de7a5559",
     "url": "https://raw.githubusercontent.com/Washi1337/AsmResolver/124e161a9bc0ebb83b4d97276ae3da3c9cfe2fc5/LICENSE.md"

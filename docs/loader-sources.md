@@ -2,6 +2,8 @@
 
 公开安装包按维护者确认的分发授权提供下列固定加载器和引擎文件，随包保留原有许可及来源说明。下文保留早期本机验收和当时的材料核对记录。
 
+解说插件的背景核对使用 HtmlAgilityPack（网页文字解析库）1.13.1。整包包含该库及 MIT（开源分发许可）原文，许可材料使用固定源码地址和文件校验值。[程序库下载](https://www.nuget.org/packages/HtmlAgilityPack/1.13.1) · [固定许可原文](https://github.com/zzzprojects/html-agility-pack/blob/248dea385ee4ebe16b6bb8e8ec63836029d4b780/LICENSE)
+
 本机验收包使用 BepInEx（游戏插件加载器）Windows 64 位构建 791。打包程序固定核对原压缩包的 SHA-256（文件内容校验值）`bb1c510909b69522733791f3a0817a487379a52da6468a492f1c9c19b3ec6f9a`。包内的官方文件原样保留。 [官方构建](https://builds.bepinex.dev/projects/bepinex_be/791/BepInEx-Unity.IL2CPP-win-x64-6.0.0-be.791%2Bb782da4.zip)
 
 | 组件 | 版本与核对结果 |

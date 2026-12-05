@@ -8,7 +8,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from zipfile import ZipFile
 
-from package_windows import PLUGIN_DIR, UNITY_LIBS_ENTRY, digest, git, package_name, release_version
+from package_windows import PAGE_PARSER, PAGE_PARSER_LICENSE, PLUGIN_DIR, UNITY_LIBS_ENTRY, digest, git, package_name, release_version
 
 
 REPOSITORY = "liuli195/fm-commentary-studio"
@@ -34,6 +34,7 @@ def verify(repo: Path, asset: Path, accepted_hash: str) -> dict:
             "winhttp.dll", "doorstop_config.ini", "BepInEx/core/BepInEx.Core.dll", UNITY_LIBS_ENTRY,
             "FM-AI-Commentary-Install.md", "FM-AI-Commentary-LICENSE.txt", "ThirdParty/SOURCES.md",
             f"{PLUGIN_DIR}/FmAiCommentary.dll", f"{PLUGIN_DIR}/FmAiCommentary.deps.json",
+            f"{PLUGIN_DIR}/{PAGE_PARSER}", f"ThirdParty/{PAGE_PARSER_LICENSE}",
             f"{PLUGIN_DIR}/save-reader/read_history.py", f"{PLUGIN_DIR}/save-reader/python.exe",
         }
         if not required.issubset(names):
