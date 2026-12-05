@@ -201,7 +201,8 @@ internal sealed record BackgroundLibrary(Dictionary<string, LibraryEntry> Entrie
             .Select(id => known[id]).Distinct().ToArray();
         var general = Resolve(revision.General);
         var byPlayer = revision.ByPlayer.Where(pair => objects["player"].Contains(pair.Key.ToString()))
-            .ToDictionary(pair => pair.Key, pair => Resolve(pair.Value));
+            .Select(pair => KeyValuePair.Create(pair.Key, Resolve(pair.Value)))
+            .Where(pair => !revision.GameOnlyRecovery || pair.Value.Length > 0).ToDictionary(pair => pair.Key, pair => pair.Value);
         if (missingWebEvidence && general.Length == 0 && byPlayer.Values.All(ids => ids.Length == 0))
             return (this with { Entries = entries }).WithVersion(scope);
         if (!Matches.TryGetValue(scope.MatchKey, out var previous))
@@ -212,7 +213,10 @@ internal sealed record BackgroundLibrary(Dictionary<string, LibraryEntry> Entrie
                 .Where(id => entries[id].Source == "web")).Distinct().ToArray();
             general = KeepSelectedWeb(general, previous.General);
             foreach (var pair in previous.Players.Where(p => objects["player"].Contains(p.Key.ToString())))
-                byPlayer[pair.Key] = KeepSelectedWeb(byPlayer.GetValueOrDefault(pair.Key) ?? Array.Empty<string>(), pair.Value);
+            {
+                var retained = byPlayer.TryGetValue(pair.Key, out var selected) ? KeepSelectedWeb(selected, pair.Value) : Resolve(pair.Value);
+                if (retained.Length > 0) byPlayer[pair.Key] = retained;
+            }
         }
         if (!revision.GameOnlyRecovery && general.Length == 0 && (missingWebEvidence || revision.General.Length > 0))
         {

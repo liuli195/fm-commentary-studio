@@ -71,8 +71,9 @@ internal static class BackgroundPreparationCheck
             var webPlayer = web with { Id = "old-player", Kind = "player", Subject = "21", Text = "已选的旧球员故事。" };
             var unused = web with { Id = "unused", Text = "未选的旧故事。" };
             var obsolete = web with { Id = "obsolete", Source = "game", Career = scope.Career };
-            new BackgroundLibrary(new[] { web, webPlayer, unused, obsolete }.ToDictionary(e => e.Id),
-                new() { [scope.MatchKey] = new(new[] { web.Id }, new() { [21] = new[] { webPlayer.Id } }) }).Save(folder, publish => publish());
+            var gamePlayer = obsolete with { Id = "old-game-player", Kind = "player", Subject = "22", Text = "第二名球员原有的存档履历。" };
+            new BackgroundLibrary(new[] { web, webPlayer, unused, obsolete, gamePlayer }.ToDictionary(e => e.Id),
+                new() { [scope.MatchKey] = new(new[] { web.Id }, new() { [21] = new[] { webPlayer.Id }, [22] = new[] { gamePlayer.Id } }) }).Save(folder, publish => publish());
         }
         var attempts = 0;
         using var http = new HttpClient(new TestHttpHandler(async request =>
@@ -178,6 +179,9 @@ internal static class BackgroundPreparationCheck
             {
                 var general = await BackgroundPlaybackCheck.Write(reopened, scope, 0);
                 var player = await BackgroundPlaybackCheck.Write(reopened, scope, 21, name: "已确认球员");
+                var unchangedPlayer = reopened.ForWriting(scope, 22).Render(500);
+                if (!unchangedPlayer.Contains("第二名球员原有的存档履历。"))
+                    throw new InvalidDataException("Game-only recovery must retain a still-valid player selection when no new group exists.");
                 if (!general.Contains("已选的旧球队故事。") || general.Contains("已选的旧球员故事。") ||
                     !player.Contains("已选的旧球员故事。") || player.Contains("未选的旧故事。"))
                     throw new InvalidDataException("Game-only replacement must retain just the web choices previously selected for each group.");
