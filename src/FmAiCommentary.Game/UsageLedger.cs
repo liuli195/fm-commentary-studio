@@ -9,7 +9,7 @@ using System.Threading.Tasks;
 
 namespace FmAiCommentary;
 
-internal readonly record struct CacheUsage(long? Read, long? Missed, long? Written)
+internal readonly record struct CacheUsage(long? Read, long? Missed, long? Written, long Measured, long Requests)
 {
     internal decimal? HitRate => Read + Missed is > 0 ? (decimal?)Read / (Read + Missed) : null;
 
@@ -17,7 +17,8 @@ internal readonly record struct CacheUsage(long? Read, long? Missed, long? Writt
         read is >= 0 && (!input.HasValue || read <= input) ? read : null;
 
     public static CacheUsage operator +(CacheUsage left, CacheUsage right) => new(
-        Sum(left.Read, right.Read), Sum(left.Missed, right.Missed), Sum(left.Written, right.Written));
+        Sum(left.Read, right.Read), Sum(left.Missed, right.Missed), Sum(left.Written, right.Written),
+        left.Measured + right.Measured, left.Requests + right.Requests);
 
     private static long? Sum(long? left, long? right) =>
         left.HasValue && right.HasValue ? left.Value + right.Value : left ?? right;
@@ -467,10 +468,11 @@ internal sealed class UsageLedger
 
     private static CacheUsage ReadCache(Entry entry)
     {
+        if (entry.Kind != "text") return default;
         var written = entry.CacheWrite is >= 0 ? entry.CacheWrite : null;
         var read = CacheUsage.ValidRead(entry.Input, entry.CacheRead);
         return entry.Input.HasValue && read.HasValue
-            ? new(read, entry.Input - read, written) : new(read == 0 ? 0 : null, null, written);
+            ? new(read, entry.Input - read, written, 1, 1) : new(read == 0 ? 0 : null, null, written, 0, 1);
     }
 
     private static Entry MergeTextUsage(Entry known, Entry incoming)
@@ -481,7 +483,7 @@ internal sealed class UsageLedger
         return known with { Input = input, Output = output,
             CacheRead = CacheUsage.ValidRead(input, known.CacheRead) ??
                 (sameInput ? CacheUsage.ValidRead(input, incoming.CacheRead) : null),
-            CacheWrite = known.CacheWrite ?? (sameInput ? incoming.CacheWrite : null),
+            CacheWrite = known.CacheWrite is >= 0 ? known.CacheWrite : sameInput && incoming.CacheWrite is >= 0 ? incoming.CacheWrite : null,
             UsageReason = input.HasValue && output.HasValue ? null : incoming.UsageReason ?? known.UsageReason };
     }
 

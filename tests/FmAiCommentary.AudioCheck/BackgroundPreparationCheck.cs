@@ -57,6 +57,7 @@ internal static class BackgroundPreparationCheck
         var ledger = new UsageLedger(Path.Combine(folder, "usage"));
         ledger.ObserveMatch(10, 0, 0, 0, MatchMode.Highlights, true);
         var matchId = (await ledger.ReadMatchesAsync()).Matches.Single().Id;
+        ledger.ObserveMatch(11, 0, 0, 0, MatchMode.Highlights, true);
         scope = scope with { UsageMatchId = matchId };
         var attempts = 0;
         using var http = new HttpClient(new TestHttpHandler(async request =>
@@ -169,9 +170,11 @@ internal static class BackgroundPreparationCheck
         preparing.Prepare(scope, settings);
         await Until(() => log.Any(m => m.Contains(unfinished == null ? "本场背景整理完成" : "背景整理失败")), "The selected model bypassed shared background preparation: " + format);
         if (!await ledger.FlushAsync()) throw new InvalidDataException("Background usage was not saved.");
-        var counted = (await new UsageLedger(Path.Combine(folder, "usage")).ReadMatchesAsync()).Find(matchId).Models.Single();
+        var history = await new UsageLedger(Path.Combine(folder, "usage")).ReadMatchesAsync();
+        var counted = history.Find(matchId).Models.Single();
         if (counted.Requests != attempts || counted.Input != 100 * attempts ||
-            counted.Cache.Read != 40 * (attempts - 1) || counted.Cache.Missed != 100 + 60 * (attempts - 1))
+            counted.Cache.Read != 40 * (attempts - 1) || counted.Cache.Missed != 100 + 60 * (attempts - 1) ||
+            history.Matches.Single(m => m.Id != matchId).Models.Length != 0)
             throw new InvalidDataException("Each background request must record its own cache usage against the original match.");
         var expectedCount = !supportsSearch ? 0 : format == ModelChoice.AnthropicMessages ? flash ? 3 : 2 : failure && format == ModelChoice.ChatCompletions ? 0 : 1;
         if (!log.Any(x => x.Contains($"网页查询 {expectedCount} 次")))
@@ -288,8 +291,11 @@ internal static class BackgroundPreparationCheck
             throw new InvalidDataException("The writer must receive the same optional multi-date topic after reopening.");
     }
 
-    private static async Task CheckRejectedSearchRetry()
+    private static async Task CheckRejectedSearchRetry(string directory)
     {
+        var ledger = new UsageLedger(Path.Combine(directory, "rejected-search"));
+        ledger.ObserveMatch(10, 0, 0, 0, MatchMode.Highlights, true);
+        var matchId = (await ledger.ReadMatchesAsync()).Matches.Single().Id;
         var attempts = 0;
         using var http = new HttpClient(new TestHttpHandler(async request =>
         {
@@ -301,17 +307,20 @@ internal static class BackgroundPreparationCheck
             using var input = JsonDocument.Parse(root.GetProperty("input")[0].GetProperty("content")[0].GetProperty("text").GetString());
             if (root.TryGetProperty("tools", out _) || input.RootElement.GetProperty("allowWeb").GetBoolean())
                 throw new InvalidDataException("A retry after tool rejection must explicitly prohibit web search.");
-            var message = JsonSerializer.Serialize(new { status = "completed", output = new[] {
+            var message = JsonSerializer.Serialize(new { status = "completed",
+                usage = new { input_tokens = 100, output_tokens = 5, input_tokens_details = new { cached_tokens = 40 } }, output = new[] {
                 new { type = "message", role = "assistant", status = "completed", content = new[] { new { type = "output_text",
                     text = """{"players":[],"teams":[],"competitions":[],"general":[],"byPlayer":{}}""" } } } } });
             return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(message) };
         }));
         var scope = BackgroundScope.For(new FixtureDisplayNames("甲队", "乙队", "杯赛"),
-            "2026-10-10", Array.Empty<MatchPlayer>(), null);
-        var reply = await new BackgroundSearchClient(http).Organize(scope, Array.Empty<LibraryEntry>(),
+            "2026-10-10", Array.Empty<MatchPlayer>(), null) with { UsageMatchId = matchId };
+        var reply = await new BackgroundSearchClient(http, ledger.BeginBackgroundSearch).Organize(scope, Array.Empty<LibraryEntry>(),
             new("writer", "test", "https://example.invalid/responses", ModelChoice.Responses),
             DateTime.UtcNow, _ => { }, CancellationToken.None);
-        if (attempts != 2 || !reply.ToolFailed)
+        var usage = (await ledger.ReadMatchesAsync()).Find(matchId).Models.Single();
+        if (attempts != 2 || !reply.ToolFailed || usage.Requests != 2 ||
+            (usage.Cache.Read, usage.Cache.Missed, usage.Cache.Measured, usage.Cache.Requests) != (40L, 60L, 1L, 2L))
             throw new InvalidDataException("A rejected background search should retry offline exactly once.");
     }
 
@@ -320,7 +329,7 @@ internal static class BackgroundPreparationCheck
         var directory = Path.Combine(Path.GetTempPath(), "fm-background-" + Guid.NewGuid().ToString("N"));
         try
         {
-            await CheckRejectedSearchRetry();
+            await CheckRejectedSearchRetry(directory);
             foreach (var format in new[] { ModelChoice.ChatCompletions, ModelChoice.Responses, ModelChoice.AnthropicMessages })
             {
                 await CheckSharedFlashLibrary(directory, format, "deepseek-flash");

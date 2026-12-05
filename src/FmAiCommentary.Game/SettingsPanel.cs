@@ -495,7 +495,7 @@ public sealed partial class MatchPlaybackProbe
             var cache = readable ? totals.Cache : default;
             SetCacheNumber(usageCacheMissed, cache.Missed);
             SetCacheNumber(usageCacheRead, cache.Read);
-            SetCacheRate(usageCacheRate, cache.HitRate);
+            SetCacheRate(usageCacheRate, cache);
             var rows = new[] { (totals?.Input, totals?.UnknownInput), (totals?.Output, totals?.UnknownOutput), (totals?.Voice, totals?.UnknownVoice) };
             var hasMissing = false;
             for (int row = 0; row < rows.Length; row++)
@@ -738,7 +738,7 @@ public sealed partial class MatchPlaybackProbe
             {
                 SetCacheNumber(AddCacheNumber(cacheMissed), row.Cache.Missed);
                 SetCacheNumber(AddCacheNumber(cacheRead), row.Cache.Read);
-                SetCacheRate(AddCacheRate(cacheRead), row.Cache.HitRate);
+                SetCacheRate(AddCacheRate(cacheRead), row.Cache);
                 AddMatchAmount(amounts, "输入 ", "词元", row.Requests, row.Input, row.MissingInput);
                 AddMatchAmount(amounts, "输出 ", "词元", row.Requests, row.Output, row.MissingOutput);
             }
@@ -779,8 +779,11 @@ public sealed partial class MatchPlaybackProbe
         cell.Number.Set(cell.Label, amount, "", "词元", "", "—");
 
     [HideFromIl2Cpp]
-    private static void SetCacheRate(Label label, decimal? rate) =>
-        label.text = rate is decimal value ? $"缓存命中率 {value:0.#%}" : "缓存命中率 —";
+    private static void SetCacheRate(Label label, CacheUsage cache)
+    {
+        label.text = cache.HitRate is decimal value ? $"缓存命中率 {value:0.#%}" : "缓存命中率 —";
+        label.tooltip = cache.Measured < cache.Requests ? $"缓存读数覆盖 {cache.Measured:N0}/{cache.Requests:N0} 笔" : "";
+    }
 
     [HideFromIl2Cpp]
     private void AddMatchAmount(VisualElement parent, string prefix, string unit, long requests, long known, long missing)
