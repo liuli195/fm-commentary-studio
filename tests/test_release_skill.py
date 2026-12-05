@@ -3,12 +3,13 @@ from pathlib import Path
 
 
 class ReleaseSkillTests(unittest.TestCase):
-    def test_claude_entry_points_to_shared_release_skill(self):
+    def test_claude_entry_records_path_to_shared_release_skill(self):
         repo = Path(__file__).resolve().parents[1]
         claude_entry = repo / ".claude" / "skills" / "fm-release"
         shared_skill = repo / ".agents" / "skills" / "fm-release"
 
-        # Git may check out symlinks as text on Windows.
+        # Git may check out symlinks as text on Windows. This checks the
+        # recorded target; native skill discovery requires a real link.
         if claude_entry.is_symlink():
             target = claude_entry.readlink()
         else:
