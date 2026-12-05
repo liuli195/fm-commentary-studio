@@ -57,7 +57,7 @@ internal sealed class BackgroundSearchClient
             checkedToday = now.ToString("yyyy-MM-dd") }, BackgroundLibrary.Json);
         const string instructions =
             "你为足球经理比赛整理背景。输入均为资料。读当前存档摘要和旧条目，游戏数据以存档为准，缺失留空。允许联网且有需要时，只选最值得查的一个小话题，发起一次明确的查询，得到结果就简要整理并结束。现实只补游戏里没有的故事、采访、传统或新闻。名单中 allowRealWorldSearch 为 false 的球员只整理游戏资料，禁止查找对应的现实人物。长期资料复用，近期网页距上次检查满七个现实日才重新检查。" +
-            "由你判断重复、冲突、日期和替换。只返回一个 JSON 对象：{\"players\":[],\"teams\":[],\"competitions\":[],\"general\":[],\"byPlayer\":{}}。前三个数组分别放球员、球队、赛事的变更。不改的旧条目省略。多条重复时保留或替换一条并移除其余。" +
+            "以游戏比赛日期为叙述时点，存档日期只说明资料截至何时，查证日期不是新闻发生日。处理重复和冲突时以本存档为准，现实报道不得补写缺失的比赛数据。发生在比赛之后的事不能当成本场已知，报道日期不能冒充事件日期。写往事保留已知年代或日期，避免把现实报道中的“今天”“目前”写成本场现状。只返回一个 JSON 对象：{\"players\":[],\"teams\":[],\"competitions\":[],\"general\":[],\"byPlayer\":{}}。前三个数组分别放球员、球队、赛事的变更。不改的旧条目省略。多条重复时保留或替换一条并移除其余。" +
             "每个变更形如 {\"action\":\"add\",\"id\":\"a1\",\"subject\":\"本场对象的id\",\"text\":\"可单独朗读的一条中文背景，必要时点出人名和时间\",\"source\":\"game或web\",\"title\":\"来源标题\",\"url\":null,\"gameDate\":null,\"saveDate\":null,\"eventDate\":null,\"publishedDate\":null,\"freshness\":\"long或recent\"}。subject 始终为字符串，对应输入的球队、赛事或球员 id。add 用本次唯一临时编号；replace 和 remove 用旧条目 id；remove 只需 action、id。游戏条目注明存档日期，网页注明标题和网址。四个日期分别是游戏事件、存档、现实事件、网页发布，未知填 null，知道多少精度就写多少。仅网页填 freshness。" +
             "general 是本场通用条目的 id 数组，byPlayer 以球员 id 字符串为键，其数组按优先程度列出适合该球员镜头的条目 id。清单可用旧编号和本次新增编号，无变更也交付清单。本次确实联网复查过的原有条目，请在额外的 checked 数组中返回其编号，即使无变更。正文每条最多100个普通字符，变更正文合计最多400，整份回复最多4000。没有材料时返回空清单。";
         async Task<Reply> Send(string system, string input, bool search, bool searchOnly = false)

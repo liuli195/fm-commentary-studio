@@ -2029,13 +2029,14 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
     }
 
     [HideFromIl2Cpp]
-    private BackgroundScope CreateBackgroundScope(SaveFileVersion file, SavedMatchHistory saved)
+    private BackgroundScope CreateBackgroundScope(SaveFileVersion file)
     {
         var fixture = ReadLeagueFixture();
         var fixtureId = ReadFixtureId(out _);
-        return BackgroundScope.For(fixtureText, matchDate.Date, roster, saved, fixture)
+        var reading = savedHistory.Reading(file);
+        return BackgroundScope.For(fixtureText, matchDate.Date, roster, savedHistory.Ready(file), fixture)
             .ForCareer(file, backgroundSession + "/" + savedCareer.Generation, fixture, savedCareer) with
-            { FixtureId = fixtureId, WaitingForSave = fixtureId <= 0 || savedCareer.IsSaving || savedHistory.Reading(file), UsageMatchId = usageLedger.MatchForFixture(fixtureId) };
+            { FixtureId = fixtureId, WaitingForSave = fixtureId <= 0 || savedCareer.IsSaving || reading, UsageMatchId = usageLedger.MatchForFixture(fixtureId) };
     }
 
     [HideFromIl2Cpp]
@@ -2060,7 +2061,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
             }
             matchDate.Observe(bindings, this);
             savedHistory.ReportStatus(file, roster.Length, matchDate.Date, Record);
-            backgroundScope = CreateBackgroundScope(file, savedHistory.Ready(file));
+            backgroundScope = CreateBackgroundScope(file);
             background.Prepare(backgroundScope, configuration?.BackgroundSearch);
         }
         catch (Exception)

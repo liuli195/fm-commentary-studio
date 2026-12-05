@@ -35,7 +35,11 @@ internal static class BackgroundGapCheck
         Check(PluginConfiguration.Load(config).MatchBackgroundMaxCharacters == 500, "Existing configs without the new field must use 500.");
 
         var roster = new[] { new MatchPlayer(21, "Home", "同名"), new MatchPlayer(23, "Home", "同名") };
-        var saved = new SavedMatchHistory("2026-09-01", new[] { new SavedLeagueAppearance(21, 31, "旧俱乐部", 8) });
+        var saved = new SavedMatchHistory("2026-09-01", new[] { new SavedLeagueAppearance(21, 31, "旧俱乐部", 8) })
+        {
+            Season = JsonSerializer.SerializeToElement(new[] { new { PlayerId = 21, Starts = 10, Goals = 6, Assists = (int?)null } }),
+            Meetings = JsonSerializer.SerializeToElement(new[] { new { Date = "2026-08-01", Home = "主队", Away = "客队", HomeGoals = 2, AwayGoals = 1 } })
+        };
         var scope = BackgroundScope.For(new FixtureDisplayNames("主队", "客队", "杯赛"), "2026-09-03", roster, saved) with { Career = "a", FixtureId = 100 };
         var log = new ConcurrentQueue<string>();
         var calls = 0;
@@ -50,10 +54,14 @@ internal static class BackgroundGapCheck
             Check(request.RequestUri.AbsoluteUri == settings.WriterEndpoint, "Must use the entire configured endpoint.");
             using var sent = JsonDocument.Parse(body.GetProperty("messages")[0].GetProperty("content").GetString());
             Check(sent.RootElement.GetProperty("saved").GetArrayLength() == 1, "Current game evidence missing during organization.");
+            var season = sent.RootElement.GetProperty("season")[0];
+            Check(season.GetProperty("Goals").GetInt32() == 6 && season.GetProperty("Assists").ValueKind == JsonValueKind.Null &&
+                sent.RootElement.GetProperty("meetings")[0].GetProperty("Date").GetString() == "2026-08-01",
+                "Saved season and meeting evidence including missing fields must reach the organizer.");
             if (stage == 1) oldId = sent.RootElement.GetProperty("existing").EnumerateArray()
                 .Single(e => e.GetProperty("text").GetString() == "队史0。").GetProperty("id").GetString();
             var teams = stage == 0 ? Enumerable.Range(0, 8).Select(i => (object)new
-                { action = "add", id = "t" + i, subject = "主队", text = $"队史{i}。", source = "web", freshness = "long", title = "球队史", url = "https://example.org/club", eventDate = "1992" }).ToArray()
+                { action = "add", id = "t" + i, subject = "主队", text = $"队史{i}。", source = "web", freshness = "long", title = "球队史", url = "https://example.org/club", eventDate = "1992", publishedDate = "2026-10" }).ToArray()
                 : stage == 1 ? new object[] { new { action = "replace", id = oldId, subject = "主队", text = "新版队史。", source = "web", freshness = "long", title = "新版球队史", url = "https://example.org/new" } } : Array.Empty<object>();
             var player = stage == 0 ? new object[] { new { action = "add", id = "p", subject = "21", text = "球员往事。", source = "game", saveDate = saved.SavedDate } } : Array.Empty<object>();
             if (stage == 3) teams = new object[] { new { action = "add", id = "unverified", subject = "主队", text = "没有搜索的故事。", source = "web",
@@ -92,13 +100,13 @@ internal static class BackgroundGapCheck
         organizer.Prepare(scope, settings);
         await BackgroundPreparationCheck.Until(() => log.Any(m => m.Contains("本场背景整理完成")), "Initial library missing.");
         var known = await BackgroundPlaybackCheck.Write(organizer, scope, 21);
-        Check(known.StartsWith("\n可选背景：\n球员往事。\n队史0。") && known.Contains("队史7。") && known.Split("队史0。").Length == 2,
+        Check(known.StartsWith("\n可选背景：\n（存档截至2026-09-01）球员往事。\n（现实事件1992，发布2026-10）队史0。") && known.Contains("队史7。") && known.Split("队史0。").Length == 2,
             "The writer must see the confirmed player's preferred story, followed by all eight distinct general stories.");
         var ambiguous = await BackgroundPlaybackCheck.Write(organizer, scope, 0);
         Check(!ambiguous.Contains("球员往事。") && ambiguous.Contains("队史7。"), "Ambiguous names must get general material.");
         Check(await BackgroundPlaybackCheck.Write(organizer, scope, 21, 0) == "", "Zero must omit the entire optional block.");
-        Check(await BackgroundPlaybackCheck.Write(organizer, scope, 21, 12) == "\n可选背景：\n球员往事。", "The heading and separator must fit the player's same limit.");
-        Check((await BackgroundPlaybackCheck.Write(organizer, scope, 21, 11)) == "\n可选背景：\n队史0。", "A whole item that does not fit must yield to a shorter one.");
+        Check(await BackgroundPlaybackCheck.Write(organizer, scope, 21, 28) == "\n可选背景：\n（存档截至2026-09-01）球员往事。", "The heading and separator must fit the player's same limit.");
+        Check((await BackgroundPlaybackCheck.Write(organizer, scope, 21, 27)) == "", "A whole item that does not fit must yield to a shorter one.");
         Check(calls == 1, "Opening the writer must never call the organizer.");
         string exact = new('界', 493);
         var exactMaterials = new MatchBackgroundMaterials(Array.Empty<SavedMatchFact>(), Array.Empty<BackgroundFact>())
@@ -202,7 +210,12 @@ internal static class BackgroundGapCheck
         var versionFolder = Path.Combine(directory, "versioned");
         var versionLog = new ConcurrentQueue<string>();
         using var versioned = new MatchBackground(versionFolder, new BackgroundSearchClient(http), versionLog.Enqueue);
-        versioned.Prepare(Version() with { FixtureId = 900 }, settings);
+        var initial = Version() with { FixtureId = 900 };
+        var beforeRoster = calls;
+        versioned.Prepare(initial with { Saved = null, Roster = Array.Empty<MatchPlayer>() }, settings);
+        await Task.Delay(125);
+        Check(calls == beforeRoster, "A trusted save without its roster must not consume this fixture's only preparation.");
+        versioned.Prepare(initial, settings);
         await BackgroundPreparationCheck.Until(() => versionLog.Any(m => m.Contains("本场背景整理完成")), "Revision A was not saved.");
         session.Saving(careerPath);
         File.AppendAllText(careerPath, "B");

@@ -11,6 +11,23 @@ internal sealed record LibraryEntry(string Id, string Kind, string Subject, stri
     string Url, string GameDate, string SaveDate, string EventDate, string PublishedDate, string Freshness,
     DateTime CheckedUtc, DateTime SavedUtc, string Career)
 {
+    internal string ForWriter()
+    {
+        var dates = new List<string>(2);
+        if (Source == "game")
+        {
+            if (!string.IsNullOrWhiteSpace(GameDate)) dates.Add("游戏事件" + GameDate);
+            if (!string.IsNullOrWhiteSpace(SaveDate)) dates.Add("存档截至" + SaveDate);
+        }
+        else
+        {
+            if (!string.IsNullOrWhiteSpace(EventDate)) dates.Add("现实事件" + EventDate);
+            if (!string.IsNullOrWhiteSpace(PublishedDate)) dates.Add((dates.Count == 0 ? "现实报道发布" : "发布") + PublishedDate);
+        }
+        var reference = dates.Count == 0 ? (Source == "game" ? "存档资料" : "现实资料") : string.Join("，", dates);
+        return $"（{reference}）{Text}";
+    }
+
     public string SavedVersionKey { get; init; }
     public long SaveRevision { get; init; }
     public BackgroundSubject LegacySubject { get; init; }
@@ -103,11 +120,11 @@ internal sealed record BackgroundLibrary(Dictionary<string, LibraryEntry> Entrie
         if (Matches.TryGetValue(scope.MatchKey, out var selection) || Matches.TryGetValue(CanonicalMatchKey(scope), out selection))
         {
             if (selection.Players.TryGetValue(player, out var priority))
-                return priority.Concat(selection.General).Distinct().Where(relevant.ContainsKey).Select(id => relevant[id].Text);
+                return priority.Concat(selection.General).Distinct().Where(relevant.ContainsKey).Select(id => relevant[id].ForWriter());
             var general = selection.General.Where(relevant.ContainsKey).Select(id => relevant[id]);
-            return playerEntries.Select(e => e.Text).Concat(saved).Concat(general.Select(e => e.Text)).Distinct();
+            return playerEntries.Select(e => e.ForWriter()).Concat(saved).Concat(general.Select(e => e.ForWriter())).Distinct();
         }
-        return playerEntries.Select(e => e.Text).Concat(saved).Concat(relevant.Values.Where(e => e.Kind != "player").Select(e => e.Text));
+        return playerEntries.Select(e => e.ForWriter()).Concat(saved).Concat(relevant.Values.Where(e => e.Kind != "player").Select(e => e.ForWriter()));
     }
 
     internal BackgroundLibrary Apply(BackgroundScope scope, BackgroundRevision revision, DateTime now)
