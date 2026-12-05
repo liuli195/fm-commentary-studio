@@ -207,7 +207,7 @@ internal sealed class MatchBackground : IDisposable
             {
                 configured = settings;
                 searchUnavailable = settings != null && (settings.SearchEndpoint == null || string.IsNullOrWhiteSpace(settings.Model));
-                if (searchUnavailable) report("当前模型配置未启用可用的响应式网页搜索接口，仅使用已有背景资料。");
+                if (searchUnavailable) report("当前模型配置未启用可用的网页搜索接口，仅使用已有背景资料。");
                 settingsRevision++;
                 retryAfter = null;
                 initial.Clear();
@@ -537,6 +537,11 @@ internal sealed class MatchBackground : IDisposable
                 lock (gate) if (revision == settingsRevision) searchUnavailable = true;
                 Defer(work, revision, TimeSpan.Zero);
                 report("当前写词服务或模型未接受网页搜索，仅使用已有背景资料。");
+            }
+            catch (BackgroundSearchSkipped)
+            {
+                Defer(work, revision, TimeSpan.FromMinutes(2));
+                report("本次模型没有执行网页搜索，仅使用已有背景资料。");
             }
             catch (OperationCanceledException)
             {

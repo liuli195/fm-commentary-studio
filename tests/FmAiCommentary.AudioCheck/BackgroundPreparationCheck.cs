@@ -56,6 +56,40 @@ internal static class BackgroundPreparationCheck
         })) };
     }
 
+    private static async Task CheckMessagesSearch()
+    {
+        const string endpoint = "https://example.org/tenant/anthropic/v1/messages?scope=demo";
+        const string source = "https://example.org/archive";
+        var subject = new BackgroundSubject("球队", "甲队", "", "队史");
+        var text = "1998-10-10 | 甲队 | - | 甲队的球场在当天启用。";
+        using var http = new HttpClient(new TestHttpHandler(async request =>
+        {
+            using var json = JsonDocument.Parse(await request.Content.ReadAsStringAsync());
+            var body = json.RootElement;
+            if (request.RequestUri.AbsoluteUri != endpoint || request.Headers.GetValues("x-api-key").Single() != "same-key" ||
+                request.Headers.GetValues("anthropic-version").Single() != "2023-06-01" ||
+                body.GetProperty("model").GetString() != "deepseek-v4-pro" ||
+                body.GetProperty("tools")[0].GetProperty("type").GetString() != "web_search_20250305" ||
+                body.GetProperty("messages")[0].GetProperty("role").GetString() != "user")
+                throw new InvalidDataException("Standard Messages search must use the selected writer endpoint, key, model and protocol.");
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(new
+            {
+                type = "message", role = "assistant", stop_reason = "end_turn",
+                usage = new { input_tokens = 8, output_tokens = 4, server_tool_use = new { tool_search = 1 } },
+                content = new object[]
+                {
+                    new { type = "server_tool_use", id = "query", name = "web_search" },
+                    new { type = "web_search_tool_result", tool_use_id = "query", content = new[] { new { type = "web_search_result", url = source, title = "官方历史" } } },
+                    new { type = "text", text, citations = new[] { new { type = "web_search_result_location", url = source, title = "官方历史", cited_text = "甲队的球场于1998年10月10日启用。" } } },
+                }
+            })) };
+        }));
+        var fact = await new BackgroundSearchClient(http).Search(subject, "2026-10-10",
+            new("deepseek-v4-pro", "same-key", endpoint, ModelChoice.AnthropicMessages), _ => { }, default);
+        if (fact?.Url != source || fact.EventDate != "1998-10-10")
+            throw new InvalidDataException("Standard Messages search did not return the verified fact and citation.");
+    }
+
     private static async Task CheckStreamedSearch(BackgroundSubject subject, string date)
     {
         using var cited = Cited(subject.Name);
@@ -597,6 +631,7 @@ internal static class BackgroundPreparationCheck
 
     internal static async Task Run(ModelChoice voice, string speechResponse)
     {
+        await CheckMessagesSearch();
         var waiting = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
         var sent = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
         var calls = 0;
