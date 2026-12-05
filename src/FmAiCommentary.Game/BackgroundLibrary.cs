@@ -11,6 +11,12 @@ internal sealed record LibraryEntry(string Id, string Kind, string Subject, stri
     string Url, string GameDate, string SaveDate, string EventDate, string PublishedDate, string Freshness,
     DateTime CheckedUtc, DateTime SavedUtc, string Career)
 {
+    public string Topic { get; init; }
+
+    // Some older files named the web publication title explicitly.
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string SourceTitle { get => null; init { if (Title == null) Title = value; } }
+
     internal string ForWriter()
     {
         var dates = new List<string>(2);
@@ -25,7 +31,7 @@ internal sealed record LibraryEntry(string Id, string Kind, string Subject, stri
             if (!string.IsNullOrWhiteSpace(PublishedDate)) dates.Add((dates.Count == 0 ? "现实报道发布" : "发布") + PublishedDate);
         }
         var reference = dates.Count == 0 ? (Source == "game" ? "存档资料" : "现实资料") : string.Join("，", dates);
-        return $"（{reference}）{Text}";
+        return string.IsNullOrWhiteSpace(Topic) ? $"（{reference}）{Text}" : $"（{reference}）{Topic}：{Text}";
     }
 
     public string SavedVersionKey { get; init; }
@@ -33,10 +39,10 @@ internal sealed record LibraryEntry(string Id, string Kind, string Subject, stri
     public BackgroundSubject LegacySubject { get; init; }
 }
 internal sealed record BackgroundSelection(string[] General, Dictionary<int, string[]> Players);
-internal sealed record LibraryChange(string Action, string Id, string Subject, string Text, string Source, string Title,
-    string Url, string GameDate, string SaveDate, string EventDate, string PublishedDate, string Freshness)
+internal sealed record LibraryChange(string Action, string Id, string Subject, string Topic, string Text, string Source, string Title,
+    string Url, string Freshness)
 {
-    internal bool HasSource(bool searched) => Source != "web" || searched && !string.IsNullOrWhiteSpace(Title) &&
+    internal bool HasSource(bool searched) => Source != "web" || searched &&
         Uri.TryCreate(Url, UriKind.Absolute, out var address) && address.Scheme is "http" or "https";
 }
 internal sealed record BackgroundRevision(LibraryChange[] Players, LibraryChange[] Teams, LibraryChange[] Competitions,
@@ -181,16 +187,20 @@ internal sealed record BackgroundLibrary(Dictionary<string, LibraryEntry> Entrie
                 missingWebEvidence |= !revision.Searched;
                 continue;
             }
-            if (string.IsNullOrWhiteSpace(row.Text) || row.Subject == null || !objects[kind].Contains(row.Subject) ||
+            if (string.IsNullOrWhiteSpace(row.Topic) || string.IsNullOrWhiteSpace(row.Text) || row.Subject == null || !objects[kind].Contains(row.Subject) ||
                 row.Source is not ("game" or "web") || row.Source == "game" && scope.Saved == null ||
                 kind == "player" && row.Source == "web" && !scope.Roster.Any(p => p.KnownRealPlayer && p.Id.ToString() == row.Subject) ||
-                row.Source == "web" && row.Freshness is not ("recent" or "long"))
+                row.Source == "web" && row.Freshness is not (null or "recent" or "long"))
                 throw new InvalidDataException("背景正文、对象或来源格式错误。");
             var id = row.Action == "add" ? Guid.NewGuid().ToString("N") : row.Id;
             known[row.Id] = id;
-            entries[id] = new(id, kind, row.Subject, row.Text, row.Source, row.Title,
-                row.Url, row.GameDate, row.SaveDate,
-                row.EventDate, row.PublishedDate, row.Freshness, now, now, row.Source == "game" ? Origin(scope) : null) { SaveRevision = row.Source == "game" ? scope.SaveRevision : 0, SavedVersionKey = row.Source == "game" ? scope.SavedVersionKey : null };
+            var game = row.Source == "game";
+            var sameWebSource = !game && existing?.Source == "web" && existing.Url == row.Url;
+            entries[id] = new(id, kind, row.Subject, row.Text, row.Source,
+                game ? null : row.Title ?? (sameWebSource ? existing.Title : null), game ? null : row.Url, null,
+                game ? scope.Saved.SavedDate : null, null, null,
+                game ? null : row.Freshness ?? (sameWebSource ? existing.Freshness : null) ?? "recent", now, now, game ? Origin(scope) : null)
+                { Topic = row.Topic, SaveRevision = game ? scope.SaveRevision : 0, SavedVersionKey = game ? scope.SavedVersionKey : null };
         }
 
         if (revision.Searched)

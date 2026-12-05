@@ -57,7 +57,7 @@ internal static class BackgroundPreparationCheck
         config["activeTextModel"] = selected["id"].GetValue<string>();
         File.WriteAllText(path, config.ToJsonString());
         var settings = PluginConfiguration.Load(path).BackgroundSearch;
-        const string story = "俱乐部创办时，球迷亲手搭起了看台。";
+        const string story = "据2024年4月报道，俱乐部创办时，球迷亲手搭起了看台。";
         const string url = "https://example.org/archive";
         var log = new ConcurrentQueue<string>();
         var scope = BackgroundScope.For(new FixtureDisplayNames("甲队", "乙队", "杯赛"), "2026-10-10",
@@ -105,7 +105,7 @@ internal static class BackgroundPreparationCheck
                 format == ModelChoice.AnthropicMessages && request.Headers.GetValues("anthropic-version").Single() != "2023-06-01")
                 throw new InvalidDataException("The configured identity and protocol credential were not preserved.");
             var result = JsonSerializer.Serialize(new { players = Array.Empty<object>(), teams = new[] { new { action = "add", id = "club",
-                subject = "甲队", text = story, source = "web", title = "队史", url, eventDate = "2024-04", freshness = "recent" } },
+                subject = "甲队", topic = "球队往事", text = story, source = "web", title = "队史", url, eventDate = "2024-04", freshness = "recent" } },
                 competitions = Array.Empty<object>(), general = new[] { "club" }, byPlayer = new { } });
             if (flash && attempts == 2)
             {
@@ -126,7 +126,7 @@ internal static class BackgroundPreparationCheck
             if (recovery != null && attempts == 2)
             {
                 var rows = Enumerable.Range(0, recovery == "empty" ? 0 : 8).Select(i => new { action = "add", id = "item" + i,
-                    subject = "甲队", text = new string('字', i == 0 ? 55 : 50), source = i < 5 ? "game" : "web",
+                    subject = "甲队", topic = "球队往事", text = new string('字', i == 0 ? 55 : 50), source = i < 5 ? "game" : "web",
                     title = "测试", url = i < 5 ? null : url, freshness = i < 5 ? null : "long" }).ToArray();
                 result = JsonSerializer.Serialize(new { players = Array.Empty<object>(), teams = rows, competitions = Array.Empty<object>(),
                     general = rows.Select(r => r.id), byPlayer = new { } }, BackgroundLibrary.Json);
@@ -141,9 +141,9 @@ internal static class BackgroundPreparationCheck
                     input.RootElement.GetProperty("saved").GetArrayLength() != 1 || input.RootElement.GetProperty("existing").EnumerateArray().Any(r => r.GetProperty("source").GetString() != "game"))
                     throw new InvalidDataException("Recovery must use only current game evidence and existing game rows, without search.");
                 result = JsonSerializer.Serialize(new { players = Array.Empty<object>(),
-                    teams = new[] { new { action = "add", id = "game", subject = "甲队", text = "存档中的已知履历。", source = "game", title = "存档", url = (string)null, freshness = (string)null },
-                        new { action = "add", id = "web", subject = "甲队", text = story + new string('字', 101), source = "web", title = "不应加入", url, freshness = "long" } }.Concat(
-                        recovery == "empty" ? new[] { new { action = "remove", id = "obsolete", subject = "甲队", text = new string('删', 101), source = "game", title = "存档", url = (string)null, freshness = (string)null } } : Array.Empty<object>()),
+                    teams = new[] { new { action = "add", id = "game", subject = "甲队", topic = "球队往事", text = "存档中的已知履历。", source = "game", title = "存档", url = (string)null, freshness = (string)null },
+                        new { action = "add", id = "web", subject = "甲队", topic = "球队往事", text = story + new string('字', 101), source = "web", title = "不应加入", url, freshness = "long" } }.Concat(
+                        recovery == "empty" ? new[] { new { action = "remove", id = "obsolete", subject = "甲队", topic = "球队往事", text = new string('删', 101), source = "game", title = "存档", url = (string)null, freshness = (string)null } } : Array.Empty<object>()),
                     competitions = Array.Empty<object>(), general = new[] { "game", "web" }, byPlayer = new System.Collections.Generic.Dictionary<string, string[]> { ["21"] = new[] { "game" } } });
             }
             if (isFlashSearch) result = "A short source summary.";
@@ -202,7 +202,7 @@ internal static class BackgroundPreparationCheck
                 refreshCalls++;
                 using var json = JsonDocument.Parse(await request.Content.ReadAsStringAsync());
                 var question = json.RootElement.GetProperty("messages")[0].GetProperty("content").GetString();
-                if (!question.Contains(story) || !question.Contains("2024-04") || !question.Contains("上次查证") || !question.Contains("无需搜索"))
+                if (!question.Contains(story) || !question.Contains("2024年4月") || !question.Contains("上次查证") || !question.Contains("无需搜索"))
                     throw new InvalidDataException("A due story must include its context and let the model decline a redundant search.");
                 return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(
                     """{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"无需搜索"}}]}""") };
@@ -215,6 +215,64 @@ internal static class BackgroundPreparationCheck
             if (refreshCalls != 1 || !(await BackgroundPlaybackCheck.Write(refresh, next, 0)).Contains(story))
                 throw new InvalidDataException("A declined update must reuse the library without another model call.");
         }
+    }
+
+    private static async Task CheckMeetingTopic(string folder)
+    {
+        const string topic = "三次国家德比交锋";
+        const string story = "2026年10月16日巴萨主场4比2胜皇马；2027年1月23日和2月7日，皇马主场分别以1比3、0比1告负。";
+        const string url = "https://example.org/club-history";
+        var history = new SavedMatchHistory("2027-02-10", Array.Empty<SavedLeagueAppearance>())
+        {
+            Meetings = JsonSerializer.SerializeToElement(new[] {
+                new { Date = "2026-10-16", Home = "巴萨", Away = "皇马", HomeGoals = 4, AwayGoals = 2 },
+                new { Date = "2027-01-23", Home = "皇马", Away = "巴萨", HomeGoals = 1, AwayGoals = 3 },
+                new { Date = "2027-02-07", Home = "皇马", Away = "巴萨", HomeGoals = 0, AwayGoals = 1 } })
+        };
+        var scope = BackgroundScope.For(new FixtureDisplayNames("皇马", "巴萨", null), "2027-02-13", Array.Empty<MatchPlayer>(), history)
+            with { Career = "topic-check", FixtureId = 14 };
+        Directory.CreateDirectory(folder);
+        var old = new { id = "legacy", kind = "team", subject = "皇马", text = "旧报道正文。", source = "web",
+            sourceTitle = "旧报刊标题", url = "https://example.org/legacy", eventDate = "1999", publishedDate = "2000-01", freshness = "long" };
+        File.WriteAllText(Path.Combine(folder, "library.json"), JsonSerializer.Serialize(new { entries = new { legacy = old }, matches = new { } }));
+        var rows = new object[] { new { action = "add", id = "g1", subject = "皇马", topic, text = story, source = "game" },
+            new { action = "add", id = "w1", subject = "巴萨", topic = "俱乐部传统", text = "球迷合唱队歌。", source = "web", url },
+            new { action = "add", id = "bad", subject = "巴萨", topic = "无效出处", text = "缺少网址。", source = "web" } };
+        var result = JsonSerializer.Serialize(new { players = Array.Empty<object>(), teams = rows, competitions = Array.Empty<object>(),
+            general = new[] { "g1", "w1", "bad" }, byPlayer = new { } });
+        var log = new ConcurrentQueue<string>();
+        using var http = new HttpClient(new TestHttpHandler(async request =>
+        {
+            using var body = JsonDocument.Parse(await request.Content.ReadAsStringAsync());
+            using var input = JsonDocument.Parse(body.RootElement.GetProperty("messages")[0].GetProperty("content").GetString());
+            var prompt = body.RootElement.GetProperty("system").GetString();
+            if (input.RootElement.GetProperty("meetings").GetArrayLength() != 3 || !prompt.Contains("\"topic\"") ||
+                prompt.Contains("\"gameDate\"") || prompt.Contains("\"publishedDate\""))
+                throw new InvalidDataException("History needs one topic plus dated prose, without a model-supplied item date.");
+            var content = new object[] { new { type = "server_tool_use", name = "web_search" },
+                new { type = "web_search_tool_result", content = new[] { new { type = "web_search_result", url } } }, new { type = "text", text = result } };
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(new { type = "message", role = "assistant", content })) };
+        }));
+        using var preparing = new MatchBackground(folder, new BackgroundSearchClient(http), log.Enqueue);
+        preparing.Prepare(scope, new("writer", "test", "https://example.invalid/messages", ModelChoice.AnthropicMessages));
+        await Until(() => log.Any(s => s.Contains("本场背景整理完成") || s.Contains("背景整理失败")), "Multi-match topic did not finish.");
+        if (!log.Any(s => s.Contains("本场背景整理完成"))) throw new InvalidDataException(string.Join(" / ", log));
+        var stored = BackgroundLibrary.Load(folder, log.Enqueue).Relevant(scope);
+        var game = stored.Single(r => r.Source == "game");
+        var web = stored.Single(r => r.Source == "web" && r.Url == url);
+        var retained = stored.Single(r => r.Id == old.id);
+        if (retained.Title != old.sourceTitle || retained.Topic != null || retained.EventDate != old.eventDate || retained.PublishedDate != old.publishedDate ||
+            retained.Url != old.url || !retained.ForWriter().Contains("现实事件1999") || !File.Exists(Path.Combine(folder, "library.json.previous")))
+            throw new InvalidDataException("Existing source names and dates must remain distinct from topics after upgrading the library.");
+        if (game.Text != story || game.GameDate != null || game.SaveDate != history.SavedDate || web.Url != url || web.Title != null ||
+            !File.ReadAllText(Path.Combine(folder, "library.json")).Contains(topic))
+            throw new InvalidDataException("Persist the topic, source URL and actual save cutoff without inventing an event date or source title.");
+        using var reopened = new MatchBackground(folder, new BackgroundSearchClient(http), log.Enqueue);
+        reopened.Prepare(scope, null);
+        await Until(() => reopened.ForWriting(scope, 0).Render(500).Contains(story), "Reopening lost the multi-match story.");
+        var material = await BackgroundPlaybackCheck.Write(reopened, scope, 0);
+        if (!material.Contains(topic) || !material.Contains(story) || material.Contains("缺少网址"))
+            throw new InvalidDataException("The writer must receive the same optional multi-date topic after reopening.");
     }
 
     internal static async Task Run(ModelChoice voice, string speechResponse)
@@ -235,6 +293,7 @@ internal static class BackgroundPreparationCheck
             await CheckSharedFlashLibrary(directory, ModelChoice.AnthropicMessages, "deepseek-flash", unfinished: "pause_turn");
             foreach (var reason in new[] { "405", "empty" })
                 await CheckSharedFlashLibrary(directory, ModelChoice.Responses, "deepseek-flash", recovery: reason);
+            await CheckMeetingTopic(Path.Combine(directory, "topics"));
             await BackgroundGapCheck.Run(directory);
         }
         finally { if (Directory.Exists(directory)) Directory.Delete(directory, true); }

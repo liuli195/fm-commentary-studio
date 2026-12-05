@@ -104,12 +104,12 @@ internal static class BackgroundGapCheck
             if (stage == 1) oldId = sent.RootElement.GetProperty("existing").EnumerateArray()
                 .Single(e => e.GetProperty("text").GetString() == "队史0。").GetProperty("id").GetString();
             var teams = stage == 0 ? Enumerable.Range(0, 8).Select(i => (object)new
-                { action = "add", id = "t" + i, subject = "主队", text = $"队史{i}。", source = "web", freshness = "long", title = "球队史", url = "https://example.org/club", eventDate = "1992", publishedDate = "2026-10" }).ToArray()
-                : stage == 1 ? new object[] { new { action = "replace", id = oldId, subject = "主队", text = "新版队史。", source = "web", freshness = "long", title = "新版球队史", url = "https://example.org/new" } } : Array.Empty<object>();
-            var player = stage == 0 ? new object[] { new { action = "add", id = "p", subject = "21", text = "球员往事。", source = "game", saveDate = saved.SavedDate } } : Array.Empty<object>();
-            if (stage == 3) teams = new object[] { new { action = "add", id = "unverified", subject = "主队", text = "没有搜索的故事。", source = "web",
+                { action = "add", id = "t" + i, subject = "主队", topic = "队史", text = $"队史{i}。", source = "web", freshness = "long", title = "球队史", url = "https://example.org/club", eventDate = "1992", publishedDate = "2026-10" }).ToArray()
+                : stage == 1 ? new object[] { new { action = "replace", id = oldId, subject = "主队", topic = "队史", text = "新版队史。", source = "web", freshness = "long", title = "新版球队史", url = "https://example.org/new" } } : Array.Empty<object>();
+            var player = stage == 0 ? new object[] { new { action = "add", id = "p", subject = "21", topic = "球员", text = "球员往事。", source = "game", saveDate = saved.SavedDate } } : Array.Empty<object>();
+            if (stage == 3) teams = new object[] { new { action = "add", id = "unverified", subject = "主队", topic = "队史", text = "没有搜索的故事。", source = "web",
                 title = "来源", url = "https://example.org/unsupported", freshness = "long" },
-                new { action = "replace", id = oldId, subject = "客队", text = "无网换对象及日期。", source = "web",
+                new { action = "replace", id = oldId, subject = "客队", topic = "队史", text = "无网换对象及日期。", source = "web",
                     title = "编造来源", url = "https://example.org/unverified", eventDate = "1890", freshness = "recent" } };
             var general = stage == 3 ? new[] { "unverified" } : stage == 0 ? Enumerable.Range(0, 8).Select(i => "t" + i).ToArray() : new[] { oldId, "unknown-optional" };
             var byPlayer = new JsonObject();
@@ -123,9 +123,9 @@ internal static class BackgroundGapCheck
             if (stage == 6) general = Array.Empty<string>();
             if (stage is 7 or 8)
             {
-                teams = new object[] { new { action = "add", id = "general", subject = "主队", text = "新本场通用。",
+                teams = new object[] { new { action = "add", id = "general", subject = "主队", topic = "队史", text = "新本场通用。",
                     source = stage == 7 ? "game" : "web", title = "球队史", url = "https://example.org/club", freshness = "long" } };
-                player = new object[] { new { action = "add", id = "specific", subject = "21", text = "新球员往事。",
+                player = new object[] { new { action = "add", id = "specific", subject = "21", topic = "球员", text = "新球员往事。",
                     source = stage == 7 ? "web" : "game", title = "球员史", url = "https://example.org/player", freshness = "long" } };
                 general = stage == 7 ? new[] { "general" } : Array.Empty<string>();
                 byPlayer["21"] = new JsonArray("specific");
@@ -143,13 +143,13 @@ internal static class BackgroundGapCheck
         organizer.Prepare(scope, settings);
         await BackgroundPreparationCheck.Until(() => log.Any(m => m.Contains("本场背景整理完成")), "Initial library missing.");
         var known = await BackgroundPlaybackCheck.Write(organizer, scope, 21);
-        Check(known.StartsWith("\n可选背景：\n（存档截至2026-09-01）球员往事。\n（现实事件1992，发布2026-10）队史0。") && known.Contains("队史7。") && known.Split("队史0。").Length == 2,
+        Check(known.StartsWith("\n可选背景：\n（存档截至2026-09-01）球员：球员往事。\n（现实资料）队史：队史0。") && known.Contains("队史7。") && known.Split("队史0。").Length == 2,
             "The writer must see the confirmed player's preferred story, followed by all eight distinct general stories.");
         var ambiguous = await BackgroundPlaybackCheck.Write(organizer, scope, 0);
         Check(!ambiguous.Contains("球员往事。") && ambiguous.Contains("队史7。"), "Ambiguous names must get general material.");
         Check(await BackgroundPlaybackCheck.Write(organizer, scope, 21, 0) == "", "Zero must omit the entire optional block.");
-        Check(await BackgroundPlaybackCheck.Write(organizer, scope, 21, 28) == "\n可选背景：\n（存档截至2026-09-01）球员往事。", "The heading and separator must fit the player's same limit.");
-        Check((await BackgroundPlaybackCheck.Write(organizer, scope, 21, 27)) == "", "A whole item that does not fit must yield to a shorter one.");
+        Check(await BackgroundPlaybackCheck.Write(organizer, scope, 21, 31) == "\n可选背景：\n（存档截至2026-09-01）球员：球员往事。", "The heading and separator must fit the player's same limit.");
+        Check((await BackgroundPlaybackCheck.Write(organizer, scope, 21, 30)) == "\n可选背景：\n（现实资料）队史：队史0。", "A whole item that does not fit must yield to a shorter one.");
         Check(calls == 1, "Opening the writer must never call the organizer.");
         string exact = new('界', 493);
         var exactMaterials = new MatchBackgroundMaterials(Array.Empty<SavedMatchFact>(), Array.Empty<BackgroundFact>())
@@ -242,6 +242,9 @@ internal static class BackgroundGapCheck
         using var migrated = new MatchBackground(oldFolder, new BackgroundSearchClient(http), log.Enqueue);
         migrated.Prepare(scope, null);
         await BackgroundPreparationCheck.Until(() => migrated.ForWriting(scope, 0).Render(500).Contains(oldFact.Text), "Usable legacy rows were not recovered.");
+        var oldEntry = BackgroundLibrary.Load(oldFolder, log.Enqueue).Relevant(scope).Single(e => e.Text == oldFact.Text);
+        Check(oldEntry.Title == oldFact.SourceTitle && oldEntry.Topic == null && oldEntry.EventDate == oldFact.EventDate && oldEntry.Url == oldFact.Url,
+            "Converting an old archive must retain its publication title, date and URL without assigning a topic.");
         Check(File.ReadAllText(broken) == "incomplete", "A broken legacy row was overwritten.");
         stage = 0;
         var careerPath = Path.Combine(directory, "shared-name.fm");
@@ -335,7 +338,7 @@ internal static class BackgroundGapCheck
         HttpResponseMessage Reply(string statement)
         {
             var data = new { players = Array.Empty<object>(), teams = new[] { new { action = "add", id = "a", subject = "主队",
-                text = statement, source = "game", title = "存档", saveDate = scope.Saved.SavedDate } },
+                topic = "赛况", text = statement, source = "game", title = "存档", saveDate = scope.Saved.SavedDate } },
                 competitions = Array.Empty<object>(), general = new[] { "a" }, byPlayer = new { } };
             var reply = new { type = "message", role = "assistant", content = new[] { new { type = "text", text = JsonSerializer.Serialize(data) } } };
             return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(reply)) };

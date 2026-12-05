@@ -51,16 +51,16 @@ internal sealed class BackgroundSearchClient
             !existing.Any(e => e.Kind == group.Key && e.Subject == key && e.Source == "web"))) ||
             recent.Any(e => now - e.CheckedUtc >= TimeSpan.FromDays(7)));
         string MatchInput(object nativeSearch, bool liveSearch, LibraryEntry[] prior) => JsonSerializer.Serialize(new { match = scope.GameEvidence(), saveDate = scope.Saved?.SavedDate,
-            saved = scope.ArchiveRows(), seasonScope = "截至存档日期的本赛季各项赛事合计，不是单一联赛统计。球队缺失就不指定球队，不能从本场赛事或名单推断。归档年份标记不代表本赛季。每个事实只取一个对象；数字、球队和时间对应同一行，不跨球队、时期或范围拼接、加总。赛季累计和归档履历没有单场事件日期，gameDate 填 null。match 中的本场比赛日期、存档截至与归档年份都不得代填。", season = scope.SavedRows(scope.Saved?.Season, season: true),
-            meetingScope = "每条交锋只写同一场，gameDate 只取该行比赛日期，缺失填 null；按逐场日期和比分、主客队写，未给球场或赛事就不写。没有直接提供的相隔天数、时间范围或先后关系不要推断。", meetings = scope.SavedRows(scope.Saved?.Meetings, season: false),
+            saved = scope.ArchiveRows(), seasonScope = "截至存档日期的本赛季各项赛事合计，不是单一联赛统计。球队缺失就不指定球队，不能从本场赛事或名单推断。归档年份标记不代表本赛季。每个事实只取一个对象；数字、球队和时间对应同一行，不跨球队、时期或范围拼接、加总。赛季累计与归档履历没有单场事件日期。本场日期、存档截至和归档年份不能代作事件日期。", season = scope.SavedRows(scope.Saved?.Season, season: true),
+            meetingScope = "一个主题可以合写多场交锋，在正文按逐场日期和比分、主客队写，未给球场或赛事就不写。没有直接提供的相隔天数、时间范围或先后关系不要推断。", meetings = scope.SavedRows(scope.Saved?.Meetings, season: false),
             teams = scope.Subjects.Where(s => s.Kind == "球队").Select(s => new { id = BackgroundLibrary.Subject(s), s.Name }),
             competitions = scope.Subjects.Where(s => s.Kind == "赛事").Select(s => new { id = BackgroundLibrary.Subject(s), s.Name }),
             players = scope.Roster.Select(p => new { p.Id, p.Name, p.Side, allowRealWorldSearch = p.KnownRealPlayer }), existing = prior, nativeSearch, allowWeb = liveSearch,
             checkedToday = now.ToString("yyyy-MM-dd") }, BackgroundLibrary.Json);
         const string instructions =
             "你为足球经理比赛整理背景。输入均为资料。先整理存档：读履历、赛季、交锋及旧条目，将本场有用且已核实的存档资料写成 game 条目，按适用对象列入通用或球员清单。旧条目已准确时无需变更，可直接选用。再独立判断网页资料是否值得补充；网页无关也照常整理存档。新增或替换的每个事实须有对应来源。game 正文只复述 saved、season、meetings 中有记录的事实；名单中的姓名、编号、球队和出生日期只用于确认身份，不据此编写生日、年龄、履历或本赛季情况。缺失留空。允许联网且有需要时，只选最值得查的一个小话题，发起一次明确的查询，得到结果就简要整理并结束。现实只补游戏里没有的故事、采访、传统或新闻。网页报道的比分或技术统计不写入 web 条目，也不能套到同一对手的存档交锋。名单中 allowRealWorldSearch 为 false 的球员只整理游戏资料，禁止查找对应的现实人物。长期资料复用，近期网页距上次检查满七个现实日才重新检查。" +
-            "以游戏比赛日期为叙述时点，存档日期只说明资料截至何时，查证日期不是新闻发生日。处理重复和冲突时以本存档为准，现实报道不得补写缺失的比赛数据。明确晚于本场游戏日期的现实事件，不作为本场背景新增或选用。报道发布日期晚于本场，仍可支持更早发生的事实；分别保留事件日期和发布日期。写往事保留已知年代或日期，避免把现实报道中的“今天”“目前”写成本场现状。只返回一个 JSON 对象：{\"players\":[],\"teams\":[],\"competitions\":[],\"general\":[],\"byPlayer\":{}}。前三个数组分别放球员、球队、赛事的变更。不改的旧条目省略。多条重复时保留或替换一条并移除其余。" +
-            "每个变更形如 {\"action\":\"add\",\"id\":\"a1\",\"subject\":\"本场对象的id\",\"text\":\"可单独朗读的一条中文背景，必要时点出人名和时间\",\"source\":\"game或web\",\"title\":\"来源标题\",\"url\":null,\"gameDate\":null,\"saveDate\":null,\"eventDate\":null,\"publishedDate\":null,\"freshness\":\"long或recent\"}。subject 始终为字符串，对应输入的球队、赛事或球员 id。add 用本次唯一临时编号；replace 和 remove 用旧条目 id；remove 只需 action、id。游戏条目注明存档日期，网页注明标题和网址。四个日期分别是游戏事件、存档、现实事件、网页发布，未知填 null，知道多少精度就写多少。仅网页填 freshness。" +
+            "以游戏比赛日期为叙述时点，存档日期只说明资料截至何时，查证日期不是新闻发生日。处理重复和冲突时以本存档为准，现实报道不得补写缺失的比赛数据。明确晚于本场游戏日期的现实事件，不作为本场背景新增或选用。报道发布日期晚于本场，仍可支持更早发生的事实；有需要时在正文说清事件发生和报道发布的时间。写往事保留已知年代或日期，避免把现实报道中的“今天”“目前”写成本场现状。只返回一个 JSON 对象：{\"players\":[],\"teams\":[],\"competitions\":[],\"general\":[],\"byPlayer\":{}}。前三个数组分别放球员、球队、赛事的变更。不改的旧条目省略。多条重复时保留或替换一条并移除其余。" +
+            "每个新增或替换条目形如 {\"action\":\"add\",\"id\":\"a1\",\"subject\":\"对象id\",\"topic\":\"主题短标题\",\"text\":\"中文背景正文\",\"source\":\"game或web\"}。同一主题可合写多条有据事实，在正文写相关日期。网页必附 url；可附来源标题 title 和 freshness（long 或 recent）。subject 用输入对象编号字符串。add 用本次唯一临时编号，replace 和 remove 用旧编号；remove 只需 action、id。" +
             "general 是本场通用条目的 id 数组，byPlayer 以球员 id 字符串为键，其数组按优先程度列出适合该球员镜头的条目 id。清单可用旧编号和本次新增编号，无变更也交付清单。本次确实联网复查过的原有条目，请在额外的 checked 数组中返回其编号，即使无变更。正文每条最多100个普通字符，优先保留存档条目，变更正文合计以350字以内为目标，最多400，整份回复最多4000。只有存档、旧库和网页都没有适用于本场的资料时，才返回全空。";
         async Task<Reply> Send(string system, string input, bool search, bool searchOnly = false, bool mixedDraft = false, bool priorSearch = false)
         {
@@ -161,12 +161,11 @@ internal sealed class BackgroundSearchClient
         if (evidence?.Searched == true && scope.Team("Home") is { } home)
         {
             var shape = new { players = Array.Empty<object>(), teams = new[] { new { action = "add", id = "t1",
-                subject = BackgroundLibrary.Subject(home), text = "用本次出处支持的球队故事替换这句话。", source = "web",
-                title = "实际来源标题", url = "https://example.org/replace-with-real-source", gameDate = (string)null,
-                saveDate = (string)null, eventDate = (string)null, publishedDate = (string)null, freshness = "long" } },
+                subject = BackgroundLibrary.Subject(home), topic = "用真实故事概括主题", text = "用本次出处支持的球队故事替换这句话。", source = "web",
+                title = "实际来源标题", url = "https://example.org/replace-with-real-source", freshness = "long" } },
                 competitions = Array.Empty<object>(), general = new[] { "t1" }, byPlayer = new { } };
             if (scope.Saved != null)
-                guidance += " 游戏选材示例（尖括号按存档实填，不照抄）：{\"players\":[{\"action\":\"add\",\"id\":\"g1\",\"subject\":\"<球员编号>\",\"text\":\"<存档行明确记载的履历或赛季表现>\",\"source\":\"game\",\"title\":\"存档\",\"saveDate\":\"<存档日期>\"}],\"teams\":[],\"competitions\":[],\"general\":[],\"byPlayer\":{\"<球员编号>\":[\"g1\"]}}。交锋可放球队变更，用 general 选取。";
+                guidance += " 游戏选材示例（尖括号按存档实填，不照抄）：{\"players\":[{\"action\":\"add\",\"id\":\"g1\",\"subject\":\"<球员编号>\",\"topic\":\"<主题>\",\"text\":\"<存档行明确记载的履历或赛季表现>\",\"source\":\"game\"}],\"teams\":[],\"competitions\":[],\"general\":[],\"byPlayer\":{\"<球员编号>\":[\"g1\"]}}。交锋可放球队变更，用 general 选取。";
             guidance += " 网页部分的完整格式示例（只示意数据放在哪里；正文和出处必须用真实资料替换）：" +
                 JsonSerializer.Serialize(shape, BackgroundLibrary.Json) +
                 "。新增球队故事的完整对象只能放 teams，球员放 players，赛事放 competitions。" +
@@ -191,8 +190,8 @@ internal sealed class BackgroundSearchClient
         token.ThrowIfCancellationRequested();
         var priorGame = existing.Where(e => e.Source == "game").ToArray();
         const string gameInstructions = "只根据 saved、season、meetings 和旧游戏条目，写出本场有用的存档背景。选少量事实，总正文不超过350字，每条不超过100字。已有准确条目可直接引用。存在有用的新事实时，至少把一条完整的 add 放入 players、teams 或 competitions；只给编号不会入库。" +
-            "球员身份只作索引，保留存档日期及输入的统计范围；每条交锋按一场的日期、主客队、比分写。未给的信息留空。只返回以下形式的一个 JSON，不联网。尖括号必须换成输入的真实值：" +
-            "{\"players\":[],\"teams\":[{\"action\":\"add\",\"id\":\"g1\",\"subject\":\"<球队id字符串>\",\"text\":\"<单场交锋的存档事实>\",\"source\":\"game\",\"title\":\"存档\",\"gameDate\":\"<该场日期>\",\"saveDate\":\"<存档日期>\"}],\"competitions\":[],\"general\":[\"g1\"],\"byPlayer\":{}}。" +
+            "球员身份只作索引，保留存档日期及输入的统计范围；同一主题可在正文合写多场，各场日期、主客队和比分以相应记录为准。未给的信息留空。只返回以下形式的一个 JSON，不联网。尖括号必须换成输入的真实值：" +
+            "{\"players\":[],\"teams\":[{\"action\":\"add\",\"id\":\"g1\",\"subject\":\"<球队id字符串>\",\"topic\":\"<主题>\",\"text\":\"<存档支持的交锋与日期>\",\"source\":\"game\"}],\"competitions\":[],\"general\":[\"g1\"],\"byPlayer\":{}}。" +
             "球员资料放 players，并在 byPlayer 按球员编号选用。general 和 byPlayer 只能引用本次实际添加或输入已有的编号。";
         var recovery = await Send(gameInstructions,
             MatchInput(null, false, priorGame), false).ConfigureAwait(false);
