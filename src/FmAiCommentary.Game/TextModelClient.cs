@@ -78,7 +78,7 @@ internal sealed class TextModelClient
         request.Content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json");
         return await SendWithUsageAsync(http, request, choice.ApiType,
             beginUsage?.Invoke(connectionTest || backgroundWork, choice.Model, connectionTest ? null : matchId), cancellation,
-            response => new TextModelRejection(choice, response.StatusCode),
+            (response, _) => new TextModelRejection(choice, response.StatusCode),
             (root, output) => ReadLine(choice.ApiType, root, output, connectionTest), explainCancellation, finishSentRequest).ConfigureAwait(false);
     }
 
@@ -137,7 +137,7 @@ internal sealed class TextModelClient
     }
 
     internal static async Task<T> SendWithUsageAsync<T>(HttpClient http, HttpRequestMessage request, string format,
-        RecordTextDispatch tracking, CancellationToken cancellation, Func<HttpResponseMessage, Exception> reject,
+        RecordTextDispatch tracking, CancellationToken cancellation, Func<HttpResponseMessage, JsonElement, Exception> reject,
         Func<JsonElement, JsonElement[], T> read, Func<string> explainCancellation, Func<bool> finishSentRequest = null)
     {
         cancellation.ThrowIfCancellationRequested();
@@ -193,7 +193,7 @@ internal sealed class TextModelClient
             catch (Exception error) when (rejected.HasValue &&
                 (error is JsonException or HttpRequestException or IOException ||
                  error is OperationCanceledException && !cancellation.IsCancellationRequested)) { }
-            if (rejected.HasValue) throw reject(response);
+            if (rejected.HasValue) throw reject(response, reply.Root);
             return read(reply.Root, reply.Items);
         }
         catch (Exception error)

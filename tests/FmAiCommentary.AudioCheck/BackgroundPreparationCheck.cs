@@ -61,8 +61,9 @@ internal static class BackgroundPreparationCheck
         const string endpoint = "https://example.org/tenant/anthropic/v1/messages?scope=demo";
         const string source = "https://example.org/archive";
         var subject = new BackgroundSubject("球队", "甲队", "", "队史");
-        var text = "1998-10-10 | 甲队 | - | 甲队的球场在当天启用。";
         const string excerpt = "甲队的球场于1998年10月10日启用。";
+        const string prefix = "1998-10-10 | 甲队 | - | ";
+        var text = prefix + excerpt;
         string variant = "native";
         var reports = new ConcurrentQueue<string>();
         using var http = new HttpClient(new TestHttpHandler(async request =>
@@ -85,21 +86,26 @@ internal static class BackgroundPreparationCheck
                     new { type = "web_search_tool_result", tool_use_id = "query", content = variant == "limited"
                         ? (object)new { type = "web_search_tool_result_error", error_code = "too_many_requests" }
                         : new[] { new { type = "web_search_result", url = source, title = "官方历史", snippet = excerpt } } },
-                    new { type = "text", text = variant == "split" ? "1998-10-10 | 甲队 | - | " : "" },
-                    variant is "native" or "split"
-                        ? (object)new { type = "text", text = variant == "split" ? "甲队的球场在当天启用。" : text, citations = new[] { new { type = "web_search_result_location", url = source, title = "官方历史", cited_text = excerpt } } }
+                    new { type = "text", text = variant is "split" or "uncited-tail" ? prefix : "" },
+                    variant is "native" or "split" or "uncited-tail" or "misdated"
+                        ? (object)new { type = "text", text = variant switch
+                        {
+                            "split" => excerpt + "\n", "uncited-tail" => excerpt.TrimEnd('。'),
+                            "misdated" => "1998-10-11 | 甲队 | - | " + excerpt, _ => text
+                        }, citations = new[] { new { type = "web_search_result_location", url = source, title = "官方历史", cited_text = excerpt } } }
                         : new { type = "text", text = variant switch
                         {
-                            "excerpt" => text + " | " + source + " | " + excerpt,
-                            "fake" => text + " | " + source + " | 甲队后来还赢了洲际决赛。",
+                            "excerpt" => text + " | " + source,
+                            "fake" => prefix + "甲队于1998年10月10日赢得洲际决赛。 | " + source,
                             _ => text,
                         } },
+                    new { type = "text", text = variant == "uncited-tail" ? "并赢得洲际决赛。" : "" },
                 }
             })) };
         }));
         var client = new BackgroundSearchClient(http);
         var settings = new BackgroundSearchSettings("deepseek-v4-pro", "same-key", endpoint, ModelChoice.AnthropicMessages);
-        foreach (var example in new[] { "native", "split", "excerpt", "fake", "uncited" })
+        foreach (var example in new[] { "native", "split", "excerpt", "fake", "uncited", "uncited-tail", "misdated" })
         {
             variant = example;
             var fact = await client.Search(subject, "2026-10-10", settings, reports.Enqueue, default);
