@@ -288,16 +288,18 @@ internal sealed class BackgroundSearchClient
             !Regex.Split(excerpt, @"[。！？\r\n]|[.!?](?=\s|$)").Any(sentence => sentence.Trim() == fact) ||
             !DateOnly.TryParseExact(fields[0], "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var date))
             return false;
-        if (subject.IsFormerClub && (Regex.IsMatch(fact, @"未曾|并未|从未|没有|否认|传闻|不实|\b(?:never|not|reportedly|rumou?red)\b",
-                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant) ||
-            !(fact.Contains("曾效力于" + subject.Hint, StringComparison.Ordinal) ||
-              fact.Contains("曾在" + subject.Hint + "效力", StringComparison.Ordinal) ||
-              fact.Contains("played for " + subject.Hint, StringComparison.OrdinalIgnoreCase))))
-            return false;
+        var chineseDate = date.ToString("yyyy年M月d日", CultureInfo.InvariantCulture);
+        var britishDate = date.ToString("d MMMM yyyy", CultureInfo.InvariantCulture);
+        var americanDate = date.ToString("MMMM d, yyyy", CultureInfo.InvariantCulture);
+        if (subject.IsFormerClub)
+            return fact == $"{subject.Name}于{chineseDate}曾效力于{subject.Hint}" ||
+                fact == $"{subject.Name}于{chineseDate}曾在{subject.Hint}效力" ||
+                fact.Equals($"{subject.Name} played for {subject.Hint} on {britishDate}", StringComparison.OrdinalIgnoreCase) ||
+                fact.Equals($"{subject.Name} played for {subject.Hint} on {americanDate}", StringComparison.OrdinalIgnoreCase);
         return fact.Contains(fields[0], StringComparison.Ordinal) ||
-            fact.Contains(date.ToString("yyyy年M月d日", CultureInfo.InvariantCulture), StringComparison.Ordinal) ||
-            fact.Contains(date.ToString("d MMMM yyyy", CultureInfo.InvariantCulture), StringComparison.OrdinalIgnoreCase) ||
-            fact.Contains(date.ToString("MMMM d, yyyy", CultureInfo.InvariantCulture), StringComparison.OrdinalIgnoreCase);
+            fact.Contains(chineseDate, StringComparison.Ordinal) ||
+            fact.Contains(britishDate, StringComparison.OrdinalIgnoreCase) ||
+            fact.Contains(americanDate, StringComparison.OrdinalIgnoreCase);
     }
 
     private static IEnumerable<JsonElement> OptionalArray(JsonElement root, string name) =>

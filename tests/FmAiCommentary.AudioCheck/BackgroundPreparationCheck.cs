@@ -79,6 +79,9 @@ internal static class BackgroundPreparationCheck
             var savedExcerpt = variant switch
             {
                 "former" => "林海于1998年10月10日曾效力于北城足球俱乐部。",
+                "former-denied" => "林海于1998年10月10日不曾效力于北城足球俱乐部。",
+                "former-reserves" => "林海于1998年10月10日曾效力于北城足球俱乐部二队。",
+                "former-other-player" => "林海于1998年10月10日与曾效力于北城足球俱乐部的王锋同场竞技。",
                 "rumor" => "据称甲队于1998年10月10日赢得洲际决赛的消息不实。",
                 _ => excerpt,
             };
@@ -103,7 +106,8 @@ internal static class BackgroundPreparationCheck
                         {
                             "excerpt" => text + " | " + source,
                             "fake" or "rumor" => prefix + "甲队于1998年10月10日赢得洲际决赛。 | " + source,
-                            "former" => "1998-10-10 | 林海 | 1980-04-08 | " + savedExcerpt + " | " + source,
+                            "former" or "former-denied" or "former-reserves" or "former-other-player" =>
+                                "1998-10-10 | 林海 | 1980-04-08 | " + savedExcerpt + " | " + source,
                             _ => text,
                         } },
                     new { type = "text", text = variant == "uncited-tail" ? "并赢得洲际决赛。" : "" },
@@ -126,6 +130,12 @@ internal static class BackgroundPreparationCheck
         var previousClub = await client.Search(player, "2026-10-10", settings, reports.Enqueue, default);
         if (previousClub?.VerifiedFormerClub != true || previousClub.Text != player.FormerClubStatement || previousClub.Url != source)
             throw new InvalidDataException("Messages lost a direct, dated former-club source.");
+        foreach (var negative in new[] { "former-denied", "former-reserves", "former-other-player" })
+        {
+            variant = negative;
+            if (await client.Search(player, "2026-10-10", settings, reports.Enqueue, default) != null)
+                throw new InvalidDataException("Messages accepted an unrelated former-club source: " + negative);
+        }
         variant = "limited";
         try
         {
