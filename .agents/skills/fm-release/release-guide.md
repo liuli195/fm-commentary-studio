@@ -4,9 +4,7 @@
 
 ## 两种编程助手
 
-- Claude Code（编程助手）可在仓库根目录运行 `claude --plugin-dir ./plugins/fm-commentary-release`，随后调用 `/fm-commentary-release:fm-release`。仓库也提供 Claude 插件市场清单。
-- Codex（编程助手）可在插件页添加本仓库的插件市场，安装「FM AI解说员」市场中的 `fm-commentary-release`，在会话选用 `fm-release` 技能。命令行入口是 `codex plugin marketplace add .` 和 `codex plugin add fm-commentary-release@fm-commentary-studio`。
-- 助手调用时使用插件自身路径下的脚本，并将目标仓库路径传给 `--repo`。
+从 FM 仓库打开新会话即可使用。Codex（编程助手）选用 `fm-release`，Claude Code（编程助手）输入 `/fm-release`。两边读取同一份仓库内技能和脚本。
 
 ## 打包并自动查包
 
@@ -16,7 +14,7 @@
 ```powershell
 uv sync --locked
 $gameDir = 'D:/SteamLibrary/steamapps/common/Football Manager 27'
-$pack = 'plugins/fm-commentary-release/scripts/package_windows.py'
+$pack = '.agents/skills/fm-release/scripts/package_windows.py'
 uv run --locked python $pack check --repo . --game-dir $gameDir
 uv run --locked python $pack build --repo . --game-dir $gameDir `
   --loader .local/bepinex-791-win-x64.zip --unity-libs .local/6000.3.18.zip `
@@ -28,7 +26,7 @@ uv run --locked python $pack build --repo . --game-dir $gameDir `
 用下面的命令自动核对版本、来源、必需文件和压缩包是否完好。把示例版本替换成本次发布的版本。
 
 ```powershell
-$publish = 'plugins/fm-commentary-release/scripts/publish_release.py'
+$publish = '.agents/skills/fm-release/scripts/publish_release.py'
 $version = '<本次版本>'
 $asset = ".local/release/FM-AI-Commentary-v${version}-win-x64.zip"
 $record = [IO.Path]::ChangeExtension($asset, '.build.json')
@@ -40,7 +38,7 @@ uv run --locked python $publish verify --repo . --asset $asset --accepted-sha256
 
 ## 上传草稿和公开
 
-自动查包和本次需要的实测都通过后，用[发布说明模板](release-notes-template.md)写本次功能、修复、支持版本及安装升级说明。项目已有 [0.2.0 发布说明](../../docs/releases/0.2.0.md)可参考。上传刚才检查通过的同一份包。
+自动查包和本次需要的实测都通过后，用[发布说明模板](release-notes-template.md)写本次功能、修复、支持版本及安装升级说明。项目已有 [0.2.0 发布说明](../../../docs/releases/0.2.0.md)可参考。上传刚才检查通过的同一份包。
 
 ```powershell
 uv run --locked python $publish draft --repo . --asset $asset --accepted-sha256 $packageHash --notes .local/release-notes.md
