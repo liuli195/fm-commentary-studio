@@ -18,10 +18,6 @@ LOADER_SHA256 = "bb1c510909b69522733791f3a0817a487379a52da6468a492f1c9c19b3ec6f9
 UNITY_LIBS_SHA256 = "e84bedd41486a682cf3482e7dd029eca950f733b0f193c7d4581eab875adcc9e"
 UNITY_LIBS_ENTRY = "BepInEx/unity-libs/6000.3.18.zip"
 PLUGIN_DIR = "BepInEx/plugins/FM-AI-Commentary"
-PAGE_PARSER = "HtmlAgilityPack.dll"
-PAGE_PARSER_LICENSE = "HtmlAgilityPack-LICENSE.txt"
-PAGE_DNS = "DnsClient.dll"
-PAGE_DNS_LICENSE = "DnsClient-LICENSE.txt"
 GAME_PROJECT = Path("src/FmAiCommentary.Game")
 
 
@@ -139,8 +135,6 @@ def build(repo: Path, game_dir: Path, options: argparse.Namespace, source_info: 
         "BepInEx/config/BepInEx.cfg": loader_config,
         f"{PLUGIN_DIR}/FmAiCommentary.dll": compiled / "FmAiCommentary.dll",
         f"{PLUGIN_DIR}/FmAiCommentary.deps.json": compiled / "FmAiCommentary.deps.json",
-        f"{PLUGIN_DIR}/{PAGE_PARSER}": compiled / PAGE_PARSER,
-        f"{PLUGIN_DIR}/{PAGE_DNS}": compiled / PAGE_DNS,
         "FM-AI-Commentary-Install.md": repo / "docs/install-windows.md",
         "FM-AI-Commentary-LICENSE.txt": repo / "LICENSE",
         "ThirdParty/SOURCES.md": repo / "docs/loader-sources.md",

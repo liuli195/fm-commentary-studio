@@ -42,8 +42,10 @@ internal sealed record BackgroundSelection(string[] General, Dictionary<int, str
 internal sealed record LibraryChange(string Action, string Id, string Subject, string Topic, string Text, string Source, string Title,
     string Url, string Freshness)
 {
-    internal bool HasSource(bool searched) => Source != "web" || searched &&
-        Uri.TryCreate(Url, UriKind.Absolute, out var address) && address.Scheme is "http" or "https";
+    internal static Uri SourceAddress(string url) => Uri.TryCreate(url, UriKind.Absolute, out var address) &&
+        address.Scheme is "http" or "https" && address.Host.Length > 0 && address.UserInfo.Length == 0 ? address : null;
+
+    internal bool HasSource(bool searched) => Source != "web" || searched && SourceAddress(Url) != null;
 }
 internal sealed record BackgroundRevision(LibraryChange[] Players, LibraryChange[] Teams, LibraryChange[] Competitions,
     string[] General, Dictionary<int, string[]> ByPlayer)
@@ -219,12 +221,11 @@ internal sealed record BackgroundLibrary(Dictionary<string, LibraryEntry> Entrie
             Matches.TryGetValue(CanonicalMatchKey(scope), out previous);
         if (revision.GameOnlyRecovery && previous != null)
         {
-            string[] KeepSelectedWeb(string[] selected, string[] earlier) => selected.Concat(Resolve(earlier)
-                .Where(id => entries[id].Source == "web")).Distinct().ToArray();
-            general = KeepSelectedWeb(general, previous.General);
+            string[] KeepSelected(string[] selected, string[] earlier) => selected.Concat(Resolve(earlier)).Distinct().ToArray();
+            general = KeepSelected(general, previous.General);
             foreach (var pair in previous.Players.Where(p => objects["player"].Contains(p.Key.ToString())))
             {
-                var retained = byPlayer.TryGetValue(pair.Key, out var selected) ? KeepSelectedWeb(selected, pair.Value) : Resolve(pair.Value);
+                var retained = byPlayer.TryGetValue(pair.Key, out var selected) ? KeepSelected(selected, pair.Value) : Resolve(pair.Value);
                 if (retained.Length > 0) byPlayer[pair.Key] = retained;
             }
         }
