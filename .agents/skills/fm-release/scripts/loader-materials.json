@@ -1,4 +1,8 @@
 {
+  "DnsClient-LICENSE.txt": {
+    "sha256": "b40930bbcf80744c86c46a12bc9da056641d722716c378f5659b9e555ef833e1",
+    "url": "https://raw.githubusercontent.com/MichaCo/DnsClient.NET/f1e7ca33d713dc3bc70e7b3664aa3a2b6c090d5d/LICENSE"
+  },
   "HtmlAgilityPack-LICENSE.txt": {
     "sha256": "601b80e87b30b47c7b5389d3077fda67a37e7cb6b200405e4524217989c1fe92",
     "url": "https://raw.githubusercontent.com/zzzprojects/html-agility-pack/248dea385ee4ebe16b6bb8e8ec63836029d4b780/LICENSE"

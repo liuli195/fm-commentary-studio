@@ -15,6 +15,7 @@
 
   <ItemGroup>
     <PackageReference Include="HtmlAgilityPack" Version="1.13.1" />
+    <PackageReference Include="DnsClient" Version="1.8.0" />
     <EmbeddedResource Include="Assets/config.example.json" LogicalName="FmAiCommentary.DefaultSettings" WithCulture="false" />
     <EmbeddedResource Include="Assets/starter-positions.tsv" LogicalName="FmAiCommentary.StarterPositions" WithCulture="false" />
     <Reference Include="BepInEx.Core;BepInEx.Unity.IL2CPP;Il2CppInterop.Runtime;0Harmony">

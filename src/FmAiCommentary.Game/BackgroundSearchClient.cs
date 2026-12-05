@@ -301,7 +301,7 @@ internal sealed class BackgroundSearchClient
     private static bool PageConfirmsBirthday(BackgroundSubject person, string page)
     {
         var dates = new HashSet<string>(StringComparer.Ordinal);
-        var birthPhrase = @"(?:^|[\s（(、，,])" + Regex.Escape(person.Name) + @"(?:\s+was born(?:\s+on)?\s+|\s*出生(?:于)?[：:\s]*)$";
+        var birthPhrase = @"^\s*" + Regex.Escape(person.Name) + @"(?:\s+was born(?:\s+on)?\s+|\s*出生(?:于)?[：:\s]*)$";
         foreach (var sentence in EvidenceSentences(page).Where(line => line.Contains(person.Name, StringComparison.Ordinal)))
         {
             foreach (Match date in EvidenceDatePattern.Matches(sentence))

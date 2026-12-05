@@ -20,6 +20,8 @@ UNITY_LIBS_ENTRY = "BepInEx/unity-libs/6000.3.18.zip"
 PLUGIN_DIR = "BepInEx/plugins/FM-AI-Commentary"
 PAGE_PARSER = "HtmlAgilityPack.dll"
 PAGE_PARSER_LICENSE = "HtmlAgilityPack-LICENSE.txt"
+PAGE_DNS = "DnsClient.dll"
+PAGE_DNS_LICENSE = "DnsClient-LICENSE.txt"
 GAME_PROJECT = Path("src/FmAiCommentary.Game")
 
 
@@ -138,6 +140,7 @@ def build(repo: Path, game_dir: Path, options: argparse.Namespace, source_info: 
         f"{PLUGIN_DIR}/FmAiCommentary.dll": compiled / "FmAiCommentary.dll",
         f"{PLUGIN_DIR}/FmAiCommentary.deps.json": compiled / "FmAiCommentary.deps.json",
         f"{PLUGIN_DIR}/{PAGE_PARSER}": compiled / PAGE_PARSER,
+        f"{PLUGIN_DIR}/{PAGE_DNS}": compiled / PAGE_DNS,
         "FM-AI-Commentary-Install.md": repo / "docs/install-windows.md",
         "FM-AI-Commentary-LICENSE.txt": repo / "LICENSE",
         "ThirdParty/SOURCES.md": repo / "docs/loader-sources.md",

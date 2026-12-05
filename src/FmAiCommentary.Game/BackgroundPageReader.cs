@@ -3,12 +3,15 @@ using System.IO;
 using System.Linq;
 using System.Net;
 using System.Net.Http;
+using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using HtmlAgilityPack;
+using DnsClient;
+using DnsClient.Protocol;
 
 namespace FmAiCommentary;
 
@@ -18,31 +21,16 @@ internal sealed class BackgroundPageReader : IDisposable
 {
     private const int MaxPageBytes = 2 * 1024 * 1024;
     private readonly HttpClient http;
-    private readonly HttpClient localProxy;
-
-    internal BackgroundPageReader() : this(CreateTransport(useProxy: false)) =>
-        localProxy = new HttpClient(CreateTransport(useProxy: true)) { Timeout = TimeSpan.FromSeconds(5) };
+    internal BackgroundPageReader() : this(new SocketsHttpHandler
+    {
+        AllowAutoRedirect = false, UseCookies = false, UseProxy = false, Credentials = null,
+        AutomaticDecompression = DecompressionMethods.All, PooledConnectionLifetime = TimeSpan.FromMinutes(2),
+        ConnectCallback = ConnectPublic
+    }) { }
 
     internal BackgroundPageReader(HttpMessageHandler transport)
     {
         http = new HttpClient(transport) { Timeout = TimeSpan.FromSeconds(5) };
-    }
-
-    private static SocketsHttpHandler CreateTransport(bool useProxy) => new()
-    {
-        AllowAutoRedirect = false, UseCookies = false, UseProxy = useProxy, Credentials = null,
-        Proxy = useProxy ? HttpClient.DefaultProxy : null,
-        AutomaticDecompression = DecompressionMethods.All, PooledConnectionLifetime = TimeSpan.FromMinutes(2),
-        ConnectCallback = useProxy ? ConnectLocalProxy : ConnectPublic
-    };
-
-    private async Task<HttpClient> SelectTransport(Uri address, CancellationToken token)
-    {
-        if (localProxy == null || address.HostNameType != UriHostNameType.Dns ||
-            HttpClient.DefaultProxy.GetProxy(address) is not { IsLoopback: true } proxy ||
-            proxy.Scheme is not ("http" or "https") || proxy.UserInfo.Length != 0 || HttpClient.DefaultProxy.IsBypassed(address)) return http;
-        var addresses = await Dns.GetHostAddressesAsync(address.IdnHost).WaitAsync(token).ConfigureAwait(false);
-        return addresses.Length != 0 && addresses.All(IsProxyAlias) ? localProxy : http;
     }
 
     internal static Uri PageAddress(string value)
@@ -63,8 +51,7 @@ internal sealed class BackgroundPageReader : IDisposable
             using var request = new HttpRequestMessage(HttpMethod.Get, address);
             request.Headers.UserAgent.ParseAdd("FM-AI-Commentary/1.0");
             request.Headers.Accept.ParseAdd("text/html, application/xhtml+xml, text/plain");
-            var transport = await SelectTransport(address, token).ConfigureAwait(false);
-            using var reply = await transport.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token).ConfigureAwait(false);
+            using var reply = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token).ConfigureAwait(false);
             if ((int)reply.StatusCode is 301 or 302 or 303 or 307 or 308)
             {
                 if (reply.Headers.Location is not { } next || !Uri.TryCreate(address, next, out var target)) return null;
@@ -138,18 +125,30 @@ internal sealed class BackgroundPageReader : IDisposable
     {
         var endpoint = context.DnsEndPoint;
         var addresses = await Dns.GetHostAddressesAsync(endpoint.Host).WaitAsync(token).ConfigureAwait(false);
+        // A tunnel may return only synthetic addresses. Ask the machine's other configured name servers,
+        // then pin the socket to the independently checked public result. TLS still uses the original host name.
+        if (addresses.Length > 0 && addresses.All(IsProxyAlias) && !IPAddress.TryParse(endpoint.Host, out _))
+            addresses = await LookupAcrossAdapters(endpoint.Host, token).ConfigureAwait(false);
         if (addresses.Length == 0 || addresses.Any(ip => !IsPublic(ip)))
             throw new HttpRequestException("网页地址解析到非公开网络。");
         return await Connect(addresses, endpoint.Port, token).ConfigureAwait(false);
     }
 
-    private static async ValueTask<Stream> ConnectLocalProxy(SocketsHttpConnectionContext context, CancellationToken token)
+    private static async Task<IPAddress[]> LookupAcrossAdapters(string host, CancellationToken token)
     {
-        var endpoint = context.DnsEndPoint;
-        var addresses = await Dns.GetHostAddressesAsync(endpoint.Host).WaitAsync(token).ConfigureAwait(false);
-        if (addresses.Length == 0 || addresses.Any(ip => !IPAddress.IsLoopback(ip)))
-            throw new HttpRequestException("网页转发只使用本机代理。");
-        return await Connect(addresses, endpoint.Port, token).ConfigureAwait(false);
+        var servers = NetworkInterface.GetAllNetworkInterfaces().Where(n => n.OperationalStatus == OperationalStatus.Up &&
+                n.NetworkInterfaceType is not (NetworkInterfaceType.Loopback or NetworkInterfaceType.Tunnel))
+            .SelectMany(n => n.GetIPProperties().DnsAddresses)
+            .Where(ip => !IsProxyAlias(ip) && !IPAddress.IsLoopback(ip) && !ip.Equals(IPAddress.Any) && !ip.Equals(IPAddress.IPv6Any))
+            .Distinct().Take(2).Select(ip => new NameServer(ip)).ToArray();
+        if (servers.Length == 0) return Array.Empty<IPAddress>();
+        var settings = new LookupClientOptions(servers) { Retries = 0, Timeout = TimeSpan.FromSeconds(1), ThrowDnsErrors = false };
+        try
+        {
+            var result = await new LookupClient(settings).QueryAsync(host, QueryType.A, cancellationToken: token).ConfigureAwait(false);
+            return result.Answers.OfType<ARecord>().Select(record => record.Address).ToArray();
+        }
+        catch (DnsResponseException) { return Array.Empty<IPAddress>(); }
     }
 
     private static bool IsProxyAlias(IPAddress address)
@@ -189,9 +188,5 @@ internal sealed class BackgroundPageReader : IDisposable
             !(ip[0] == 203 && ip[1] == 0 && ip[2] == 113);
     }
 
-    public void Dispose()
-    {
-        http.Dispose();
-        localProxy?.Dispose();
-    }
+    public void Dispose() => http.Dispose();
 }
