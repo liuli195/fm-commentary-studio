@@ -127,98 +127,24 @@ internal sealed class TacticalCommentary
             .Select(player => new { 球队 = player.Side, 姓名 = player.Name, 评分 = statistics.PlayerRatings[player.Id] }),
     };
 
-    internal (string Side, string Name) BackgroundPlayer(MatchSnapshot frame, CommentaryCue topic)
-    {
-        if (!string.IsNullOrWhiteSpace(topic?.Player))
-            return (topic.Team, topic.Player);
-        IEnumerable<MatchSignal> relevant = observations.Values;
-        if (topic != null)
-        {
-            if (topic.ShotAttempt is not { } shot)
-                return default;
-            relevant = relevant.Where(s => s.Clock == shot.Clock && s.Index == shot.Index && s.Team == topic.Team);
-        }
-        var latest = relevant.Where(s => s.Clock <= frame.Clock && frame.Clock - s.Clock <= 250 &&
-            !string.IsNullOrWhiteSpace(s.PlayerText) && (s.NativeAnyGoal || MatchSignal.IsConfirmedSubstitution(s.Code) || MatchSignal.IsLiveSave(s.Code) ||
-                MatchPlayer.PlayerUseForEvent(s.Code, false) is PlayerNameUse.Attack or PlayerNameUse.Penalty))
-            .OrderByDescending(s => s.Clock).ThenByDescending(s => s.Index).FirstOrDefault();
-        return (latest.Team, latest.PlayerText);
-    }
-
     internal MatchBackgroundMaterials BackgroundAtOpening(MatchBackground background, BackgroundScope scope, MatchSnapshot frame,
         CommentaryCue highlight, string phase, IReadOnlyList<MatchPlayer> players, SavedMatchHistory saved)
     {
-        if (!background.UsesLegacyFlash)
-        {
-            if (frame.Mode == MatchMode.Replay || frame.FastForwarding || highlight != null && !MatchCommentary.IsConfirmedHighlight(highlight))
-                return background.ForWriting(scope, 0);
-            var observed = observations.Values.Concat(frame.Signals).Where(s =>
-                highlight != null ? s.Index == (highlight.ShotAttempt?.Index ?? highlight.SignalIndex) &&
-                    s.Clock == (highlight.ShotAttempt?.Clock ?? highlight.Clock) && (string.IsNullOrEmpty(highlight.Team) || highlight.Team == s.Team) :
-                    s.Clock <= frame.Clock && frame.Clock - s.Clock <= 250 && (s.NativeAnyGoal || MatchSignal.IsConfirmedSubstitution(s.Code) ||
-                    MatchSignal.IsLiveSave(s.Code) || MatchPlayer.PlayerUseForEvent(s.Code, false) is PlayerNameUse.Attack or PlayerNameUse.Penalty))
-                .OrderByDescending(s => s.Clock).ThenByDescending(s => s.Index).FirstOrDefault();
-            var id = observed.PlayerId;
-            if (id <= 0 && observed.IncomingPlayers is { Length: 1 }) id = observed.IncomingPlayers[0].Id;
-            var name = highlight?.Player ?? observed.PlayerText;
-            var side = highlight?.Team ?? observed.Team;
-            var candidates = players.Where(p => (id > 0 ? p.Id == id : !string.IsNullOrWhiteSpace(name) && p.Name == name) &&
-                (string.IsNullOrEmpty(side) || p.Side == side)).Take(2).ToArray();
-            return background.ForWriting(scope, candidates.Length == 1 ? candidates[0].Id : 0);
-        }
-        if (scope?.SaveStillCurrent != true || frame.Mode == MatchMode.Replay || frame.FastForwarding ||
-            highlight != null && !MatchCommentary.IsConfirmedHighlight(highlight)) return background.ForWriting(scope);
-        var topic = BackgroundPlayer(frame, highlight);
-        var player = players.FirstOrDefault(p => p.Name == topic.Name && p.Side == topic.Side);
-        var person = saved != null && BackgroundScope.ValidDate(saved.SavedDate) && string.CompareOrdinal(saved.SavedDate, scope.Date) <= 0
-            ? BackgroundScope.Person(player, players, saved) : null;
-        var trend = observedTrends.Where(t => t.Clock <= frame.Clock && frame.Clock - t.Clock <= 250 &&
-            t.Scene != CommentaryScene.QuietSpell).OrderByDescending(t => t.Clock).FirstOrDefault();
-        string signal = null;
-        BackgroundSubject question = null;
-        var opponent = person == null ? null : scope.Team(player.Side == "Home" ? "Away" : "Home");
-        var formerClub = opponent == null ? null : person with { Question = "是否曾效力对手", Hint = opponent.Name, Context = opponent.Key };
-        var savedFormer = formerClub != null && saved.FormerClub(player.Id, opponent.Name, opponent.GameId).HasValue;
-        if (highlight != null)
-        {
-            signal = $"镜头/{highlight.SignalIndex}/{highlight.Clock}";
-            if (MatchCommentary.IsScoredGoal(highlight.Scene)) return background.ForWriting(scope);
-            if (person != null)
-            {
-                var justCameOn = observations.Values.Any(s => MatchSignal.IsConfirmedSubstitution(s.Code) &&
-                    s.Team == player.Side && s.PlayerText == player.Name && s.Clock <= highlight.Clock &&
-                    (s.Clock < highlight.Clock || s.Index < highlight.SignalIndex) &&
-                    frame.Clock - s.Clock <= TacticalTeamStatistics.MaximumAge);
-                if (formerClub != null && justCameOn)
-                    question = savedFormer ? null : formerClub;
-                else question = person;
-            }
-            else if (string.IsNullOrWhiteSpace(topic.Name))
-                question = scope.Opponents();
-        }
-        else if (phase is "中场" or "加时中场" or "终场")
-        {
-            question = scope.Fixture();
-            signal = phase;
-        }
-        else if (person != null)
-        {
-            var shot = observations.Values.Where(s => s.PlayerText == player.Name && s.Team == player.Side && s.Clock <= frame.Clock &&
-                frame.Clock - s.Clock <= 250 && !s.NativeAnyGoal && ( MatchSignal.IsConfirmedSubstitution(s.Code) || MatchSignal.IsLiveSave(s.Code) ||
-                MatchPlayer.PlayerUseForEvent(s.Code, false) is PlayerNameUse.Attack or PlayerNameUse.Penalty))
-                .OrderByDescending(s => s.Clock).ThenByDescending(s => s.Index).FirstOrDefault();
-            if (!string.IsNullOrEmpty(shot.Code))
-            {
-                question = MatchSignal.IsConfirmedSubstitution(shot.Code) && !savedFormer ? formerClub : person with { Question = "近期新闻" };
-                signal = $"表现/{shot.Index}/{shot.Clock}";
-            }
-        }
-        else if (trend != default && scope.Team(trend.Team) is { } team)
-        {
-            question = team with { Question = "近期新闻" };
-            signal = $"走势/{trend.Clock}/{trend.Scene}/{trend.Team}";
-        }
-        return background.Opening(scope, question, signal, savedFormer ? null : formerClub);
+        if (frame.Mode == MatchMode.Replay || frame.FastForwarding || highlight != null && !MatchCommentary.IsConfirmedHighlight(highlight))
+            return background.ForWriting(scope, 0);
+        var observed = observations.Values.Concat(frame.Signals).Where(s =>
+            highlight != null ? s.Index == (highlight.ShotAttempt?.Index ?? highlight.SignalIndex) &&
+                s.Clock == (highlight.ShotAttempt?.Clock ?? highlight.Clock) && (string.IsNullOrEmpty(highlight.Team) || highlight.Team == s.Team) :
+                s.Clock <= frame.Clock && frame.Clock - s.Clock <= 250 && (s.NativeAnyGoal || MatchSignal.IsConfirmedSubstitution(s.Code) ||
+                MatchSignal.IsLiveSave(s.Code) || MatchPlayer.PlayerUseForEvent(s.Code, false) is PlayerNameUse.Attack or PlayerNameUse.Penalty))
+            .OrderByDescending(s => s.Clock).ThenByDescending(s => s.Index).FirstOrDefault();
+        var id = observed.PlayerId;
+        if (id <= 0 && observed.IncomingPlayers is { Length: 1 }) id = observed.IncomingPlayers[0].Id;
+        var name = highlight?.Player ?? observed.PlayerText;
+        var side = highlight?.Team ?? observed.Team;
+        var candidates = players.Where(p => (id > 0 ? p.Id == id : !string.IsNullOrWhiteSpace(name) && p.Name == name) &&
+            (string.IsNullOrEmpty(side) || p.Side == side)).Take(2).ToArray();
+        return background.ForWriting(scope, candidates.Length == 1 ? candidates[0].Id : 0);
     }
 
     internal async Task<LiveLine> WriteAsync(TextModelClient writer, ModelChoice model, MatchSnapshot frame,

@@ -11,6 +11,13 @@ using FmAiCommentary;
 
 internal static class UsageCheck
 {
+    private static Task<BackgroundRevision> Organize(BackgroundSearchClient client, string model = "test", Guid? matchId = null)
+    {
+        var scope = new BackgroundScope("2026-11-02", new[] { new BackgroundSubject("球队", "甲队", "", "队史") }) { UsageMatchId = matchId };
+        return client.Organize(scope, Array.Empty<LibraryEntry>(), new(model, "", "https://test.invalid/responses", ModelChoice.Responses),
+            DateTime.UtcNow, _ => { }, default);
+    }
+
     internal static async Task Run()
     {
         var directory = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString());
@@ -64,11 +71,10 @@ internal static class UsageCheck
                 var search = new BackgroundSearchClient(http, ledger.BeginText);
                 try
                 {
-                    await search.Search(new("球队", "甲队", "", "队史"), "2026-11-02",
-                        new("test", "", "https://test.invalid/responses", ModelChoice.Responses), _ => { }, default);
+                    await Organize(search, matchId: ledger.MatchForFixture(42));
                     throw new Exception("搜索不受支持时应继续使用已有资料。");
                 }
-                catch (BackgroundSearchUnavailable) when (status == HttpStatusCode.OK) { }
+                catch (InvalidDataException) when (status == HttpStatusCode.OK) { }
                 catch (BackgroundSearchRejected error) when (error.StatusCode == HttpStatusCode.BadRequest && status == HttpStatusCode.BadRequest) { }
             }
             using (var service = new HttpClient(new TestHttpHandler(_ => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
@@ -317,8 +323,7 @@ internal static class UsageCheck
         using var denied = new HttpClient(new TestHttpHandler(_ => Reply(HttpStatusCode.TooManyRequests, "{}")));
         try
         {
-            await new BackgroundSearchClient(denied, ledger.BeginText).Search(new("球队", "甲队", "", "队史"), "2026-11-02",
-                new("test", "", "https://test.invalid/responses", ModelChoice.Responses), _ => { }, default);
+            await Organize(new BackgroundSearchClient(denied, ledger.BeginText));
         }
         catch (BackgroundSearchRejected) { }
         if (!await ledger.FlushAsync()) throw new Exception("重新打开前应写完真实账本中的测试记录。");
@@ -346,10 +351,9 @@ internal static class UsageCheck
             var rejectedReply = false;
             try
             {
-                await new BackgroundSearchClient(badBackground, ledger.BeginBackgroundSearch).Search(new("球队", "甲队", "", "队史"),
-                    "2026-11-02", new("test", "", "https://test.invalid/responses", ModelChoice.Responses), _ => { }, default);
+                await Organize(new BackgroundSearchClient(badBackground, ledger.BeginBackgroundSearch));
             }
-            catch (System.Text.Json.JsonException) { rejectedReply = true; }
+            catch (Exception e) when (e is System.Text.Json.JsonException or InvalidDataException) { rejectedReply = true; }
             if (!rejectedReply || diagnostics.Count != before + 1 || !diagnostics[^1].StartsWith("背景搜索词元用量：", StringComparison.Ordinal) ||
                 !diagnostics[^1].Contains("服务回复无法读取", StringComparison.Ordinal))
                 throw new Exception("背景搜索应在核对服务回复后记录准确的用量原因。");
@@ -437,9 +441,7 @@ internal static class UsageCheck
         var client = new BackgroundSearchClient(http, ledger.BeginText);
         async Task Search(long id)
         {
-            var scope = new BackgroundScope("2026-11-02", Array.Empty<BackgroundSubject>()) { UsageMatchId = ledger.MatchForFixture(id) };
-            try { await client.SearchMatch(new("球队", "主队", "", "队史"), scope.Date,
-                new("search", "", "https://test.invalid/responses", ModelChoice.Responses), _ => {}, default, scope, Array.Empty<BackgroundFact>()); }
+            try { await Organize(client, "search", ledger.MatchForFixture(id)); }
             catch (BackgroundSearchRejected error) when (error.StatusCode == HttpStatusCode.BadRequest) { }
         }
         ledger.ObserveTeams(50, "主队", "客队");

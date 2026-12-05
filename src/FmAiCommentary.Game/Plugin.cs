@@ -119,7 +119,6 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
     private string retainedMatchVoiceKey;
     private bool voiceGenerationEnabled;
     private HttpClient speechHttp;
-    private BackgroundPageReader backgroundPages;
     private DoubaoSpeechClient speech;
     private BaseVoiceRun readingVoice;
     private Task<(string Key, RecordingCatalog Catalog, bool StarterComplete)?> readingPreviousVoice;
@@ -246,9 +245,8 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
             if (usage.Diagnostic != null && usage.ResponseStatus is int status)
                 Record($"豆包错误：{usage.RequestId}，{type}，服务状态 {status}");
         }, usageLedger.BeginSpeech);
-        backgroundPages = new BackgroundPageReader();
         background = new MatchBackground(Path.Combine(directory, "background"),
-            new BackgroundSearchClient(speechHttp, usageLedger.BeginBackgroundSearch, backgroundPages.Read), Record);
+            new BackgroundSearchClient(speechHttp, usageLedger.BeginBackgroundSearch), Record);
         adaptiveWriter = new TextModelClient(speechHttp, usageLedger.BeginText);
         voiceLock = new MatchVoiceLock(recordings, baseVoiceCache.RememberLastVoice);
         readingPreviousVoice = Task.Run(ReadPreviousStarters);
@@ -261,7 +259,6 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
                 tacticalOpportunity = true;
                 tactics.ObserveTrend(cue);
             }, reportHighlightQueued: tacticalPreparation.OfferHighlight,
-            reportConfirmedGoal: (cue, frame) => background.ObserveIncident(backgroundScope, frame, cue),
             reportQueued: cue => NotePlayback(cue, null, "入队", MatchCommentary.RoutinePlaybackGroup(cue)));
         tacticalPreparation.ReportDiagnostic = NotePlayback;
         configPath = Path.Combine(directory, "config.json");
@@ -1019,7 +1016,6 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
             total,
             atLineup ? ReadWeather() : "",
             needLeagueFixture ? ReadLeagueFixture() : null) { FastForwarding = fastForwarding, Identity = ReadMatchIdentity(matchController), AtFullTime = atFullTime, AggregatePending = aggregateScore.HasValue && !total.HasValue };
-        background.ObserveIncident(backgroundScope, snapshot);
         if (tactics.Observe(snapshot))
         {
             DiscardUnplayedAnalysis();
@@ -2866,7 +2862,6 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         readingVoice = null;
         transcriptHttp?.Dispose();
         speechHttp?.Dispose();
-        backgroundPages?.Dispose();
         if (usageLedger != null)
         {
             var (saved, pending) = usageLedger.FlushOnExitAsync(TimeSpan.FromMilliseconds(250)).GetAwaiter().GetResult();
