@@ -16,20 +16,25 @@ namespace FmAiCommentary;
 internal static class CacheReplaySamples
 {
     private static readonly JsonSerializerOptions Json = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
+    private static readonly string[] Formats = { ModelChoice.ChatCompletions, ModelChoice.Responses, ModelChoice.AnthropicMessages };
     private static readonly DateTime Now = new(2026, 11, 30, 0, 0, 0, DateTimeKind.Utc);
     private const string EmptyRevision = """{"players":[],"teams":[],"competitions":[],"general":[],"byPlayer":{}}""";
     private const string WriterAnswer = """{"text":"南岸正在调整节奏。","direction":"自然","parameters":{},"canDeferAcrossHighlight":false}""";
 
-    internal static Task CheckReplies(string path)
+    internal static Task CheckReplies(string path, bool requireBackgroundPreservation)
     {
         using var replies = JsonDocument.Parse(File.ReadAllText(path));
-        return Run(true, replies.RootElement.EnumerateArray().ToDictionary(
+        var recorded = replies.RootElement.EnumerateArray().ToDictionary(
             row => (row.GetProperty("kind").GetString(), row.GetProperty("format").GetString(), row.GetProperty("index").GetInt32()),
-            row => row.TryGetProperty("answer", out var answer) ? answer.GetString() : null));
+            row => row.TryGetProperty("answer", out var answer) ? answer.GetString() : null);
+        if (requireBackgroundPreservation && (recorded.Count != Formats.Length ||
+            Formats.Any(format => !recorded.ContainsKey(("背景整理", format, 3)))))
+            throw new InvalidDataException("Pass the three recorded background replies for fixture index 3.");
+        return Run(true, recorded, requireBackgroundPreservation);
     }
 
     internal static async Task Run(bool optimized,
-        IReadOnlyDictionary<(string Kind, string Format, int Index), string> replies = null)
+        IReadOnlyDictionary<(string Kind, string Format, int Index), string> replies = null, bool requireBackgroundPreservation = false)
     {
         var roster = Enumerable.Range(1, 22).Select(id => new MatchPlayer(id, id <= 11 ? "Home" : "Away",
             new[] { "陈澄", "许安", "周淮", "季平", "方宁", "林松", "杜卓", "赵青", "陆远", "严嘉", "吴白",
@@ -43,7 +48,7 @@ internal static class CacheReplaySamples
             Selected = new[] { "远湾联合在上赛季联赛收官时换了主教练。", "陈澄曾为东港队在联赛出场5次。",
                 "峰林竞技的球迷在本地旧码头一带设有常年开放的俱乐部展览。" }
         };
-        foreach (var format in new[] { ModelChoice.ChatCompletions, ModelChoice.Responses, ModelChoice.AnthropicMessages })
+        foreach (var format in Formats)
         {
             var endpoint = !optimized ? "https://example.invalid/replay" : format switch
             {
@@ -132,10 +137,15 @@ internal static class CacheReplaySamples
                         await new BackgroundSearchClient(http).Organize(scope, existing, settings, Now, _ => { }, CancellationToken.None);
                         continue;
                     }
-                    await ReplayBackground(scope, teams, existing, http, settings, choice, i, hadMatchSelection: false);
-                    await ReplayBackground(scope, teams, existing, http, settings, choice, i, hadMatchSelection: true);
+                    await ReplayBackground(scope, teams, existing, http, settings, choice, i, null, requireBackgroundPreservation);
+                    if (requireBackgroundPreservation)
+                    {
+                        await ReplayBackground(scope, teams, existing, http, settings, choice, i, existing, true);
+                        await ReplayBackground(scope, teams, existing, http, settings, choice, i, existing.Skip(1).ToArray(), true);
+                        await ReplayBackground(scope, teams, existing, http, settings, choice, i, Array.Empty<LibraryEntry>(), true);
+                    }
                 }
-                catch (InvalidDataException error) when (replies != null)
+                catch (InvalidDataException error) when (replies != null && !requireBackgroundPreservation)
                 {
                     Console.WriteLine(JsonSerializer.Serialize(new { kind = "背景整理", format, index = i, usable = false, error = error.Message }, Json));
                 }
@@ -144,19 +154,22 @@ internal static class CacheReplaySamples
     }
 
     private static async Task ReplayBackground(BackgroundScope scope, FixtureDisplayNames teams, LibraryEntry[] existing,
-        HttpClient organizer, BackgroundSearchSettings settings, ModelChoice writerChoice, int index, bool hadMatchSelection)
+        HttpClient organizer, BackgroundSearchSettings settings, ModelChoice writerChoice, int index, LibraryEntry[] priorSelection,
+        bool requireBackgroundPreservation)
     {
         var folder = Directory.CreateTempSubdirectory("fm-background-replay-").FullName;
         try
         {
             var matches = new Dictionary<string, BackgroundSelection>();
-            if (hadMatchSelection) matches[scope.MatchKey] = new(existing.Select(row => row.Id).ToArray(), new());
+            if (priorSelection != null) matches[scope.MatchKey] = new(priorSelection.Select(row => row.Id).ToArray(), new());
             new BackgroundLibrary(existing.ToDictionary(row => row.Id), matches).Save(folder, publish => publish());
             var log = new ConcurrentQueue<string>();
             using var background = new MatchBackground(folder, new BackgroundSearchClient(organizer), log.Enqueue, () => Now);
             background.Prepare(scope, settings);
-            await BackgroundPreparationCheck.Until(() => log.Any(line => line.StartsWith("本场背景整理完成")),
+            await BackgroundPreparationCheck.Until(() => log.Any(line => line.StartsWith("本场背景整理完成") || line.StartsWith("背景整理失败")),
                 "The recorded background reply did not finish preparation.");
+            var failure = log.FirstOrDefault(line => line.StartsWith("背景整理失败"));
+            if (failure != null) throw new InvalidDataException(failure);
             var rows = BackgroundLibrary.Load(folder, log.Enqueue).Relevant(scope);
             var frame = new MatchSnapshot(500, 0, 0, MatchMode.Highlights, Array.Empty<MatchSignal>());
             var tactics = new TacticalCommentary();
@@ -168,9 +181,13 @@ internal static class CacheReplaySamples
                 matchDate: scope.Date, materials: materials);
             if (line?.Text != "南岸正在调整节奏。" || writerRequest == null)
                 throw new InvalidDataException("The ordinary writer did not send its request and parse the fixture reply.");
-            Console.WriteLine(JsonSerializer.Serialize(new { kind = "背景整理", format = settings.ApiType, index, hadMatchSelection,
-                usable = rows.Any(row => row.Source == "game"), retained = existing.All(row => rows.Any(value => value.Id == row.Id)),
-                sharedInWriterRequest = existing.Where(row => writerRequest.Contains(row.Text, StringComparison.Ordinal)).Select(row => row.Text) }, Json));
+            var usable = rows.Any(row => row.Source == "game");
+            var sharedInWriterRequest = existing.Where(row => writerRequest.Contains(row.Text, StringComparison.Ordinal)).ToArray();
+            Console.WriteLine(JsonSerializer.Serialize(new { kind = "背景整理", format = settings.ApiType, index,
+                priorSelectionCount = priorSelection?.Length, usable, retained = existing.All(row => rows.Any(value => value.Id == row.Id)),
+                sharedInWriterRequest = sharedInWriterRequest.Select(row => row.Text) }, Json));
+            if (requireBackgroundPreservation && (!usable || !sharedInWriterRequest.SequenceEqual(priorSelection ?? existing)))
+                throw new InvalidDataException($"{settings.ApiType}: the player's archive history or the expected shared background was lost.");
         }
         finally { Directory.Delete(folder, true); }
     }
