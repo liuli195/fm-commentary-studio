@@ -13,6 +13,12 @@ using System.Threading;
 using System.Threading.Tasks;
 using FmAiCommentary;
 
+if (args.SequenceEqual(new[] { "--cache-replay-samples" }))
+{
+    await CacheReplaySamples.Run();
+    return;
+}
+
 if (args.SequenceEqual(new[] { "--check-diagnostic-export" }))
 {
     await PlaybackLogExportCheck.Run();
