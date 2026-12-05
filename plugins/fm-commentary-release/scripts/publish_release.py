@@ -12,6 +12,7 @@ from package_windows import PLUGIN_DIR, UNITY_LIBS_ENTRY, digest, git, package_n
 
 
 REPOSITORY = "liuli195/fm-commentary-studio"
+RELEASE_REPO = f"github.com/{REPOSITORY}"
 
 
 def verify(repo: Path, asset: Path, accepted_hash: str) -> dict:
@@ -57,8 +58,14 @@ def check_remote(repo: Path, record: dict, tag: str) -> None:
     if git(repo, "remote", "get-url", "origin") not in urls:
         raise ValueError("当前仓库的远端不是正式发布仓库。")
     main_ref = git(repo, "ls-remote", "origin", "refs/heads/main")
-    if main_ref != f'{record["commit"]}\trefs/heads/main':
-        raise ValueError("安装包没有对应到当前远端主分支的提交。")
+    if not main_ref.endswith("\trefs/heads/main"):
+        raise ValueError("无法确认远端主分支。")
+    tip = main_ref.split("\t", 1)[0]
+    if tip != record["commit"]:
+        comparison = f'repos/{REPOSITORY}/compare/{record["commit"]}...{tip}'
+        status = gh(repo, "api", "--hostname", "github.com", comparison, "--jq", ".status")
+        if status != "ahead":
+            raise ValueError("安装包对应的提交未合入远端主分支。")
     ref = f"refs/tags/{tag}"
     remote_tags = git(repo, "ls-remote", "origin", ref, f"{ref}^{{}}")
     if remote_tags:
@@ -68,7 +75,7 @@ def check_remote(repo: Path, record: dict, tag: str) -> None:
 
 
 def find_release(repo: Path, tag: str) -> dict | None:
-    pages = json.loads(gh(repo, "api", f"repos/{REPOSITORY}/releases", "--paginate", "--slurp"))
+    pages = json.loads(gh(repo, "api", "--hostname", "github.com", f"repos/{REPOSITORY}/releases", "--paginate", "--slurp"))
     for page in pages:
         for release in page:
             if release["tag_name"] == tag:
@@ -90,13 +97,13 @@ def check_download(repo: Path, tag: str, record: dict, release: dict) -> None:
     if len(release["assets"]) != 1:
         raise ValueError("发布缺少完整安装包。")
     with TemporaryDirectory() as directory:
-        gh(repo, "release", "download", tag, "--repo", REPOSITORY,
+        gh(repo, "release", "download", tag, "--repo", RELEASE_REPO,
            "--pattern", record["asset"], "--dir", directory)
         if digest(Path(directory) / record["asset"]) != record["sha256"]:
             raise ValueError("从发布页下载的安装包校验值与验收包不一致。")
 
 
-def deliver(repo: Path, asset: Path, record: dict, notes_path: Path, command: str) -> None:
+def deliver(repo: Path, asset: Path, record: dict, notes_path: Path, command: str, retry_empty_upload: bool) -> None:
     tag = f'v{record["version"]}'
     notes = notes_path.read_text(encoding="utf-8").strip()
     if not notes:
@@ -105,14 +112,25 @@ def deliver(repo: Path, asset: Path, record: dict, notes_path: Path, command: st
     release = find_release(repo, tag)
     if command == "draft":
         if release is None:
-            gh(repo, "release", "create", tag, "--repo", REPOSITORY, "--draft",
+            gh(repo, "release", "create", tag, "--repo", RELEASE_REPO, "--draft",
                "--target", record["commit"], "--title", tag, "--notes-file", str(notes_path))
             release = find_release(repo, tag)
         if release is None:
             raise ValueError("未能读取发布草稿。")
         check_release(release, tag, record, notes, draft=True)
+        if release["assets"]:
+            existing = release["assets"][0]
+            if existing["state"] == "starter" and existing["size"] == 0:
+                if not retry_empty_upload:
+                    raise ValueError("草稿留有上传失败的空附件。核实后可用 --retry-empty-upload 重试。")
+                gh(repo, "api", "--hostname", "github.com", "--method", "DELETE",
+                   f'repos/{REPOSITORY}/releases/assets/{existing["id"]}')
+                release = find_release(repo, tag)
+                if release is None:
+                    raise ValueError("清理空附件后无法读回草稿。")
+                check_release(release, tag, record, notes, draft=True)
         if not release["assets"]:
-            gh(repo, "release", "upload", tag, str(asset), "--repo", REPOSITORY)
+            gh(repo, "release", "upload", tag, str(asset), "--repo", RELEASE_REPO)
             release = find_release(repo, tag)
     elif release is not None and not release["draft"]:
         check_release(release, tag, record, notes, draft=False)
@@ -125,7 +143,7 @@ def deliver(repo: Path, asset: Path, record: dict, notes_path: Path, command: st
     check_release(release, tag, record, notes, draft=True)
     check_download(repo, tag, record, release)
     if command == "publish":
-        gh(repo, "release", "edit", tag, "--repo", REPOSITORY, "--draft=false")
+        gh(repo, "release", "edit", tag, "--repo", RELEASE_REPO, "--draft=false")
         release = find_release(repo, tag)
         if release is None:
             raise ValueError("未能读回已公开版本。")
@@ -144,6 +162,8 @@ def main() -> None:
         action.add_argument("--accepted-sha256", required=True, help="实测安装包的 SHA-256 校验值")
         if command != "verify":
             action.add_argument("--notes", type=Path, required=True)
+        if command == "draft":
+            action.add_argument("--retry-empty-upload", action="store_true")
     options = parser.parse_args()
     repo, asset = options.repo.resolve(), options.asset.resolve()
     try:
@@ -153,7 +173,8 @@ def main() -> None:
         if options.command == "verify":
             print(json.dumps(record, ensure_ascii=False))
         else:
-            deliver(repo, asset, record, options.notes.resolve(), options.command)
+            deliver(repo, asset, record, options.notes.resolve(), options.command,
+                    getattr(options, "retry_empty_upload", False))
     except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as error:
         parser.exit(1, f"{error}\n")
 

@@ -46,7 +46,7 @@ def release_version(repo: Path) -> str:
 def check(repo: Path, game_dir: Path) -> dict:
     if Path(git(repo, "rev-parse", "--show-toplevel")).resolve() != repo:
         raise ValueError("请提供目标仓库根目录。")
-    for item in ("fm.exe", "BepInEx/core/BepInEx.Core.dll", "BepInEx/interop/FM.Match.dll"):
+    for item in ("fm.exe", "BepInEx/core/BepInEx.Core.dll", "BepInEx/core/Mono.Cecil.dll", "BepInEx/interop/FM.Match.dll"):
         if not (game_dir / item).is_file():
             raise ValueError(f"本机编译所需文件缺失：{game_dir / item}")
     return {
@@ -124,6 +124,13 @@ def build(repo: Path, game_dir: Path, options: argparse.Namespace, source_info: 
     if check(repo, game_dir) != source_info:
         raise ValueError("构建期间仓库版本或状态发生变化，请重试。")
     compiled = game / "bin/Release/net6.0"
+    subprocess.run([
+        "powershell.exe", "-NoProfile", "-NonInteractive", "-File",
+        str(Path(__file__).with_name("check_plugin_version.ps1")),
+        "-PluginPath", str(compiled / "FmAiCommentary.dll"),
+        "-CecilPath", str(game_dir / "BepInEx/core/Mono.Cecil.dll"),
+        "-ExpectedVersion", version,
+    ], check=True)
     project_files = {
         "BepInEx/config/BepInEx.cfg": loader_config,
         f"{PLUGIN_DIR}/FmAiCommentary.dll": compiled / "FmAiCommentary.dll",

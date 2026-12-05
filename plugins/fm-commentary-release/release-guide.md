@@ -28,7 +28,7 @@ uv run --locked python $pack build --repo . --game-dir $gameDir `
 
 ## 上传草稿和公开
 
-从干净、已同步的主分支构建。用[发布说明模板](release-notes-template.md)写本次功能、修复、支持版本及安装升级说明。用验收记录中的校验值执行以下命令。
+从干净、已同步的主分支构建。用[发布说明模板](release-notes-template.md)写本次功能、修复、支持版本及安装升级说明。项目已有 [0.2.0 发布说明](../../docs/releases/0.2.0.md)。用验收记录中的校验值执行以下命令。
 
 ```powershell
 $publish = 'plugins/fm-commentary-release/scripts/publish_release.py'
@@ -44,4 +44,4 @@ uv run --locked python $publish draft --repo . --asset $asset --accepted-sha256 
 uv run --locked python $publish publish --repo . --asset $asset --accepted-sha256 $acceptedHash --notes .local/release-notes.md
 ```
 
-草稿上传中断时，先核对远端草稿，再用同一包和说明重试。遇到同版不同提交或附件校验不一致时，检查远端留存内容。脚本会停止，已有附件需维护者另行处理。
+草稿上传中断时，先核对远端草稿，再用同一包和说明重试。如果脚本发现上传失败留下的同名空附件，核实后在 draft（草稿）命令加 `--retry-empty-upload`，只清除该空附件后重新上传。遇到同版不同提交或其他附件校验不一致时，脚本会停止。
