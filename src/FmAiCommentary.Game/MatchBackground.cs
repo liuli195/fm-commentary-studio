@@ -107,7 +107,7 @@ internal sealed record BackgroundScope(string Date, BackgroundSubject[] Subjects
 
     internal object ArchiveRows() => SavedFacts.Select(row => new
     {
-        row.来源, 资料场景 = "球员归档履历", 统计范围 = "该条归档记录的联赛出场", 本场参照日期 = Date, 存档截至 = row.存档日期,
+        row.来源, 资料场景 = "球员归档履历", 统计范围 = "该条归档记录的联赛出场", 事件日期 = (string)null, 存档截至 = row.存档日期,
         row.球员编号, row.球员, row.本场球队位置, row.历史球队编号, row.效力过的球队,
         row.该条历史记录的联赛出场数, row.归档年份标记_赛季起止未核实, row.资料键
     });
@@ -122,7 +122,7 @@ internal sealed record BackgroundScope(string Date, BackgroundSubject[] Subjects
             {
                 ["来源"] = "游戏存档", ["资料场景"] = season ? "球员赛季表现" : "历史交锋",
                 ["统计范围"] = season ? "本赛季各项赛事合计" : "该场比赛的主客队和比分",
-                ["本场参照日期"] = Date, ["存档截至"] = Saved.SavedDate
+                ["存档截至"] = Saved.SavedDate
             };
             foreach (var field in row.EnumerateObject())
             {
@@ -137,6 +137,7 @@ internal sealed record BackgroundScope(string Date, BackgroundSubject[] Subjects
             }
             if (season)
             {
+                result["事件日期"] = null;
                 if (row.TryGetProperty("PlayerId", out var player) && player.ValueKind == JsonValueKind.Number &&
                     player.TryGetInt32(out var id) && names[id].Count() == 1)
                     result["球员"] = names[id].First();

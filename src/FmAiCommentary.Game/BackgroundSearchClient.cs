@@ -51,8 +51,8 @@ internal sealed class BackgroundSearchClient
             !existing.Any(e => e.Kind == group.Key && e.Subject == key && e.Source == "web"))) ||
             recent.Any(e => now - e.CheckedUtc >= TimeSpan.FromDays(7)));
         string MatchInput(object nativeSearch, bool liveSearch, LibraryEntry[] prior) => JsonSerializer.Serialize(new { match = scope.GameEvidence(), saveDate = scope.Saved?.SavedDate,
-            saved = scope.ArchiveRows(), seasonScope = "截至存档日期的本赛季各项赛事合计，不是单一联赛统计。球队缺失就不指定球队，不能从本场赛事或名单推断。归档年份标记不代表本赛季。每个事实只取一个对象；数字、球队和时间对应同一行，不跨球队、时期或范围拼接、加总。gameDate 只取该行明确的事件日期，缺失填 null；本场参照日期、存档截至与归档年份都不是事件日期。", season = scope.SavedRows(scope.Saved?.Season, season: true),
-            meetingScope = "每条交锋只写同一场，gameDate 取该行比赛日期；按逐场日期和比分、主客队写，未给球场或赛事就不写。没有直接提供的相隔天数、时间范围或先后关系不要推断。", meetings = scope.SavedRows(scope.Saved?.Meetings, season: false),
+            saved = scope.ArchiveRows(), seasonScope = "截至存档日期的本赛季各项赛事合计，不是单一联赛统计。球队缺失就不指定球队，不能从本场赛事或名单推断。归档年份标记不代表本赛季。每个事实只取一个对象；数字、球队和时间对应同一行，不跨球队、时期或范围拼接、加总。赛季累计和归档履历没有单场事件日期，gameDate 填 null。match 中的本场比赛日期、存档截至与归档年份都不得代填。", season = scope.SavedRows(scope.Saved?.Season, season: true),
+            meetingScope = "每条交锋只写同一场，gameDate 只取该行比赛日期，缺失填 null；按逐场日期和比分、主客队写，未给球场或赛事就不写。没有直接提供的相隔天数、时间范围或先后关系不要推断。", meetings = scope.SavedRows(scope.Saved?.Meetings, season: false),
             teams = scope.Subjects.Where(s => s.Kind == "球队").Select(s => new { id = BackgroundLibrary.Subject(s), s.Name }),
             competitions = scope.Subjects.Where(s => s.Kind == "赛事").Select(s => new { id = BackgroundLibrary.Subject(s), s.Name }),
             players = scope.Roster.Select(p => new { p.Id, p.Name, p.Side, allowRealWorldSearch = p.KnownRealPlayer }), existing = prior, nativeSearch, allowWeb = liveSearch,
