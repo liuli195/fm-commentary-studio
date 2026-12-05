@@ -13,6 +13,9 @@ internal readonly record struct CacheUsage(long? Read, long? Missed, long? Writt
 {
     internal decimal? HitRate => Read + Missed is > 0 ? (decimal?)Read / (Read + Missed) : null;
 
+    internal static int? ValidRead(int? input, int? read) =>
+        read is >= 0 && (!input.HasValue || read <= input) ? read : null;
+
     public static CacheUsage operator +(CacheUsage left, CacheUsage right) => new(
         Sum(left.Read, right.Read), Sum(left.Missed, right.Missed), Sum(left.Written, right.Written));
 
@@ -465,8 +468,9 @@ internal sealed class UsageLedger
     private static CacheUsage ReadCache(Entry entry)
     {
         var written = entry.CacheWrite is >= 0 ? entry.CacheWrite : null;
-        return entry.Input is int input && entry.CacheRead is int read && read >= 0 && read <= input
-            ? new(read, input - read, written) : new(entry.CacheRead == 0 ? 0 : null, null, written);
+        var read = CacheUsage.ValidRead(entry.Input, entry.CacheRead);
+        return entry.Input.HasValue && read.HasValue
+            ? new(read, entry.Input - read, written) : new(read == 0 ? 0 : null, null, written);
     }
 
     private static Entry MergeTextUsage(Entry known, Entry incoming)
@@ -475,7 +479,8 @@ internal sealed class UsageLedger
         var output = known.Output ?? incoming.Output;
         var sameInput = !known.Input.HasValue || !incoming.Input.HasValue || known.Input == incoming.Input;
         return known with { Input = input, Output = output,
-            CacheRead = known.CacheRead ?? (sameInput ? incoming.CacheRead : null),
+            CacheRead = CacheUsage.ValidRead(input, known.CacheRead) ??
+                (sameInput ? CacheUsage.ValidRead(input, incoming.CacheRead) : null),
             CacheWrite = known.CacheWrite ?? (sameInput ? incoming.CacheWrite : null),
             UsageReason = input.HasValue && output.HasValue ? null : incoming.UsageReason ?? known.UsageReason };
     }

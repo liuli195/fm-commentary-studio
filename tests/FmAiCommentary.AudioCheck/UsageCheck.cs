@@ -232,7 +232,7 @@ internal static class UsageCheck
             throw new Exception("后台回查结束应将同一笔的用量补到账本。");
 
         var supplement = lateLedger.BeginText(true).Sent();
-        supplement(10, null);
+        supplement(10, null, cacheRead: 15);
         supplement(99, 2, cacheRead: 8, cacheWrite: 8);
         supplement(10, 20, cacheRead: 4, cacheWrite: 3);
         supplement(10, 20, cacheRead: 9, cacheWrite: 9);

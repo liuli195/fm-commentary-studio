@@ -41,8 +41,10 @@ internal sealed class TextModelClient
         internal TextUsage FillMissing(TextUsage other)
         {
             var sameInput = !Input.HasValue || !other.Input.HasValue || Input == other.Input;
-            return new(Input ?? other.Input, Output ?? other.Output,
-                CacheRead ?? (sameInput ? other.CacheRead : null), CacheWrite ?? (sameInput ? other.CacheWrite : null));
+            var input = Input ?? other.Input;
+            return new(input, Output ?? other.Output,
+                CacheUsage.ValidRead(input, CacheRead) ?? (sameInput ? CacheUsage.ValidRead(input, other.CacheRead) : null),
+                CacheWrite ?? (sameInput ? other.CacheWrite : null));
         }
     }
 
