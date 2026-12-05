@@ -24,11 +24,25 @@ internal sealed record BackgroundRevision(LibraryChange[] Players, LibraryChange
     public string[] Checked { get; init; }
     [System.Text.Json.Serialization.JsonIgnore]
     internal bool Searched { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    internal bool ToolFailed { get; init; }
 }
 internal sealed record BackgroundLibrary(Dictionary<string, LibraryEntry> Entries, Dictionary<string, BackgroundSelection> Matches)
 {
     [System.Text.Json.Serialization.JsonIgnore]
     private bool RestoredPrevious { get; init; }
+
+    public Dictionary<string, string> CareerByVersion { get; init; } = new();
+
+    internal BackgroundLibrary WithVersion(BackgroundScope scope)
+    {
+        if (scope.SavedVersionKey == null || scope.Career == null || scope.SavedVersionKey == scope.Career ||
+            CareerByVersion.ContainsKey(scope.SavedVersionKey)) return this;
+        var origin = CareerByVersion.GetValueOrDefault(scope.Career, scope.Career);
+        return this with { CareerByVersion = new(CareerByVersion) { [scope.SavedVersionKey] = origin } };
+    }
+
+    private string Origin(BackgroundScope scope) => scope.Career == null ? null : CareerByVersion.GetValueOrDefault(scope.Career, scope.Career);
 
     internal static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
         { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
@@ -45,6 +59,7 @@ internal sealed record BackgroundLibrary(Dictionary<string, LibraryEntry> Entrie
     internal LibraryEntry[] Relevant(BackgroundScope scope)
     {
         var objects = Objects(scope);
+        var origin = Origin(scope);
         var relevant = new List<LibraryEntry>();
         foreach (var row in Entries.Values)
         {
@@ -72,7 +87,7 @@ internal sealed record BackgroundLibrary(Dictionary<string, LibraryEntry> Entrie
                 }
             }
             if (objects.TryGetValue(entry.Kind, out var keys) && keys.Contains(entry.Subject) &&
-                (entry.Source == "game" ? (entry.Career == scope.Career && entry.SaveRevision <= scope.SaveRevision ||
+                (entry.Source == "game" ? ((entry.Career == scope.Career || entry.Career != null && CareerByVersion.GetValueOrDefault(entry.Career, entry.Career) == origin) && entry.SaveRevision <= scope.SaveRevision ||
                     entry.SavedVersionKey != null && entry.SavedVersionKey == scope.SavedVersionKey) : entry.Kind != "player" ||
                 scope.Roster.Any(p => p.KnownRealPlayer && p.Id.ToString() == entry.Subject))) relevant.Add(entry);
         }
@@ -83,7 +98,7 @@ internal sealed record BackgroundLibrary(Dictionary<string, LibraryEntry> Entrie
     {
         var relevant = Relevant(scope).ToDictionary(e => e.Id);
         var playerEntries = relevant.Values.Where(e => e.Kind == "player" && player > 0 && e.Subject == player.ToString());
-        if (Matches.TryGetValue(scope.MatchKey, out var selection))
+        if (Matches.TryGetValue(scope.MatchKey, out var selection) || Matches.TryGetValue((scope with { Career = Origin(scope) }).MatchKey, out selection))
         {
             if (selection.Players.TryGetValue(player, out var priority))
                 return priority.Concat(selection.General).Distinct().Where(relevant.ContainsKey).Select(id => relevant[id].Text);
@@ -98,6 +113,9 @@ internal sealed record BackgroundLibrary(Dictionary<string, LibraryEntry> Entrie
         if (revision.Players == null || revision.Teams == null || revision.Competitions == null ||
             revision.General == null || revision.ByPlayer == null)
             throw new InvalidDataException("背景整理回复缺少变更或选材清单。");
+        if (revision.ToolFailed && revision.Players.Length == 0 && revision.Teams.Length == 0 &&
+            revision.Competitions.Length == 0 && revision.General.Length == 0 && revision.ByPlayer.Count == 0)
+            return WithVersion(scope);
         var entries = new Dictionary<string, LibraryEntry>(Entries);
         var known = Relevant(scope).ToDictionary(e => e.Id, e => e.Id);
         var objects = Objects(scope);
@@ -132,7 +150,7 @@ internal sealed record BackgroundLibrary(Dictionary<string, LibraryEntry> Entrie
             known[row.Id] = id;
             entries[id] = new(id, kind, row.Subject, row.Text, row.Source, row.Title,
                 row.Url, row.GameDate, row.SaveDate,
-                row.EventDate, row.PublishedDate, row.Freshness, now, now, row.Source == "game" ? scope.Career : null) { SaveRevision = row.Source == "game" ? scope.SaveRevision : 0, SavedVersionKey = row.Source == "game" ? scope.SavedVersionKey : null };
+                row.EventDate, row.PublishedDate, row.Freshness, now, now, row.Source == "game" ? Origin(scope) : null) { SaveRevision = row.Source == "game" ? scope.SaveRevision : 0, SavedVersionKey = row.Source == "game" ? scope.SavedVersionKey : null };
         }
 
         if (revision.Searched)
@@ -154,7 +172,7 @@ internal sealed record BackgroundLibrary(Dictionary<string, LibraryEntry> Entrie
             var exact = scope with { Career = scope.SavedVersionKey };
             matches[exact.MatchKey] = matches[scope.MatchKey];
         }
-        return new(entries, matches) { RestoredPrevious = RestoredPrevious };
+        return (this with { Entries = entries, Matches = matches }).WithVersion(scope);
     }
 
     internal static BackgroundLibrary Load(string folder, Action<string> report)
@@ -166,7 +184,7 @@ internal sealed record BackgroundLibrary(Dictionary<string, LibraryEntry> Entrie
             try
             {
                 var library = JsonSerializer.Deserialize<BackgroundLibrary>(File.ReadAllText(candidate), Json);
-                if (library?.Entries == null || library.Matches == null || library.Entries.Any(p => p.Value?.Id != p.Key) ||
+                if (library?.CareerByVersion == null || library.Entries == null || library.Matches == null || library.Entries.Any(p => p.Value?.Id != p.Key) ||
                     library.Matches.Values.Any(v => v?.General == null || v.Players == null || v.Players.Values.Any(x => x == null)))
                     throw new InvalidDataException();
                 return library with { RestoredPrevious = candidate != path };

@@ -63,10 +63,18 @@ internal static class BackgroundGapCheck
             var general = stage == 3 ? new[] { "unverified" } : stage == 0 ? Enumerable.Range(0, 8).Select(i => "t" + i).ToArray() : new[] { oldId, "unknown-optional" };
             var byPlayer = new JsonObject();
             if (stage == 0) byPlayer["21"] = new JsonArray("p", "t0");
+            if (stage == 5)
+            {
+                var retainedPlayer = sent.RootElement.GetProperty("existing").EnumerateArray().Single(e => e.GetProperty("text").GetString() == "球员往事。");
+                byPlayer["21"] = new JsonArray(retainedPlayer.GetProperty("id").GetString());
+                general = Array.Empty<string>();
+            }
+            if (stage == 6) general = Array.Empty<string>();
             var text = JsonSerializer.Serialize(new { players = player, teams, competitions = Array.Empty<object>(), general, byPlayer });
             if (stage == 4) text = new string('字', 4000) + text;
             return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(
-                new { type = "message", role = "assistant", content = (stage == 3 ? Array.Empty<object>() : new object[] {
+                new { type = "message", role = "assistant", content = (stage == 6 ? new object[] { new { type = "web_search_tool_result", content = new { type = "web_search_tool_result_error" } } } :
+                    stage == 3 ? Array.Empty<object>() : new object[] {
                     new { type = "server_tool_use", name = "web_search" },
                     new { type = "web_search_tool_result", content = new[] { new { type = "web_search_result", url = "https://example.org/result" } } }
                 }).Append(new { type = "text", text = "查阅资料后整理如下。\n```json\n" + text + "\n```" }).ToArray() })) };
@@ -163,17 +171,19 @@ internal static class BackgroundGapCheck
         var session = new SaveHistorySession();
         session.Loading(careerPath, false);
         session.Observe(true, false);
-        session.Saving(careerPath);
-        File.AppendAllText(careerPath, "B");
-        session.Saved();
         BackgroundScope Version() => scope.ForCareer(session.CurrentFile, "local", null, session) with { FixtureId = 901 };
-        var savedB = session.CurrentFile;
-        var beforeReload = Version();
         var versionFolder = Path.Combine(directory, "versioned");
         var versionLog = new ConcurrentQueue<string>();
         using var versioned = new MatchBackground(versionFolder, new BackgroundSearchClient(http), versionLog.Enqueue);
+        versioned.Prepare(Version() with { FixtureId = 900 }, settings);
+        await BackgroundPreparationCheck.Until(() => versionLog.Any(m => m.Contains("本场背景整理完成")), "Revision A was not saved.");
+        session.Saving(careerPath);
+        File.AppendAllText(careerPath, "B");
+        session.Saved();
+        stage = 5;
+        var beforeReload = Version();
         versioned.Prepare(beforeReload, settings);
-        await BackgroundPreparationCheck.Until(() => versionLog.Any(m => m.Contains("本场背景整理完成")), "Revision B was not saved.");
+        await BackgroundPreparationCheck.Until(() => versionLog.Count(m => m.Contains("本场背景整理完成")) == 2, "Revision B did not select the retained A entry.");
         session.Loading(careerPath, false);
         session.Observe(true, false);
         var reloaded = Version();
@@ -183,11 +193,37 @@ internal static class BackgroundGapCheck
         fromDisk.Prepare(reloaded, null);
         await BackgroundPreparationCheck.Until(() => fromDisk.ForWriting(reloaded, 21).Render(500).Contains("球员往事。"),
             "A confirmed saved B, loaded after A, must recover the B player's stored game evidence.");
+        var afterB = calls;
+        versioned.Prepare(reloaded, settings);
+        await Task.Delay(100);
+        Check(calls == afterB, "Reloading the same confirmed B fixture dispatched a second model request.");
+        stage = 6;
+        var previousSelection = await BackgroundPlaybackCheck.Write(fromDisk, reloaded, 21);
+        using var failedSearch = new MatchBackground(versionFolder, new BackgroundSearchClient(http), versionLog.Enqueue);
+        failedSearch.Prepare(reloaded, settings);
+        await BackgroundPreparationCheck.Until(() => versionLog.Count(m => m.Contains("本场背景整理完成")) == 3,
+            "Reported tool failure did not finish preparation.");
+        Check(await BackgroundPlaybackCheck.Write(failedSearch, reloaded, 21) == previousSelection,
+            "An empty reply after a tool failure erased the existing curated selection.");
+        var beforeC = calls;
+        session.Saving(careerPath);
+        File.AppendAllText(careerPath, "C");
+        session.Saved();
+        var updatedC = Version();
+        failedSearch.Prepare(updatedC, settings);
+        await BackgroundPreparationCheck.Until(() => versionLog.Any(m => m.Contains("已记录本次确认保存")), "Confirmed revision C never recorded its lineage.");
+        Check(calls == beforeC, "Saving C caused a second model call.");
+        session.Loading(careerPath, false);
+        session.Observe(true, false);
+        using var offlineC = new MatchBackground(versionFolder, new BackgroundSearchClient(http), versionLog.Enqueue);
+        var loadedC = Version();
+        offlineC.Prepare(loadedC, null);
+        await BackgroundPreparationCheck.Until(() => offlineC.ForWriting(loadedC, 21).Render(500).Contains("球员往事。"), "Reloading C lost its A entry.");
         var otherFolder = Path.Combine(directory, "unrelated");
         Directory.CreateDirectory(otherFolder);
         var otherFile = Path.Combine(otherFolder, Path.GetFileName(careerPath));
         File.Copy(careerPath, otherFile);
-        File.SetLastWriteTimeUtc(otherFile, savedB.Written);
+        File.SetLastWriteTimeUtc(otherFile, session.CurrentFile.Written);
         session.Loading(otherFile, false);
         session.Observe(true, false);
         var anotherVersion = Version();

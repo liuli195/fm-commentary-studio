@@ -70,6 +70,7 @@ internal sealed record BackgroundScope(string Date, BackgroundSubject[] Subjects
     private SaveFileVersion SavedVersion { get; init; }
     private SaveHistorySession SaveSession { get; init; }
     internal string SavedVersionKey => SavedVersion?.Key;
+    internal string ExactMatchKey => SavedVersionKey == null || SavedVersionKey == Career ? MatchKey : (this with { Career = SavedVersionKey }).MatchKey;
     internal long SaveRevision => SavedVersion?.Written.Ticks ?? 0;
     internal bool SaveStillCurrent => SavedVersion == null || SaveSession?.CurrentFile == SavedVersion;
     internal BackgroundScope ForCareer(SaveFileVersion file, string session, LeagueFixture? identity, SaveHistorySession saveSession = null)
@@ -228,6 +229,7 @@ internal sealed class MatchBackground : IDisposable
     private BackgroundSearchSettings librarySettings;
     private CancellationTokenSource libraryRequest;
     private bool libraryStarted;
+    private string lastVersionAttempt;
     private readonly HashSet<string> organizedMatches = new(StringComparer.Ordinal);
     private bool legacy;
     internal bool UsesLegacyFlash { get { lock (gate) return legacy; } }
@@ -260,9 +262,22 @@ internal sealed class MatchBackground : IDisposable
                     ? libraryScope.SavedFacts : saved.For(scope.Date, scope.Roster) };
             libraryScope = scope;
             librarySettings = settings;
-            if (scope == null || scope.Subjects.Length == 0 || libraryStarted || scope.WaitingForSave) return;
+            if (scope != null && organizedMatches.Contains(scope.MatchKey)) organizedMatches.Add(scope.ExactMatchKey);
+            if (scope == null || scope.Subjects.Length == 0 || scope.WaitingForSave) return;
+            if (libraryStarted || settings != null && (organizedMatches.Contains(scope.MatchKey) || organizedMatches.Contains(scope.ExactMatchKey)))
+            {
+                // A verified same-path save can advance while this fixture already has its selections.
+                if (libraryRequest != null || scope.SavedVersionKey == null || scope.SavedVersionKey == scope.Career ||
+                    scope.SavedVersionKey == lastVersionAttempt || library?.CareerByVersion.ContainsKey(scope.SavedVersionKey) == true) return;
+                settings = null;
+            }
             libraryStarted = true;
-            if (settings != null && !organizedMatches.Add(scope.MatchKey)) return;
+            lastVersionAttempt = scope.SavedVersionKey;
+            if (settings != null)
+            {
+                organizedMatches.Add(scope.MatchKey);
+                organizedMatches.Add(scope.ExactMatchKey);
+            }
             var stop = new CancellationTokenSource(TimeSpan.FromSeconds(90));
             libraryRequest = stop;
             _ = Task.Run(() => PrepareLibrary(scope, settings, stop));
@@ -281,10 +296,17 @@ internal sealed class MatchBackground : IDisposable
                 stop.Token.ThrowIfCancellationRequested();
                 library = previous;
             }
-            if (settings == null) return;
-            var existing = previous.Relevant(scope);
-            var revision = await client.Organize(scope, existing, settings, utc(), report, stop.Token).ConfigureAwait(false);
-            var updated = previous.Apply(scope, revision, utc());
+            var updated = previous.WithVersion(scope);
+            BackgroundRevision revision = null;
+            var existingCount = 0;
+            if (settings != null)
+            {
+                var existing = updated.Relevant(scope);
+                existingCount = existing.Length;
+                revision = await client.Organize(scope, existing, settings, utc(), report, stop.Token).ConfigureAwait(false);
+                updated = updated.Apply(scope, revision, utc());
+            }
+            else if (ReferenceEquals(updated, previous)) return;
             updated.Save(directory, commit =>
             {
                 lock (gate)
@@ -295,7 +317,8 @@ internal sealed class MatchBackground : IDisposable
                     library = commit();
                 }
             });
-            report($"本场背景整理完成：原有相关条目 {existing.Length}，通用选材 {revision.General.Length} 条，球员清单 {revision.ByPlayer.Count} 份。");
+            if (revision == null) report("已记录本次确认保存的背景库版本。");
+            else report($"本场背景整理完成：原有相关条目 {existingCount}，通用选材 {revision.General.Length} 条，球员清单 {revision.ByPlayer.Count} 份。");
         }
         catch (OperationCanceledException) { report("背景整理已取消或超时，沿用已有资料。"); }
         catch (BackgroundSearchRejected error) { report($"背景服务拒绝请求（{(int?)error.StatusCode}），沿用已有资料。"); }

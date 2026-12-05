@@ -101,6 +101,7 @@ internal sealed class BackgroundSearchClient
                     var toolErrors = OptionalArray(root, "content").Count(x => StringAt(x, "type") == "web_search_tool_result" &&
                         x.TryGetProperty("content", out var result) && result.ValueKind == JsonValueKind.Object &&
                         StringAt(result, "type") == "web_search_tool_result_error");
+                    toolErrors += (output ?? Array.Empty<JsonElement>()).Count(x => StringAt(x, "type") == "web_search_call" && StringAt(x, "status") is "failed" or "incomplete");
                     if (toolErrors > 0) report($"背景网页工具返回 {toolErrors} 个错误结果。");
                     var sources = SearchSourceUrls(settings.ApiType, root, output);
                     var used = TextModelClient.ReadUsage(root, settings.ApiType);
@@ -110,14 +111,14 @@ internal sealed class BackgroundSearchClient
                         ? output?.Where(x => StringAt(x, "type") == "message" && StringAt(x, "role") == "assistant").TakeLast(1).ToArray()
                         : output;
                     var revision = ReadRevision(TextModelClient.ReadLine(settings.ApiType, root, finalOutput, false));
-                    return revision with { Searched = search && sources.Length > 0 && ReadSearchUsage(root, calls, false) > 0 };
+                    return revision with { ToolFailed = toolErrors > 0 && sources.Length == 0, Searched = search && sources.Length > 0 && ReadSearchUsage(root, calls, false) > 0 };
                 }, null).ConfigureAwait(false);
         }
         try { return await Send(allowed).ConfigureAwait(false); }
         catch (BackgroundSearchUnavailable) when (allowed)
         {
             report("当前服务拒绝内置搜索，改用当前存档与已有资料整理。");
-            return await Send(false).ConfigureAwait(false);
+            return (await Send(false).ConfigureAwait(false)) with { ToolFailed = true };
         }
     }
 
