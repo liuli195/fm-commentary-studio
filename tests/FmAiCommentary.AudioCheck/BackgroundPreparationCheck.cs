@@ -244,33 +244,49 @@ internal static class BackgroundPreparationCheck
     {
         const string source = "https://example.org/archive";
         const string quote = "甲队的球场于1998年10月10日启用。";
-        var text = $"1998-10-10 | 甲队 | - | {quote} | {source}";
+        var fourFields = $"1998-10-10 | 甲队 | - | {quote}";
+        var text = fourFields + " | " + source;
+        var annotation = new { type = "url_citation", url = source, title = "档案", start_index = fourFields.Length - quote.Length, end_index = fourFields.Length };
         var link = new[] { new { type = "web_search_result", url = source, title = "档案" } };
         var responses = new { status = "completed", output = new object[]
         {
             new { type = "web_search_call", status = "completed", action = new { type = "search", sources = link } },
-            new { type = "message", role = "assistant", status = "completed", content = new[] { new { type = "output_text", text } } }
+            new { type = "message", role = "assistant", status = "completed", content = new[] { new { type = "output_text", text, annotations = new[] { annotation } } } }
         } };
         var messages = new { type = "message", role = "assistant", stop_reason = "end_turn", content = new object[]
         {
-            new { type = "web_search_tool_result", content = link }, new { type = "text", text }
+            new { type = "web_search_tool_result", content = link }, new { type = "text", text,
+                citations = new[] { new { type = "web_search_result_location", url = source, title = "档案" } } }
         } };
         var chat = new { choices = new[] { new { finish_reason = "stop", message = new
         {
-            role = "assistant", content = text, server_tool_calls = new[] { new { calls = new[]
+            role = "assistant", content = text, annotations = new[] { annotation }, server_tool_calls = new[] { new { calls = new[]
                 { new { type = "deepseek_web_search", kind = "search", status = "completed", sources = link } } } }
         } } } };
         foreach (var (format, wire) in new (string, object)[]
             { (ModelChoice.Responses, responses), (ModelChoice.AnthropicMessages, messages), (ModelChoice.ChatCompletions, chat) })
         {
+            var body = JsonSerializer.Serialize(wire);
+            var reads = 0;
             using var model = new HttpClient(new TestHttpHandler(_ => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
-                { Content = new StringContent(JsonSerializer.Serialize(wire)) })));
+                { Content = new StringContent(body) })));
             var client = new BackgroundSearchClient(model, readPage: (uri, _) =>
-                Task.FromResult(uri.AbsoluteUri == source ? new BackgroundPage(uri, "档案", quote) : null));
-            var fact = await client.Search(new BackgroundSubject("球队", "甲队", "", "队史"), "2026-10-10",
+            {
+                reads++;
+                return Task.FromResult(uri.AbsoluteUri == source ? new BackgroundPage(uri, "档案", quote) : null);
+            });
+            Task<BackgroundFact> Search() => client.Search(new BackgroundSubject("球队", "甲队", "", "队史"), "2026-10-10",
                 new("deepseek-flash", "key", "https://example.invalid/search", format), _ => { }, default);
-            if (fact?.Url != source || fact.EventDate != "1998-10-10")
+            var fact = await Search();
+            if (fact?.Url != source || fact.EventDate != "1998-10-10" || reads != 1)
                 throw new InvalidDataException("A Flash source without a snippet must use the shared page verifier: " + format);
+            body = body.Replace("\"type\":\"web_search_result\",\"url\"", "\"type\":\"web_search_result\",\"snippet\":" +
+                JsonSerializer.Serialize(quote) + ",\"url\"");
+            if ((await Search())?.Url != source || reads != 1)
+                throw new InvalidDataException("A Flash source with an exact matching snippet must not open a page: " + format);
+            body = JsonSerializer.Serialize(wire).Replace(JsonSerializer.Serialize(text), JsonSerializer.Serialize(fourFields));
+            if ((await Search())?.Url != source || reads != 2)
+                throw new InvalidDataException("An incomplete citation must retain its tool source for page reading: " + format);
         }
     }
 
