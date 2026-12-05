@@ -105,13 +105,25 @@ internal sealed record BackgroundScope(string Date, BackgroundSubject[] Subjects
             }).ToArray() };
     }
 
+    internal object ArchiveRows() => SavedFacts.Select(row => new
+    {
+        row.来源, 资料场景 = "球员归档履历", 统计范围 = "该条归档记录的联赛出场", 本场参照日期 = Date, 存档截至 = row.存档日期,
+        row.球员编号, row.球员, row.本场球队位置, row.历史球队编号, row.效力过的球队,
+        row.该条历史记录的联赛出场数, row.归档年份标记_赛季起止未核实, row.资料键
+    });
+
     internal IEnumerable<Dictionary<string, object>> SavedRows(JsonElement? rows, bool season)
     {
         if (rows is not { ValueKind: JsonValueKind.Array } array) return null;
         var names = Roster.Where(p => p.Id > 0).ToLookup(p => p.Id, p => p.Name);
         return array.EnumerateArray().Select(row =>
         {
-            var result = new Dictionary<string, object> { ["存档截至"] = Saved.SavedDate };
+            var result = new Dictionary<string, object>
+            {
+                ["来源"] = "游戏存档", ["资料场景"] = season ? "球员赛季表现" : "历史交锋",
+                ["统计范围"] = season ? "本赛季各项赛事合计" : "该场比赛的主客队和比分",
+                ["本场参照日期"] = Date, ["存档截至"] = Saved.SavedDate
+            };
             foreach (var field in row.EnumerateObject())
             {
                 var label = field.Name switch
@@ -125,7 +137,6 @@ internal sealed record BackgroundScope(string Date, BackgroundSubject[] Subjects
             }
             if (season)
             {
-                result["统计范围"] = "本赛季各项赛事合计";
                 if (row.TryGetProperty("PlayerId", out var player) && player.ValueKind == JsonValueKind.Number &&
                     player.TryGetInt32(out var id) && names[id].Count() == 1)
                     result["球员"] = names[id].First();

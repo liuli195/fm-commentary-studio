@@ -81,6 +81,17 @@ internal static class BackgroundGapCheck
             var seasonScope = sent.RootElement.GetProperty("seasonScope").GetString();
             var meetingScope = sent.RootElement.GetProperty("meetingScope").GetString();
             var meetings = sent.RootElement.GetProperty("meetings");
+            var recordGroups = new[] { ("saved", "球员归档履历", "该条归档记录的联赛出场"),
+                ("season", "球员赛季表现", "本赛季各项赛事合计"), ("meetings", "历史交锋", "该场比赛的主客队和比分") };
+            foreach (var (group, scene, coverage) in recordGroups)
+                Check(sent.RootElement.GetProperty(group).EnumerateArray().All(row =>
+                    row.GetProperty("来源").GetString().Contains("存档") && row.GetProperty("资料场景").GetString() == scene &&
+                    row.GetProperty("统计范围").GetString() == coverage && row.GetProperty("存档截至").GetString() == saved.SavedDate &&
+                    row.GetProperty("本场参照日期").GetString() == match.GetProperty("比赛日期").GetString()),
+                    "Every individual saved record must identify its source, scene, scope, cutoff and independent reference date.");
+            Check(!archived.TryGetProperty("比赛日期", out _) && !season.TryGetProperty("比赛日期", out _) &&
+                sent.RootElement.GetProperty("saved")[0].GetProperty("归档年份标记_赛季起止未核实").ValueKind == JsonValueKind.Null,
+                "A cutoff, reference date or missing archive year must not become a historical event date.");
             Check(seasonScope.Contains("各项赛事合计") && seasonScope.Contains("球队缺失") && meetings[2].GetProperty("比赛日期").ValueKind == JsonValueKind.Null && !meetings[2].TryGetProperty("赛事", out _) && meetings[2].GetProperty("存档截至").GetString() == saved.SavedDate &&
                 meetingScope.Contains("逐场日期和比分") && meetingScope.Contains("相隔天数") &&
                 meetings[0].GetProperty("比赛日期").GetString() == "2026-08-28" && meetings[0].GetProperty("主队进球").GetInt32() == 0 &&
