@@ -90,20 +90,23 @@ internal static class BackgroundPreparationCheck
             return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(new
             {
                 type = "message", role = "assistant", stop_reason = "end_turn",
-                usage = new { input_tokens = 8, output_tokens = 4, server_tool_use = new { web_search_requests = 1 } },
+                usage = new { input_tokens = 8, output_tokens = 4, server_tool_use = new { web_search_requests = 1, tool_search = 2 } },
                 content = new object[]
                 {
                     new { type = "server_tool_use", id = "query", name = "web_search" },
                     new { type = "web_search_tool_result", tool_use_id = "query", content = variant == "limited"
-                        ? (object)new { type = "web_search_tool_result_error", error_code = "too_many_requests" }
+                        ? flash ? (object)new[] { new { type = "web_search_tool_result_error", error_code = "too_many_requests" } }
+                            : new { type = "web_search_tool_result_error", error_code = "too_many_requests" }
                         : new[] { new { type = "web_search_result", url = source, title = "官方历史", snippet = savedExcerpt } } },
                     new { type = "text", text = variant is "split" or "uncited-tail" ? prefix : "" },
-                    variant is "native" or "split" or "uncited-tail" or "misdated"
+                    variant is "native" or "split" or "uncited-tail" or "misdated" or "self-cite"
                         ? (object)new { type = "text", text = variant switch
                         {
                             "split" => excerpt + "\n", "uncited-tail" => excerpt.TrimEnd('。'),
-                            "misdated" => "1998-10-11 | 甲队 | - | " + excerpt, _ => text
-                        }, citations = new[] { new { type = "web_search_result_location", url = source, title = "官方历史", cited_text = excerpt } } }
+                            "misdated" => "1998-10-11 | 甲队 | - | " + excerpt,
+                            "self-cite" => prefix + "甲队于1998年10月10日赢得洲际决赛。", _ => text
+                        }, citations = new[] { new { type = "web_search_result_location", url = source, title = "官方历史",
+                            cited_text = variant == "self-cite" ? "甲队于1998年10月10日赢得洲际决赛。" : excerpt } } }
                         : new { type = "text", text = variant switch
                         {
                             "excerpt" => text + " | " + source,
@@ -138,6 +141,12 @@ internal static class BackgroundPreparationCheck
             if (await client.Search(player, "2026-10-10", settings, reports.Enqueue, default) != null)
                 throw new InvalidDataException("Messages accepted an unrelated former-club source: " + negative);
         }
+        if (flash)
+        {
+            variant = "self-cite";
+            if (await client.Search(subject, "2026-10-10", settings, reports.Enqueue, default) != null)
+                throw new InvalidDataException("Flash Messages accepted its own output as webpage evidence.");
+        }
         variant = "limited";
         try
         {
@@ -145,7 +154,7 @@ internal static class BackgroundPreparationCheck
             throw new InvalidDataException("A temporarily limited tool is not a successful empty search.");
         }
         catch (BackgroundSearchRejected error) when (error.StatusCode == HttpStatusCode.TooManyRequests) { }
-        if (!reports.Any(report => report.Contains("网页查询 1 次")))
+        if (!reports.Any(report => report.Contains(flash ? "网页查询 2 次" : "网页查询 1 次")))
             throw new InvalidDataException("The standard Messages tool-usage count was not recorded.");
     }
 
@@ -158,6 +167,7 @@ internal static class BackgroundPreparationCheck
         foreach (var format in new[] { ModelChoice.Responses, ModelChoice.ChatCompletions })
         {
             var endpoint = "https://example.org/tenant/selected-" + format;
+            var variant = "valid";
             using var http = new HttpClient(new TestHttpHandler(async request =>
             {
                 using var json = JsonDocument.Parse(await request.Content.ReadAsStringAsync());
@@ -167,19 +177,37 @@ internal static class BackgroundPreparationCheck
                     body.GetProperty("tools")[0].GetProperty("type").GetString() != "deepseek_web_search" ||
                     body.TryGetProperty("tool_choice", out _))
                     throw new InvalidDataException("Flash search must select its native tool on the exact configured endpoint.");
+                var prefix = "1998-10-10 | 甲队 | - | ";
+                var statement = variant == "unrelated" ? "甲队于1998年10月10日赢得洲际决赛。" : excerpt;
+                var text = prefix + statement;
+                var link = variant == "wrong-url" ? "https://example.org/unrelated" : source;
+                var annotation = new { url = link, title = "官方历史", start_index = prefix.Length, end_index = text.Length };
+                var sources = new[] { new { type = "url", url = source, title = "官方历史", snippet = excerpt } };
                 if (format == ModelChoice.Responses)
-                    return Cited(subject.Name);
+                    return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(new
+                    {
+                        status = "completed", output = new object[]
+                        {
+                            new { type = "web_search_call", status = "completed", action = new { type = "search", sources } },
+                            new { type = "message", role = "assistant", status = "completed", content = new[] { new
+                            {
+                                type = "output_text", text, annotations = new[] { new { type = "url_citation", url = link,
+                                    title = "官方历史", start_index = prefix.Length, end_index = text.Length } },
+                            } } },
+                        }
+                    })) };
                 var reply = new
                 {
                     choices = new[] { new { finish_reason = "stop", message = new
                     {
                         role = "assistant",
-                        content = "1998-10-10 | 甲队 | - | " + excerpt + " | " + source,
+                        content = text,
+                        annotations = new[] { new { type = "url_citation", url_citation = annotation } },
                         server_tool_calls = new[] { new { calls = new[]
                         {
                             new { type = "deepseek_web_search", kind = "search", status = "completed",
                                 action = new { type = "search" },
-                                sources = new[] { new { type = "url", url = source, title = "官方历史", snippet = excerpt } } },
+                                sources },
                         } } },
                     } } },
                     usage = new { prompt_tokens = 12, completion_tokens = 8, server_tool_use = new { tool_search = 3 } },
@@ -191,6 +219,13 @@ internal static class BackgroundPreparationCheck
                 new("deepseek-flash", "same-key", endpoint, format), reports.Enqueue, default);
             if (fact?.Url != source || format == ModelChoice.ChatCompletions && !reports.Any(report => report.Contains("网页查询 3 次")))
                 throw new InvalidDataException("Flash search must recognize the factual evidence and report actual usage.");
+            foreach (var invalid in new[] { "unrelated", "wrong-url" })
+            {
+                variant = invalid;
+                if (await new BackgroundSearchClient(http).Search(subject, "2026-10-10",
+                    new("deepseek-flash", "same-key", endpoint, format), _ => { }, default) != null)
+                    throw new InvalidDataException("Flash accepted a false or unrelated citation: " + invalid);
+            }
         }
     }
 

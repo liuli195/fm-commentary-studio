@@ -213,7 +213,7 @@ internal sealed class BackgroundSearchClient
             RejectSearch,
             (root, items) => readAnswer(settings.ApiType switch
             {
-                ModelChoice.AnthropicMessages => ReadMessagesTexts(root, reviewOnly, report, subject),
+                ModelChoice.AnthropicMessages => ReadMessagesTexts(root, reviewOnly, report, subject, settings.UsesFlashSearch),
                 ModelChoice.ChatCompletions => ReadFlashChatTexts(root, reviewOnly, report, subject),
                 _ => ReadSearchTexts(root, items, reviewOnly, report, settings.UsesFlashSearch, subject),
             }), explainCancellation);
@@ -229,24 +229,27 @@ internal sealed class BackgroundSearchClient
         return new BackgroundSearchRejected(response);
     }
 
-    private static JsonElement[] ReadMessagesTexts(JsonElement root, bool reviewOnly, Action<string> report, BackgroundSubject subject)
+    private static JsonElement[] ReadMessagesTexts(JsonElement root, bool reviewOnly, Action<string> report, BackgroundSubject subject,
+        bool flash)
     {
         if (StringAt(root, "type") != "message" || StringAt(root, "role") != "assistant" ||
             StringAt(root, "stop_reason") is not ("end_turn" or "stop_sequence"))
             throw new JsonException("背景服务未返回完成的消息。");
         var blocks = ResponsesProtocol.ReadArray(root, "content");
         var results = blocks.Where(block => StringAt(block, "type") == "web_search_tool_result").ToArray();
-        report($"背景搜索用量：网页查询 {ReadSearchUsage(root, results.Length)} 次。");
+        report($"背景搜索用量：网页查询 {ReadSearchUsage(root, results.Length, flash)} 次。");
         if (!reviewOnly && results.Length == 0)
             throw new BackgroundSearchSkipped();
-        if (results.Length > 0 && results.All(result => result.GetProperty("content").ValueKind != JsonValueKind.Array))
+        var sources = results.SelectMany(result => OptionalArray(result, "content"))
+            .Where(source => StringAt(source, "type") == "web_search_result").ToArray();
+        var errors = results.SelectMany(result => result.TryGetProperty("content", out var content) &&
+            content.ValueKind == JsonValueKind.Object ? new[] { content } : OptionalArray(result, "content"))
+            .Where(content => StringAt(content, "type") == "web_search_tool_result_error");
+        if (sources.Length == 0 && errors.Any())
         {
-            var limited = results.Any(result => StringAt(result.GetProperty("content"), "error_code") is "too_many_requests" or "max_uses_exceeded");
+            var limited = errors.Any(error => StringAt(error, "error_code") is "too_many_requests" or "max_uses_exceeded");
             throw new BackgroundSearchRejected(limited ? HttpStatusCode.TooManyRequests : HttpStatusCode.ServiceUnavailable);
         }
-        var sources = results.SelectMany(result => OptionalArray(result, "content"))
-            .Where(source => StringAt(source, "type") == "web_search_result")
-            .ToArray();
         var urls = sources.Select(source => StringAt(source, "url")).ToHashSet(StringComparer.Ordinal);
         var text = new StringBuilder();
         var citations = new List<SearchCitation>();
@@ -259,7 +262,10 @@ internal sealed class BackgroundSearchClient
                 if (StringAt(citation, "type") == "web_search_result_location" &&
                     !string.IsNullOrWhiteSpace(StringAt(citation, "cited_text")) &&
                     StringAt(citation, "url") is { Length: > 0 } url && urls.Contains(url))
-                    citations.Add(new(from, text.Length, url, StringAt(citation, "title"), StringAt(citation, "cited_text")));
+                {
+                    var excerpt = flash ? SourceExcerpt(sources, url) : StringAt(citation, "cited_text");
+                    citations.Add(new(from, text.Length, url, StringAt(citation, "title"), excerpt));
+                }
         }
         return NormalizeSourceRows(text.ToString(), citations, sources, subject);
     }
@@ -275,7 +281,7 @@ internal sealed class BackgroundSearchClient
         var reported = OptionalArray(message, "server_tool_calls").SelectMany(step => OptionalArray(step, "calls"))
             .Where(call => StringAt(call, "type") == "deepseek_web_search" && StringAt(call, "kind") == "search").ToArray();
         var completed = reported.Where(call => StringAt(call, "status") == "completed").ToArray();
-        report($"背景搜索用量：网页查询 {ReadSearchUsage(root, completed.Length)} 次。");
+        report($"背景搜索用量：网页查询 {ReadSearchUsage(root, completed.Length, flash: true)} 次。");
         if (!reviewOnly && reported.Length == 0) throw new BackgroundSearchSkipped();
         if (!reviewOnly && completed.Length == 0) throw new JsonException("背景服务未完成搜索。");
         var sources = completed.SelectMany(call => OptionalArray(call, "sources")).ToArray();
@@ -288,7 +294,7 @@ internal sealed class BackgroundSearchClient
         var offsets = new List<int> { 0 };
         foreach (var rune in text.EnumerateRunes())
             offsets.Add(offsets[^1] + rune.Utf16SequenceLength);
-        var annotations = new List<JsonElement>();
+        var citations = new List<SearchCitation>();
         foreach (var annotation in OptionalArray(block, "annotations"))
         {
             if (StringAt(annotation, "type") != "url_citation") continue;
@@ -298,13 +304,16 @@ internal sealed class BackgroundSearchClient
                 !citation.TryGetProperty("end_index", out var end) || !ReadCitationIndex(end, out var to) ||
                 from < 0 || to <= from || to >= offsets.Count)
                 continue;
-            annotations.Add(JsonSerializer.SerializeToElement(new { type = "url_citation", url, title = StringAt(citation, "title"),
-                start_index = offsets[from], end_index = offsets[to] }));
+            if (SourceExcerpt(sources, url) is { } excerpt)
+                citations.Add(new(offsets[from], offsets[to], url, StringAt(citation, "title"), excerpt));
         }
-        if (annotations.Count > 0 && !subject.IsFormerClub)
-            return new[] { JsonSerializer.SerializeToElement(new { text, annotations }) };
-        return NormalizeSourceRows(text, new List<SearchCitation>(), sources, subject);
+        return NormalizeSourceRows(text, citations, sources, subject);
     }
+
+    private static string SourceExcerpt(JsonElement[] sources, string url) =>
+        sources.Where(source => StringAt(source, "url") == url)
+            .Select(source => StringAt(source, "snippet"))
+            .FirstOrDefault(excerpt => !string.IsNullOrWhiteSpace(excerpt));
 
     private static JsonElement[] NormalizeSourceRows(string text, List<SearchCitation> citations, JsonElement[] sources, BackgroundSubject subject)
     {
@@ -376,10 +385,11 @@ internal sealed class BackgroundSearchClient
         root.ValueKind == JsonValueKind.Object && root.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.Array
             ? value.EnumerateArray() : Enumerable.Empty<JsonElement>();
 
-    private static int ReadSearchUsage(JsonElement root, int fallback) =>
+    private static int ReadSearchUsage(JsonElement root, int fallback, bool flash) =>
         root.TryGetProperty("usage", out var usage) && usage.ValueKind == JsonValueKind.Object &&
         usage.TryGetProperty("server_tool_use", out var tools) && tools.ValueKind == JsonValueKind.Object &&
-        (tools.TryGetProperty("web_search_requests", out var count) || tools.TryGetProperty("tool_search", out count)) &&
+        (tools.TryGetProperty(flash ? "tool_search" : "web_search_requests", out var count) ||
+         tools.TryGetProperty(flash ? "web_search_requests" : "tool_search", out count)) &&
         count.ValueKind == JsonValueKind.Number &&
         count.TryGetInt32(out var actual) && actual >= 0 ? actual : fallback;
 
@@ -393,7 +403,7 @@ internal sealed class BackgroundSearchClient
         }
         var searches = output.Count(x => StringAt(x, "type") == "web_search_call" &&
             x.TryGetProperty("action", out var action) && StringAt(action, "type") == "search");
-        report($"背景搜索用量：网页查询 {ReadSearchUsage(root, searches)} 次。");
+        report($"背景搜索用量：网页查询 {ReadSearchUsage(root, searches, flash)} 次。");
         if (!reviewOnly && StringAt(root, "status") == "completed" && !output.Any(x => StringAt(x, "type") == "web_search_call"))
             throw new BackgroundSearchSkipped();
         if (StringAt(root, "status") != "completed" || !reviewOnly && !output.Any(x => StringAt(x, "type") == "web_search_call" &&
