@@ -781,8 +781,9 @@ public sealed partial class MatchPlaybackProbe
     [HideFromIl2Cpp]
     private static void SetCacheRate(Label label, CacheUsage cache)
     {
-        label.text = cache.HitRate is decimal value ? $"缓存命中率 {value:0.#%}" : "缓存命中率 —";
-        label.tooltip = cache.Measured < cache.Requests ? $"缓存读数覆盖 {cache.Measured:N0}/{cache.Requests:N0} 笔" : "";
+        var rate = cache.HitRate is decimal value ? value.ToString("0.#%") : "—";
+        var coverage = cache.Measured < cache.Requests ? $"（{cache.Measured:N0}/{cache.Requests:N0} 笔）" : "";
+        label.text = $"缓存命中率 {rate}{coverage}";
     }
 
     [HideFromIl2Cpp]
