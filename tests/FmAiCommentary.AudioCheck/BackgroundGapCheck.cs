@@ -36,7 +36,7 @@ internal static class BackgroundGapCheck
 
         var roster = new[] { new MatchPlayer(21, "Home", "同名"), new MatchPlayer(23, "Home", "同名") };
         var saved = new SavedMatchHistory("2026-09-01", new[] { new SavedLeagueAppearance(21, 31, "旧俱乐部", 8) });
-        var scope = BackgroundScope.For(new FixtureDisplayNames("主队", "客队", "杯赛"), "2026-09-03", roster, saved) with { Career = "a" };
+        var scope = BackgroundScope.For(new FixtureDisplayNames("主队", "客队", "杯赛"), "2026-09-03", roster, saved) with { Career = "a", FixtureId = 100 };
         var log = new ConcurrentQueue<string>();
         var calls = 0;
         var settings = new BackgroundSearchSettings("pro", "test", "https://example.invalid/exact/messages", ModelChoice.AnthropicMessages);
@@ -54,14 +54,20 @@ internal static class BackgroundGapCheck
                 .Single(e => e.GetProperty("text").GetString() == "队史0。").GetProperty("id").GetString();
             var teams = stage == 0 ? Enumerable.Range(0, 8).Select(i => (object)new
                 { action = "add", id = "t" + i, subject = "主队", text = $"队史{i}。", source = "web", freshness = "long", title = "球队史", url = "https://example.org/club", eventDate = "1992" }).ToArray()
-                : stage == 1 ? new object[] { new { action = "replace", id = oldId, subject = "主队", text = "新版队史。", source = "web", freshness = "long" } } : Array.Empty<object>();
+                : stage == 1 ? new object[] { new { action = "replace", id = oldId, subject = "主队", text = "新版队史。", source = "web", freshness = "long", title = "新版球队史", url = "https://example.org/new" } } : Array.Empty<object>();
             var player = stage == 0 ? new object[] { new { action = "add", id = "p", subject = "21", text = "球员往事。", source = "game", saveDate = saved.SavedDate } } : Array.Empty<object>();
-            var general = stage == 0 ? Enumerable.Range(0, 8).Select(i => "t" + i).ToArray() : new[] { oldId, "unknown-optional" };
+            if (stage == 3) teams = new object[] { new { action = "add", id = "unverified", subject = "主队", text = "没有搜索的故事。", source = "web",
+                title = "来源", url = "https://example.org/unsupported", freshness = "long" } };
+            var general = stage == 3 ? new[] { "unverified" } : stage == 0 ? Enumerable.Range(0, 8).Select(i => "t" + i).ToArray() : new[] { oldId, "unknown-optional" };
             var byPlayer = new JsonObject();
             if (stage == 0) byPlayer["21"] = new JsonArray("p", "t0");
             var text = JsonSerializer.Serialize(new { players = player, teams, competitions = Array.Empty<object>(), general, byPlayer });
+            if (stage == 4) text = new string('字', 4000) + text;
             return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(
-                new { type = "message", role = "assistant", content = new[] { new { type = "text", text = "查阅资料后整理如下。\n```json\n" + text + "\n```" } } })) };
+                new { type = "message", role = "assistant", content = (stage == 3 ? Array.Empty<object>() : new object[] {
+                    new { type = "server_tool_use", name = "web_search" },
+                    new { type = "web_search_tool_result", content = new[] { new { type = "web_search_result", url = "https://example.org/result" } } }
+                }).Append(new { type = "text", text = "查阅资料后整理如下。\n```json\n" + text + "\n```" }).ToArray() })) };
         }));
         using var organizer = new MatchBackground(directory, new BackgroundSearchClient(http), log.Enqueue);
         organizer.Prepare(scope, settings);
@@ -80,15 +86,24 @@ internal static class BackgroundGapCheck
             { Selected = new[] { exact + "界", exact } };
         Check(exactMaterials.Render(500) == "\n可选背景：\n" + exact, "A 501-character block must be skipped and an exact 500-character block must fit.");
 
+        var late = new MatchPlayer(30, "Home", "替补甲");
+        var expanded = scope with { Subjects = scope.Subjects.Concat(new[] { new BackgroundSubject("赛事", "晚到赛事", "", "赛事历史") }).ToArray(),
+            Roster = roster.Append(late).ToArray(),
+            Saved = new SavedMatchHistory(saved.SavedDate, saved.Rows.Append(new SavedLeagueAppearance(30, 42, "替补旧队", 3)).ToArray()) };
+        organizer.Prepare(expanded, settings with { Model = "second" });
+        var lateText = await BackgroundPlaybackCheck.Write(organizer, expanded, 30, name: late.Name);
+        Check(lateText.IndexOf("替补旧队") >= 0 && lateText.IndexOf("替补旧队") < lateText.IndexOf("队史0。"),
+            "A later confirmed substitute must receive local saved history before general material.");
+        Check(calls == 1, "Enriching a known fixture or changing the writer must not restart preparation.");
         stage = 1;
-        var next = scope with { Date = "2026-09-04" };
+        var next = scope with { Date = "2026-09-04", FixtureId = 101 };
         organizer.Prepare(next, settings);
         await BackgroundPreparationCheck.Until(() => log.Count(m => m.Contains("本场背景整理完成")) == 2, "Replacement not persisted.");
         Check(await BackgroundPlaybackCheck.Write(organizer, scope, 21) == "", "Previous match scopes cannot read current materials.");
         Check((await BackgroundPlaybackCheck.Write(organizer, next, 0)).Contains("新版队史。"), "Unknown optional IDs must not discard valid changes.");
         Check(File.Exists(Path.Combine(directory, "library.json.previous")), "Replacement must keep the previous whole library.");
         stage = 2;
-        var third = scope with { Date = "2026-09-05" };
+        var third = scope with { Date = "2026-09-05", FixtureId = 102 };
         organizer.Prepare(third, settings);
         await BackgroundPreparationCheck.Until(() => log.Count(m => m.Contains("本场背景整理完成")) == 3, "No-change selection did not persist.");
         using var offline = new MatchBackground(directory, new BackgroundSearchClient(http), log.Enqueue);
@@ -100,7 +115,7 @@ internal static class BackgroundGapCheck
         var backup = Path.Combine(directory, "library.json.previous");
         File.Move(backup, backup + ".test");
         Directory.CreateDirectory(backup);
-        var fourth = scope with { Date = "2026-09-06" };
+        var fourth = scope with { Date = "2026-09-06", FixtureId = 103 };
         var prior = File.ReadAllText(Path.Combine(directory, "library.json"));
         organizer.Prepare(fourth, settings);
         await BackgroundPreparationCheck.Until(() => log.Any(m => m.Contains("背景整理失败")), "Failed save was not reported.");
@@ -108,6 +123,18 @@ internal static class BackgroundGapCheck
             (await BackgroundPlaybackCheck.Write(organizer, fourth, 0)).Contains("新版队史。"), "A failed write must retain the last usable library.");
         Directory.Delete(backup);
         File.Move(backup + ".test", backup);
+        stage = 3;
+        var noWeb = scope with { FixtureId = 104 };
+        organizer.Prepare(noWeb, settings);
+        await BackgroundPreparationCheck.Until(() => log.Count(m => m.Contains("本场背景整理完成")) == 4, "No-search fallback failed to finish.");
+        Check(!(await BackgroundPlaybackCheck.Write(organizer, noWeb, 0)).Contains("没有搜索的故事。") &&
+            !File.ReadAllText(Path.Combine(directory, "library.json")).Contains("没有搜索的故事。"),
+            "Without an actual search result, a new web claim cannot reach the store or writer.");
+        stage = 4;
+        var failures = log.Count(m => m.Contains("背景整理失败"));
+        organizer.Prepare(scope with { FixtureId = 105 }, settings);
+        await BackgroundPreparationCheck.Until(() => log.Count(m => m.Contains("背景整理失败")) > failures,
+            "The 4000-character limit must count the entire final answer including a prefix.");
         var foreign = scope with { Career = "other", Date = "2026-10-03" };
         offline.Prepare(foreign, null);
         Check(!(await BackgroundPlaybackCheck.Write(offline, foreign, 21)).Contains("球员往事。"), "Game-player evidence leaked into another save.");
@@ -123,6 +150,40 @@ internal static class BackgroundGapCheck
         migrated.Prepare(scope, null);
         await BackgroundPreparationCheck.Until(() => migrated.ForWriting(scope, 0).Render(500).Contains(oldFact.Text), "Usable legacy rows were not recovered.");
         Check(File.ReadAllText(broken) == "incomplete", "A broken legacy row was overwritten.");
+        await CheckLateResponse(Path.Combine(directory, "late"), scope, settings);
         Console.WriteLine("Background: shared save, model changes and source dates, new and no-change selections, current player, defaults, complete block limits and offline reread.");
     }
+    private static async Task CheckLateResponse(string directory, BackgroundScope scope, BackgroundSearchSettings settings)
+    {
+        var waiting = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var started = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var log = new ConcurrentQueue<string>();
+        var calls = 0;
+        HttpResponseMessage Reply(string statement)
+        {
+            var data = new { players = Array.Empty<object>(), teams = new[] { new { action = "add", id = "a", subject = "主队",
+                text = statement, source = "game", title = "存档", saveDate = scope.Saved.SavedDate } },
+                competitions = Array.Empty<object>(), general = new[] { "a" }, byPlayer = new { } };
+            var reply = new { type = "message", role = "assistant", content = new[] { new { type = "text", text = JsonSerializer.Serialize(data) } } };
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(reply)) };
+        }
+        using var http = new HttpClient(new TestHttpHandler(_ =>
+        {
+            if (System.Threading.Interlocked.Increment(ref calls) != 1) return Task.FromResult(Reply("新存档资料。"));
+            started.TrySetResult(true);
+            return waiting.Task;
+        }));
+        using var background = new MatchBackground(directory, new BackgroundSearchClient(http), log.Enqueue);
+        background.Prepare(scope, settings);
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        var next = scope with { Career = "new-save", FixtureId = 200 };
+        background.Prepare(next, settings);
+        await BackgroundPreparationCheck.Until(() => log.Any(m => m.Contains("本场背景整理完成")), "The new match waited for stale network work.");
+        waiting.TrySetResult(Reply("绝不可带入旧资料。"));
+        await BackgroundPreparationCheck.Until(() => log.Any(m => m.Contains("取消")), "The old match request was not cancelled.");
+        var final = await BackgroundPlaybackCheck.Write(background, next, 0);
+        Check(final.Contains("新存档资料。") && !File.ReadAllText(Path.Combine(directory, "library.json")).Contains("绝不可"),
+            "A reply arriving after the save changed cannot publish its old library.");
+    }
+
 }

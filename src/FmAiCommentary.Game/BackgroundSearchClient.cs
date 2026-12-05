@@ -106,7 +106,7 @@ internal sealed class BackgroundSearchClient
                         ? output?.Where(x => StringAt(x, "type") == "message" && StringAt(x, "role") == "assistant").TakeLast(1).ToArray()
                         : output;
                     var revision = ReadRevision(TextModelClient.ReadLine(settings.ApiType, root, finalOutput, false));
-                    return revision with { Searched = ReadSearchUsage(root, calls, false) > 0 };
+                    return revision with { Searched = search && sources.Length > 0 && ReadSearchUsage(root, calls, false) > 0 };
                 }, null).ConfigureAwait(false);
         }
         try { return await Send(allowed).ConfigureAwait(false); }
@@ -119,6 +119,7 @@ internal sealed class BackgroundSearchClient
 
     private static BackgroundRevision ReadRevision(string answer)
     {
+        if (answer.EnumerateRunes().Count() > 4000) throw new InvalidDataException("背景整理回复超过4000字。");
         var fence = answer.LastIndexOf("```json", StringComparison.OrdinalIgnoreCase);
         if (fence >= 0)
         {
@@ -134,7 +135,6 @@ internal sealed class BackgroundSearchClient
             try
             {
                 using var document = JsonDocument.Parse(candidate);
-                if (candidate.EnumerateRunes().Count() > 4000) throw new InvalidDataException("背景整理回复超过4000字。");
                 return document.RootElement.Deserialize<BackgroundRevision>(BackgroundLibrary.Json) ??
                     throw new InvalidDataException("背景整理回复缺少变更。");
             }

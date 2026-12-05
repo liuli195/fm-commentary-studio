@@ -191,6 +191,15 @@ internal static class TacticalFollowUpCheck
         Check(session.CurrentFile == null, "A load request alone cannot authorize reading the file.");
         session.Observe(true, false);
         Check(session.CurrentFile?.Path == temp.Path, "The loaded career should establish a versioned file.");
+        var loadedCareer = session.CareerVersion;
+        session.Saving(temp.Path);
+        System.IO.File.AppendAllText(temp.Path, "same active career");
+        session.Saved();
+        Check(session.CurrentFile == SaveFileVersion.Read(temp.Path) && session.CareerVersion == loadedCareer,
+            "A game-confirmed save to the active path must expose the updated file without starting a new career.");
+        System.IO.File.AppendAllText(temp.Path, "external overwrite");
+        session.Saved();
+        Check(session.CurrentFile == null, "An external rewrite without a matching game save must stay unavailable.");
         Check(!session.ShouldPollCommentary(false, false, true) && session.ShouldPollCommentary(true, true, false) &&
             session.CurrentFile == null, "Re-enabling after creating a new career retained the previous save.");
         session.Loading(temp.Path, false);

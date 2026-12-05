@@ -28,6 +28,23 @@ internal sealed class SaveHistorySession
     private bool leftWorld;
     private SaveFileVersion selected;
     private SaveFileVersion active;
+    private SaveFileVersion saving;
+    internal SaveFileVersion CareerVersion { get; private set; }
+    internal void Saving(string path)
+    {
+        var before = CurrentFile;
+        saving = before != null && string.Equals(before.Path, path, StringComparison.OrdinalIgnoreCase) ? before : null;
+    }
+
+    internal void Saved()
+    {
+        var before = saving;
+        saving = null;
+        if (pending || before == null || active != before) return;
+        var next = SaveFileVersion.Read(before.Path);
+        if (next != null && next != before && next.Written >= before.Written) active = next;
+    }
+
     internal SaveFileVersion CurrentFile
     {
         get
@@ -132,6 +149,7 @@ internal sealed class SaveHistorySession
     internal void Loading(string identity, bool currentlyInWorld)
     {
         Generation++;
+        saving = null;
         selected = SaveFileVersion.Read(identity);
         pending = true;
         awaitingLoadResult = true;
@@ -178,12 +196,15 @@ internal sealed class SaveHistorySession
             if (!atMenu || active == null)
                 return false;
             active = null;
+            saving = null;
+            CareerVersion = null;
             Generation++;
             return true;
         }
         if (!pending || !leftWorld)
             return false;
         active = selected;
+        CareerVersion = selected;
         Generation++;
         ClearPending();
         return true;

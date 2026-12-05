@@ -252,9 +252,32 @@ internal static class BackgroundPreparationCheck
         }
     }
 
+    private static async Task CheckPublicPageReader()
+    {
+        var source = new Uri("https://example.org/history");
+        var requests = 0;
+        var redirect = false;
+        using var reader = new BackgroundPageReader(new TestHttpHandler(request =>
+        {
+            if (request.RequestUri != source || request.Headers.Authorization != null || request.Headers.Contains("x-api-key"))
+                throw new InvalidDataException("Page requests must contain only the public address and no model credentials.");
+            requests++;
+            var reply = redirect ? new HttpResponseMessage(HttpStatusCode.Redirect) :
+                new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("<article><p>球场历史。</p></article>",
+                    System.Text.Encoding.UTF8, "text/html") };
+            if (redirect) reply.Headers.Location = new Uri("https://127.0.0.1/private");
+            return Task.FromResult(reply);
+        }));
+        if ((await reader.Read(source, default))?.Text != "球场历史。") throw new InvalidDataException("Public text missing.");
+        redirect = true;
+        if (await reader.Read(source, default) != null || requests != 2)
+            throw new InvalidDataException("A nonpublic redirect must be rejected before dispatch.");
+    }
+
     internal static async Task Run(ModelChoice voice, string speechResponse)
     {
         await CheckFlashSearch();
+        await CheckPublicPageReader();
         var directory = Path.Combine(Path.GetTempPath(), "fm-background-" + Guid.NewGuid().ToString("N"));
         try { await BackgroundGapCheck.Run(directory); }
         finally { if (Directory.Exists(directory)) Directory.Delete(directory, true); }

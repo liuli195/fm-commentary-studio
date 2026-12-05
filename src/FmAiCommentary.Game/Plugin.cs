@@ -2036,9 +2036,10 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
     private BackgroundScope CreateBackgroundScope(SaveFileVersion file, SavedMatchHistory saved)
     {
         var fixture = ReadLeagueFixture();
+        var fixtureId = ReadFixtureId(out _);
         return BackgroundScope.For(fixtureText, matchDate.Date, roster, saved, fixture)
             .ForCareer(file, backgroundSession + "/" + savedCareer.Generation, fixture, savedCareer) with
-            { WaitingForSave = saved == null && savedHistory.Reading(file), UsageMatchId = usageLedger.MatchForFixture(ReadFixtureId(out _)) };
+            { FixtureId = fixtureId, WaitingForSave = fixtureId <= 0 || saved == null && savedHistory.Reading(file), UsageMatchId = usageLedger.MatchForFixture(fixtureId) };
     }
 
     [HideFromIl2Cpp]

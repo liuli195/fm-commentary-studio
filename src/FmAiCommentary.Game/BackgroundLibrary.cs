@@ -11,6 +11,7 @@ internal sealed record LibraryEntry(string Id, string Kind, string Subject, stri
     string Url, string GameDate, string SaveDate, string EventDate, string PublishedDate, string Freshness,
     DateTime CheckedUtc, DateTime SavedUtc, string Career)
 {
+    public long SaveRevision { get; init; }
     public BackgroundSubject LegacySubject { get; init; }
 }
 internal sealed record BackgroundSelection(string[] General, Dictionary<int, string[]> Players);
@@ -70,22 +71,24 @@ internal sealed record BackgroundLibrary(Dictionary<string, LibraryEntry> Entrie
                 }
             }
             if (objects.TryGetValue(entry.Kind, out var keys) && keys.Contains(entry.Subject) &&
-                (entry.Source == "game" ? entry.Career == scope.Career : entry.Kind != "player" ||
+                (entry.Source == "game" ? entry.Career == scope.Career && entry.SaveRevision <= scope.SaveRevision : entry.Kind != "player" ||
                 scope.Roster.Any(p => p.KnownRealPlayer && p.Id.ToString() == entry.Subject))) relevant.Add(entry);
         }
         return relevant.ToArray();
     }
 
-    internal IEnumerable<string> Select(BackgroundScope scope, int player)
+    internal IEnumerable<string> Select(BackgroundScope scope, int player, IEnumerable<string> saved)
     {
         var relevant = Relevant(scope).ToDictionary(e => e.Id);
+        var playerEntries = relevant.Values.Where(e => e.Kind == "player" && player > 0 && e.Subject == player.ToString());
         if (Matches.TryGetValue(scope.MatchKey, out var selection))
         {
-            var priority = selection.Players.GetValueOrDefault(player) ?? Array.Empty<string>();
-            return priority.Concat(selection.General).Distinct().Where(relevant.ContainsKey).Select(id => relevant[id].Text).ToArray();
+            if (selection.Players.TryGetValue(player, out var priority))
+                return priority.Concat(selection.General).Distinct().Where(relevant.ContainsKey).Select(id => relevant[id].Text);
+            var general = selection.General.Where(relevant.ContainsKey).Select(id => relevant[id]);
+            return playerEntries.Select(e => e.Text).Concat(saved).Concat(general.Select(e => e.Text)).Distinct();
         }
-        return relevant.Values.Where(e => e.Kind == "player" && player > 0 && e.Subject == player.ToString())
-            .Concat(relevant.Values.Where(e => e.Kind != "player")).Select(e => e.Text).ToArray();
+        return playerEntries.Select(e => e.Text).Concat(saved).Concat(relevant.Values.Where(e => e.Kind != "player").Select(e => e.Text));
     }
 
     internal BackgroundLibrary Apply(BackgroundScope scope, BackgroundRevision revision, DateTime now)
@@ -113,6 +116,9 @@ internal sealed record BackgroundLibrary(Dictionary<string, LibraryEntry> Entrie
                 known.Remove(row.Id);
                 continue;
             }
+            var retainingSource = row.Source == "web" && existing?.Source == "web" && !revision.Searched;
+            if (row.Source == "web" && !retainingSource && (!revision.Searched || string.IsNullOrWhiteSpace(row.Title) ||
+                !Uri.TryCreate(row.Url, UriKind.Absolute, out var source) || source.Scheme is not ("http" or "https"))) continue;
             if (string.IsNullOrWhiteSpace(row.Text) || row.Subject == null || !objects[kind].Contains(row.Subject) ||
                 row.Source is not ("game" or "web") || row.Source == "game" && scope.Saved == null ||
                 kind == "player" && row.Source == "web" && !scope.Roster.Any(p => p.KnownRealPlayer && p.Id.ToString() == row.Subject) ||
@@ -123,8 +129,9 @@ internal sealed record BackgroundLibrary(Dictionary<string, LibraryEntry> Entrie
             if (size > 100 || length > 400) throw new InvalidDataException("背景整理正文超过字数。");
             var id = row.Action == "add" ? Guid.NewGuid().ToString("N") : row.Id;
             known[row.Id] = id;
-            entries[id] = new(id, kind, row.Subject, row.Text, row.Source, row.Title, row.Url, row.GameDate, row.SaveDate,
-                row.EventDate, row.PublishedDate, row.Freshness, now, now, row.Source == "game" ? scope.Career : null);
+            entries[id] = new(id, kind, row.Subject, row.Text, row.Source, retainingSource ? existing.Title : row.Title,
+                retainingSource ? existing.Url : row.Url, row.GameDate, row.SaveDate,
+                row.EventDate, row.PublishedDate, row.Freshness, retainingSource ? existing.CheckedUtc : now, now, row.Source == "game" ? scope.Career : null) { SaveRevision = row.Source == "game" ? scope.SaveRevision : 0 };
         }
 
         if (revision.Searched)
@@ -135,7 +142,7 @@ internal sealed record BackgroundLibrary(Dictionary<string, LibraryEntry> Entrie
             .Select(id => known[id]).Distinct().ToArray();
         var general = Resolve(revision.General);
         if (general.Length == 0 && revision.General.Length > 0)
-            general = known.Values.Where(id => entries[id].Kind != "player").Distinct().ToArray();
+            general = Matches.TryGetValue(scope.MatchKey, out var previous) ? Resolve(previous.General) : Array.Empty<string>();
         var matches = new Dictionary<string, BackgroundSelection>(Matches)
         {
             [scope.MatchKey] = new(general, revision.ByPlayer.Where(pair => objects["player"].Contains(pair.Key.ToString()))
@@ -190,7 +197,7 @@ internal sealed record BackgroundLibrary(Dictionary<string, LibraryEntry> Entrie
         return new(entries, new());
     }
 
-    internal BackgroundLibrary Save(string folder)
+    internal void Save(string folder, Action<Func<BackgroundLibrary>> publish)
     {
         Directory.CreateDirectory(folder);
         var path = Path.Combine(folder, "library.json");
@@ -202,9 +209,12 @@ internal sealed record BackgroundLibrary(Dictionary<string, LibraryEntry> Entrie
                 JsonSerializer.Serialize(file, this, Json);
                 file.Flush(true);
             }
-            if (File.Exists(path)) File.Replace(temp, path, RestoredPrevious ? null : path + ".previous");
-            else File.Move(temp, path);
-            return this with { RestoredPrevious = false };
+            publish(() =>
+            {
+                if (File.Exists(path)) File.Replace(temp, path, RestoredPrevious ? null : path + ".previous");
+                else File.Move(temp, path);
+                return this with { RestoredPrevious = false };
+            });
         }
         finally { if (File.Exists(temp)) File.Delete(temp); }
     }
