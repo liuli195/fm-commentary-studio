@@ -68,7 +68,8 @@ internal static class UsageCheck
                         new("test", "", "https://test.invalid/responses", ModelChoice.Responses), _ => { }, default);
                     throw new Exception("搜索不受支持时应继续使用已有资料。");
                 }
-                catch (BackgroundSearchUnavailable) { }
+                catch (BackgroundSearchUnavailable) when (status == HttpStatusCode.OK) { }
+                catch (BackgroundSearchRejected error) when (error.StatusCode == HttpStatusCode.BadRequest && status == HttpStatusCode.BadRequest) { }
             }
             using (var service = new HttpClient(new TestHttpHandler(_ => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
             {
@@ -439,7 +440,7 @@ internal static class UsageCheck
             var scope = new BackgroundScope("2026-11-02", Array.Empty<BackgroundSubject>()) { UsageMatchId = ledger.MatchForFixture(id) };
             try { await client.SearchMatch(new("球队", "主队", "", "队史"), scope.Date,
                 new("search", "", "https://test.invalid/responses", ModelChoice.Responses), _ => {}, default, scope, Array.Empty<BackgroundFact>()); }
-            catch (BackgroundSearchUnavailable) { }
+            catch (BackgroundSearchRejected error) when (error.StatusCode == HttpStatusCode.BadRequest) { }
         }
         ledger.ObserveTeams(50, "主队", "客队");
         await Search(50);
