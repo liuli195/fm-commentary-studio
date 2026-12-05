@@ -85,6 +85,8 @@ internal static class BackgroundPreparationCheck
                 "former-reserves" => "林海于1998年10月10日曾效力于北城足球俱乐部二队。",
                 "former-other-player" => "林海于1998年10月10日与曾效力于北城足球俱乐部的王锋同场竞技。",
                 "rumor" => "据称甲队于1998年10月10日赢得洲际决赛的消息不实。",
+                "question" => "## 甲队于1998年10月10日赢得洲际决赛？\n实际并未夺冠。",
+                "reported-date" => "甲队的新球场于10月12日启用，据1998年10月20日的赛报记载。",
                 _ => excerpt,
             };
             return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(new
@@ -110,7 +112,8 @@ internal static class BackgroundPreparationCheck
                         : new { type = "text", text = variant switch
                         {
                             "excerpt" => text + " | " + source,
-                            "fake" or "rumor" => prefix + "甲队于1998年10月10日赢得洲际决赛。 | " + source,
+                            "fake" or "rumor" or "question" => prefix + "甲队于1998年10月10日赢得洲际决赛。 | " + source,
+                            "reported-date" => "2026-10-10 | 甲队 | - | " + savedExcerpt + " | " + source,
                             "former" or "former-denied" or "former-reserves" or "former-other-player" =>
                                 "1998-10-10 | 林海 | 1980-04-08 | " + savedExcerpt + " | " + source,
                             _ => text,
@@ -121,11 +124,11 @@ internal static class BackgroundPreparationCheck
         }));
         var client = new BackgroundSearchClient(http);
         var settings = new BackgroundSearchSettings(model, "same-key", endpoint, ModelChoice.AnthropicMessages);
-        foreach (var example in new[] { "native", "split", "excerpt", "fake", "rumor", "uncited", "uncited-tail", "misdated" })
+        foreach (var example in new[] { "native", "split", "excerpt", "fake", "rumor", "question", "reported-date", "uncited", "uncited-tail", "misdated" })
         {
             variant = example;
             var fact = await client.Search(subject, "2026-10-10", settings, reports.Enqueue, default);
-            if (example is "native" or "split" or "excerpt" or "misdated"
+            if (example is "native" or "split" or "excerpt"
                 ? fact?.Url != source || fact.EventDate != "1998-10-10" || fact.Text.Contains('|')
                 : fact != null)
                 throw new InvalidDataException("Standard Messages search did not correctly admit or reject the evidence.");

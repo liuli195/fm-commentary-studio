@@ -99,7 +99,7 @@ internal sealed class BackgroundSearchClient
         var body = BuildRequest(settings, instructions, JsonSerializer.Serialize(question), reviewOnly);
         request.Content = new StringContent(body.ToJsonString(), Encoding.UTF8, "application/json");
         return await SendAsync(request, settings, scope, token, reviewOnly, report, explainCancellation,
-            texts => ReadAnswer(texts, subject, date, scope, existing, reviewOnly), subject).ConfigureAwait(false);
+            texts => ReadAnswer(texts, subject, date, scope, existing, reviewOnly), subject, date).ConfigureAwait(false);
     }
 
     private static JsonObject BuildRequest(BackgroundSearchSettings settings, string instructions, string input, bool reviewOnly)
@@ -209,15 +209,15 @@ internal sealed class BackgroundSearchClient
 
     private Task<BackgroundAnswer> SendAsync(HttpRequestMessage request, BackgroundSearchSettings settings, BackgroundScope scope,
         CancellationToken token, bool reviewOnly, Action<string> report, Func<string> explainCancellation,
-        Func<JsonElement[], BackgroundAnswer> readAnswer, BackgroundSubject subject) =>
+        Func<JsonElement[], BackgroundAnswer> readAnswer, BackgroundSubject subject, string cutoff) =>
         TextModelClient.SendWithUsageAsync(http, request, settings.ApiType,
             beginUsage?.Invoke(scope != null, settings.Model, scope?.UsageMatchId), token,
             RejectSearch,
             (root, items) => readAnswer(settings.ApiType switch
             {
-                ModelChoice.AnthropicMessages => ReadMessagesTexts(root, reviewOnly, report, subject, settings.UsesFlashSearch),
-                ModelChoice.ChatCompletions => ReadFlashChatTexts(root, reviewOnly, report, subject),
-                _ => ReadSearchTexts(root, items, reviewOnly, report, settings.UsesFlashSearch, subject),
+                ModelChoice.AnthropicMessages => ReadMessagesTexts(root, reviewOnly, report, subject, settings.UsesFlashSearch, cutoff),
+                ModelChoice.ChatCompletions => ReadFlashChatTexts(root, reviewOnly, report, subject, cutoff),
+                _ => ReadSearchTexts(root, items, reviewOnly, report, settings.UsesFlashSearch, subject, cutoff),
             }), explainCancellation);
 
     private static Exception RejectSearch(HttpResponseMessage response, JsonElement root)
@@ -232,7 +232,7 @@ internal sealed class BackgroundSearchClient
     }
 
     private static JsonElement[] ReadMessagesTexts(JsonElement root, bool reviewOnly, Action<string> report, BackgroundSubject subject,
-        bool flash)
+        bool flash, string cutoff)
     {
         if (StringAt(root, "type") != "message" || StringAt(root, "role") != "assistant" ||
             StringAt(root, "stop_reason") is not ("end_turn" or "stop_sequence"))
@@ -271,12 +271,12 @@ internal sealed class BackgroundSearchClient
                     citations.Add(new(from, text.Length, url, StringAt(citation, "title"), excerpt));
                 }
         }
-        return NormalizeSourceRows(text.ToString(), citations, sources, subject);
+        return NormalizeSourceRows(text.ToString(), citations, sources, subject, cutoff);
     }
 
     private sealed record SearchCitation(int Start, int End, string Url, string Title, string Excerpt = null);
 
-    private static JsonElement[] ReadFlashChatTexts(JsonElement root, bool reviewOnly, Action<string> report, BackgroundSubject subject)
+    private static JsonElement[] ReadFlashChatTexts(JsonElement root, bool reviewOnly, Action<string> report, BackgroundSubject subject, string cutoff)
     {
         var choice = OptionalArray(root, "choices").FirstOrDefault();
         if (StringAt(choice, "finish_reason") != "stop" || !choice.TryGetProperty("message", out var message) ||
@@ -290,10 +290,10 @@ internal sealed class BackgroundSearchClient
         if (!reviewOnly && reported.Length == 0) throw new BackgroundSearchSkipped();
         if (!reviewOnly && completed.Length == 0) throw new JsonException("背景服务未完成搜索。");
         var sources = completed.SelectMany(call => OptionalArray(call, "sources")).ToArray();
-        return NormalizeFlashText(message, text, sources, subject);
+        return NormalizeFlashText(message, text, sources, subject, cutoff);
     }
 
-    private static JsonElement[] NormalizeFlashText(JsonElement block, string text, JsonElement[] sources, BackgroundSubject subject)
+    private static JsonElement[] NormalizeFlashText(JsonElement block, string text, JsonElement[] sources, BackgroundSubject subject, string cutoff)
     {
         // DeepSeek reports Unicode code points, while the existing fact reader uses UTF-16 character positions.
         var offsets = new List<int> { 0 };
@@ -312,7 +312,7 @@ internal sealed class BackgroundSearchClient
             if (SourceExcerpt(sources, url) is { } excerpt)
                 citations.Add(new(offsets[from], offsets[to], url, StringAt(citation, "title"), excerpt));
         }
-        return NormalizeSourceRows(text, citations, sources, subject);
+        return NormalizeSourceRows(text, citations, sources, subject, cutoff);
     }
 
     private static string SourceExcerpt(JsonElement[] sources, string url) =>
@@ -320,7 +320,8 @@ internal sealed class BackgroundSearchClient
             .Select(source => StringAt(source, "snippet"))
             .FirstOrDefault(excerpt => !string.IsNullOrWhiteSpace(excerpt));
 
-    private static JsonElement[] NormalizeSourceRows(string text, List<SearchCitation> citations, JsonElement[] sources, BackgroundSubject subject)
+    private static JsonElement[] NormalizeSourceRows(string text, List<SearchCitation> citations, JsonElement[] sources, BackgroundSubject subject,
+        string cutoff)
     {
         if (text.Length > 6000) throw new JsonException("背景服务答复过长。");
         var output = new List<JsonElement>();
@@ -333,6 +334,9 @@ internal sealed class BackgroundSearchClient
             start += raw.Length + 1;
             var evidence = new List<SearchCitation>();
             var verifiedDate = fields.Length is 4 or 5 ? FindEvidenceDate(fields[3]) : null;
+            if (verifiedDate is { } supplied && fields[0] != cutoff &&
+                fields[0] != supplied.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture))
+                verifiedDate = null;
             if (verifiedDate is { } date && fields.Length == 4)
             {
                 var factStart = rowStart + line.LastIndexOf('|') + 1;
@@ -369,6 +373,9 @@ internal sealed class BackgroundSearchClient
         RegexOptions.CultureInvariant);
     private static readonly string[] EvidenceDateFormats = { "yyyy-MM-dd", "yyyy年M月d日", "d MMMM yyyy", "d MMM yyyy",
         "MMMM d, yyyy", "MMM d, yyyy" };
+    private static readonly Regex PartialDatePattern = new(
+        @"[0-9]{1,2}月[0-9]{1,2}日|\b(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\s+[0-9]{1,2}\b",
+        RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
 
     private static DateOnly? FindEvidenceDate(string quote)
     {
@@ -380,16 +387,16 @@ internal sealed class BackgroundSearchClient
             if (verified != null && verified != parsed) return null;
             verified = parsed;
         }
-        return verified;
+        return verified != null && !PartialDatePattern.IsMatch(EvidenceDatePattern.Replace(quote, " ")) ? verified : null;
     }
 
     private static bool EvidenceMatches(string[] fields, string excerpt, BackgroundSubject subject, DateOnly date)
     {
-        var fact = fields[3].TrimEnd('。', '！', '？', '.', '!', '?');
+        var fact = fields[3].TrimEnd('。', '！', '.', '!');
         if (fact.Length < 12 || string.IsNullOrEmpty(fields[1]) || !fact.Contains(fields[1], StringComparison.Ordinal) ||
-            string.IsNullOrWhiteSpace(excerpt) ||
-            !Regex.Split(excerpt, @"[。！？\r\n]|[.!?](?=\s|$)")
-                .Any(sentence => Regex.Replace(sentence, @"^\s*#{1,6}[ \t]+", "").Trim() == fact))
+            fact.EndsWith('?') || fact.EndsWith('？') || string.IsNullOrWhiteSpace(excerpt) ||
+            !Regex.Split(excerpt, @"(?<=[。！？])|(?<=[.!?])(?=\s|$)|[\r\n]+")
+                .Any(sentence => Regex.Replace(sentence, @"^\s*#{1,6}[ \t]+", "").Trim().TrimEnd('。', '！', '.', '!') == fact))
             return false;
         if (subject.IsFormerClub)
         {
@@ -417,7 +424,7 @@ internal sealed class BackgroundSearchClient
         count.TryGetInt32(out var actual) && actual >= 0 ? actual : fallback;
 
     private static JsonElement[] ReadSearchTexts(JsonElement root, JsonElement[] output, bool reviewOnly, Action<string> report,
-        bool flash, BackgroundSubject subject)
+        bool flash, BackgroundSubject subject, string cutoff)
     {
         if (output == null)
         {
@@ -443,7 +450,7 @@ internal sealed class BackgroundSearchClient
             var sources = output.Where(item => StringAt(item, "type") == "web_search_call" && StringAt(item, "status") == "completed" &&
                 item.TryGetProperty("action", out var action) && StringAt(action, "type") == "search")
                 .SelectMany(item => OptionalArray(item.GetProperty("action"), "sources")).ToArray();
-            return texts.SelectMany(content => NormalizeFlashText(content, StringAt(content, "text"), sources, subject)).ToArray();
+            return texts.SelectMany(content => NormalizeFlashText(content, StringAt(content, "text"), sources, subject, cutoff)).ToArray();
         }
         return texts;
     }
