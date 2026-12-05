@@ -19,6 +19,12 @@ if (args.Length == 1 && args[0] is "--cache-replay-samples" or "--cache-replay-s
     return;
 }
 
+if (args.Length == 2 && args[0] == "--check-cache-replay-replies")
+{
+    await CacheReplaySamples.CheckReplies(args[1]);
+    return;
+}
+
 if (args.SequenceEqual(new[] { "--check-diagnostic-export" }))
 {
     await PlaybackLogExportCheck.Run();

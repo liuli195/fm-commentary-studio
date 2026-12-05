@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Net;
 using System.Net.Http;
@@ -18,7 +19,16 @@ internal static class CacheReplaySamples
     private const string EmptyRevision = """{"players":[],"teams":[],"competitions":[],"general":[],"byPlayer":{}}""";
     private const string WriterAnswer = """{"text":"南岸正在调整节奏。","direction":"自然","parameters":{},"canDeferAcrossHighlight":false}""";
 
-    internal static async Task Run(bool optimized)
+    internal static Task CheckReplies(string path)
+    {
+        using var replies = JsonDocument.Parse(File.ReadAllText(path));
+        return Run(true, replies.RootElement.EnumerateArray().ToDictionary(
+            row => (row.GetProperty("kind").GetString(), row.GetProperty("format").GetString(), row.GetProperty("index").GetInt32()),
+            row => row.TryGetProperty("answer", out var answer) ? answer.GetString() : null));
+    }
+
+    internal static async Task Run(bool optimized,
+        IReadOnlyDictionary<(string Kind, string Format, int Index), string> replies = null)
     {
         var roster = Enumerable.Range(1, 22).Select(id => new MatchPlayer(id, id <= 11 ? "Home" : "Away",
             new[] { "陈澄", "许安", "周淮", "季平", "方宁", "林松", "杜卓", "赵青", "陆远", "严嘉", "吴白",
@@ -34,7 +44,12 @@ internal static class CacheReplaySamples
         };
         foreach (var format in new[] { ModelChoice.ChatCompletions, ModelChoice.Responses, ModelChoice.AnthropicMessages })
         {
-            var endpoint = optimized ? "https://api.deepseek.com/replay" : "https://example.invalid/replay";
+            var endpoint = !optimized ? "https://example.invalid/replay" : format switch
+            {
+                ModelChoice.ChatCompletions => "https://api.deepseek.com/chat/completions",
+                ModelChoice.Responses => "https://api.deepseek.com/responses",
+                _ => "https://api.deepseek.com/anthropic/v1/messages"
+            };
             var choice = new ModelChoice("replay", "replay", new JsonObject { ["model"] = "deepseek-flash", ["apiType"] = format,
                 ["endpoint"] = endpoint, ["apiKey"] = "sample-only" });
             var tactical = new TacticalCommentary();
@@ -68,14 +83,30 @@ internal static class CacheReplaySamples
                 tactical.ObserveStatistics(new(e.Clock, e.HomeGoals, e.AwayGoals,
                     new Dictionary<string, double> { ["shots"] = i == events.Length - 1 ? 2 : i + 2 },
                     new Dictionary<string, double> { ["shots"] = i == events.Length - 1 ? 0 : i + 1 }));
-                using var http = Capture("写词", format, i, WriterAnswer);
                 var scene = e.Code is "EventGoal" or "EventGoalDisallowed" ? CommentaryScene.Goal : CommentaryScene.ShotMissSequence;
                 var original = e.Code == "EventGoalDisallowed" ? $"裁判认定，{player.Name}的进球无效。" :
                     e.Code == "EventGoal" ? $"球进了！{player.Name}破门！" : $"{player.Name}起脚！";
                 var cue = new CommentaryCue(scene, e.Code, e.Clock, 0) { Team = e.Side, Player = player.Name };
-                await tactical.WriteAsync(new TextModelClient(http), choice, frame, e.Clock < 11250 ? "上半场" : "下半场", teams, roster,
-                    highlight: (cue, original),
-                    matchDate: "2026-11-07", materials: background);
+                (CommentaryCue, string)? highlight = i is 0 or 5 or 7 or 14 ? null : (cue, original);
+                if (i == 6)
+                    tactical.ObserveTrend(new CommentaryCue(CommentaryScene.RepeatedChances, "sample", e.Clock, 0) { Team = "Home" });
+                if (highlight.HasValue) tactical.MarkFixedSpoken(cue, original);
+                var materials = background with { Selected = background.Selected.Where(text => !text.Contains("陈澄")).Concat(
+                    saved.For("2026-11-07", roster).Where(fact => fact.球员编号 == e.Player)
+                        .Select(fact => $"{fact.球员}曾为{fact.效力过的球队}在联赛出场{fact.该条历史记录的联赛出场数}次。")) };
+                if (replies != null && !replies.ContainsKey(("写词", format, i))) continue;
+                using var http = Capture("写词", format, i, WriterAnswer, replies);
+                try
+                {
+                    var written = await tactical.WriteAsync(new TextModelClient(http), choice, frame, e.Clock < 11250 ? "上半场" : "下半场",
+                        teams, roster, highlight: highlight, matchDate: "2026-11-07", materials: materials);
+                    if (replies != null)
+                        Console.WriteLine(JsonSerializer.Serialize(new { kind = "写词", format, index = i, usable = written != null, text = written?.Text }, Json));
+                }
+                catch (InvalidDataException error) when (replies != null)
+                {
+                    Console.WriteLine(JsonSerializer.Serialize(new { kind = "写词", format, index = i, usable = false, error = error.Message }, Json));
+                }
             }
 
             for (var i = 0; i < 8; i++)
@@ -90,17 +121,37 @@ internal static class CacheReplaySamples
                         group.Key + "/" + subject, group.Key, subject, group.Key == "competition" ? "首届杯赛仅邀请滨海城镇球队。" :
                             subject == teams.Home ? "老主场的看台由志愿者参与修建。" : "球队青训曾与附近学校合办训练营。",
                         "web", "球迷文化", "https://example.org/history", "球队档案", null, null, null, "long", Now, Now, null))).ToArray();
-                using var http = Capture("背景整理", format, i, EmptyRevision);
-                await new BackgroundSearchClient(http).Organize(scope, existing, new("deepseek-flash", "sample-only",
-                    endpoint, format), Now, _ => { }, CancellationToken.None);
+                if (replies != null && !replies.ContainsKey(("背景整理", format, i))) continue;
+                using var http = Capture("背景整理", format, i, EmptyRevision, replies);
+                try
+                {
+                    var revision = await new BackgroundSearchClient(http).Organize(scope, existing, new("deepseek-flash", "sample-only",
+                        endpoint, format), Now, _ => { }, CancellationToken.None);
+                    if (replies != null)
+                    {
+                        var updated = new BackgroundLibrary(existing.ToDictionary(row => row.Id), new()).Apply(scope, revision, Now);
+                        var rows = updated.Relevant(scope);
+                        Console.WriteLine(JsonSerializer.Serialize(new { kind = "背景整理", format, index = i,
+                            usable = rows.Any(row => row.Source == "game"), retained = existing.All(row => rows.Any(value => value.Id == row.Id)) }, Json));
+                    }
+                }
+                catch (InvalidDataException error) when (replies != null)
+                {
+                    Console.WriteLine(JsonSerializer.Serialize(new { kind = "背景整理", format, index = i, usable = false, error = error.Message }, Json));
+                }
             }
         }
     }
 
-    private static HttpClient Capture(string kind, string format, int index, string answer) => new(new TestHttpHandler(async request =>
+    private static HttpClient Capture(string kind, string format, int index, string answer,
+        IReadOnlyDictionary<(string Kind, string Format, int Index), string> replies) => new(new TestHttpHandler(async request =>
     {
-        var body = JsonNode.Parse(await request.Content.ReadAsStringAsync());
-        Console.WriteLine(JsonSerializer.Serialize(new { kind, format, index, body }, Json));
+        if (replies == null)
+        {
+            var body = JsonNode.Parse(await request.Content.ReadAsStringAsync());
+            Console.WriteLine(JsonSerializer.Serialize(new { kind, format, index, body }, Json));
+        }
+        else answer = replies[(kind, format, index)];
         object response = format switch
         {
             ModelChoice.Responses => new { status = "completed", output = new[] { new { type = "message", status = "completed",

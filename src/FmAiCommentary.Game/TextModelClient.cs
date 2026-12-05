@@ -57,9 +57,20 @@ internal sealed class TextModelClient
         this.beginUsage = beginUsage;
     }
 
-    internal static bool UsesDeepSeekFlashCache(string model, string address) => model == "deepseek-flash" &&
-        Uri.TryCreate(address, UriKind.Absolute, out var endpoint) && endpoint.Scheme == "https" &&
-        endpoint.IdnHost == "api.deepseek.com";
+    internal static bool UsesDeepSeekFlashCache(string model, string address, string format)
+    {
+        if (model != "deepseek-flash" || !Uri.TryCreate(address, UriKind.Absolute, out var endpoint) ||
+            endpoint.Scheme != "https" || endpoint.IdnHost != "api.deepseek.com" || !endpoint.IsDefaultPort ||
+            endpoint.UserInfo.Length != 0 || endpoint.Query.Length != 0 || endpoint.Fragment.Length != 0)
+            return false;
+        return format switch
+        {
+            ModelChoice.ChatCompletions => endpoint.AbsolutePath is "/chat/completions" or "/v1/chat/completions",
+            ModelChoice.Responses => endpoint.AbsolutePath == "/responses",
+            ModelChoice.AnthropicMessages => endpoint.AbsolutePath == "/anthropic/v1/messages",
+            _ => false
+        };
+    }
 
     internal async Task<string> WriteAsync(ModelChoice choice, string prompt,
         CancellationToken cancellation = default, bool connectionTest = false, bool backgroundWork = false,
