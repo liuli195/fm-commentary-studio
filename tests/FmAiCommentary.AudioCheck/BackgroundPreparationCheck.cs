@@ -56,7 +56,7 @@ internal static class BackgroundPreparationCheck
         })) };
     }
 
-    private static async Task CheckMessagesSearch()
+    private static async Task CheckMessagesSearch(bool flash = false)
     {
         const string endpoint = "https://example.org/tenant/anthropic/v1/messages?scope=demo";
         const string source = "https://example.org/archive";
@@ -64,6 +64,8 @@ internal static class BackgroundPreparationCheck
         const string excerpt = "甲队的球场于1998年10月10日启用。";
         const string prefix = "1998-10-10 | 甲队 | - | ";
         var text = prefix + excerpt;
+        var model = flash ? "deepseek-flash" : "deepseek-v4-pro";
+        var tool = flash ? "deepseek_web_search" : "web_search_20250305";
         string variant = "native";
         var reports = new ConcurrentQueue<string>();
         using var http = new HttpClient(new TestHttpHandler(async request =>
@@ -72,8 +74,8 @@ internal static class BackgroundPreparationCheck
             var body = json.RootElement;
             if (request.RequestUri.AbsoluteUri != endpoint || request.Headers.GetValues("x-api-key").Single() != "same-key" ||
                 request.Headers.GetValues("anthropic-version").Single() != "2023-06-01" ||
-                body.GetProperty("model").GetString() != "deepseek-v4-pro" ||
-                body.GetProperty("tools")[0].GetProperty("type").GetString() != "web_search_20250305" ||
+                body.GetProperty("model").GetString() != model ||
+                body.GetProperty("tools")[0].GetProperty("type").GetString() != tool ||
                 body.GetProperty("messages")[0].GetProperty("role").GetString() != "user")
                 throw new InvalidDataException("Standard Messages search must use the selected writer endpoint, key, model and protocol.");
             var savedExcerpt = variant switch
@@ -115,7 +117,7 @@ internal static class BackgroundPreparationCheck
             })) };
         }));
         var client = new BackgroundSearchClient(http);
-        var settings = new BackgroundSearchSettings("deepseek-v4-pro", "same-key", endpoint, ModelChoice.AnthropicMessages);
+        var settings = new BackgroundSearchSettings(model, "same-key", endpoint, ModelChoice.AnthropicMessages);
         foreach (var example in new[] { "native", "split", "excerpt", "fake", "rumor", "uncited", "uncited-tail", "misdated" })
         {
             variant = example;
@@ -145,6 +147,51 @@ internal static class BackgroundPreparationCheck
         catch (BackgroundSearchRejected error) when (error.StatusCode == HttpStatusCode.TooManyRequests) { }
         if (!reports.Any(report => report.Contains("网页查询 1 次")))
             throw new InvalidDataException("The standard Messages tool-usage count was not recorded.");
+    }
+
+    private static async Task CheckFlashSearch()
+    {
+        await CheckMessagesSearch(flash: true);
+        const string source = "https://example.org/archive";
+        const string excerpt = "甲队的球场于1998年10月10日启用。";
+        var subject = new BackgroundSubject("球队", "甲队", "", "队史");
+        foreach (var format in new[] { ModelChoice.Responses, ModelChoice.ChatCompletions })
+        {
+            var endpoint = "https://example.org/tenant/selected-" + format;
+            using var http = new HttpClient(new TestHttpHandler(async request =>
+            {
+                using var json = JsonDocument.Parse(await request.Content.ReadAsStringAsync());
+                var body = json.RootElement;
+                if (request.RequestUri.AbsoluteUri != endpoint || request.Headers.Authorization?.Parameter != "same-key" ||
+                    body.GetProperty("model").GetString() != "deepseek-flash" ||
+                    body.GetProperty("tools")[0].GetProperty("type").GetString() != "deepseek_web_search" ||
+                    body.TryGetProperty("tool_choice", out _))
+                    throw new InvalidDataException("Flash search must select its native tool on the exact configured endpoint.");
+                if (format == ModelChoice.Responses)
+                    return Cited(subject.Name);
+                var reply = new
+                {
+                    choices = new[] { new { finish_reason = "stop", message = new
+                    {
+                        role = "assistant",
+                        content = "1998-10-10 | 甲队 | - | " + excerpt + " | " + source,
+                        server_tool_calls = new[] { new { calls = new[]
+                        {
+                            new { type = "deepseek_web_search", kind = "search", status = "completed",
+                                action = new { type = "search" },
+                                sources = new[] { new { type = "url", url = source, title = "官方历史", snippet = excerpt } } },
+                        } } },
+                    } } },
+                    usage = new { prompt_tokens = 12, completion_tokens = 8, server_tool_use = new { tool_search = 3 } },
+                };
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(reply)) };
+            }));
+            var reports = new ConcurrentQueue<string>();
+            var fact = await new BackgroundSearchClient(http).Search(subject, "2026-10-10",
+                new("deepseek-flash", "same-key", endpoint, format), reports.Enqueue, default);
+            if (fact?.Url != source || format == ModelChoice.ChatCompletions && !reports.Any(report => report.Contains("网页查询 3 次")))
+                throw new InvalidDataException("Flash search must recognize the factual evidence and report actual usage.");
+        }
     }
 
     private static async Task CheckStreamedSearch(BackgroundSubject subject, string date)
@@ -689,6 +736,7 @@ internal static class BackgroundPreparationCheck
     internal static async Task Run(ModelChoice voice, string speechResponse)
     {
         await CheckMessagesSearch();
+        await CheckFlashSearch();
         var waiting = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
         var sent = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
         var calls = 0;
