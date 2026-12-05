@@ -97,12 +97,41 @@ internal sealed record BackgroundScope(string Date, BackgroundSubject[] Subjects
         var confirmed = PublicOnly ? Array.Empty<MatchPlayer>() : Roster.Where(p => BackgroundScope.Person(p, Roster, Saved) != null).ToArray();
         return new { 比赛日期 = Date, 主队 = Team("Home")?.Name, 客队 = Team("Away")?.Name,
             赛事 = Subjects.FirstOrDefault(s => s.Kind == "赛事")?.Name,
-            存档资料 = SavedFacts.Where(row => confirmed.Any(p => p.Id == row.球员编号)), 已核实球员 = confirmed.Select(p =>
+            已核实球员 = confirmed.Select(p =>
             {
                 var person = Saved.People.First(row => row.PlayerId == p.Id);
                 var club = Team(p.Side);
                 return new { 球员编号 = p.Id, 姓名 = person.FullName, 出生日期 = person.BirthDate, 游戏内球队 = club?.Name };
             }).ToArray() };
+    }
+
+    internal IEnumerable<Dictionary<string, object>> SavedRows(JsonElement? rows, bool season)
+    {
+        if (rows is not { ValueKind: JsonValueKind.Array } array) return null;
+        var names = Roster.Where(p => p.Id > 0).ToLookup(p => p.Id, p => p.Name);
+        return array.EnumerateArray().Select(row =>
+        {
+            var result = new Dictionary<string, object> { ["存档截至"] = Saved.SavedDate };
+            foreach (var field in row.EnumerateObject())
+            {
+                var label = field.Name switch
+                {
+                    "PlayerId" => "球员编号", "Club" => "球队", "Starts" => "首发", "Subs" => "替补出场",
+                    "Goals" => "进球", "Assists" => "助攻", "Rating" => "平均评分", "Date" => "比赛日期",
+                    "Home" => "主队", "Away" => "客队", "HomeGoals" => "主队进球", "AwayGoals" => "客队进球",
+                    "Competition" => "赛事", _ => field.Name
+                };
+                result[label] = field.Value;
+            }
+            if (season)
+            {
+                result["统计范围"] = "本赛季各项赛事合计";
+                if (row.TryGetProperty("PlayerId", out var player) && player.ValueKind == JsonValueKind.Number &&
+                    player.TryGetInt32(out var id) && names[id].Count() == 1)
+                    result["球员"] = names[id].First();
+            }
+            return result;
+        });
     }
 
     internal static bool ValidDate(string value) => DateTime.TryParseExact(value, "yyyy-MM-dd",
