@@ -117,14 +117,18 @@ internal sealed class BackgroundSearchClient
         var combinedSearch = allowed && !settings.UsesFlashSearch;
         if (allowed && settings.UsesFlashSearch)
         {
-            var recentSubject = recent.FirstOrDefault(e => now - e.CheckedUtc >= TimeSpan.FromDays(7));
-            var subject = recentSubject?.Kind == "player"
-                ? scope.Roster.FirstOrDefault(p => p.KnownRealPlayer && p.Id.ToString() == recentSubject.Subject).Name
-                : scope.Subjects.FirstOrDefault(s => BackgroundLibrary.Subject(s) == recentSubject?.Subject)?.Name;
-            subject ??= scope.Subjects.FirstOrDefault(s => !existing.Any(e => e.Source == "web" && e.Subject == BackgroundLibrary.Subject(s)))?.Name
-                ?? scope.Roster.FirstOrDefault(p => p.KnownRealPlayer && !existing.Any(e => e.Kind == "player" && e.Subject == p.Id.ToString())).Name
-                ?? scope.Team("Home")?.Name;
-            var question = $"请实际使用网页搜索查一次：足球界的{subject}有哪些有出处的历史故事或传统，适合在{scope.Team("Home")?.Name}对{scope.Team("Away")?.Name}的比赛中提及？请选一件具体往事，优先官方来源，简短说明并附出处。";
+            var teams = $"{scope.Team("Home")?.Name}对{scope.Team("Away")?.Name}";
+            var competition = scope.Subjects.FirstOrDefault(s => s.Kind == "赛事")?.Name;
+            var match = string.IsNullOrWhiteSpace(competition) ? teams : $"{competition}：{teams}";
+            var question = $"请实际使用网页搜索查一次：{match}这场足球赛，有什么适合解说的非数据话题？从两队或赛事中自选一件，例如当地球迷故事、采访或近期新闻。简短说明并附出处。";
+            if (existing.Any(e => e.Source == "web"))
+            {
+                var due = recent.Where(e => now - e.CheckedUtc >= TimeSpan.FromDays(7)).OrderBy(e => e.CheckedUtc)
+                    .Take(4).Select(e => $"{e.Text}（事件或发布于{e.EventDate ?? e.PublishedDate ?? "未知日期"}，上次查证{e.CheckedUtc:yyyy-MM-dd}）");
+                var samples = existing.Where(e => e.Source == "web").Take(4).Select(e => e.Text);
+                question = $"{match}。已有现实背景：{string.Join("；", samples)}。可复查的近期资料：{string.Join("；", due)}。" +
+                    "请判断是否有必要为本场补查或更新一个非数据话题。已有资料够用就直接回答无需搜索；确有需要请自选对象和角度，实际搜索一次，并简短注明出处。";
+            }
             try { evidence = await Send("", question, true, true).ConfigureAwait(false); }
             catch (BackgroundSearchUnavailable) { report("当前服务拒绝快速模型的内置搜索，沿用游戏或已有资料。"); }
             var hasSavedMaterial = scope.SavedFacts.Length > 0 ||

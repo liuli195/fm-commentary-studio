@@ -73,6 +73,13 @@ internal static class BackgroundPreparationCheck
             var isFlashSearch = flash && attempts == 1;
             if (isFlashSearch && (body.TryGetProperty("system", out _) || body.TryGetProperty("instructions", out _) || body.GetRawText().Contains("byPlayer")))
                 throw new InvalidDataException("The native search should receive just one question, without the organizer schema.");
+            if (isFlashSearch)
+            {
+                var question = format == ModelChoice.Responses ? body.GetProperty("input")[0].GetProperty("content")[0].GetProperty("text").GetString() :
+                    body.GetProperty("messages")[0].GetProperty("content").GetString();
+                if (!question.Contains("甲队") || !question.Contains("乙队") || !question.Contains("杯赛") || !question.Contains("自选"))
+                    throw new InvalidDataException("The native question must identify the fixture and allow the model to select the topic.");
+            }
             if (hasTool != (supportsSearch && (!flash || isFlashSearch)) || hasTool && tools[0].GetProperty("type").GetString() != tool ||
                 hasTool && format == ModelChoice.AnthropicMessages && tools[0].GetProperty("name").GetString() != (flash ? "deepseek_web_search" : "web_search") ||
                 request.RequestUri.AbsoluteUri != settings.WriterEndpoint)
@@ -83,7 +90,7 @@ internal static class BackgroundPreparationCheck
                 format == ModelChoice.AnthropicMessages && request.Headers.GetValues("anthropic-version").Single() != "2023-06-01")
                 throw new InvalidDataException("The configured identity and protocol credential were not preserved.");
             var result = JsonSerializer.Serialize(new { players = Array.Empty<object>(), teams = new[] { new { action = "add", id = "club",
-                subject = "甲队", text = story, source = "web", title = "队史", url, freshness = "long" } },
+                subject = "甲队", text = story, source = "web", title = "队史", url, eventDate = "2024-04", freshness = "recent" } },
                 competitions = Array.Empty<object>(), general = new[] { "club" }, byPlayer = new { } });
             if (flash && attempts == 2)
             {
@@ -126,6 +133,27 @@ internal static class BackgroundPreparationCheck
         var written = await BackgroundPlaybackCheck.Write(reopened, scope, 0);
         if (written.Contains(story) != (!failure && supportsSearch && unfinished == null) || attempts != (flash && !failure ? 2 : 1))
             throw new InvalidDataException("The shared writer failed to distinguish successful and missing Flash material: " + format);
+        if (flash && format == ModelChoice.ChatCompletions && !failure && unfinished == null)
+        {
+            var refreshCalls = 0;
+            using var skip = new HttpClient(new TestHttpHandler(async request =>
+            {
+                refreshCalls++;
+                using var json = JsonDocument.Parse(await request.Content.ReadAsStringAsync());
+                var question = json.RootElement.GetProperty("messages")[0].GetProperty("content").GetString();
+                if (!question.Contains(story) || !question.Contains("2024-04") || !question.Contains("上次查证") || !question.Contains("无需搜索"))
+                    throw new InvalidDataException("A due story must include its context and let the model decline a redundant search.");
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(
+                    """{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"无需搜索"}}]}""") };
+            }));
+            var refreshLog = new ConcurrentQueue<string>();
+            using var refresh = new MatchBackground(folder, new BackgroundSearchClient(skip), refreshLog.Enqueue, () => DateTime.UtcNow.AddDays(8));
+            var next = scope with { FixtureId = 11 };
+            refresh.Prepare(next, settings);
+            await Until(() => refreshLog.Any(m => m.Contains("本场背景整理完成")), "Optional refresh did not finish.");
+            if (refreshCalls != 1 || !(await BackgroundPlaybackCheck.Write(refresh, next, 0)).Contains(story))
+                throw new InvalidDataException("A declined update must reuse the library without another model call.");
+        }
     }
 
     internal static async Task Run(ModelChoice voice, string speechResponse)

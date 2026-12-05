@@ -70,10 +70,19 @@ internal static class BackgroundGapCheck
                 general = Array.Empty<string>();
             }
             if (stage == 6) general = Array.Empty<string>();
+            if (stage is 7 or 8)
+            {
+                teams = new object[] { new { action = "add", id = "general", subject = "主队", text = "新本场通用。",
+                    source = stage == 7 ? "game" : "web", title = "球队史", url = "https://example.org/club", freshness = "long" } };
+                player = new object[] { new { action = "add", id = "specific", subject = "21", text = "新球员往事。",
+                    source = stage == 7 ? "web" : "game", title = "球员史", url = "https://example.org/player", freshness = "long" } };
+                general = stage == 7 ? new[] { "general" } : Array.Empty<string>();
+                byPlayer["21"] = new JsonArray("specific");
+            }
             var text = JsonSerializer.Serialize(new { players = player, teams, competitions = Array.Empty<object>(), general, byPlayer });
             if (stage == 4) text = new string('字', 4000) + text;
             return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(
-                new { type = "message", role = "assistant", content = (stage == 6 ? new object[] { new { type = "web_search_tool_result", content = new { type = "web_search_tool_result_error" } } } :
+                new { type = "message", role = "assistant", content = (stage is 6 or 7 or 8 ? new object[] { new { type = "web_search_tool_result", content = new { type = "web_search_tool_result_error" } } } :
                     stage == 3 ? Array.Empty<object>() : new object[] {
                     new { type = "server_tool_use", name = "web_search" },
                     new { type = "web_search_tool_result", content = new[] { new { type = "web_search_result", url = "https://example.org/result" } } }
@@ -105,6 +114,22 @@ internal static class BackgroundGapCheck
         Check(lateText.IndexOf("替补旧队") >= 0 && lateText.IndexOf("替补旧队") < lateText.IndexOf("队史0。"),
             "A later confirmed substitute must receive local saved history before general material.");
         Check(calls == 1, "Enriching a known fixture or changing the writer must not restart preparation.");
+        var mixedFolder = Path.Combine(directory, "partial");
+        Directory.CreateDirectory(mixedFolder);
+        File.Copy(Path.Combine(directory, "library.json"), Path.Combine(mixedFolder, "library.json"));
+        foreach (var mixed in new[] { 7, 8 })
+        {
+            stage = mixed;
+            var mixedLog = new ConcurrentQueue<string>();
+            using var partial = new MatchBackground(mixedFolder, new BackgroundSearchClient(http), mixedLog.Enqueue);
+            partial.Prepare(scope, settings);
+            await BackgroundPreparationCheck.Until(() => mixedLog.Any(m => m.Contains("本场背景整理完成")), "Partial update did not complete.");
+            var material = await BackgroundPlaybackCheck.Write(partial, scope, 21);
+            Check(material.Contains("新本场通用。") && (mixed == 7
+                ? material.Contains("球员往事。") && material.Contains("队史0。") && !material.Contains("新球员往事。")
+                : material.Contains("新球员往事。") && !material.Contains("队史0。")),
+                "A successful group must be replaced while an unresolved group keeps its previous valid selections.");
+        }
         stage = 1;
         var next = scope with { Date = "2026-09-04", FixtureId = 101 };
         organizer.Prepare(next, settings);

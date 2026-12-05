@@ -119,7 +119,8 @@ internal sealed record BackgroundLibrary(Dictionary<string, LibraryEntry> Entrie
             revision.Competitions.Length == 0 && revision.General.Length == 0 && revision.ByPlayer.Count == 0)
             return WithVersion(scope);
         var entries = new Dictionary<string, LibraryEntry>(Entries);
-        var known = Relevant(scope).ToDictionary(e => e.Id, e => e.Id);
+        var previousEntries = Relevant(scope);
+        var known = previousEntries.ToDictionary(e => e.Id, e => e.Id);
         var objects = Objects(scope);
         var changed = new HashSet<string>();
         var length = 0;
@@ -171,8 +172,22 @@ internal sealed record BackgroundLibrary(Dictionary<string, LibraryEntry> Entrie
             .ToDictionary(pair => pair.Key, pair => Resolve(pair.Value));
         if (missingWebEvidence && general.Length == 0 && byPlayer.Values.All(ids => ids.Length == 0))
             return (this with { Entries = entries }).WithVersion(scope);
-        if (general.Length == 0 && revision.General.Length > 0)
-            general = Matches.TryGetValue(scope.MatchKey, out var previous) ? Resolve(previous.General) : Array.Empty<string>();
+        if (!Matches.TryGetValue(scope.MatchKey, out var previous))
+            Matches.TryGetValue(CanonicalMatchKey(scope), out previous);
+        if (general.Length == 0 && (missingWebEvidence || revision.General.Length > 0))
+        {
+            var retained = previous?.General ?? (missingWebEvidence
+                ? previousEntries.Where(e => e.Kind != "player").Select(e => e.Id).ToArray() : Array.Empty<string>());
+            general = Resolve(retained);
+        }
+        if (missingWebEvidence)
+        {
+            foreach (var id in byPlayer.Where(pair => pair.Value.Length == 0).Select(pair => pair.Key).ToArray())
+                byPlayer.Remove(id);
+            if (previous != null)
+                foreach (var pair in previous.Players.Where(p => objects["player"].Contains(p.Key.ToString())))
+                    byPlayer.TryAdd(pair.Key, Resolve(pair.Value));
+        }
         var matches = new Dictionary<string, BackgroundSelection>(Matches)
         {
             [scope.MatchKey] = new(general, byPlayer)
