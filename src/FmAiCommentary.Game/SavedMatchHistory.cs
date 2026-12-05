@@ -16,6 +16,8 @@ internal sealed record SavedMatchFact(string 存档日期, int 球员编号, str
 
 internal sealed record SavedMatchHistory(string SavedDate, SavedLeagueAppearance[] Rows, SavedPersonIdentity[] People = null)
 {
+    public System.Text.Json.JsonElement? Season { get; init; }
+    public System.Text.Json.JsonElement? Meetings { get; init; }
     internal static string CalendarDate(int year, int month, int day) => new DateTime(year, month, day).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
 
     internal int? FormerClub(int playerId, string opponent, long opponentId)

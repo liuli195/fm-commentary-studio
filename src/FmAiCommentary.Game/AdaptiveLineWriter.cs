@@ -102,8 +102,7 @@ internal static class AdaptiveLineWriter
         {
             shape = "只返回一个 JSON 对象，包含 text、direction、parameters 和 canDeferAcrossHighlight。对象外不加说明或代码框。";
             fields = $"text：实际播出的中文台词。\ndirection：给配音模型的情绪指令，最多 {DirectionLimit} 个字符。\n" + ParameterField +
-                "\ncanDeferAcrossHighlight：在比分和阶段不变时，再过一个精彩镜头仍可播出这句原话，填 true；否则或不确定时填 false。" +
-                "\nbackgroundIds：可选数组，填写实际引用的现实资料编号，改写也要标明。";
+                "\ncanDeferAcrossHighlight：在比分和阶段不变时，再过一个精彩镜头仍可播出这句原话，填 true；否则或不确定时填 false。";
         }
         var selectedStyle = string.IsNullOrWhiteSpace(style) ? PluginConfiguration.DefaultStyle : style;
         return $"【解说风格】\n\n{selectedStyle}\n\n{scenes}\n\n【输出规范】\n\n{output}\n\n{shape}\n\n{fields}";
@@ -138,25 +137,13 @@ internal static class AdaptiveLineWriter
         Parse(scene, position, output, out _);
 
     internal static BaseVoiceLine Parse(CommentaryScene scene, string position, string output, out bool canDeferAcrossHighlight,
-        int textLimit = TextLimit) => Parse(scene, position, output, out canDeferAcrossHighlight, out _, textLimit);
-
-    internal static BaseVoiceLine Parse(CommentaryScene scene, string position, string output, out bool canDeferAcrossHighlight,
-        out int[] backgroundIds, int textLimit)
+        int textLimit = TextLimit)
     {
         try
         {
             using var document = JsonDocument.Parse(output);
             var root = document.RootElement;
-            backgroundIds = Array.Empty<int>();
             var fields = 3;
-            if (scene == CommentaryScene.TacticalAnalysis && root.ValueKind == JsonValueKind.Object &&
-                root.TryGetProperty("backgroundIds", out var used))
-            {
-                fields++;
-                if (used.ValueKind == JsonValueKind.Array)
-                    backgroundIds = used.EnumerateArray().Where(id => id.ValueKind == JsonValueKind.Number &&
-                        id.TryGetInt32(out var n) && n >= 1).Select(id => id.GetInt32()).Distinct().ToArray();
-            }
             canDeferAcrossHighlight = false;
             if (scene == CommentaryScene.TacticalAnalysis && root.ValueKind == JsonValueKind.Object &&
                 root.TryGetProperty("canDeferAcrossHighlight", out var permission))
@@ -184,8 +171,9 @@ internal static class AdaptiveLineWriter
         if (text.StartsWith("{球员}", StringComparison.Ordinal))
             text = text["{球员}".Length..].TrimStart();
         var direction = cue.GetString().Trim();
+        var silent = scene == CommentaryScene.TacticalAnalysis && text is "无" or "「无」";
         if (!SingleLine(text, textLimit) ||
-            scene == CommentaryScene.TacticalAnalysis && DoubaoSpeechClient.EstimateBillableCharacters(text) > textLimit || !SingleLine(direction, DirectionLimit))
+            scene == CommentaryScene.TacticalAnalysis && DoubaoSpeechClient.EstimateBillableCharacters(text) > textLimit || !(silent && direction.Length == 0) && !SingleLine(direction, DirectionLimit))
             throw InvalidResult();
         var delivery = new VoiceDelivery();
         foreach (var field in parameters.EnumerateObject())

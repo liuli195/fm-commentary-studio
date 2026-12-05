@@ -1,0 +1,211 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Text;
+using System.Text.Json;
+
+namespace FmAiCommentary;
+
+internal sealed record LibraryEntry(string Id, string Kind, string Subject, string Text, string Source, string Title,
+    string Url, string GameDate, string SaveDate, string EventDate, string PublishedDate, string Freshness,
+    DateTime CheckedUtc, DateTime SavedUtc, string Career)
+{
+    public BackgroundSubject LegacySubject { get; init; }
+}
+internal sealed record BackgroundSelection(string[] General, Dictionary<int, string[]> Players);
+internal sealed record LibraryChange(string Action, string Id, string Subject, string Text, string Source, string Title,
+    string Url, string GameDate, string SaveDate, string EventDate, string PublishedDate, string Freshness);
+internal sealed record BackgroundRevision(LibraryChange[] Players, LibraryChange[] Teams, LibraryChange[] Competitions,
+    string[] General, Dictionary<int, string[]> ByPlayer)
+{
+    public string[] Checked { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    internal bool Searched { get; init; }
+}
+internal sealed record BackgroundLibrary(Dictionary<string, LibraryEntry> Entries, Dictionary<string, BackgroundSelection> Matches)
+{
+    [System.Text.Json.Serialization.JsonIgnore]
+    private bool RestoredPrevious { get; init; }
+
+    internal static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
+        { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
+
+    internal static string Subject(BackgroundSubject subject) => subject.GameId > 0 ? subject.GameId.ToString(System.Globalization.CultureInfo.InvariantCulture) : subject.Name;
+
+    internal static Dictionary<string, HashSet<string>> Objects(BackgroundScope scope) => new()
+    {
+        ["player"] = scope.Roster.Where(p => p.Id > 0).Select(p => p.Id.ToString()).ToHashSet(),
+        ["team"] = scope.Subjects.Where(s => s.Kind == "球队").Select(Subject).ToHashSet(),
+        ["competition"] = scope.Subjects.Where(s => s.Kind == "赛事").Select(Subject).ToHashSet()
+    };
+
+    internal LibraryEntry[] Relevant(BackgroundScope scope)
+    {
+        var objects = Objects(scope);
+        var relevant = new List<LibraryEntry>();
+        foreach (var row in Entries.Values)
+        {
+            var entry = row;
+            if (entry.LegacySubject is { } old)
+            {
+                if (old.Kind == "球员")
+                {
+                    var people = (scope.Saved?.People ?? Array.Empty<SavedPersonIdentity>())
+                        .Where(p => p.FullName == old.Name && p.BirthDate == old.Born).Take(2).ToArray();
+                    if (people.Length != 1) continue;
+                    entry = entry with { Subject = people[0].PlayerId.ToString() };
+                }
+                else if (old.Question == "双方交锋往事" || old.Kind == "比赛")
+                {
+                    if (old.Key != scope.Opponents()?.Key && old.Key != scope.Fixture()?.Key) continue;
+                    entry = entry with { Subject = Subject(scope.Team("Home")) };
+                }
+                else
+                {
+                    var match = scope.Subjects.Where(s => s.Kind == old.Kind &&
+                        (old.GameId > 0 && s.GameId > 0 ? old.GameId == s.GameId : old.Name == s.Name)).Take(2).ToArray();
+                    if (match.Length != 1) continue;
+                    entry = entry with { Subject = Subject(match[0]) };
+                }
+            }
+            if (objects.TryGetValue(entry.Kind, out var keys) && keys.Contains(entry.Subject) &&
+                (entry.Source == "game" ? entry.Career == scope.Career : entry.Kind != "player" ||
+                scope.Roster.Any(p => p.KnownRealPlayer && p.Id.ToString() == entry.Subject))) relevant.Add(entry);
+        }
+        return relevant.ToArray();
+    }
+
+    internal IEnumerable<string> Select(BackgroundScope scope, int player)
+    {
+        var relevant = Relevant(scope).ToDictionary(e => e.Id);
+        if (Matches.TryGetValue(scope.MatchKey, out var selection))
+        {
+            var priority = selection.Players.GetValueOrDefault(player) ?? Array.Empty<string>();
+            return priority.Concat(selection.General).Distinct().Where(relevant.ContainsKey).Select(id => relevant[id].Text).ToArray();
+        }
+        return relevant.Values.Where(e => e.Kind == "player" && player > 0 && e.Subject == player.ToString())
+            .Concat(relevant.Values.Where(e => e.Kind != "player")).Select(e => e.Text).ToArray();
+    }
+
+    internal BackgroundLibrary Apply(BackgroundScope scope, BackgroundRevision revision, DateTime now)
+    {
+        if (revision.Players == null || revision.Teams == null || revision.Competitions == null ||
+            revision.General == null || revision.ByPlayer == null)
+            throw new InvalidDataException("背景整理回复缺少变更或选材清单。");
+        var entries = new Dictionary<string, LibraryEntry>(Entries);
+        var known = Relevant(scope).ToDictionary(e => e.Id, e => e.Id);
+        var objects = Objects(scope);
+        var changed = new HashSet<string>();
+        var length = 0;
+        foreach (var (kind, changes) in new[] { ("player", revision.Players), ("team", revision.Teams), ("competition", revision.Competitions) })
+        foreach (var row in changes)
+        {
+            if (row == null || string.IsNullOrWhiteSpace(row.Id) || !changed.Add(row.Id))
+                throw new InvalidDataException("背景变更编号缺失或重复。");
+            var existing = entries.GetValueOrDefault(row.Id);
+            if (row.Action == "add" ? known.ContainsKey(row.Id) || existing != null :
+                row.Action is not ("replace" or "remove") || !known.ContainsKey(row.Id) || existing?.Kind != kind)
+                throw new InvalidDataException("背景变更引用了无效编号。");
+            if (row.Action == "remove")
+            {
+                entries.Remove(row.Id);
+                known.Remove(row.Id);
+                continue;
+            }
+            if (string.IsNullOrWhiteSpace(row.Text) || row.Subject == null || !objects[kind].Contains(row.Subject) ||
+                row.Source is not ("game" or "web") || row.Source == "game" && scope.Saved == null ||
+                kind == "player" && row.Source == "web" && !scope.Roster.Any(p => p.KnownRealPlayer && p.Id.ToString() == row.Subject) ||
+                row.Source == "web" && row.Freshness is not ("recent" or "long"))
+                throw new InvalidDataException("背景正文、对象或来源格式错误。");
+            var size = row.Text.EnumerateRunes().Count();
+            length += size;
+            if (size > 100 || length > 400) throw new InvalidDataException("背景整理正文超过字数。");
+            var id = row.Action == "add" ? Guid.NewGuid().ToString("N") : row.Id;
+            known[row.Id] = id;
+            entries[id] = new(id, kind, row.Subject, row.Text, row.Source, row.Title, row.Url, row.GameDate, row.SaveDate,
+                row.EventDate, row.PublishedDate, row.Freshness, now, now, row.Source == "game" ? scope.Career : null);
+        }
+
+        if (revision.Searched)
+            foreach (var id in revision.Checked ?? Array.Empty<string>())
+                if (id != null && known.TryGetValue(id, out var stable) && entries[stable].Source == "web")
+                    entries[stable] = entries[stable] with { CheckedUtc = now, SavedUtc = now };
+        string[] Resolve(string[] ids) => (ids ?? Array.Empty<string>()).Where(id => id != null && known.ContainsKey(id))
+            .Select(id => known[id]).Distinct().ToArray();
+        var general = Resolve(revision.General);
+        if (general.Length == 0 && revision.General.Length > 0)
+            general = known.Values.Where(id => entries[id].Kind != "player").Distinct().ToArray();
+        var matches = new Dictionary<string, BackgroundSelection>(Matches)
+        {
+            [scope.MatchKey] = new(general, revision.ByPlayer.Where(pair => objects["player"].Contains(pair.Key.ToString()))
+                .ToDictionary(pair => pair.Key, pair => Resolve(pair.Value)))
+        };
+        return new(entries, matches) { RestoredPrevious = RestoredPrevious };
+    }
+
+    internal static BackgroundLibrary Load(string folder, Action<string> report)
+    {
+        var path = Path.Combine(folder, "library.json");
+        foreach (var candidate in new[] { path, path + ".previous" })
+        {
+            if (!File.Exists(candidate)) continue;
+            try
+            {
+                var library = JsonSerializer.Deserialize<BackgroundLibrary>(File.ReadAllText(candidate), Json);
+                if (library?.Entries == null || library.Matches == null || library.Entries.Any(p => p.Value?.Id != p.Key) ||
+                    library.Matches.Values.Any(v => v?.General == null || v.Players == null || v.Players.Values.Any(x => x == null)))
+                    throw new InvalidDataException();
+                return library with { RestoredPrevious = candidate != path };
+            }
+            catch (Exception e) when (e is IOException or JsonException or InvalidDataException or UnauthorizedAccessException)
+            { report("背景库读取失败，尝试上一版本。"); }
+        }
+        if (File.Exists(path) || File.Exists(path + ".previous")) throw new InvalidDataException("无法读取已有背景库，保留原文件。");
+        var entries = new Dictionary<string, LibraryEntry>();
+        if (Directory.Exists(folder))
+        foreach (var dir in Directory.EnumerateDirectories(folder).Where(d => Path.GetFileName(d).Length == 64))
+        foreach (var file in Directory.EnumerateFiles(dir, "*.json"))
+        {
+            var selection = Path.GetFileName(file) == "selection.json";
+            if (!selection && !char.IsDigit(Path.GetFileName(file)[0])) continue;
+            try
+            {
+                var raw = File.ReadAllText(file);
+                var legacy = selection ? JsonSerializer.Deserialize<BackgroundFact[]>(JsonSerializer.Deserialize<string>(raw)) :
+                    new[] { JsonSerializer.Deserialize<BackgroundFact>(raw) };
+                foreach (var fact in legacy ?? Array.Empty<BackgroundFact>())
+                {
+                    if (fact?.Subject == null || string.IsNullOrWhiteSpace(fact.Text)) continue;
+                    var kind = fact.Subject.Kind switch { "球队" or "比赛" => "team", "球员" => "player", "赛事" => "competition", _ => null };
+                    if (kind == null) continue;
+                    var id = fact.TraceId;
+                    entries[id] = new(id, kind, Subject(fact.Subject), fact.Text, "web", fact.SourceTitle, fact.Url,
+                        null, null, fact.EventDate, null, fact.Subject.IsNews ? "recent" : "long", fact.CheckedUtc, fact.CheckedUtc, null) { LegacySubject = fact.Subject };
+                }
+            }
+            catch (Exception e) when (e is IOException or JsonException or ArgumentException or UnauthorizedAccessException)
+            { report("旧背景条目无法转换，已保留原文件。"); }
+        }
+        return new(entries, new());
+    }
+
+    internal BackgroundLibrary Save(string folder)
+    {
+        Directory.CreateDirectory(folder);
+        var path = Path.Combine(folder, "library.json");
+        var temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            using (var file = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                JsonSerializer.Serialize(file, this, Json);
+                file.Flush(true);
+            }
+            if (File.Exists(path)) File.Replace(temp, path, RestoredPrevious ? null : path + ".previous");
+            else File.Move(temp, path);
+            return this with { RestoredPrevious = false };
+        }
+        finally { if (File.Exists(temp)) File.Delete(temp); }
+    }
+}

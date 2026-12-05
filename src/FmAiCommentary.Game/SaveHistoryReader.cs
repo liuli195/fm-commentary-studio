@@ -12,6 +12,7 @@ internal sealed class SaveHistoryReader
 {
     private readonly string directory;
     private SaveFileVersion requested;
+    private string homeIds, awayIds;
     private int[] ids = Array.Empty<int>();
     private Task<SavedMatchHistory> reading;
     private SavedMatchHistory previous;
@@ -22,7 +23,7 @@ internal sealed class SaveHistoryReader
     internal SaveHistoryReader(string pluginDirectory, Func<SaveFileVersion, int[], CancellationToken, Task<SavedMatchHistory>> read = null)
     {
         directory = Path.Combine(pluginDirectory, "save-reader");
-        this.read = read ?? Read;
+        this.read = read;
     }
 
     internal void Prepare(SaveFileVersion file, MatchPlayer[] roster)
@@ -33,17 +34,23 @@ internal sealed class SaveHistoryReader
             return;
         }
         var selected = roster.Select(p => p.Id).Where(id => id > 0).Distinct().OrderBy(id => id).ToArray();
-        if (selected.Length == 0 || (requested == file && ids.SequenceEqual(selected)))
+        var home = string.Join(",", roster.Where(p => p.Side == "Home" && p.Id > 0).Select(p => p.Id).Distinct().OrderBy(i => i));
+        var away = string.Join(",", roster.Where(p => p.Side == "Away" && p.Id > 0).Select(p => p.Id).Distinct().OrderBy(i => i));
+        if (selected.Length == 0 || (requested == file && ids.SequenceEqual(selected) && home == homeIds && away == awayIds))
             return;
         var retained = requested == file && ids.All(selected.Contains) ? Ready(file) : null;
         Reset();
         previous = retained;
         requested = file;
         ids = selected;
+        homeIds = home;
+        awayIds = away;
         stop = new CancellationTokenSource(TimeSpan.FromSeconds(90));
         var token = stop.Token;
-        reading = Task.Run(() => read(file, selected, token), token);
+        reading = Task.Run(() => read == null ? Read(file, selected, home, away, token) : read(file, selected, token), token);
     }
+
+    internal bool Reading(SaveFileVersion file) => file != null && requested == file && reading?.IsCompleted == false;
 
     internal SavedMatchHistory Ready(SaveFileVersion file) =>
         file != null && file == requested ? (reading?.IsCompletedSuccessfully == true ? reading.Result : null) ?? previous : null;
@@ -73,7 +80,7 @@ internal sealed class SaveHistoryReader
         requested = null;
     }
 
-    private async Task<SavedMatchHistory> Read(SaveFileVersion file, int[] selected, CancellationToken token)
+    private async Task<SavedMatchHistory> Read(SaveFileVersion file, int[] selected, string home, string away, CancellationToken token)
     {
         try
         {
@@ -84,6 +91,8 @@ internal sealed class SaveHistoryReader
             options.ArgumentList.Add(Path.Combine(directory, "read_history.py"));
             options.ArgumentList.Add(file.Path);
             options.ArgumentList.Add(string.Join(",", selected));
+            options.ArgumentList.Add(home);
+            options.ArgumentList.Add(away);
             if (SaveFileVersion.Read(file.Path) != file)
                 return null;
             using var process = Process.Start(options);

@@ -46,16 +46,16 @@ internal static class TacticalCommentaryCheck
                 throw new InvalidDataException("Ordinary and highlight requests must introduce the live commentator before the match data.");
             var output = prompt[rulesAt..];
             if (!output.Contains("正文最多100个计费字符") || !output.Contains("text：") || !output.Contains("direction：") ||
-                !output.Contains("parameters：") || !output.Contains("canDeferAcrossHighlight：") || !output.Contains("backgroundIds：") ||
+                !output.Contains("parameters：") || !output.Contains("canDeferAcrossHighlight：") || output.Contains("backgroundIds") ||
                 output.Contains("统计") || output.Contains("镜头或走势") || output.Contains("风格") || output.Contains("只用有依据") ||
                 output.Contains("一句自然") || output.Contains("点名") || output.Contains("猜测"))
                 throw new InvalidDataException("The output section must contain only delivery fields, limits and technical instructions.");
-            using var matchData = System.Text.Json.JsonDocument.Parse(prompt[(sceneAt + sceneOpening.Length)..rulesAt]);
+            var optional = prompt.IndexOf("\n可选背景：", sceneAt, StringComparison.Ordinal);
+            if ((optional >= 0) != withBackground || withBackground && (!prompt.Contains("示例青年队") || !prompt.Contains(realSample.Text)))
+                throw new InvalidDataException("Optional prose must include available material without source numbers.");
+            using var matchData = System.Text.Json.JsonDocument.Parse(prompt[(sceneAt + sceneOpening.Length)..(optional < 0 ? rulesAt : optional)]);
             if ((matchData.RootElement.GetProperty("本次确认镜头").ValueKind == System.Text.Json.JsonValueKind.Object) != highlight.HasValue)
                 throw new InvalidDataException("Confirmed highlights must be passed in the match data.");
-            if (!matchData.RootElement.TryGetProperty("存档资料", out var saved) || saved.GetArrayLength() != (withBackground ? 1 : 0) ||
-                !matchData.RootElement.TryGetProperty("现实资料", out var real) || real.GetArrayLength() != (withBackground ? 1 : 0))
-                throw new InvalidDataException("The scene must retain each source list with its available records.");
             var board = matchData.RootElement.GetProperty("完整统计看板");
             if (expectCurrentStatistics && (board.ValueKind != System.Text.Json.JsonValueKind.Object ||
                 board.GetProperty("采样时间刻").GetInt32() != 1800 ||
@@ -89,7 +89,7 @@ internal static class TacticalCommentaryCheck
             return new HttpResponseMessage(System.Net.HttpStatusCode.OK)
             {
                 Content = new StringContent(System.Text.Json.JsonSerializer.Serialize(
-                    new { choices = new[] { new { message = new { content = System.Text.Json.JsonSerializer.Serialize(new { text = responseText, canDeferAcrossHighlight = true, direction = "平静地说出判断。", parameters = new { speed, volume = 0.9, pitch = -1 } }) } } } })),
+                    new { choices = new[] { new { message = new { content = System.Text.Json.JsonSerializer.Serialize(new { text = responseText, canDeferAcrossHighlight = true, direction = responseText == "无" ? "" : "平静地说出判断。", parameters = new { speed, volume = 0.9, pitch = -1 } }) } } } })),
             };
         }));
         var model = new ModelChoice("test", "test", System.Text.Json.Nodes.JsonNode.Parse(
@@ -133,6 +133,8 @@ internal static class TacticalCommentaryCheck
         }
         if (line?.Text != responseText || !line.CanDeferAcrossHighlight || line.Direction != "平静地说出判断。" || line.Delivery != new VoiceDelivery(1.12, 0.9))
             throw new InvalidDataException("A single qualified tactical response must reach playback.");
+        responseText = "无";
+        if (await Write() != null) throw new InvalidDataException("A silent model reply must finish without a spoken line.");
         responseText = "门柱！亚马尔跟上了，巴塞罗那还有机会。";
         if ((await Write())?.Text != responseText)
             throw new InvalidDataException("A short live line with natural internal punctuation must reach playback.");

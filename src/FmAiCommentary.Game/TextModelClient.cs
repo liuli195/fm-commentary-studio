@@ -96,7 +96,7 @@ internal sealed class TextModelClient
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key);
     }
 
-    private static string ReadLine(string format, JsonElement root, JsonElement[] output, bool connectionTest)
+    internal static string ReadLine(string format, JsonElement root, JsonElement[] output, bool connectionTest)
     {
         if (format == ModelChoice.Responses)
         {

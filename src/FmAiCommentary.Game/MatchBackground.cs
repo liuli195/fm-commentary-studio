@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Text;
 using System.IO;
 using System.Net.Http;
 using System.Security.Cryptography;
@@ -29,9 +30,6 @@ internal sealed record BackgroundFact(BackgroundSubject Subject, string EventDat
         "/" + EventDate + "/" + SpokenLine.TextKey(Text);
     internal string[] EquivalentKeys { get; init; } = Array.Empty<string>();
     internal string TraceId => BaseVoiceCache.VoiceKey(EvidenceKey)[..12];
-    internal bool ClearlyQuotedBy(string line) => SpokenLine.TextKey(Text) is { Length: > 9 } key &&
-        SpokenLine.TextKey(line)?.Contains(key[5..], StringComparison.Ordinal) == true;
-
     internal bool Applies(BackgroundSubject subject, string date) => subject != null && Subject?.Key == subject.Key && BackgroundScope.ValidDate(date) &&
         BackgroundScope.ValidDate(EventDate) && string.CompareOrdinal(EventDate, date) <= 0 &&
         (!subject.IsNews || (DateTime.ParseExact(date, "yyyy-MM-dd", CultureInfo.InvariantCulture) -
@@ -43,7 +41,27 @@ internal sealed record BackgroundFact(BackgroundSubject Subject, string EventDat
         SourceTitle.Length <= 300 && Url?.Length <= 2000 && Uri.TryCreate(Url, UriKind.Absolute, out var uri) &&
         uri.Scheme == Uri.UriSchemeHttps && uri.UserInfo.Length == 0 && !uri.IsLoopback;
 }
-internal sealed record MatchBackgroundMaterials(SavedMatchFact[] Saved, BackgroundFact[] Reality);
+internal sealed record MatchBackgroundMaterials(SavedMatchFact[] Saved, BackgroundFact[] Reality)
+{
+    internal IEnumerable<string> Selected { get; init; }
+    internal string Render(int limit)
+    {
+        const string header = "\n可选背景：";
+        var result = new System.Text.StringBuilder();
+        var used = header.Length;
+        var candidates = Selected ?? Saved.Select(s => $"截至{s.存档日期}，{s.球员}曾为{s.效力过的球队}在联赛出场{s.该条历史记录的联赛出场数}次。")
+            .Concat(Reality.Select(f => f.Text));
+        foreach (var entry in candidates.Where(t => !string.IsNullOrWhiteSpace(t)))
+        {
+            var length = entry.EnumerateRunes().Count();
+            if (length + 1 > limit - used) continue;
+            if (result.Length == 0) result.Append(header);
+            result.Append('\n').Append(entry);
+            used += length + 1;
+        }
+        return result.ToString();
+    }
+}
 
 internal sealed record BackgroundScope(string Date, BackgroundSubject[] Subjects)
 {
@@ -55,14 +73,16 @@ internal sealed record BackgroundScope(string Date, BackgroundSubject[] Subjects
     internal BackgroundScope ForCareer(SaveFileVersion file, string session, LeagueFixture? identity, SaveHistorySession saveSession = null)
     {
         if (file != null)
-            return this with { SavedVersion = file, SaveSession = saveSession, Career = BaseVoiceCache.VoiceKey(file.Path + "/" + file.Size + "/" + file.Written.Ticks) };
+            return this with { SavedVersion = file, SaveSession = saveSession, Career = BaseVoiceCache.VoiceKey(file.Path), FixtureId = identity?.MatchId };
         // Only public work can survive an unknown career. Require the game's own match, season, club and competition identities.
         var verified = identity is { MatchId: > 0, Season: > 0, TeamId: > 0, CompetitionId: > 0 } && ValidDate(Date) && Fixture() != null;
-        return this with { Career = verified ? "public/" + JsonSerializer.Serialize(identity) : session, PublicOnly = true, SavedVersion = null, Saved = null, SavedFacts = Array.Empty<SavedMatchFact>() };
+        return this with { FixtureId = identity?.MatchId, Career = verified ? "public/" + JsonSerializer.Serialize(identity) : session, PublicOnly = true, SavedVersion = null, Saved = null, SavedFacts = Array.Empty<SavedMatchFact>() };
     }
+    internal bool WaitingForSave { get; init; }
+    internal long? FixtureId { get; init; }
     private bool PublicOnly { get; init; }
     internal BackgroundSubject[] KnownPeople { get; init; } = Array.Empty<BackgroundSubject>();
-    internal string MatchKey => JsonSerializer.Serialize(new { Career, Date, Teams = Subjects.Where(s => s.Kind == "球队")
+    internal string MatchKey => JsonSerializer.Serialize(new { Career, Date, FixtureId, Teams = Subjects.Where(s => s.Kind == "球队")
         .Select(s => s.Key).Take(2).ToArray(), Competition = Subjects.FirstOrDefault(s => s.Kind == "赛事")?.Key });
     internal BackgroundSubject Team(string side) => side is "Home" or "Away"
         ? Subjects.Where(s => s.Kind == "球队").ElementAtOrDefault(side == "Home" ? 0 : 1) : null;
@@ -198,7 +218,100 @@ internal sealed class MatchBackground : IDisposable
         this.utc = utc ?? (() => DateTime.UtcNow);
     }
 
+    private BackgroundLibrary library;
+    private BackgroundScope libraryScope;
+    private BackgroundSearchSettings librarySettings;
+    private CancellationTokenSource libraryRequest;
+    private bool libraryStarted;
+    private bool legacy;
+    internal bool UsesLegacyFlash { get { lock (gate) return legacy; } }
+
     internal void Prepare(BackgroundScope scope, BackgroundSearchSettings settings)
+    {
+        lock (gate)
+        {
+            if (disposed) return;
+            if (settings?.UsesFlashSearch == true)
+            {
+                libraryRequest?.Cancel();
+                libraryScope = null;
+                libraryStarted = false;
+                legacy = true;
+                PrepareLegacy(scope, settings);
+                return;
+            }
+            if (legacy) PrepareLegacy(null, null);
+            legacy = false;
+            if (scope?.MatchKey != libraryScope?.MatchKey || settings != librarySettings)
+            {
+                libraryRequest?.Cancel();
+                libraryStarted = false;
+            }
+            var saved = scope?.Saved;
+            if (saved != null)
+                scope = scope with { SavedFacts = ReferenceEquals(saved, libraryScope?.Saved) && ReferenceEquals(scope.Roster, libraryScope?.Roster)
+                    ? libraryScope.SavedFacts : saved.For(scope.Date, scope.Roster) };
+            libraryScope = scope;
+            librarySettings = settings;
+            if (scope == null || scope.Subjects.Length == 0 || libraryStarted || scope.WaitingForSave) return;
+            libraryStarted = true;
+            var stop = new CancellationTokenSource(TimeSpan.FromSeconds(90));
+            libraryRequest = stop;
+            _ = Task.Run(() => PrepareLibrary(scope, settings, stop));
+        }
+    }
+
+    private async Task PrepareLibrary(BackgroundScope scope, BackgroundSearchSettings settings, CancellationTokenSource stop)
+    {
+        try
+        {
+            BackgroundLibrary previous;
+            lock (gate) previous = library;
+            previous ??= BackgroundLibrary.Load(directory, report);
+            lock (gate)
+            {
+                stop.Token.ThrowIfCancellationRequested();
+                library = previous;
+            }
+            if (settings == null) return;
+            var existing = previous.Relevant(scope);
+            var revision = await client.Organize(scope, existing, settings, utc(), report, stop.Token).ConfigureAwait(false);
+            var updated = previous.Apply(scope, revision, utc());
+            lock (gate)
+            {
+                stop.Token.ThrowIfCancellationRequested();
+                if (disposed || libraryScope?.MatchKey != scope.MatchKey || !scope.SaveStillCurrent) return;
+                library = updated.Save(directory);
+            }
+            report($"本场背景整理完成：原有相关条目 {existing.Length}，通用选材 {revision.General.Length} 条，球员清单 {revision.ByPlayer.Count} 份。");
+        }
+        catch (OperationCanceledException) { report("背景整理已取消或超时，沿用已有资料。"); }
+        catch (BackgroundSearchRejected error) { report($"背景服务拒绝请求（{(int?)error.StatusCode}），沿用已有资料。"); }
+        catch (Exception error) { report($"背景整理失败（{error.GetType().Name}），沿用已有资料。"); }
+        finally
+        {
+            lock (gate) { if (ReferenceEquals(libraryRequest, stop)) libraryRequest = null; }
+            stop.Dispose();
+        }
+    }
+
+    internal MatchBackgroundMaterials ForWriting(BackgroundScope scope, int player)
+    {
+        lock (gate)
+        {
+            if (legacy) return ForWriting(scope);
+            var currentScope = libraryScope;
+            if (scope == null || currentScope?.MatchKey != scope.MatchKey || !scope.SaveStillCurrent)
+                return new(Array.Empty<SavedMatchFact>(), Array.Empty<BackgroundFact>());
+            var selected = library?.Select(currentScope, player).ToArray() ?? Array.Empty<string>();
+            var material = new MatchBackgroundMaterials(currentScope.SavedFacts, Array.Empty<BackgroundFact>());
+            if (library?.Matches.ContainsKey(scope.MatchKey) == true) return material with { Selected = selected };
+            return material with { Selected = selected.Concat(currentScope.SavedFacts.Where(f => f.球员编号 == player)
+                .Select(f => $"截至{f.存档日期}，{f.球员}曾为{f.效力过的球队}在联赛出场{f.该条历史记录的联赛出场数}次。")) };
+        }
+    }
+
+    private void PrepareLegacy(BackgroundScope scope, BackgroundSearchSettings settings)
     {
         lock (gate)
         {
@@ -245,7 +358,7 @@ internal sealed class MatchBackground : IDisposable
 
     internal void ObserveIncident(BackgroundScope scope, MatchSnapshot frame, CommentaryCue goal = null)
     {
-        if (frame.Mode == MatchMode.Replay || scope?.Saved == null) return;
+        if (!UsesLegacyFlash || frame.Mode == MatchMode.Replay || scope?.Saved == null) return;
         if (goal != null)
         {
             if (MatchCommentary.IsScoredGoal(goal.Scene))
@@ -300,6 +413,7 @@ internal sealed class MatchBackground : IDisposable
 
     internal MatchBackgroundMaterials ForWriting(BackgroundScope scope)
     {
+        if (!UsesLegacyFlash) return ForWriting(scope, 0);
         var publicOnly = scope?.SaveStillCurrent == false;
         lock (gate)
             return publicOnly ? new(Array.Empty<SavedMatchFact>(), Ready(scope).Where(f => f.Subject.Kind != "球员").ToArray()) :
@@ -729,6 +843,7 @@ internal sealed class MatchBackground : IDisposable
         lock (gate)
         {
             disposed = true;
+            libraryRequest?.Cancel();
             current = null;
             request?.Cancel();
         }

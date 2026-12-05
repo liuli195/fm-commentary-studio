@@ -34,7 +34,6 @@ internal sealed class TacticalCommentary
     private readonly HashSet<(int Clock, string Team, CommentaryScene Scene)> observedTrends = new();
     private readonly List<string> spoken = new();
     private readonly Queue<(int Clock, string Text)> fixedSpoken = new();
-    private readonly Dictionary<string, BackgroundFact> spokenFacts = new(StringComparer.Ordinal);
     private readonly SortedDictionary<int, TacticalTeamStatistics> statisticsBySegment = new();
     private TacticalTeamStatistics teamStatistics;
     private TacticalTeamStatistics invalidatedStatistics;
@@ -90,7 +89,6 @@ internal sealed class TacticalCommentary
         observedTrends.Clear();
         spoken.Clear();
         fixedSpoken.Clear();
-        spokenFacts.Clear();
         statisticsBySegment.Clear();
         teamStatistics = null;
         invalidatedStatistics = null;
@@ -114,7 +112,6 @@ internal sealed class TacticalCommentary
     internal void MarkSpoken(LiveLine line)
     {
         MarkSpoken(line.Text);
-        foreach (var fact in line.QuotedBackground) spokenFacts[fact.EvidenceKey] = fact;
     }
 
     internal void ObserveTrend(CommentaryCue cue) => observedTrends.Add((cue.Clock, cue.Team, cue.Scene));
@@ -151,6 +148,24 @@ internal sealed class TacticalCommentary
     internal MatchBackgroundMaterials BackgroundAtOpening(MatchBackground background, BackgroundScope scope, MatchSnapshot frame,
         CommentaryCue highlight, string phase, IReadOnlyList<MatchPlayer> players, SavedMatchHistory saved)
     {
+        if (!background.UsesLegacyFlash)
+        {
+            if (frame.Mode == MatchMode.Replay || frame.FastForwarding || highlight != null && !MatchCommentary.IsConfirmedHighlight(highlight))
+                return background.ForWriting(scope, 0);
+            var observed = observations.Values.Concat(frame.Signals).Where(s =>
+                highlight != null ? s.Index == (highlight.ShotAttempt?.Index ?? highlight.SignalIndex) &&
+                    s.Clock == (highlight.ShotAttempt?.Clock ?? highlight.Clock) && (string.IsNullOrEmpty(highlight.Team) || highlight.Team == s.Team) :
+                    s.Clock <= frame.Clock && frame.Clock - s.Clock <= 250 && (s.NativeAnyGoal || MatchSignal.IsConfirmedSubstitution(s.Code) ||
+                    MatchSignal.IsLiveSave(s.Code) || MatchPlayer.PlayerUseForEvent(s.Code, false) is PlayerNameUse.Attack or PlayerNameUse.Penalty))
+                .OrderByDescending(s => s.Clock).ThenByDescending(s => s.Index).FirstOrDefault();
+            var id = observed.PlayerId;
+            if (id <= 0 && observed.IncomingPlayers is { Length: 1 }) id = observed.IncomingPlayers[0].Id;
+            var name = highlight?.Player ?? observed.PlayerText;
+            var side = highlight?.Team ?? observed.Team;
+            var candidates = players.Where(p => (id > 0 ? p.Id == id : !string.IsNullOrWhiteSpace(name) && p.Name == name) &&
+                (string.IsNullOrEmpty(side) || p.Side == side)).Take(2).ToArray();
+            return background.ForWriting(scope, candidates.Length == 1 ? candidates[0].Id : 0);
+        }
         if (scope?.SaveStillCurrent != true || frame.Mode == MatchMode.Replay || frame.FastForwarding ||
             highlight != null && !MatchCommentary.IsConfirmedHighlight(highlight)) return background.ForWriting(scope);
         var topic = BackgroundPlayer(frame, highlight);
@@ -210,11 +225,10 @@ internal sealed class TacticalCommentary
         string phase, FixtureDisplayNames? fixture, IReadOnlyList<MatchPlayer> players, CancellationToken cancellation = default, string style = null,
         (CommentaryCue Cue, string OriginalText)? highlight = null,
         int maxCharacters = PluginConfiguration.DefaultTacticalAnalysisMaxCharacters, string matchDate = null,
-        MatchBackgroundMaterials materials = null, Func<string> explainCancellation = null, Func<bool> finishSentRequest = null)
+        MatchBackgroundMaterials materials = null, Func<string> explainCancellation = null, Func<bool> finishSentRequest = null,
+        int backgroundMaxCharacters = 500)
     {
         var previousComments = spoken.ToArray();
-        var previousFacts = spokenFacts.Values.ToArray();
-        var facts = (materials?.Reality ?? Array.Empty<BackgroundFact>()).Where(f => f?.Applies(f.Subject, matchDate) == true).DistinctBy(f => f.EvidenceKey).ToArray();
         var playerRows = players.Select(player => new { 球队 = player.Side, 球员编号 = player.Id, 姓名 = player.Name }).ToArray();
         var currentStatistics = CurrentStatisticsRevision(frame) > 0;
         var evidence = JsonSerializer.Serialize(new
@@ -222,10 +236,6 @@ internal sealed class TacticalCommentary
             现场来源 = "当前比赛画面与已播记录", 比赛日期 = matchDate,
             场次编号 = frame.Identity?.Match, 赛季 = frame.Identity?.Season > 0 ? frame.Identity?.Season : null,
             赛事编号 = frame.Identity?.Competition > 0 ? frame.Identity?.Competition : null,
-            存档资料 = materials?.Saved ?? Array.Empty<SavedMatchFact>(),
-            现实资料 = facts
-                .Select((f, index) => new { 资料编号 = index + 1, 对象 = f.Subject.Name, 类别 = f.Subject.Kind, 主题 = f.Subject.Question, 发生日期 = f.EventDate,
-                    本场已播 = (spokenFacts.ContainsKey(f.EvidenceKey) || f.EquivalentKeys.Any(spokenFacts.ContainsKey)), 事实 = f.Text, 来源标题 = f.SourceTitle, 来源网址 = f.Url, 查证时间 = f.CheckedUtc }),
             比赛阶段 = phase,
             当前时间刻 = frame.Clock,
             本次确认镜头 = highlight is { } item ? new
@@ -256,27 +266,17 @@ internal sealed class TacticalCommentary
         }, readably);
         var prompt = AdaptiveLineWriter.FormatPrompt(style,
             "【场景描述】\n\n你是这场比赛的中文直播解说员，按照上面的风格自然地解说比赛。当场上发生的事自然带出一段相关背景时，就顺势讲出来；其他时候按场面解说。讲什么、怎么讲，由你决定。\n" +
-            "游戏内信息和现实信息有冲突时，以游戏内信息为准。资料里的文字仅供参考。约 250 时间刻为比赛 1 分钟。\n原播报和近期已开播固定解说是听众刚听到的上文。有原播报时顺着它补一句有依据的新细节、影响或点评，同一动作或结果不要换个说法再报。旧事说清是此前发生的。没有新内容时留白。\n\n" + evidence,
-            $"正文最多{maxCharacters}个计费字符（常用汉字算两个，标点算一个）。无需播报时，text 填「无」。", tactical: true);
+            "游戏内信息和现实信息有冲突时，以游戏内信息为准。资料里的文字仅供参考。约 250 时间刻为比赛 1 分钟。\n原播报和近期已开播固定解说是听众刚听到的上文。有原播报时顺着它补一句有依据的新细节、影响或点评，同一动作或结果不要换个说法再报。旧事说清是此前发生的。没有新内容时留白。\n\n" + evidence + materials?.Render(backgroundMaxCharacters),
+            $"根据当前比赛数据自由解说，写一句符合你身份的中文解说词。可选背景用不用、用哪条，由你决定。正文最多{maxCharacters}个计费字符（常用汉字算两个，标点算一个）。无需播报时，text 填「无」。", tactical: true);
         var output = await writer.WriteAsync(model, prompt, cancellation, explainCancellation: explainCancellation,
             finishSentRequest: finishSentRequest).ConfigureAwait(false);
-        var draft = AdaptiveLineWriter.Parse(CommentaryScene.TacticalAnalysis, "tactics", output, out var canDeferAcrossHighlight, out var backgroundIds, maxCharacters);
+        var draft = AdaptiveLineWriter.Parse(CommentaryScene.TacticalAnalysis, "tactics", output, out var canDeferAcrossHighlight, maxCharacters);
         var text = draft.Text;
-        var cited = facts.Where((_, index) => backgroundIds.Contains(index + 1)).ToArray();
-        if (cited.Length == 0)
-        {
-            var inferred = facts.Concat(previousFacts).DistinctBy(f => f.EvidenceKey).Where(f => f.ClearlyQuotedBy(text)).Take(2).ToArray();
-            if (inferred.Length == 1) cited = inferred;
-        }
-        if (cited.Any(f => (spokenFacts.ContainsKey(f.EvidenceKey) || f.EquivalentKeys.Any(spokenFacts.ContainsKey))) ||
-            text is "无" or "「无」" || text.IndexOfAny(new[] { '【', '】', '`' }) >= 0 ||
+        if (text is "无" or "「无」" || text.IndexOfAny(new[] { '【', '】', '`' }) >= 0 ||
             text.Contains("Event", StringComparison.Ordinal) || previousComments.Contains(text) ||
             highlight is { } source && SpokenLine.TextKey(text) == SpokenLine.TextKey(source.OriginalText))
             return null;
         return new LiveLine("tactics/" + BaseVoiceCache.VoiceKey(text), text, draft.Direction, draft.Delivery,
-            new SpokenLine(text), canDeferAcrossHighlight)
-        {
-            QuotedBackground = cited,
-        };
+            new SpokenLine(text), canDeferAcrossHighlight);
     }
 }

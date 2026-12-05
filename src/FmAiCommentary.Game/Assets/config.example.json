@@ -37,6 +37,7 @@
       "libraryOrigin": ""
     }
   ],
+  "matchBackgroundMaxCharacters": 500,
   "matchStreamingBudgetCharacters": 1000,
   "tacticalAnalysisMaxBillableCharacters": 100,
   "libraryStyle": "",
