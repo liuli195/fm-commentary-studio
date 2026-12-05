@@ -167,7 +167,12 @@ internal sealed class MatchBackground : IDisposable
         lock (gate)
         {
             if (disposed) return;
-            if (scope?.MatchKey != libraryScope?.MatchKey || librarySettings == null && settings != null)
+            var waiting = scope != null && (scope.WaitingForSave ||
+                scope.SavedVersionKey != null && !scope.Roster.Any(p => p.Id > 0));
+            var changedMatch = scope?.MatchKey != libraryScope?.MatchKey;
+            // Cold starts can read the local library before paid organization becomes eligible.
+            if (waiting && (changedMatch || !libraryStarted || librarySettings == null)) settings = null;
+            if (changedMatch || librarySettings == null && settings != null)
             {
                 libraryRequest?.Cancel();
                 libraryStarted = false;
@@ -184,8 +189,7 @@ internal sealed class MatchBackground : IDisposable
             var alreadyOrganized = organizedMatches.Contains(canonicalKey) || organizedMatches.Contains(scope.MatchKey) ||
                 organizedMatches.Contains(scope.ExactMatchKey);
             if (alreadyOrganized) organizedMatches.Add(scope.ExactMatchKey);
-            if (scope.Subjects.Length == 0 || scope.WaitingForSave ||
-                settings != null && scope.SavedVersionKey != null && !scope.Roster.Any(p => p.Id > 0)) return;
+            if (scope.Subjects.Length == 0 || waiting && (settings != null || library != null || libraryStarted)) return;
             if (libraryStarted || settings != null && alreadyOrganized)
             {
                 // A verified same-path save can advance while this fixture already has its selections.
@@ -203,11 +207,11 @@ internal sealed class MatchBackground : IDisposable
             }
             var stop = new CancellationTokenSource(TimeSpan.FromSeconds(90));
             libraryRequest = stop;
-            _ = Task.Run(() => PrepareLibrary(scope, settings, stop));
+            _ = Task.Run(() => PrepareLibrary(scope, settings, stop, waiting));
         }
     }
 
-    private async Task PrepareLibrary(BackgroundScope scope, BackgroundSearchSettings settings, CancellationTokenSource stop)
+    private async Task PrepareLibrary(BackgroundScope scope, BackgroundSearchSettings settings, CancellationTokenSource stop, bool loadOnly)
     {
         try
         {
@@ -219,6 +223,7 @@ internal sealed class MatchBackground : IDisposable
                 stop.Token.ThrowIfCancellationRequested();
                 library = previous;
             }
+            if (loadOnly) return;
             var updated = previous.WithVersion(scope);
             BackgroundRevision revision = null;
             var existingCount = 0;

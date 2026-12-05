@@ -208,15 +208,22 @@ internal static class BackgroundGapCheck
         session.Observe(true, false);
         BackgroundScope Version() => scope.ForCareer(session.CurrentFile, "local", null, session) with { FixtureId = 901 };
         var versionFolder = Path.Combine(directory, "versioned");
+        var seedFolder = Directory.CreateDirectory(Path.Combine(versionFolder, new string('A', 64)));
+        File.Copy(Path.Combine(subjectFolder, "1992-01-01.json"), Path.Combine(seedFolder.FullName, "1992-01-01.json"));
         var versionLog = new ConcurrentQueue<string>();
         using var versioned = new MatchBackground(versionFolder, new BackgroundSearchClient(http), versionLog.Enqueue);
         var initial = Version() with { FixtureId = 900 };
         var beforeRoster = calls;
-        versioned.Prepare(initial with { Saved = null, Roster = Array.Empty<MatchPlayer>() }, settings);
-        await Task.Delay(125);
+        var waiting = initial with { Saved = null, Roster = Array.Empty<MatchPlayer>() };
+        versioned.Prepare(waiting, settings);
+        await BackgroundPreparationCheck.Until(() => versioned.ForWriting(waiting, 0).Render(500).Contains(oldFact.Text),
+            "A cold start must load relevant local stories even while the trusted save is waiting for its match roster.");
+        Check((await BackgroundPlaybackCheck.Write(versioned, waiting, 0)).Contains(oldFact.Text),
+            "The ordinary writer must receive its saved general story before a roster arrives.");
         Check(calls == beforeRoster, "A trusted save without its roster must not consume this fixture's only preparation.");
         versioned.Prepare(initial, settings);
         await BackgroundPreparationCheck.Until(() => versionLog.Any(m => m.Contains("本场背景整理完成")), "Revision A was not saved.");
+        Check(calls == beforeRoster + 1, "Roster arrival must start exactly one organization after the local-only load.");
         session.Saving(careerPath);
         File.AppendAllText(careerPath, "B");
         session.Saved();
