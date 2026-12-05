@@ -38,7 +38,8 @@ internal static class BackgroundGapCheck
         var saved = new SavedMatchHistory("2026-09-01", new[] { new SavedLeagueAppearance(21, 31, "旧俱乐部", 8) })
         {
             Season = JsonSerializer.SerializeToElement(new[] { new { PlayerId = 21, Starts = 10, Goals = 6, Assists = (int?)null } }),
-            Meetings = JsonSerializer.SerializeToElement(new[] { new { Date = "2026-08-01", Home = "主队", Away = "客队", HomeGoals = 2, AwayGoals = 1 } })
+            Meetings = JsonSerializer.SerializeToElement(new[] { new { Date = "2026-08-28", Home = "主队", Away = "客队", HomeGoals = 0, AwayGoals = 1 },
+                new { Date = "2026-08-13", Home = "主队", Away = "客队", HomeGoals = 1, AwayGoals = 2 } })
         };
         var scope = BackgroundScope.For(new FixtureDisplayNames("主队", "客队", "杯赛"), "2026-09-03", roster, saved) with { Career = "a", FixtureId = 100 };
         var log = new ConcurrentQueue<string>();
@@ -55,8 +56,18 @@ internal static class BackgroundGapCheck
             using var sent = JsonDocument.Parse(body.GetProperty("messages")[0].GetProperty("content").GetString());
             Check(sent.RootElement.GetProperty("saved").GetArrayLength() == 1, "Current game evidence missing during organization.");
             var season = sent.RootElement.GetProperty("season")[0];
-            Check(season.GetProperty("Goals").GetInt32() == 6 && season.GetProperty("Assists").ValueKind == JsonValueKind.Null &&
-                sent.RootElement.GetProperty("meetings")[0].GetProperty("Date").GetString() == "2026-08-01",
+            var instructions = body.GetProperty("system").GetString();
+            Check(instructions.Contains("不作为本场背景新增或选用") && instructions.Contains("仍可支持更早发生的事实"),
+                "The organizer must distinguish future events from later reports about earlier events.");
+            var seasonScope = sent.RootElement.GetProperty("seasonScope").GetString();
+            var meetingScope = sent.RootElement.GetProperty("meetingScope").GetString();
+            var meetings = sent.RootElement.GetProperty("meetings");
+            Check(seasonScope.Contains("各项赛事合计") && seasonScope.Contains("球队缺失") && !season.TryGetProperty("Club", out _) &&
+                meetingScope.Contains("逐场日期和比分") && meetingScope.Contains("相隔天数") &&
+                meetings[0].GetProperty("Date").GetString() == "2026-08-28" && meetings[0].GetProperty("HomeGoals").GetInt32() == 0 &&
+                meetings[1].GetProperty("Date").GetString() == "2026-08-13" && meetings[1].GetProperty("AwayGoals").GetInt32() == 2,
+                "The organizer needs all-competition scope and distinct dated scorelines without inferred intervals.");
+            Check(season.GetProperty("Goals").GetInt32() == 6 && season.GetProperty("Assists").ValueKind == JsonValueKind.Null,
                 "Saved season and meeting evidence including missing fields must reach the organizer.");
             if (stage == 1) oldId = sent.RootElement.GetProperty("existing").EnumerateArray()
                 .Single(e => e.GetProperty("text").GetString() == "队史0。").GetProperty("id").GetString();
