@@ -51,6 +51,7 @@ internal sealed class PluginConfiguration
     internal double TacticalAnalysisIntervalSeconds { get; }
     internal double HighlightFollowUpWindowSeconds { get; }
     internal int TacticalAnalysisMaxCharacters { get; }
+    internal int MatchBackgroundMaxCharacters { get; }
     private static readonly JsonSerializerOptions Formatting = new() { WriteIndented = true, Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
     internal bool Enabled { get; }
     internal bool CaptureLiveSpeech { get; }
@@ -90,6 +91,8 @@ internal sealed class PluginConfiguration
         TacticalAnalysisIntervalSeconds = ReadInterval(root, "tacticalAnalysisIntervalSeconds");
         HighlightFollowUpWindowSeconds = ReadInterval(root, "highlightFollowUpWindowSeconds");
         TacticalAnalysisMaxCharacters = Read<int>(root, "tacticalAnalysisMaxBillableCharacters");
+        MatchBackgroundMaxCharacters = Read<int>(root, "matchBackgroundMaxCharacters");
+        if (MatchBackgroundMaxCharacters < 0) throw new InvalidDataException("背景字数不能小于零。");
         MatchStreamingBudgetCharacters = Read<int>(root, "matchStreamingBudgetCharacters");
         if (TacticalAnalysisMaxCharacters < 0 || MatchStreamingBudgetCharacters < 0)
             throw new InvalidDataException("单句和单场计费字符上限不能小于零。");

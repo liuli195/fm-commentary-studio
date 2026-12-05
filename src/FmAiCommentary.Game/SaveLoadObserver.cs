@@ -46,6 +46,12 @@ internal static class SaveLoadObserver
         }
         try
         {
+            var save = AccessTools.Method(typeof(SaveGameHandlerModule), "DoSaveGame", new[] { typeof(SI.Core.Record) });
+            if (save != null) harmony.Patch(save, prefix: new HarmonyMethod(typeof(SaveLoadObserver), nameof(CaptureSave)));
+        }
+        catch (Exception) { /* A version without this event can still use the originally loaded file. */ }
+        try
+        {
             var receive = AccessTools.Method(typeof(GameReceiver), nameof(GameReceiver.SendEvent));
             if (receive != null)
                 harmony.Patch(receive, prefix: new HarmonyMethod(typeof(SaveLoadObserver), nameof(CaptureLoadedSave)));
@@ -92,29 +98,8 @@ internal static class SaveLoadObserver
         try
         {
             inWorld = MultiplayerManager.Exists() && MultiplayerManager.Instance.GameState is GameState.GameWorld or GameState.Match;
-            var values = new List<string>();
             var fieldTypes = new Dictionary<string, int>(StringComparer.Ordinal);
-            if (__0 != null)
-            {
-                foreach (var entry in __0)
-                {
-                    var value = entry.Value;
-                    var type = value?.DataType?.FullName ?? "空";
-                    fieldTypes[type] = fieldTypes.TryGetValue(type, out var count) ? count + 1 : 1;
-                    switch (type)
-                    {
-                        case "System.String":
-                            values.Add(value.AsString());
-                            break;
-                        case "FM.UI.FileBrowserEntryReference":
-                            if (value.Get()?.TryCast<FileBrowserEntryReference>() is { IsFile: true } selected)
-                                values.Add(SaveHistorySession.FileEntryPath(selected.Path, selected.Name));
-                            break;
-                    }
-                }
-            }
-            if (SaveHistorySession.SplitRecordPath(values) is { } splitPath)
-                values.Add(splitPath);
+            var values = RecordPaths(__0, fieldTypes);
             if (__0 != null && mappedSelection.Record != null && mappedSelection.Record.Pointer == __0.Pointer &&
                 values.Any(value => SaveHistorySession.MatchesSelectedFileName(value, mappedSelection.Path)))
                 values.Add(mappedSelection.Path);
@@ -146,6 +131,40 @@ internal static class SaveLoadObserver
         }
     }
 
+    private static List<string> RecordPaths(SI.Core.Record record, Dictionary<string, int> fieldTypes = null)
+    {
+        var values = new List<string>();
+        if (record != null)
+        {
+            foreach (var entry in record)
+            {
+                var value = entry.Value;
+                var type = value?.DataType?.FullName ?? "空";
+                if (fieldTypes != null) fieldTypes[type] = fieldTypes.TryGetValue(type, out var count) ? count + 1 : 1;
+                switch (type)
+                {
+                    case "System.String":
+                        values.Add(value.AsString());
+                        break;
+                    case "FM.UI.FileBrowserEntryReference":
+                        if (value.Get()?.TryCast<FileBrowserEntryReference>() is { IsFile: true } selected)
+                            values.Add(SaveHistorySession.FileEntryPath(selected.Path, selected.Name));
+                        break;
+                }
+            }
+        }
+        if (SaveHistorySession.SplitRecordPath(values) is { } splitPath)
+            values.Add(splitPath);
+        return values;
+    }
+
+    private static void CaptureSave(SI.Core.Record __0)
+    {
+        if (session == null) return;
+        try { session.Saving(SaveHistorySession.Identify(RecordPaths(__0), ReadBrowserLocations())); }
+        catch (Exception) { session.Saving(null); }
+    }
+
     private static void CaptureError()
     {
         selectedFile = default;
@@ -156,6 +175,8 @@ internal static class SaveLoadObserver
     {
         if (__0 == (uint)InteropEventIDs.EventFmxLoadedSaveGame)
             session?.ConfirmLoaded();
+        else if (__0 == (uint)InteropEventIDs.EventFmxSaveGameCompleted)
+            session?.Saved();
     }
 
     private static string[] ReadBrowserLocations()

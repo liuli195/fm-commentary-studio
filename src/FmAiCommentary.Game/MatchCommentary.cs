@@ -112,6 +112,7 @@ internal readonly struct MatchSignal
     internal bool NativeCornerTaken { get; }
     internal bool NativeAnyGoal { get; }
     internal string PlayerText { get; }
+    internal int PlayerId { get; }
     internal MatchPlayer[] IncomingPlayers { get; }
 
     internal static (string Display, string All) JoinDisplayParts(string[] parts)
@@ -193,7 +194,7 @@ internal readonly struct MatchSignal
 
     internal MatchSignal(int index, int clock, string code, string displayText = "", string team = "",
         bool nativePenaltyContext = false, bool nativeSendingOff = false,
-        bool nativeFreeKickTaken = false, bool nativeCornerTaken = false, bool nativeAnyGoal = false, string playerText = "", MatchPlayer[] incomingPlayers = null)
+        bool nativeFreeKickTaken = false, bool nativeCornerTaken = false, bool nativeAnyGoal = false, string playerText = "", MatchPlayer[] incomingPlayers = null, int playerId = 0)
     {
         Index = index;
         Clock = clock;
@@ -206,6 +207,7 @@ internal readonly struct MatchSignal
         NativeCornerTaken = nativeCornerTaken;
         NativeAnyGoal = nativeAnyGoal;
         PlayerText = playerText;
+        PlayerId = playerId;
         IncomingPlayers = incomingPlayers ?? Array.Empty<MatchPlayer>();
     }
 }

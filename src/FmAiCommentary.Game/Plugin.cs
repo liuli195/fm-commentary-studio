@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Net.Http;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using BepInEx;
@@ -244,7 +245,8 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
             if (usage.Diagnostic != null && usage.ResponseStatus is int status)
                 Record($"豆包错误：{usage.RequestId}，{type}，服务状态 {status}");
         }, usageLedger.BeginSpeech);
-        background = new MatchBackground(Path.Combine(directory, "background"), new BackgroundSearchClient(speechHttp, usageLedger.BeginBackgroundSearch), Record);
+        background = new MatchBackground(Path.Combine(directory, "background"),
+            new BackgroundSearchClient(speechHttp, usageLedger.BeginBackgroundSearch), Record);
         adaptiveWriter = new TextModelClient(speechHttp, usageLedger.BeginText);
         voiceLock = new MatchVoiceLock(recordings, baseVoiceCache.RememberLastVoice);
         readingPreviousVoice = Task.Run(ReadPreviousStarters);
@@ -257,7 +259,6 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
                 tacticalOpportunity = true;
                 tactics.ObserveTrend(cue);
             }, reportHighlightQueued: tacticalPreparation.OfferHighlight,
-            reportConfirmedGoal: (cue, frame) => background.ObserveIncident(backgroundScope, frame, cue),
             reportQueued: cue => NotePlayback(cue, null, "入队", MatchCommentary.RoutinePlaybackGroup(cue)));
         tacticalPreparation.ReportDiagnostic = NotePlayback;
         configPath = Path.Combine(directory, "config.json");
@@ -1015,7 +1016,6 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
             total,
             atLineup ? ReadWeather() : "",
             needLeagueFixture ? ReadLeagueFixture() : null) { FastForwarding = fastForwarding, Identity = ReadMatchIdentity(matchController), AtFullTime = atFullTime, AggregatePending = aggregateScore.HasValue && !total.HasValue };
-        background.ObserveIncident(backgroundScope, snapshot);
         if (tactics.Observe(snapshot))
         {
             DiscardUnplayedAnalysis();
@@ -1297,12 +1297,12 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
                         Record($"智能解说写词：精彩镜头，事件 {item.Cue.SignalIndex}，比赛时刻 {item.Cue.Clock}");
                     var scope = backgroundScope;
                     var materials = tactics.BackgroundAtOpening(background, scope, snapshot, topic?.Cue, phase, roster, scope?.Saved);
-                    Record($"智能解说写词资料：比赛时刻 {snapshot.Clock}，存档履历 {materials.Saved.Length} 条，本场现实资料 {materials.Reality.Length} 条，编号 [{string.Join(",", materials.Reality.Select(f => f.TraceId))}]。");
+                    Record($"智能解说写词资料：比赛时刻 {snapshot.Clock}，可选背景 {materials.Render(configuration.MatchBackgroundMaxCharacters).EnumerateRunes().Count()} 字。");
                     var draft = await tactics.WriteAsync(adaptiveWriter, writer, snapshot, phase, fixtureText, roster,
                         token, configuration.CommentaryStyle, topic, configuration.TacticalAnalysisMaxCharacters,
-                        matchDate.Date, materials, explainCancellation, finishSentRequest).ConfigureAwait(false);
+                        matchDate.Date, materials, explainCancellation, finishSentRequest, configuration.MatchBackgroundMaxCharacters).ConfigureAwait(false);
                     Record(draft == null ? $"智能解说写词结果：比赛时刻 {snapshot.Clock}，未形成可播台词。" :
-                        $"智能解说写词结果：比赛时刻 {snapshot.Clock}，台词 {draft.Id}，引用现实资料 {draft.QuotedBackground.Length} 条，编号 [{string.Join(",", draft.QuotedBackground.Select(f => f.TraceId))}]。");
+                        $"智能解说写词结果：比赛时刻 {snapshot.Clock}，台词 {draft.Id}。");
                     return draft;
                 }, configuration.HighlightFollowUpWindowSeconds))
             nextPoll = Math.Min(nextPoll, now + 0.05f);
@@ -1802,8 +1802,6 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
             return;
         }
         tactics.MarkSpoken(audio.Line);
-        foreach (var fact in audio.Line.QuotedBackground)
-            Record($"背景资料实播：{fact.Subject.Kind}，{fact.Subject.Question}，台词 {audio.Line.Id}，资料 {fact.TraceId}");
         repetition.Played("live/tactics", audio.Line.Id, audio.Line.Speech);
         CommitStartedPlayback(audio.Cue, audio.Line.Speech, now, true);
         NotePlayback(audio.Cue, now, "流式开播", FormattableString.Invariant($"台词 {audio.Line.Id}，入队后 {now - audio.Cue.QueuedAt:F3} 秒，首段有声 {audio.FirstSoundMs:F0} 毫秒，请求 {audio.Dispatched?.RequestId}"));
@@ -2031,12 +2029,14 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
     }
 
     [HideFromIl2Cpp]
-    private BackgroundScope CreateBackgroundScope(SaveFileVersion file, SavedMatchHistory saved)
+    private BackgroundScope CreateBackgroundScope(SaveFileVersion file)
     {
         var fixture = ReadLeagueFixture();
-        return BackgroundScope.For(fixtureText, matchDate.Date, roster, saved, fixture)
+        var fixtureId = ReadFixtureId(out _);
+        var reading = savedHistory.Reading(file);
+        return BackgroundScope.For(fixtureText, matchDate.Date, roster, savedHistory.Ready(file), fixture)
             .ForCareer(file, backgroundSession + "/" + savedCareer.Generation, fixture, savedCareer) with
-            { UsageMatchId = usageLedger.MatchForFixture(ReadFixtureId(out _)) };
+            { FixtureId = fixtureId, WaitingForSave = fixtureId <= 0 || savedCareer.IsSaving || reading, UsageMatchId = usageLedger.MatchForFixture(fixtureId) };
     }
 
     [HideFromIl2Cpp]
@@ -2048,7 +2048,8 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         try
         {
             var file = savedCareer.CurrentFile;
-            savedHistory.Prepare(file, roster);
+            if (savedCareer.IsSaving) savedHistory.PauseForSave();
+            else savedHistory.Prepare(file, roster, savedCareer.PreviousSavedVersion);
             var bindings = tacticalStatisticsReader.CacheFor(matchController)?.m_bindings;
             if (bindings == null && ReadGameState() is GameState.GameWorld or GameState.Match)
             {
@@ -2060,7 +2061,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
             }
             matchDate.Observe(bindings, this);
             savedHistory.ReportStatus(file, roster.Length, matchDate.Date, Record);
-            backgroundScope = CreateBackgroundScope(file, savedHistory.Ready(file));
+            backgroundScope = CreateBackgroundScope(file);
             background.Prepare(backgroundScope, configuration?.BackgroundSearch);
         }
         catch (Exception)
@@ -2202,7 +2203,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
     }
 
     [HideFromIl2Cpp]
-    private string ReadPlayerName(MatchFrame frame, int index, MatchCommentaryEvent matchEvent,
+    private MatchPlayer? ReadPlayerName(MatchFrame frame, int index, MatchCommentaryEvent matchEvent,
         string code, string team, bool goal, string display, string substitutionText, out MatchPlayer[] incoming)
     {
         incoming = null;
@@ -2230,7 +2231,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
             if (substitution)
             {
                 incoming = MatchPlayer.IncomingSubstitutes(team, ids, roster, substitutionText);
-                return MatchPlayer.IncomingSubstitute(team, ids, roster, display)?.Name;
+                return MatchPlayer.IncomingSubstitute(team, ids, roster, display);
             }
             if (scorer)
             {
@@ -2253,7 +2254,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
             else
                 resolved = MatchPlayer.Resolve(team, ids, roster,
                     requireSingleParticipant: code is MatchPlayer.InterceptionEvent or "EventPerfectSlideTackle");
-            return resolved?.Name;
+            return resolved;
         }
         catch (Exception)
         {
@@ -2784,7 +2785,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
             MatchPlayer[] incoming = null;
             var playerText = terminalOnly && !namedIncident ? null : ReadPlayerName(frame, index, matchEvent, code, team, isGoal, display, substitutionText, out incoming);
             signals.Add(new MatchSignal(index, matchEvent.TimeSlice, code, display, team,
-                playerText: playerText, incomingPlayers: incoming,
+                playerText: playerText?.Name, playerId: playerText?.Id ?? 0, incomingPlayers: incoming,
                 nativePenaltyContext: !terminalOnly && eventId.TakePenalty(),
                 nativeSendingOff: !terminalOnly && eventId.IsSentOffEvent(),
                 nativeFreeKickTaken: !terminalOnly && eventId.ShotFreeKick(),
