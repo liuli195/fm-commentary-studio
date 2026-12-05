@@ -197,6 +197,9 @@ internal static class BackgroundGapCheck
         versioned.Prepare(reloaded, settings);
         await Task.Delay(100);
         Check(calls == afterB, "Reloading the same confirmed B fixture dispatched a second model request.");
+        versioned.Prepare(reloaded with { FixtureId = 900 }, settings);
+        await Task.Delay(100);
+        Check(calls == afterB, "Returning to fixture 900 under B must reuse the earlier attempt for its confirmed A career.");
         stage = 6;
         var previousSelection = await BackgroundPlaybackCheck.Write(fromDisk, reloaded, 21);
         using var failedSearch = new MatchBackground(versionFolder, new BackgroundSearchClient(http), versionLog.Enqueue);

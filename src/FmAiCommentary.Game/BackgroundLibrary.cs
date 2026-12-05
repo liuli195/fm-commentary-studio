@@ -44,6 +44,8 @@ internal sealed record BackgroundLibrary(Dictionary<string, LibraryEntry> Entrie
 
     private string Origin(BackgroundScope scope) => scope.Career == null ? null : CareerByVersion.GetValueOrDefault(scope.Career, scope.Career);
 
+    internal string CanonicalMatchKey(BackgroundScope scope) => (scope with { Career = Origin(scope) }).MatchKey;
+
     internal static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
         { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
 
@@ -98,7 +100,7 @@ internal sealed record BackgroundLibrary(Dictionary<string, LibraryEntry> Entrie
     {
         var relevant = Relevant(scope).ToDictionary(e => e.Id);
         var playerEntries = relevant.Values.Where(e => e.Kind == "player" && player > 0 && e.Subject == player.ToString());
-        if (Matches.TryGetValue(scope.MatchKey, out var selection) || Matches.TryGetValue((scope with { Career = Origin(scope) }).MatchKey, out selection))
+        if (Matches.TryGetValue(scope.MatchKey, out var selection) || Matches.TryGetValue(CanonicalMatchKey(scope), out selection))
         {
             if (selection.Players.TryGetValue(player, out var priority))
                 return priority.Concat(selection.General).Distinct().Where(relevant.ContainsKey).Select(id => relevant[id].Text);

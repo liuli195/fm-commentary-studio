@@ -262,9 +262,13 @@ internal sealed class MatchBackground : IDisposable
                     ? libraryScope.SavedFacts : saved.For(scope.Date, scope.Roster) };
             libraryScope = scope;
             librarySettings = settings;
-            if (scope != null && organizedMatches.Contains(scope.MatchKey)) organizedMatches.Add(scope.ExactMatchKey);
-            if (scope == null || scope.Subjects.Length == 0 || scope.WaitingForSave) return;
-            if (libraryStarted || settings != null && (organizedMatches.Contains(scope.MatchKey) || organizedMatches.Contains(scope.ExactMatchKey)))
+            if (scope == null) return;
+            var canonicalKey = library?.CanonicalMatchKey(scope) ?? scope.MatchKey;
+            var alreadyOrganized = organizedMatches.Contains(canonicalKey) || organizedMatches.Contains(scope.MatchKey) ||
+                organizedMatches.Contains(scope.ExactMatchKey);
+            if (alreadyOrganized) organizedMatches.Add(scope.ExactMatchKey);
+            if (scope.Subjects.Length == 0 || scope.WaitingForSave) return;
+            if (libraryStarted || settings != null && alreadyOrganized)
             {
                 // A verified same-path save can advance while this fixture already has its selections.
                 if (libraryRequest != null || scope.SavedVersionKey == null || scope.SavedVersionKey == scope.Career ||
@@ -275,6 +279,7 @@ internal sealed class MatchBackground : IDisposable
             lastVersionAttempt = scope.SavedVersionKey;
             if (settings != null)
             {
+                organizedMatches.Add(canonicalKey);
                 organizedMatches.Add(scope.MatchKey);
                 organizedMatches.Add(scope.ExactMatchKey);
             }
