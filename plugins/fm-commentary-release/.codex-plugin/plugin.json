@@ -1,6 +1,0 @@
-{
-  "name": "fm-commentary-release",
-  "version": "0.1.0",
-  "description": "打包和发布 FM AI解说员",
-  "skills": "./skills/"
-}

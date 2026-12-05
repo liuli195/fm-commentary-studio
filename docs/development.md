@@ -25,4 +25,4 @@ dotnet run --project tests/FmAiCommentary.AudioCheck -- --check-game-settings sr
 
 仓库的构建与验证入口、提交规则和本机资料存放约定见 [AGENTS.md（协作规则）](../AGENTS.md)。游戏存档、真实日志、生成的音频、个人配置和密钥留在本机。需要本仓范围内的试验材料时，放到已忽略的 `.local/`。
 
-维护版本时，按[发布插件说明](../plugins/fm-commentary-release/release-guide.md)准备正式安装包和发布草稿。设计见[项目方案](plan.md)，用词见[项目术语](../GLOSSARY.md)。
+维护版本时，从仓库打开会话使用 `fm-release` 技能，按[发布说明](../.agents/skills/fm-release/release-guide.md)准备正式安装包和发布草稿。设计见[项目方案](plan.md)，用词见[项目术语](../GLOSSARY.md)。
