@@ -2039,7 +2039,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         var fixtureId = ReadFixtureId(out _);
         return BackgroundScope.For(fixtureText, matchDate.Date, roster, saved, fixture)
             .ForCareer(file, backgroundSession + "/" + savedCareer.Generation, fixture, savedCareer) with
-            { FixtureId = fixtureId, WaitingForSave = fixtureId <= 0 || saved == null && savedHistory.Reading(file), UsageMatchId = usageLedger.MatchForFixture(fixtureId) };
+            { FixtureId = fixtureId, WaitingForSave = fixtureId <= 0 || savedCareer.IsSaving || savedHistory.Reading(file), UsageMatchId = usageLedger.MatchForFixture(fixtureId) };
     }
 
     [HideFromIl2Cpp]
@@ -2051,7 +2051,8 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         try
         {
             var file = savedCareer.CurrentFile;
-            savedHistory.Prepare(file, roster);
+            if (savedCareer.IsSaving) savedHistory.PauseForSave();
+            else savedHistory.Prepare(file, roster, savedCareer.PreviousSavedVersion);
             var bindings = tacticalStatisticsReader.CacheFor(matchController)?.m_bindings;
             if (bindings == null && ReadGameState() is GameState.GameWorld or GameState.Match)
             {

@@ -11,6 +11,7 @@ internal sealed record LibraryEntry(string Id, string Kind, string Subject, stri
     string Url, string GameDate, string SaveDate, string EventDate, string PublishedDate, string Freshness,
     DateTime CheckedUtc, DateTime SavedUtc, string Career)
 {
+    public string SavedVersionKey { get; init; }
     public long SaveRevision { get; init; }
     public BackgroundSubject LegacySubject { get; init; }
 }
@@ -71,7 +72,8 @@ internal sealed record BackgroundLibrary(Dictionary<string, LibraryEntry> Entrie
                 }
             }
             if (objects.TryGetValue(entry.Kind, out var keys) && keys.Contains(entry.Subject) &&
-                (entry.Source == "game" ? entry.Career == scope.Career && entry.SaveRevision <= scope.SaveRevision : entry.Kind != "player" ||
+                (entry.Source == "game" ? (entry.Career == scope.Career && entry.SaveRevision <= scope.SaveRevision ||
+                    entry.SavedVersionKey != null && entry.SavedVersionKey == scope.SavedVersionKey) : entry.Kind != "player" ||
                 scope.Roster.Any(p => p.KnownRealPlayer && p.Id.ToString() == entry.Subject))) relevant.Add(entry);
         }
         return relevant.ToArray();
@@ -116,8 +118,7 @@ internal sealed record BackgroundLibrary(Dictionary<string, LibraryEntry> Entrie
                 known.Remove(row.Id);
                 continue;
             }
-            var retainingSource = row.Source == "web" && existing?.Source == "web" && !revision.Searched;
-            if (row.Source == "web" && !retainingSource && (!revision.Searched || string.IsNullOrWhiteSpace(row.Title) ||
+            if (row.Source == "web" && (!revision.Searched || string.IsNullOrWhiteSpace(row.Title) ||
                 !Uri.TryCreate(row.Url, UriKind.Absolute, out var source) || source.Scheme is not ("http" or "https"))) continue;
             if (string.IsNullOrWhiteSpace(row.Text) || row.Subject == null || !objects[kind].Contains(row.Subject) ||
                 row.Source is not ("game" or "web") || row.Source == "game" && scope.Saved == null ||
@@ -129,9 +130,9 @@ internal sealed record BackgroundLibrary(Dictionary<string, LibraryEntry> Entrie
             if (size > 100 || length > 400) throw new InvalidDataException("背景整理正文超过字数。");
             var id = row.Action == "add" ? Guid.NewGuid().ToString("N") : row.Id;
             known[row.Id] = id;
-            entries[id] = new(id, kind, row.Subject, row.Text, row.Source, retainingSource ? existing.Title : row.Title,
-                retainingSource ? existing.Url : row.Url, row.GameDate, row.SaveDate,
-                row.EventDate, row.PublishedDate, row.Freshness, retainingSource ? existing.CheckedUtc : now, now, row.Source == "game" ? scope.Career : null) { SaveRevision = row.Source == "game" ? scope.SaveRevision : 0 };
+            entries[id] = new(id, kind, row.Subject, row.Text, row.Source, row.Title,
+                row.Url, row.GameDate, row.SaveDate,
+                row.EventDate, row.PublishedDate, row.Freshness, now, now, row.Source == "game" ? scope.Career : null) { SaveRevision = row.Source == "game" ? scope.SaveRevision : 0, SavedVersionKey = row.Source == "game" ? scope.SavedVersionKey : null };
         }
 
         if (revision.Searched)
@@ -148,6 +149,11 @@ internal sealed record BackgroundLibrary(Dictionary<string, LibraryEntry> Entrie
             [scope.MatchKey] = new(general, revision.ByPlayer.Where(pair => objects["player"].Contains(pair.Key.ToString()))
                 .ToDictionary(pair => pair.Key, pair => Resolve(pair.Value)))
         };
+        if (scope.SavedVersionKey != null && scope.SavedVersionKey != scope.Career)
+        {
+            var exact = scope with { Career = scope.SavedVersionKey };
+            matches[exact.MatchKey] = matches[scope.MatchKey];
+        }
         return new(entries, matches) { RestoredPrevious = RestoredPrevious };
     }
 

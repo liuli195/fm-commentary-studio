@@ -57,7 +57,9 @@ internal static class BackgroundGapCheck
                 : stage == 1 ? new object[] { new { action = "replace", id = oldId, subject = "主队", text = "新版队史。", source = "web", freshness = "long", title = "新版球队史", url = "https://example.org/new" } } : Array.Empty<object>();
             var player = stage == 0 ? new object[] { new { action = "add", id = "p", subject = "21", text = "球员往事。", source = "game", saveDate = saved.SavedDate } } : Array.Empty<object>();
             if (stage == 3) teams = new object[] { new { action = "add", id = "unverified", subject = "主队", text = "没有搜索的故事。", source = "web",
-                title = "来源", url = "https://example.org/unsupported", freshness = "long" } };
+                title = "来源", url = "https://example.org/unsupported", freshness = "long" },
+                new { action = "replace", id = oldId, subject = "客队", text = "无网换对象及日期。", source = "web",
+                    title = "编造来源", url = "https://example.org/unverified", eventDate = "1890", freshness = "recent" } };
             var general = stage == 3 ? new[] { "unverified" } : stage == 0 ? Enumerable.Range(0, 8).Select(i => "t" + i).ToArray() : new[] { oldId, "unknown-optional" };
             var byPlayer = new JsonObject();
             if (stage == 0) byPlayer["21"] = new JsonArray("p", "t0");
@@ -128,13 +130,18 @@ internal static class BackgroundGapCheck
         organizer.Prepare(noWeb, settings);
         await BackgroundPreparationCheck.Until(() => log.Count(m => m.Contains("本场背景整理完成")) == 4, "No-search fallback failed to finish.");
         Check(!(await BackgroundPlaybackCheck.Write(organizer, noWeb, 0)).Contains("没有搜索的故事。") &&
-            !File.ReadAllText(Path.Combine(directory, "library.json")).Contains("没有搜索的故事。"),
+            !File.ReadAllText(Path.Combine(directory, "library.json")).Contains("没有搜索的故事。") &&
+            !File.ReadAllText(Path.Combine(directory, "library.json")).Contains("无网换对象及日期。"),
             "Without an actual search result, a new web claim cannot reach the store or writer.");
         stage = 4;
         var failures = log.Count(m => m.Contains("背景整理失败"));
         organizer.Prepare(scope with { FixtureId = 105 }, settings);
         await BackgroundPreparationCheck.Until(() => log.Count(m => m.Contains("背景整理失败")) > failures,
             "The 4000-character limit must count the entire final answer including a prefix.");
+        var finishedCalls = calls;
+        organizer.Prepare(noWeb, settings);
+        await Task.Delay(100);
+        Check(calls == finishedCalls, "Returning to an already attempted fixture dispatched a second organizer.");
         var foreign = scope with { Career = "other", Date = "2026-10-03" };
         offline.Prepare(foreign, null);
         Check(!(await BackgroundPlaybackCheck.Write(offline, foreign, 21)).Contains("球员往事。"), "Game-player evidence leaked into another save.");
@@ -150,6 +157,43 @@ internal static class BackgroundGapCheck
         migrated.Prepare(scope, null);
         await BackgroundPreparationCheck.Until(() => migrated.ForWriting(scope, 0).Render(500).Contains(oldFact.Text), "Usable legacy rows were not recovered.");
         Check(File.ReadAllText(broken) == "incomplete", "A broken legacy row was overwritten.");
+        stage = 0;
+        var careerPath = Path.Combine(directory, "shared-name.fm");
+        File.WriteAllText(careerPath, "A");
+        var session = new SaveHistorySession();
+        session.Loading(careerPath, false);
+        session.Observe(true, false);
+        session.Saving(careerPath);
+        File.AppendAllText(careerPath, "B");
+        session.Saved();
+        BackgroundScope Version() => scope.ForCareer(session.CurrentFile, "local", null, session) with { FixtureId = 901 };
+        var savedB = session.CurrentFile;
+        var beforeReload = Version();
+        var versionFolder = Path.Combine(directory, "versioned");
+        var versionLog = new ConcurrentQueue<string>();
+        using var versioned = new MatchBackground(versionFolder, new BackgroundSearchClient(http), versionLog.Enqueue);
+        versioned.Prepare(beforeReload, settings);
+        await BackgroundPreparationCheck.Until(() => versionLog.Any(m => m.Contains("本场背景整理完成")), "Revision B was not saved.");
+        session.Loading(careerPath, false);
+        session.Observe(true, false);
+        var reloaded = Version();
+        Check(reloaded.Career != beforeReload.Career && reloaded.SavedVersionKey == beforeReload.SavedVersionKey,
+            "The exact same on-disk revision must survive a fresh game load.");
+        using var fromDisk = new MatchBackground(versionFolder, new BackgroundSearchClient(http), versionLog.Enqueue);
+        fromDisk.Prepare(reloaded, null);
+        await BackgroundPreparationCheck.Until(() => fromDisk.ForWriting(reloaded, 21).Render(500).Contains("球员往事。"),
+            "A confirmed saved B, loaded after A, must recover the B player's stored game evidence.");
+        var otherFolder = Path.Combine(directory, "unrelated");
+        Directory.CreateDirectory(otherFolder);
+        var otherFile = Path.Combine(otherFolder, Path.GetFileName(careerPath));
+        File.Copy(careerPath, otherFile);
+        File.SetLastWriteTimeUtc(otherFile, savedB.Written);
+        session.Loading(otherFile, false);
+        session.Observe(true, false);
+        var anotherVersion = Version();
+        fromDisk.Prepare(anotherVersion, null);
+        Check(!(await BackgroundPlaybackCheck.Write(fromDisk, anotherVersion, 21)).Contains("球员往事。"),
+            "Identical file name, size and write time in another directory must not expose game evidence.");
         await CheckLateResponse(Path.Combine(directory, "late"), scope, settings);
         Console.WriteLine("Background: shared save, model changes and source dates, new and no-change selections, current player, defaults, complete block limits and offline reread.");
     }

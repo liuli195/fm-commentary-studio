@@ -69,6 +69,7 @@ internal sealed record BackgroundScope(string Date, BackgroundSubject[] Subjects
     internal string Career { get; init; }
     private SaveFileVersion SavedVersion { get; init; }
     private SaveHistorySession SaveSession { get; init; }
+    internal string SavedVersionKey => SavedVersion?.Key;
     internal long SaveRevision => SavedVersion?.Written.Ticks ?? 0;
     internal bool SaveStillCurrent => SavedVersion == null || SaveSession?.CurrentFile == SavedVersion;
     internal BackgroundScope ForCareer(SaveFileVersion file, string session, LeagueFixture? identity, SaveHistorySession saveSession = null)
@@ -77,7 +78,7 @@ internal sealed record BackgroundScope(string Date, BackgroundSubject[] Subjects
         {
             var origin = saveSession?.CareerVersion ?? file;
             return this with { SavedVersion = file, SaveSession = saveSession,
-                Career = BaseVoiceCache.VoiceKey(origin.Path + "/" + origin.Size + "/" + origin.Written.Ticks), FixtureId = identity?.MatchId };
+                Career = origin.Key, FixtureId = identity?.MatchId };
         }
         return this with { FixtureId = identity?.MatchId, Career = session, PublicOnly = true,
             SavedVersion = null, Saved = null, SavedFacts = Array.Empty<SavedMatchFact>() };
@@ -227,7 +228,7 @@ internal sealed class MatchBackground : IDisposable
     private BackgroundSearchSettings librarySettings;
     private CancellationTokenSource libraryRequest;
     private bool libraryStarted;
-    private string organizedMatch;
+    private readonly HashSet<string> organizedMatches = new(StringComparer.Ordinal);
     private bool legacy;
     internal bool UsesLegacyFlash { get { lock (gate) return legacy; } }
 
@@ -261,11 +262,7 @@ internal sealed class MatchBackground : IDisposable
             librarySettings = settings;
             if (scope == null || scope.Subjects.Length == 0 || libraryStarted || scope.WaitingForSave) return;
             libraryStarted = true;
-            if (settings != null)
-            {
-                if (organizedMatch == scope.MatchKey) return;
-                organizedMatch = scope.MatchKey;
-            }
+            if (settings != null && !organizedMatches.Add(scope.MatchKey)) return;
             var stop = new CancellationTokenSource(TimeSpan.FromSeconds(90));
             libraryRequest = stop;
             _ = Task.Run(() => PrepareLibrary(scope, settings, stop));

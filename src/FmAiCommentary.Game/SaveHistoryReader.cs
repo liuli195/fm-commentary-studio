@@ -26,7 +26,7 @@ internal sealed class SaveHistoryReader
         this.read = read;
     }
 
-    internal void Prepare(SaveFileVersion file, MatchPlayer[] roster)
+    internal void Prepare(SaveFileVersion file, MatchPlayer[] roster, SaveFileVersion previousSavedVersion = null)
     {
         if (file == null || roster.Length == 0)
         {
@@ -38,7 +38,8 @@ internal sealed class SaveHistoryReader
         var away = string.Join(",", roster.Where(p => p.Side == "Away" && p.Id > 0).Select(p => p.Id).Distinct().OrderBy(i => i));
         if (selected.Length == 0 || (requested == file && ids.SequenceEqual(selected) && home == homeIds && away == awayIds))
             return;
-        var retained = requested == file && ids.All(selected.Contains) ? Ready(file) : null;
+        var retained = requested != null && (requested == file || requested == previousSavedVersion && string.Equals(requested.Path, file.Path, StringComparison.OrdinalIgnoreCase)) && ids.All(selected.Contains)
+            ? Ready(requested) : null;
         Reset();
         previous = retained;
         requested = file;
@@ -48,6 +49,15 @@ internal sealed class SaveHistoryReader
         stop = new CancellationTokenSource(TimeSpan.FromSeconds(90));
         var token = stop.Token;
         reading = Task.Run(() => read == null ? Read(file, selected, home, away, token) : read(file, selected, token), token);
+    }
+
+    internal void PauseForSave()
+    {
+        if (reading == null || reading.IsCompleted) return;
+        previous = Ready(requested);
+        stop?.Cancel();
+        reading = null;
+        ids = Array.Empty<int>();
     }
 
     internal bool Reading(SaveFileVersion file) => file != null && requested == file && reading?.IsCompleted == false;

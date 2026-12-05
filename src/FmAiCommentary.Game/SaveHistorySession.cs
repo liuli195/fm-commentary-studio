@@ -7,6 +7,7 @@ namespace FmAiCommentary;
 
 internal sealed record SaveFileVersion(string Path, long Size, DateTime Written)
 {
+    internal string Key => BaseVoiceCache.VoiceKey(Path + "/" + Size + "/" + Written.Ticks);
     internal static SaveFileVersion Read(string path)
     {
         if (path == null)
@@ -29,6 +30,8 @@ internal sealed class SaveHistorySession
     private SaveFileVersion selected;
     private SaveFileVersion active;
     private SaveFileVersion saving;
+    internal bool IsSaving => !pending && saving != null && saving == active;
+    internal SaveFileVersion PreviousSavedVersion { get; private set; }
     internal SaveFileVersion CareerVersion { get; private set; }
     internal void Saving(string path)
     {
@@ -42,13 +45,18 @@ internal sealed class SaveHistorySession
         saving = null;
         if (pending || before == null || active != before) return;
         var next = SaveFileVersion.Read(before.Path);
-        if (next != null && next != before && next.Written >= before.Written) active = next;
+        if (next != null && next != before && next.Written >= before.Written)
+        {
+            PreviousSavedVersion = before;
+            active = next;
+        }
     }
 
     internal SaveFileVersion CurrentFile
     {
         get
         {
+            if (IsSaving) return saving;
             var loaded = active;
             return !pending && loaded != null && SaveFileVersion.Read(loaded.Path) == loaded &&
                 !pending && loaded == active ? loaded : null;
@@ -205,6 +213,7 @@ internal sealed class SaveHistorySession
             return false;
         active = selected;
         CareerVersion = selected;
+        PreviousSavedVersion = null;
         Generation++;
         ClearPending();
         return true;

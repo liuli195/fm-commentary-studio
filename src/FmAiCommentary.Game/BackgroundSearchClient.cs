@@ -98,6 +98,10 @@ internal sealed class BackgroundSearchClient
                     var calls = settings.ApiType == ModelChoice.Responses ? (output ?? Array.Empty<JsonElement>())
                         .Count(x => StringAt(x, "type") == "web_search_call" && x.TryGetProperty("action", out var act) && StringAt(act, "type") == "search") :
                         OptionalArray(root, "content").Count(x => StringAt(x, "type") == "server_tool_use" && StringAt(x, "name") == "web_search");
+                    var toolErrors = OptionalArray(root, "content").Count(x => StringAt(x, "type") == "web_search_tool_result" &&
+                        x.TryGetProperty("content", out var result) && result.ValueKind == JsonValueKind.Object &&
+                        StringAt(result, "type") == "web_search_tool_result_error");
+                    if (toolErrors > 0) report($"背景网页工具返回 {toolErrors} 个错误结果。");
                     var sources = SearchSourceUrls(settings.ApiType, root, output);
                     var used = TextModelClient.ReadUsage(root, settings.ApiType);
                     report($"背景整理：网页查询 {ReadSearchUsage(root, calls, false)} 次，返回链接 {sources.Length} 个，输入用量 {used.Input}，输出用量 {used.Output}，耗时 {watch.ElapsedMilliseconds} 毫秒。");
