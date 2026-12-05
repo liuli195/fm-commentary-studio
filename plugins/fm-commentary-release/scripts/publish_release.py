@@ -159,7 +159,7 @@ def main() -> None:
         action = actions.add_parser(command)
         action.add_argument("--repo", type=Path, required=True)
         action.add_argument("--asset", type=Path, required=True)
-        action.add_argument("--accepted-sha256", required=True, help="实测安装包的 SHA-256 校验值")
+        action.add_argument("--accepted-sha256", required=True, help="构建记录中的安装包 SHA-256 校验值")
         if command != "verify":
             action.add_argument("--notes", type=Path, required=True)
         if command == "draft":
