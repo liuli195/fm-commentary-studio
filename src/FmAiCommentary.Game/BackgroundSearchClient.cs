@@ -373,8 +373,9 @@ internal sealed class BackgroundSearchClient
         RegexOptions.CultureInvariant);
     private static readonly string[] EvidenceDateFormats = { "yyyy-MM-dd", "yyyy年M月d日", "d MMMM yyyy", "d MMM yyyy",
         "MMMM d, yyyy", "MMM d, yyyy" };
+    private const string EnglishMonth = @"(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)";
     private static readonly Regex PartialDatePattern = new(
-        @"[0-9]{1,2}月[0-9]{1,2}日|\b(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\s+[0-9]{1,2}\b",
+        @"[0-9]{1,2}月[0-9]{1,2}日|\b(?:" + EnglishMonth + @"\s+[0-9]{1,2}|[0-9]{1,2}\s+" + EnglishMonth + @")\b",
         RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
 
     private static DateOnly? FindEvidenceDate(string quote)

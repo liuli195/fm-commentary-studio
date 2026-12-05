@@ -87,6 +87,7 @@ internal static class BackgroundPreparationCheck
                 "rumor" => "据称甲队于1998年10月10日赢得洲际决赛的消息不实。",
                 "question" => "## 甲队于1998年10月10日赢得洲际决赛？\n实际并未夺冠。",
                 "reported-date" => "甲队的新球场于10月12日启用，据1998年10月20日的赛报记载。",
+                "english-reported-date" => "甲队 opened its new stadium on 12 October, according to the report dated 20 October 1998.",
                 _ => excerpt,
             };
             return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(new
@@ -113,7 +114,7 @@ internal static class BackgroundPreparationCheck
                         {
                             "excerpt" => text + " | " + source,
                             "fake" or "rumor" or "question" => prefix + "甲队于1998年10月10日赢得洲际决赛。 | " + source,
-                            "reported-date" => "2026-10-10 | 甲队 | - | " + savedExcerpt + " | " + source,
+                            "reported-date" or "english-reported-date" => "2026-10-10 | 甲队 | - | " + savedExcerpt + " | " + source,
                             "former" or "former-denied" or "former-reserves" or "former-other-player" =>
                                 "1998-10-10 | 林海 | 1980-04-08 | " + savedExcerpt + " | " + source,
                             _ => text,
@@ -124,7 +125,7 @@ internal static class BackgroundPreparationCheck
         }));
         var client = new BackgroundSearchClient(http);
         var settings = new BackgroundSearchSettings(model, "same-key", endpoint, ModelChoice.AnthropicMessages);
-        foreach (var example in new[] { "native", "split", "excerpt", "fake", "rumor", "question", "reported-date", "uncited", "uncited-tail", "misdated" })
+        foreach (var example in new[] { "native", "split", "excerpt", "fake", "rumor", "question", "reported-date", "english-reported-date", "uncited", "uncited-tail", "misdated" })
         {
             variant = example;
             var fact = await client.Search(subject, "2026-10-10", settings, reports.Enqueue, default);
