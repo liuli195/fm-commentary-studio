@@ -56,7 +56,7 @@ internal static class UsageCheck
             ledger.BeginSpeech(voice with { Result = "完成" })();
             ledger.BeginSpeech(voice)();
             delayedReply.SetResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(
-                """{"choices":[{"message":{"content":"好"}}],"usage":{"prompt_tokens":9,"completion_tokens":0}}""") });
+                """{"choices":[{"message":{"content":"好"}}],"usage":{"prompt_tokens":9,"completion_tokens":0,"prompt_cache_hit_tokens":4,"prompt_tokens_details":{"cache_write_tokens":2}}}""") });
             await writing;
             late(1000000, 20);
             late(1000000, 20);
@@ -79,7 +79,7 @@ internal static class UsageCheck
             }
             using (var service = new HttpClient(new TestHttpHandler(_ => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
             {
-                Content = new StringContent("""{"choices":[{"message":{"content":"好"}}],"usage":{"prompt_tokens":0,"completion_tokens":0}}""")
+                    Content = new StringContent("""{"choices":[{"message":{"content":"好"}}],"usage":{"prompt_tokens":0,"completion_tokens":0,"prompt_tokens_details":{"cached_tokens":0}}}""")
             }))))
             {
                 var writer = new TextModelClient(service, ledger.BeginText);
@@ -103,17 +103,19 @@ internal static class UsageCheck
                 month.Output != 21 || month.Voice != 10 || month.Start != now.Date.AddDays(-29))
                 throw new Exception("最近 30 天的场数、合计或未知用量有误。");
             var all = await new UsageLedger(directory, () => now).ReadAsync(0);
-            if (all.Matches != 2 || all.Input != 1000160 || all.Output != 41 || all.Start != new DateTime(2026, 10, 1))
+            if (all.Matches != 2 || all.Input != 1000160 || all.Output != 41 || all.Start != new DateTime(2026, 10, 1) ||
+                all.Cache is not { Read: 4, Missed: 5, Written: 2 })
                 throw new Exception("重启后跨日回包或重复回调统计有误。");
             var history = await new UsageLedger(directory, () => now).ReadMatchesAsync();
             if (history.Matches.Length != 2 || history.Matches[0].Start != now ||
                 history.Matches[1].Score != "1 比 0" || history.Matches[0].Score != "未记录" ||
-                history.Matches[1].Models.Single(m => m.Model == null).Input != 1000000 ||
-                history.Matches[1].Models.Single(m => m.Model == "delayed").Input != 9)
+                history.Matches[1].Models.Single(m => m.Model == null) is not { Input: 1000000, Cache: { Read: null } } ||
+                history.Matches[1].Models.Single(m => m.Model == "delayed") is not { Input: 9, Cache: { Read: 4, Missed: 5 } })
                 throw new Exception("重启后要按开场倒序，并保留原场终场比分和迟到用量。");
             var models = history.Matches[0].Models;
             if (models.Length != 3 || models.Single(m => m.Model == "test") is not { Requests: 3, Input: 151, Output: 17 } ||
-                models.Single(m => m.Model == "second") is not { Requests: 1, Input: 0, MissingInput: 0 } ||
+                models.Single(m => m.Model == "second") is not { Requests: 1, Input: 0, MissingInput: 0,
+                    Cache: { Read: 0, Missed: 0, HitRate: null, Written: null } } ||
                 models.Single(m => m.Kind == "voice") is not { Model: DoubaoSpeechClient.Model, Requests: 1, Voice: 2 })
                 throw new Exception("场次必须分开实际模型，合并联网搜索，并排除连接测试。");
             if (history.Find(null) != null || history.Find(history.Matches[1].Id)?.ListTitle != "2026-10-01 23:59\n未记录 对 未记录")
@@ -215,7 +217,7 @@ internal static class UsageCheck
                 await releaseLookup.Task.WaitAsync(token);
                 return new(HttpStatusCode.OK)
                 {
-                    Content = new StringContent("""{"id":"resp_late","status":"completed","usage":{"input_tokens":99,"output_tokens":1}}""")
+                    Content = new StringContent("""{"id":"resp_late","status":"completed","usage":{"input_tokens":3,"input_tokens_details":{"cached_tokens":2},"output_tokens":1}}""")
                 };
             }
             return new(HttpStatusCode.OK)
@@ -233,8 +235,18 @@ internal static class UsageCheck
         }
         finally { releaseLookup.TrySetResult(); }
         if (await lateLedger.FlushOnExitAsync(TimeSpan.FromSeconds(3)) != (true, 0) ||
-            await lateLedger.ReadAsync(0) is not { Input: 3, Output: 1, UnknownInput: 0 })
+            await lateLedger.ReadAsync(0) is not { Input: 3, Output: 1, UnknownInput: 0, Cache: { Read: 2, Missed: 1 } })
             throw new Exception("后台回查结束应将同一笔的用量补到账本。");
+
+        var supplement = lateLedger.BeginText(true).Sent();
+        supplement(10, null, cacheRead: 15);
+        supplement(99, 2, cacheRead: 8, cacheWrite: 8);
+        supplement(10, 20, cacheRead: 4, cacheWrite: 3);
+        supplement(10, 20, cacheRead: 9, cacheWrite: 9);
+        var reopened = new UsageLedger(Path.Combine(directory, "late"), () => now);
+        if (!await lateLedger.FlushAsync() || await reopened.ReadAsync(0) is not
+            { Input: 13, Output: 3, Cache: { Read: 6, Missed: 7, Written: 3 } })
+            throw new Exception("重复回报只补齐相同输入的缺项，不重算已记录的用量和缓存。");
 
         var noStoreLedger = new UsageLedger(Path.Combine(directory, "not-stored"), () => now);
         var noStoreLookups = 0;

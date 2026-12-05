@@ -13,6 +13,18 @@ using System.Threading;
 using System.Threading.Tasks;
 using FmAiCommentary;
 
+if (args.Length == 1 && args[0] is "--cache-replay-samples" or "--cache-replay-samples-optimized")
+{
+    await CacheReplaySamples.Run(args[0] == "--cache-replay-samples-optimized");
+    return;
+}
+
+if (args.Length == 2 && args[0] is "--check-cache-replay-replies" or "--check-cache-background-preservation")
+{
+    await CacheReplaySamples.CheckReplies(args[1], args[0] == "--check-cache-background-preservation");
+    return;
+}
+
 if (args.SequenceEqual(new[] { "--check-diagnostic-export" }))
 {
     await PlaybackLogExportCheck.Run();

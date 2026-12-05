@@ -12,8 +12,10 @@ namespace FmAiCommentary;
 
 internal static class ResponsesProtocol
 {
-    internal static object Input(string text) =>
-        new[] { new { role = "user", content = new[] { new { type = "input_text", text } } } };
+    internal static object Input(string text) => Input(new[] { text });
+
+    internal static object Input(IEnumerable<string> messages) =>
+        messages.Select(text => new { role = "user", content = new[] { new { type = "input_text", text } } }).ToArray();
 
     internal static async Task<(JsonElement Response, JsonElement[] Items)> ReadOutputAsync(Stream body, string mediaType,
         CancellationToken token, long maxBytes, Action<JsonElement, bool> observeResponse)

@@ -23,9 +23,11 @@ internal static class ModelConnectionCheck
                 (string)body["messages"][0]["role"] == "user" && (string)body["messages"][0]["content"] == "开球", "消息请求格式");
             return Reply("""{"type":"message","role":"assistant","content":[{"type":"thinking","thinking":"跳过"},{"type":"text","text":"开球！"}],"usage":{"input_tokens":8,"cache_creation_input_tokens":3,"cache_read_input_tokens":5,"output_tokens":4}}""");
         }));
-        (int?, int?) usage = default;
-        var client = new TextModelClient(http, (_, _, _) => new(Guid.NewGuid(), () => (i, o, _) => usage = (i, o), _ => { }));
-        Check(await client.WriteAsync(new ModelChoice("a", "a", draft), "开球") == "开球！" && usage == (16, 4), "消息回复和缓存输入用量");
+        (int?, int?, int?, int?) usage = default;
+        var client = new TextModelClient(http, (_, _, _) =>
+            new(Guid.NewGuid(), () => (input, output, _, read, written) => usage = (input, output, read, written), _ => { }));
+        Check(await client.WriteAsync(new ModelChoice("a", "a", draft), "开球") == "开球！" &&
+            usage == (16, 4, 5, 3), "消息回复、总输入和独立缓存读写量");
         await CheckIncompleteResponses();
         await CheckOutputLimits();
         await CheckButtons();
@@ -53,7 +55,7 @@ internal static class ModelConnectionCheck
             int reports = 0;
             (int?, int?) counts = default;
             var writer = new TextModelClient(http, (_, _, _) =>
-                new(Guid.NewGuid(), () => (input, output, _) => { reports++; counts = (input, output); }, _ => { }));
+                new(Guid.NewGuid(), () => (input, output, _, _, _) => { reports++; counts = (input, output); }, _ => { }));
             if (test)
             {
                 var connection = new ModelConnectionTest(ModelChoices.Text, writer, null);
@@ -140,7 +142,7 @@ internal static class ModelConnectionCheck
         {
             Check(connectionTest, "测试写词用量必须标为无场次");
             sent++;
-            return new(Guid.NewGuid(), () => (input, output, _) =>
+            return new(Guid.NewGuid(), () => (input, output, _, _, _) =>
             {
                 if (input == null && output == null) unknown++;
                 else if (input == 7 && output == 3) known++;

@@ -1,0 +1,215 @@
+using System;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Net;
+using System.Net.Http;
+using System.Text.Encodings.Web;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Threading;
+using System.Threading.Tasks;
+
+namespace FmAiCommentary;
+
+internal static class CacheReplaySamples
+{
+    private static readonly JsonSerializerOptions Json = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
+    private static readonly string[] Formats = { ModelChoice.ChatCompletions, ModelChoice.Responses, ModelChoice.AnthropicMessages };
+    private static readonly DateTime Now = new(2026, 11, 30, 0, 0, 0, DateTimeKind.Utc);
+    private const string EmptyRevision = """{"players":[],"teams":[],"competitions":[],"general":[],"byPlayer":{}}""";
+    private const string WriterAnswer = """{"text":"南岸正在调整节奏。","direction":"自然","parameters":{},"canDeferAcrossHighlight":false}""";
+
+    internal static Task CheckReplies(string path, bool requireBackgroundPreservation)
+    {
+        using var replies = JsonDocument.Parse(File.ReadAllText(path));
+        var recorded = replies.RootElement.EnumerateArray().ToDictionary(
+            row => (row.GetProperty("kind").GetString(), row.GetProperty("format").GetString(), row.GetProperty("index").GetInt32()),
+            row => row.TryGetProperty("answer", out var answer) ? answer.GetString() : null);
+        if (requireBackgroundPreservation && (recorded.Count != Formats.Length ||
+            Formats.Any(format => !recorded.ContainsKey(("背景整理", format, 3)))))
+            throw new InvalidDataException("Pass the three recorded background replies for fixture index 3.");
+        return Run(true, recorded, requireBackgroundPreservation);
+    }
+
+    internal static async Task Run(bool optimized,
+        IReadOnlyDictionary<(string Kind, string Format, int Index), string> replies = null, bool requireBackgroundPreservation = false)
+    {
+        var roster = Enumerable.Range(1, 22).Select(id => new MatchPlayer(id, id <= 11 ? "Home" : "Away",
+            new[] { "陈澄", "许安", "周淮", "季平", "方宁", "林松", "杜卓", "赵青", "陆远", "严嘉", "吴白",
+                "孔宜", "秦旭", "姜恒", "孟行", "邵明", "白凡", "段含", "金扬", "莫东", "顾南", "唐哲" }[id - 1])).ToArray();
+        var teams = new FixtureDisplayNames("远湾联合", "峰林竞技", "滨海挑战杯");
+        var saved = new SavedMatchHistory("2026-11-03", roster.Select(p =>
+            new SavedLeagueAppearance(p.Id, p.Id <= 11 ? 71 : 72, p.Id <= 11 ? "东港队" : "临海队", p.Id + 4, 2025)).ToArray(),
+            roster.Select(p => new SavedPersonIdentity(p.Id, p.Name, "2000-01-02")).ToArray());
+        var background = new MatchBackgroundMaterials(saved.For("2026-11-07", roster), Array.Empty<BackgroundFact>())
+        {
+            Selected = new[] { "远湾联合在上赛季联赛收官时换了主教练。", "陈澄曾为东港队在联赛出场5次。",
+                "峰林竞技的球迷在本地旧码头一带设有常年开放的俱乐部展览。" }
+        };
+        foreach (var format in Formats)
+        {
+            var endpoint = !optimized ? "https://example.invalid/replay" : format switch
+            {
+                ModelChoice.ChatCompletions => "https://api.deepseek.com/chat/completions",
+                ModelChoice.Responses => "https://api.deepseek.com/responses",
+                _ => "https://api.deepseek.com/anthropic/v1/messages"
+            };
+            var choice = new ModelChoice("replay", "replay", new JsonObject { ["model"] = "deepseek-flash", ["apiType"] = format,
+                ["endpoint"] = endpoint, ["apiKey"] = "sample-only" });
+            var tactical = new TacticalCommentary();
+            var events = new (int Clock, int HomeGoals, int AwayGoals, string Code, string Side, int Player)[]
+            {
+                (500, 0, 0, "EventDefaultShot", "Home", 1),
+                (1250, 0, 0, "EventDefaultShot", "Away", 20),
+                (2625, 1, 0, "EventGoal", "Home", 11),
+                (3125, 0, 0, "EventGoalDisallowed", "Home", 11),
+                (6200, 0, 1, "EventGoal", "Away", 19),
+                (8600, 0, 1, "EventDefaultShot", "Home", 7),
+                (10800, 1, 1, "EventGoal", "Home", 5),
+                (12250, 1, 1, "EventDefaultShot", "Home", 1),
+                (13375, 1, 1, "EventDefaultShot", "Away", 15),
+                (14650, 1, 2, "EventGoal", "Away", 20),
+                (15500, 1, 2, "EventDefaultShot", "Home", 4),
+                (17000, 2, 2, "EventGoal", "Home", 6),
+                (18500, 1, 2, "EventGoalDisallowed", "Home", 6),
+                (20000, 2, 2, "EventGoal", "Home", 8),
+                (21750, 2, 2, "EventDefaultShot", "Away", 22),
+                (1100, 0, 0, "EventDefaultShot", "Home", 9)
+            };
+            for (var i = 0; i < events.Length; i++)
+            {
+                var e = events[i];
+                var player = roster[e.Player - 1];
+                var signal = new MatchSignal(i + 1, e.Clock, e.Code, team: e.Side, playerText: player.Name, playerId: player.Id);
+                var frame = new MatchSnapshot(e.Clock, e.HomeGoals, e.AwayGoals, MatchMode.Highlights, new[] { signal },
+                    competition: teams.Competition);
+                tactical.Observe(frame);
+                tactical.ObserveStatistics(new(e.Clock, e.HomeGoals, e.AwayGoals,
+                    new Dictionary<string, double> { ["shots"] = i == events.Length - 1 ? 2 : i + 2 },
+                    new Dictionary<string, double> { ["shots"] = i == events.Length - 1 ? 0 : i + 1 }));
+                var scene = e.Code is "EventGoal" or "EventGoalDisallowed" ? CommentaryScene.Goal : CommentaryScene.ShotMissSequence;
+                var original = e.Code == "EventGoalDisallowed" ? $"裁判认定，{player.Name}的进球无效。" :
+                    e.Code == "EventGoal" ? $"球进了！{player.Name}破门！" : $"{player.Name}起脚！";
+                var cue = new CommentaryCue(scene, e.Code, e.Clock, 0) { Team = e.Side, Player = player.Name };
+                (CommentaryCue, string)? highlight = i is 0 or 5 or 7 or 14 ? null : (cue, original);
+                if (i == 6)
+                    tactical.ObserveTrend(new CommentaryCue(CommentaryScene.RepeatedChances, "sample", e.Clock, 0) { Team = "Home" });
+                if (highlight.HasValue) tactical.MarkFixedSpoken(cue, original);
+                var materials = background with { Selected = background.Selected.Where(text => !text.Contains("陈澄")).Concat(
+                    saved.For("2026-11-07", roster).Where(fact => fact.球员编号 == e.Player)
+                        .Select(fact => $"{fact.球员}曾为{fact.效力过的球队}在联赛出场{fact.该条历史记录的联赛出场数}次。")) };
+                if (replies != null && !replies.ContainsKey(("写词", format, i))) continue;
+                using var http = Capture("写词", format, i, WriterAnswer, replies);
+                try
+                {
+                    var written = await tactical.WriteAsync(new TextModelClient(http), choice, frame, e.Clock < 11250 ? "上半场" : "下半场",
+                        teams, roster, highlight: highlight, matchDate: "2026-11-07", materials: materials);
+                    if (replies != null)
+                        Console.WriteLine(JsonSerializer.Serialize(new { kind = "写词", format, index = i, usable = written != null, text = written?.Text }, Json));
+                }
+                catch (InvalidDataException error) when (replies != null)
+                {
+                    Console.WriteLine(JsonSerializer.Serialize(new { kind = "写词", format, index = i, usable = false, error = error.Message }, Json));
+                }
+            }
+
+            for (var i = 0; i < 8; i++)
+            {
+                var date = $"2026-11-{7 + i:00}";
+                var scope = BackgroundScope.For(teams, date, roster, saved) with
+                {
+                    Career = "cache-replay", SavedFacts = saved.For(date, roster)
+                };
+                var existing = BackgroundLibrary.Objects(scope).Where(group => group.Key != "player")
+                    .SelectMany(group => group.Value.Select(subject => new LibraryEntry(
+                        group.Key + "/" + subject, group.Key, subject, group.Key == "competition" ? "首届杯赛仅邀请滨海城镇球队。" :
+                            subject == teams.Home ? "老主场的看台由志愿者参与修建。" : "球队青训曾与附近学校合办训练营。",
+                        "web", "球迷文化", "https://example.org/history", "球队档案", null, null, null, "long", Now, Now, null))).ToArray();
+                if (replies != null && !replies.ContainsKey(("背景整理", format, i))) continue;
+                using var http = Capture("背景整理", format, i, EmptyRevision, replies);
+                try
+                {
+                    var settings = new BackgroundSearchSettings("deepseek-flash", "sample-only", endpoint, format);
+                    if (replies == null)
+                    {
+                        await new BackgroundSearchClient(http).Organize(scope, existing, settings, Now, _ => { }, CancellationToken.None);
+                        continue;
+                    }
+                    await ReplayBackground(scope, teams, existing, http, settings, choice, i, null, requireBackgroundPreservation);
+                    if (requireBackgroundPreservation)
+                    {
+                        await ReplayBackground(scope, teams, existing, http, settings, choice, i, existing, true);
+                        await ReplayBackground(scope, teams, existing, http, settings, choice, i, existing.Skip(1).ToArray(), true);
+                        await ReplayBackground(scope, teams, existing, http, settings, choice, i, Array.Empty<LibraryEntry>(), true);
+                    }
+                }
+                catch (InvalidDataException error) when (replies != null && !requireBackgroundPreservation)
+                {
+                    Console.WriteLine(JsonSerializer.Serialize(new { kind = "背景整理", format, index = i, usable = false, error = error.Message }, Json));
+                }
+            }
+        }
+    }
+
+    private static async Task ReplayBackground(BackgroundScope scope, FixtureDisplayNames teams, LibraryEntry[] existing,
+        HttpClient organizer, BackgroundSearchSettings settings, ModelChoice writerChoice, int index, LibraryEntry[] priorSelection,
+        bool requireBackgroundPreservation)
+    {
+        var folder = Directory.CreateTempSubdirectory("fm-background-replay-").FullName;
+        try
+        {
+            var matches = new Dictionary<string, BackgroundSelection>();
+            if (priorSelection != null) matches[scope.MatchKey] = new(priorSelection.Select(row => row.Id).ToArray(), new());
+            new BackgroundLibrary(existing.ToDictionary(row => row.Id), matches).Save(folder, publish => publish());
+            var log = new ConcurrentQueue<string>();
+            using var background = new MatchBackground(folder, new BackgroundSearchClient(organizer), log.Enqueue, () => Now);
+            background.Prepare(scope, settings);
+            await BackgroundPreparationCheck.Until(() => log.Any(line => line.StartsWith("本场背景整理完成") || line.StartsWith("背景整理失败")),
+                "The recorded background reply did not finish preparation.");
+            var failure = log.FirstOrDefault(line => line.StartsWith("背景整理失败"));
+            if (failure != null) throw new InvalidDataException(failure);
+            var rows = BackgroundLibrary.Load(folder, log.Enqueue).Relevant(scope);
+            var frame = new MatchSnapshot(500, 0, 0, MatchMode.Highlights, Array.Empty<MatchSignal>());
+            var tactics = new TacticalCommentary();
+            tactics.Observe(frame);
+            var materials = tactics.BackgroundAtOpening(background, scope, frame, null, "上半场", scope.Roster, scope.Saved);
+            string writerRequest = null;
+            using var writer = Capture("写词", settings.ApiType, index, WriterAnswer, null, body => writerRequest = body.ToJsonString(Json));
+            var line = await tactics.WriteAsync(new TextModelClient(writer), writerChoice, frame, "上半场", teams, scope.Roster,
+                matchDate: scope.Date, materials: materials);
+            if (line?.Text != "南岸正在调整节奏。" || writerRequest == null)
+                throw new InvalidDataException("The ordinary writer did not send its request and parse the fixture reply.");
+            var usable = rows.Any(row => row.Source == "game");
+            var sharedInWriterRequest = existing.Where(row => writerRequest.Contains(row.Text, StringComparison.Ordinal)).ToArray();
+            Console.WriteLine(JsonSerializer.Serialize(new { kind = "背景整理", format = settings.ApiType, index,
+                priorSelectionCount = priorSelection?.Length, usable, retained = existing.All(row => rows.Any(value => value.Id == row.Id)),
+                sharedInWriterRequest = sharedInWriterRequest.Select(row => row.Text) }, Json));
+            if (requireBackgroundPreservation && (!usable || !sharedInWriterRequest.SequenceEqual(priorSelection ?? existing)))
+                throw new InvalidDataException($"{settings.ApiType}: the player's archive history or the expected shared background was lost.");
+        }
+        finally { Directory.Delete(folder, true); }
+    }
+
+    private static HttpClient Capture(string kind, string format, int index, string answer,
+        IReadOnlyDictionary<(string Kind, string Format, int Index), string> replies, Action<JsonNode> captureRequest = null) => new(new TestHttpHandler(async request =>
+    {
+        if (replies == null)
+        {
+            var body = JsonNode.Parse(await request.Content.ReadAsStringAsync());
+            if (captureRequest != null) captureRequest(body);
+            else Console.WriteLine(JsonSerializer.Serialize(new { kind, format, index, body }, Json));
+        }
+        else answer = replies[(kind, format, index)];
+        object response = format switch
+        {
+            ModelChoice.Responses => new { status = "completed", output = new[] { new { type = "message", status = "completed",
+                role = "assistant", content = new[] { new { type = "output_text", text = answer } } } } },
+            ModelChoice.AnthropicMessages => new { type = "message", role = "assistant", stop_reason = "end_turn",
+                content = new[] { new { type = "text", text = answer } } },
+            _ => new { choices = new[] { new { message = new { content = answer }, finish_reason = "stop" } } }
+        };
+        return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(response, Json)) };
+    }));
+}

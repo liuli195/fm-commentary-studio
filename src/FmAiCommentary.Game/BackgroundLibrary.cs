@@ -67,6 +67,8 @@ internal sealed record BackgroundRevision(LibraryChange[] Players, LibraryChange
     }
     [System.Text.Json.Serialization.JsonIgnore]
     internal bool GameOnlyRecovery { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    internal bool PreserveGeneralForPlayerSupplement { get; init; }
     public string[] Checked { get; init; }
     [System.Text.Json.Serialization.JsonIgnore]
     internal bool Searched { get; init; }
@@ -231,9 +233,12 @@ internal sealed record BackgroundLibrary(Dictionary<string, LibraryEntry> Entrie
                 if (retained.Length > 0) byPlayer[pair.Key] = retained;
             }
         }
-        if (!revision.GameOnlyRecovery && general.Length == 0 && (missingWebEvidence || revision.General.Length > 0))
+        var playerSupplement = revision.PreserveGeneralForPlayerSupplement && revision.General.Length == 0 &&
+            revision.Teams.Length == 0 && revision.Competitions.Length == 0 && revision.Players.Length > 0 &&
+            revision.Players.All(row => row is { Source: "game", Action: "add" or "replace" });
+        if (!revision.GameOnlyRecovery && general.Length == 0 && (missingWebEvidence || playerSupplement || revision.General.Length > 0))
         {
-            var retained = previous?.General ?? (missingWebEvidence
+            var retained = previous?.General ?? (missingWebEvidence || playerSupplement
                 ? previousEntries.Where(e => e.Kind != "player").Select(e => e.Id).ToArray() : Array.Empty<string>());
             general = Resolve(retained);
         }

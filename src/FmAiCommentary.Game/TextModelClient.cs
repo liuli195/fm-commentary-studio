@@ -36,6 +36,18 @@ internal sealed class TextModelRejection : HttpRequestException
 
 internal sealed class TextModelClient
 {
+    internal readonly record struct TextUsage(int? Input, int? Output, int? CacheRead, int? CacheWrite)
+    {
+        internal TextUsage FillMissing(TextUsage other)
+        {
+            var sameInput = !Input.HasValue || !other.Input.HasValue || Input == other.Input;
+            var input = Input ?? other.Input;
+            return new(input, Output ?? other.Output,
+                CacheUsage.ValidRead(input, CacheRead) ?? (sameInput ? CacheUsage.ValidRead(input, other.CacheRead) : null),
+                CacheWrite ?? (sameInput ? other.CacheWrite : null));
+        }
+    }
+
     private readonly HttpClient http;
     private readonly Func<bool, string, Guid?, RecordTextDispatch> beginUsage;
 
@@ -45,9 +57,25 @@ internal sealed class TextModelClient
         this.beginUsage = beginUsage;
     }
 
+    internal static bool UsesDeepSeekFlashCache(string model, string address, string format)
+    {
+        if (model != "deepseek-flash" || !Uri.TryCreate(address, UriKind.Absolute, out var endpoint) ||
+            endpoint.Scheme != "https" || endpoint.IdnHost != "api.deepseek.com" || !endpoint.IsDefaultPort ||
+            endpoint.UserInfo.Length != 0 || endpoint.Query.Length != 0 || endpoint.Fragment.Length != 0)
+            return false;
+        return format switch
+        {
+            ModelChoice.ChatCompletions => endpoint.AbsolutePath is "/chat/completions" or "/v1/chat/completions",
+            ModelChoice.Responses => endpoint.AbsolutePath == "/responses",
+            ModelChoice.AnthropicMessages => endpoint.AbsolutePath == "/anthropic/v1/messages",
+            _ => false
+        };
+    }
+
     internal async Task<string> WriteAsync(ModelChoice choice, string prompt,
         CancellationToken cancellation = default, bool connectionTest = false, bool backgroundWork = false,
-        Guid? matchId = null, Func<string> explainCancellation = null, Func<bool> finishSentRequest = null)
+        Guid? matchId = null, Func<string> explainCancellation = null, Func<bool> finishSentRequest = null,
+        IReadOnlyList<string> promptParts = null)
     {
         if (choice == null || string.IsNullOrWhiteSpace(choice.Model) ||
             !Uri.TryCreate(choice.Endpoint, UriKind.Absolute, out var endpoint) ||
@@ -57,17 +85,18 @@ internal sealed class TextModelClient
         var anthropic = choice.ApiType == ModelChoice.AnthropicMessages;
         Authorize(request, choice.ApiType, choice.ApiKey);
         const int testOutputLimit = 256;
+        var messages = promptParts ?? new[] { prompt };
         var payload = new Dictionary<string, object> { ["model"] = choice.Model };
         switch (choice.ApiType)
         {
             case ModelChoice.Responses:
-                payload["input"] = ResponsesProtocol.Input(prompt);
+                payload["input"] = ResponsesProtocol.Input(messages);
                 payload["stream"] = true;
                 if (connectionTest) payload["max_output_tokens"] = testOutputLimit;
                 break;
             case ModelChoice.ChatCompletions:
             case ModelChoice.AnthropicMessages:
-                payload["messages"] = new[] { new { role = "user", content = prompt } };
+                payload["messages"] = messages.Select(content => new { role = "user", content }).ToArray();
                 if (anthropic) payload["max_tokens"] = connectionTest ? testOutputLimit : 4096;
                 else if (connectionTest && endpoint.Host == "api.openai.com") payload["max_completion_tokens"] = testOutputLimit;
                 else if (connectionTest && endpoint.Host == "api.deepseek.com") payload["max_tokens"] = testOutputLimit;
@@ -156,7 +185,7 @@ internal sealed class TextModelClient
         var pending = http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token);
         var finish = tracking?.Sent();
         TextReceipt receipt = null;
-        (int? Input, int? Output) usage = default;
+        TextUsage usage = default;
         HttpStatusCode? rejected = null;
         string reason = null;
         try
@@ -184,10 +213,7 @@ internal sealed class TextModelClient
                         if (next != receipt) tracking?.Receipt(next);
                         receipt = next;
                         if (final)
-                        {
-                            var measured = ReadUsage(root, format);
-                            usage = (measured.Input ?? usage.Input, measured.Output ?? usage.Output);
-                        }
+                            usage = ReadUsage(root, format).FillMissing(usage);
                     }).ConfigureAwait(false);
             }
             catch (Exception error) when (rejected.HasValue &&
@@ -210,34 +236,35 @@ internal sealed class TextModelClient
                 if ((!usage.Input.HasValue || !usage.Output.HasValue) && format == ModelChoice.Responses &&
                     receipt is { ResponseId: not null, Stored: not false } && !rejected.HasValue)
                 {
-                    if (usage.Input.HasValue || usage.Output.HasValue)
-                        tracking.Receipt(receipt with { Input = usage.Input, Output = usage.Output });
+                    if (usage != default)
+                        tracking.Receipt(receipt with { Input = usage.Input, Output = usage.Output,
+                            CacheRead = usage.CacheRead, CacheWrite = usage.CacheWrite });
                     _ = FinishStoredUsageAsync(http, request.RequestUri, request.Headers.Authorization, receipt.ResponseId,
                         usage, reason, finish);
                 }
                 else
-                    finish(usage.Input, usage.Output, reason);
+                    finish(usage.Input, usage.Output, reason, usage.CacheRead, usage.CacheWrite);
             }
         }
     }
 
     private static async Task FinishStoredUsageAsync(HttpClient http, Uri endpoint, AuthenticationHeaderValue authorization,
-        string responseId, (int? Input, int? Output) usage, string reason, RecordTextCompletion finish)
+        string responseId, TextUsage usage, string reason, RecordTextCompletion finish)
     {
         try
         {
             var recovered = await ReadStoredUsageAsync(http, endpoint, authorization, responseId).ConfigureAwait(false);
-            usage = (usage.Input ?? recovered.Input, usage.Output ?? recovered.Output);
+            usage = usage.FillMissing(recovered);
         }
         finally
         {
             if (!usage.Input.HasValue || !usage.Output.HasValue)
                 reason = reason == null ? "服务用量待核对" : $"{reason}，服务用量待核对";
-            finish(usage.Input, usage.Output, reason);
+            finish(usage.Input, usage.Output, reason, usage.CacheRead, usage.CacheWrite);
         }
     }
 
-    private static async Task<(int? Input, int? Output)> ReadStoredUsageAsync(HttpClient http,
+    private static async Task<TextUsage> ReadStoredUsageAsync(HttpClient http,
         Uri endpoint, AuthenticationHeaderValue authorization, string responseId)
     {
         var path = endpoint.AbsolutePath.TrimEnd('/');
@@ -284,28 +311,37 @@ internal sealed class TextModelClient
             _ => "请求处理失败"
         };
 
-    internal static (int? Input, int? Output) ReadUsage(JsonElement root, string format)
-    {
-        var chat = format == ModelChoice.ChatCompletions || format == ModelChoice.Responses && root.ValueKind == JsonValueKind.Object &&
-            root.TryGetProperty("choices", out var choices) && choices.ValueKind == JsonValueKind.Array;
-        return chat ? ReadUsage(root, "prompt_tokens", "completion_tokens") :
-            ReadUsage(root, "input_tokens", "output_tokens", format == ModelChoice.AnthropicMessages);
-    }
-
-    private static (int? Input, int? Output) ReadUsage(JsonElement root, string inputField, string outputField, bool includeCache = false)
+    internal static TextUsage ReadUsage(JsonElement root, string format)
     {
         if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("usage", out var usage) ||
             usage.ValueKind != JsonValueKind.Object) return default;
-        int? Count(string field) => usage.TryGetProperty(field, out var item) && item.ValueKind == JsonValueKind.Number &&
-            item.TryGetInt32(out var number) && number >= 0 ? number : null;
-        var input = Count(inputField);
-        if (includeCache && input.HasValue)
-            foreach (var field in new[] { "cache_creation_input_tokens", "cache_read_input_tokens" })
-                if (usage.TryGetProperty(field, out var item) && item.ValueKind != JsonValueKind.Null)
-                {
-                    var count = Count(field);
-                    input = count <= int.MaxValue - input ? input + count : null;
-                }
-        return (input, Count(outputField));
+        var chat = format == ModelChoice.ChatCompletions || format == ModelChoice.Responses &&
+            root.TryGetProperty("choices", out var choices) && choices.ValueKind == JsonValueKind.Array;
+        var input = UsageCount(usage, chat ? "prompt_tokens" : "input_tokens");
+        var output = UsageCount(usage, chat ? "completion_tokens" : "output_tokens");
+        if (format == ModelChoice.AnthropicMessages)
+        {
+            var cacheRead = UsageCount(usage, "cache_read_input_tokens");
+            var cacheWrite = UsageCount(usage, "cache_creation_input_tokens");
+            input = AddCacheInput(AddCacheInput(input, usage, "cache_read_input_tokens", cacheRead),
+                usage, "cache_creation_input_tokens", cacheWrite);
+            return new(input, output, cacheRead, cacheWrite);
+        }
+        // Pi's provider mapping covers the alternate cache fields used by compatible services.
+        usage.TryGetProperty(chat ? "prompt_tokens_details" : "input_tokens_details", out var details);
+        var read = UsageCount(details, "cached_tokens");
+        if (chat)
+            read ??= UsageCount(usage, "prompt_cache_hit_tokens") ?? UsageCount(usage, "cached_tokens");
+        return new(input, output, read, UsageCount(details, "cache_write_tokens"));
+    }
+
+    private static int? UsageCount(JsonElement usage, string field) =>
+        usage.ValueKind == JsonValueKind.Object && usage.TryGetProperty(field, out var item) &&
+        item.ValueKind == JsonValueKind.Number && item.TryGetInt32(out var number) && number >= 0 ? number : null;
+
+    private static int? AddCacheInput(int? input, JsonElement usage, string field, int? count)
+    {
+        if (!usage.TryGetProperty(field, out var item) || item.ValueKind == JsonValueKind.Null) return input;
+        return count <= int.MaxValue - input ? input + count : null;
     }
 }

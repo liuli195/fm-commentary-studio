@@ -9,9 +9,24 @@ using System.Threading.Tasks;
 
 namespace FmAiCommentary;
 
+internal readonly record struct CacheUsage(long? Read, long? Missed, long? Written, long Measured, long Requests)
+{
+    internal decimal? HitRate => Read + Missed is > 0 ? (decimal?)Read / (Read + Missed) : null;
+
+    internal static int? ValidRead(int? input, int? read) =>
+        read is >= 0 && (!input.HasValue || read <= input) ? read : null;
+
+    public static CacheUsage operator +(CacheUsage left, CacheUsage right) => new(
+        Sum(left.Read, right.Read), Sum(left.Missed, right.Missed), Sum(left.Written, right.Written),
+        left.Measured + right.Measured, left.Requests + right.Requests);
+
+    private static long? Sum(long? left, long? right) =>
+        left.HasValue && right.HasValue ? left.Value + right.Value : left ?? right;
+}
+
 internal sealed record UsageTotals(DateTime Start, DateTime End, long Matches = 0, long Input = 0, long Output = 0,
     long Voice = 0, long UnknownInput = 0, long UnknownOutput = 0, string Warning = "", bool Readable = true, long UnknownVoice = 0,
-    IReadOnlyDictionary<string, long> MissingTextReasons = null)
+    IReadOnlyDictionary<string, long> MissingTextReasons = null, CacheUsage Cache = default)
 {
     internal string MissingTextNote() => FormatMissingTextNote(MissingTextReasons);
 
@@ -56,7 +71,7 @@ internal sealed record UsageTotals(DateTime Start, DateTime End, long Matches = 
 }
 
 internal sealed record MatchModelUsage(string Kind, string Model, long Requests, long Input, long Output,
-    long Voice, long MissingInput, long MissingOutput, long MissingVoice)
+    long Voice, long MissingInput, long MissingOutput, long MissingVoice, CacheUsage Cache = default)
 {
     internal string Amount(long known, long missing) => missing == Requests ? "未记录" :
         known.ToString("N0") + (missing == 0 ? "" : $"（另有 {missing} 笔未记录）");
@@ -74,9 +89,9 @@ internal sealed record MatchUsageHistory(MatchUsage[] Matches, string Warning, b
     internal MatchUsage Find(Guid? selected) => selected.HasValue ? Array.Find(Matches, m => m.Id == selected.Value) : null;
 }
 
-internal delegate void RecordTextCompletion(int? input, int? output, string reason = null);
+internal delegate void RecordTextCompletion(int? input, int? output, string reason = null, int? cacheRead = null, int? cacheWrite = null);
 internal sealed record TextReceipt(int Status, string RequestId, string ResponseId = null, bool? Stored = null,
-    int? Input = null, int? Output = null);
+    int? Input = null, int? Output = null, int? CacheRead = null, int? CacheWrite = null);
 internal sealed record RecordTextDispatch(Guid Id, Func<RecordTextCompletion> Sent, Action<TextReceipt> Receipt);
 
 // Append dispatch and completion in the dispatch day's journal. Only the serial worker touches disk.
@@ -84,7 +99,7 @@ internal sealed class UsageLedger
 {
     private sealed record Entry(Guid Id, DateTime Time, Guid? Match, string Kind, int? Input, int? Output, int? Voice,
         string Model = null, string Home = null, string Away = null, int? HomeScore = null, int? AwayScore = null,
-        string UsageReason = null, TextReceipt Receipt = null);
+        string UsageReason = null, TextReceipt Receipt = null, int? CacheRead = null, int? CacheWrite = null);
     private readonly object gate = new();
     private readonly string directory;
     private readonly Func<DateTime> clock;
@@ -259,17 +274,27 @@ internal sealed class UsageLedger
                     pendingTextFinished = new(TaskCreationOptions.RunContinuationsAsynchronously);
                 Add(entry);
             }
-            int completed = 0;
-            return (input, output, reason) =>
+            Entry completed = null;
+            return (input, output, reason, cacheRead, cacheWrite) =>
             {
-                if (Interlocked.Exchange(ref completed, 1) != 0) return;
+                var missingReason = input.HasValue && output.HasValue ? null : reason ?? "服务未返回完整用量";
+                var report = entry with { Kind = "textUsage", Input = input, Output = output, UsageReason = missingReason,
+                    CacheRead = cacheRead, CacheWrite = cacheWrite };
+                lock (gate)
+                {
+                    var first = completed == null;
+                    var merged = first ? report : MergeTextUsage(completed, report);
+                    if (merged == completed) return;
+                    Add(completed = merged);
+                    if (!first) return;
+                }
                 try
                 {
-                    var missingReason = input.HasValue && output.HasValue ? null : reason ?? "服务未返回完整用量";
-                    Add(entry with { Kind = "textUsage", Input = input, Output = output, UsageReason = missingReason });
                     var status = missingReason == null ? "" : $"，原因：{missingReason}";
                     var match = entry.Match.HasValue ? $"，场次 {entry.Match}" : "";
-                    reportTextUsage?.Invoke($"{logLabel}：请求 {entry.Id}，发出时间 {entry.Time:O}{match}，输入 {input?.ToString() ?? "未知"} 词元，输出 {output?.ToString() ?? "未知"} 词元{status}。");
+                    var cache = cacheRead.HasValue || cacheWrite.HasValue
+                        ? $"，缓存读取 {cacheRead?.ToString() ?? "未知"} 词元，缓存写入 {cacheWrite?.ToString() ?? "未知"} 词元" : "";
+                    reportTextUsage?.Invoke($"{logLabel}：请求 {entry.Id}，发出时间 {entry.Time:O}{match}，输入 {input?.ToString() ?? "未知"} 词元，输出 {output?.ToString() ?? "未知"} 词元{cache}{status}。");
                 }
                 finally
                 {
@@ -395,6 +420,7 @@ internal sealed class UsageLedger
                     Output = total.Output + counts.Output, Voice = total.Voice + counts.Voice,
                     UnknownInput = total.UnknownInput + counts.UnknownInput, UnknownOutput = total.UnknownOutput + counts.UnknownOutput,
                     UnknownVoice = total.UnknownVoice + counts.UnknownVoice,
+                    Cache = total.Cache + counts.Cache,
                     Warning = counts.Warning.Length > 0 ? counts.Warning : total.Warning };
             }
         }
@@ -411,6 +437,7 @@ internal sealed class UsageLedger
         if (daysRead.TryGetValue(file, out var cached) && cached.Size == info.Length && cached.Written == info.LastWriteTimeUtc)
             return cached;
         long matches = 0, input = 0, output = 0, voice = 0, unknownInput = 0, unknownOutput = 0, unknownVoice = 0;
+        CacheUsage cache = default;
         var warning = "";
         var entries = ReadEntries(file, date, () => warning = DamageWarning).ToArray();
         foreach (var entry in entries)
@@ -423,6 +450,7 @@ internal sealed class UsageLedger
                     else unknownVoice++;
                     break;
                 case "text":
+                    cache += ReadCache(entry);
                     if (entry.Input.HasValue) input += entry.Input.Value;
                     else unknownInput++;
                     if (entry.Output.HasValue) output += entry.Output.Value;
@@ -431,12 +459,33 @@ internal sealed class UsageLedger
             }
         }
         var total = new UsageTotals(date, date, matches, input, output, voice, unknownInput, unknownOutput, warning,
-            UnknownVoice: unknownVoice, MissingTextReasons: MissingTextReasons(entries));
+            UnknownVoice: unknownVoice, MissingTextReasons: MissingTextReasons(entries), Cache: cache);
         return daysRead[file] = new(info.Length, info.LastWriteTimeUtc, total,
             entries.Where(e => e.Match.HasValue || e.Kind == "match").ToArray());
     }
 
     private const string DamageWarning = "部分记录受损，下方为可读取的用量。";
+
+    private static CacheUsage ReadCache(Entry entry)
+    {
+        if (entry.Kind != "text") return default;
+        var written = entry.CacheWrite is >= 0 ? entry.CacheWrite : null;
+        var read = CacheUsage.ValidRead(entry.Input, entry.CacheRead);
+        return entry.Input.HasValue && read.HasValue
+            ? new(read, entry.Input - read, written, 1, 1) : new(read == 0 ? 0 : null, null, written, 0, 1);
+    }
+
+    private static Entry MergeTextUsage(Entry known, Entry incoming)
+    {
+        var input = known.Input ?? incoming.Input;
+        var output = known.Output ?? incoming.Output;
+        var sameInput = !known.Input.HasValue || !incoming.Input.HasValue || known.Input == incoming.Input;
+        return known with { Input = input, Output = output,
+            CacheRead = CacheUsage.ValidRead(input, known.CacheRead) ??
+                (sameInput ? CacheUsage.ValidRead(input, incoming.CacheRead) : null),
+            CacheWrite = known.CacheWrite is >= 0 ? known.CacheWrite : sameInput && incoming.CacheWrite is >= 0 ? incoming.CacheWrite : null,
+            UsageReason = input.HasValue && output.HasValue ? null : incoming.UsageReason ?? known.UsageReason };
+    }
 
     private static Dictionary<string, long> MissingTextReasons(IEnumerable<Entry> entries) => entries
         .Where(e => e.Kind == "text" && (!e.Input.HasValue || !e.Output.HasValue))
@@ -468,11 +517,13 @@ internal sealed class UsageLedger
                     continue;
                 }
                 if (entry.Kind == "textReceipt")
-                    seen[entry.Id] = sent with { Receipt = entry.Receipt, Input = entry.Receipt?.Input ?? sent.Input,
-                        Output = entry.Receipt?.Output ?? sent.Output };
-                else if (sent.Kind == "textSent")
-                    seen[entry.Id] = sent with { Kind = "text", Input = entry.Input ?? sent.Input, Output = entry.Output ?? sent.Output,
-                        UsageReason = entry.UsageReason };
+                    seen[entry.Id] = MergeTextUsage(sent, entry with
+                    {
+                        Input = entry.Receipt?.Input, Output = entry.Receipt?.Output, CacheRead = entry.Receipt?.CacheRead,
+                        CacheWrite = entry.Receipt?.CacheWrite
+                    }) with { Receipt = entry.Receipt };
+                else
+                    seen[entry.Id] = MergeTextUsage(sent, entry) with { Kind = "text" };
             }
             else seen.TryAdd(entry.Id, entry);
         }
@@ -531,7 +582,8 @@ internal sealed class UsageLedger
                 .OrderBy(g => g.Key.Kind).ThenBy(g => g.Key.Model, StringComparer.Ordinal)
                 .Select(g => new MatchModelUsage(g.Key.Kind, g.Key.Model, g.LongCount(),
                     g.Sum(e => (long)(e.Input ?? 0)), g.Sum(e => (long)(e.Output ?? 0)), g.Sum(e => (long)(e.Voice ?? 0)),
-                    g.LongCount(e => !e.Input.HasValue), g.LongCount(e => !e.Output.HasValue), g.LongCount(e => !e.Voice.HasValue)))
+                    g.LongCount(e => !e.Input.HasValue), g.LongCount(e => !e.Output.HasValue), g.LongCount(e => !e.Voice.HasValue),
+                    g.Aggregate(default(CacheUsage), (cache, entry) => cache + ReadCache(entry))))
                 .ToArray();
             matches.Add(new(group.Key, opening.Time, details.LastOrDefault(e => e.Home != null)?.Home,
                 details.LastOrDefault(e => e.Away != null)?.Away, score == null ? "未记录" : $"{score.HomeScore} 比 {score.AwayScore}",
