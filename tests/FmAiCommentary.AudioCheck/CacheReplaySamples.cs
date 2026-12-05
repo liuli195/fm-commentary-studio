@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -125,15 +126,14 @@ internal static class CacheReplaySamples
                 using var http = Capture("背景整理", format, i, EmptyRevision, replies);
                 try
                 {
-                    var revision = await new BackgroundSearchClient(http).Organize(scope, existing, new("deepseek-flash", "sample-only",
-                        endpoint, format), Now, _ => { }, CancellationToken.None);
-                    if (replies != null)
+                    var settings = new BackgroundSearchSettings("deepseek-flash", "sample-only", endpoint, format);
+                    if (replies == null)
                     {
-                        var updated = new BackgroundLibrary(existing.ToDictionary(row => row.Id), new()).Apply(scope, revision, Now);
-                        var rows = updated.Relevant(scope);
-                        Console.WriteLine(JsonSerializer.Serialize(new { kind = "背景整理", format, index = i,
-                            usable = rows.Any(row => row.Source == "game"), retained = existing.All(row => rows.Any(value => value.Id == row.Id)) }, Json));
+                        await new BackgroundSearchClient(http).Organize(scope, existing, settings, Now, _ => { }, CancellationToken.None);
+                        continue;
                     }
+                    await ReplayBackground(scope, teams, existing, http, settings, choice, i, hadMatchSelection: false);
+                    await ReplayBackground(scope, teams, existing, http, settings, choice, i, hadMatchSelection: true);
                 }
                 catch (InvalidDataException error) when (replies != null)
                 {
@@ -143,13 +143,46 @@ internal static class CacheReplaySamples
         }
     }
 
+    private static async Task ReplayBackground(BackgroundScope scope, FixtureDisplayNames teams, LibraryEntry[] existing,
+        HttpClient organizer, BackgroundSearchSettings settings, ModelChoice writerChoice, int index, bool hadMatchSelection)
+    {
+        var folder = Directory.CreateTempSubdirectory("fm-background-replay-").FullName;
+        try
+        {
+            var matches = new Dictionary<string, BackgroundSelection>();
+            if (hadMatchSelection) matches[scope.MatchKey] = new(existing.Select(row => row.Id).ToArray(), new());
+            new BackgroundLibrary(existing.ToDictionary(row => row.Id), matches).Save(folder, publish => publish());
+            var log = new ConcurrentQueue<string>();
+            using var background = new MatchBackground(folder, new BackgroundSearchClient(organizer), log.Enqueue, () => Now);
+            background.Prepare(scope, settings);
+            await BackgroundPreparationCheck.Until(() => log.Any(line => line.StartsWith("本场背景整理完成")),
+                "The recorded background reply did not finish preparation.");
+            var rows = BackgroundLibrary.Load(folder, log.Enqueue).Relevant(scope);
+            var frame = new MatchSnapshot(500, 0, 0, MatchMode.Highlights, Array.Empty<MatchSignal>());
+            var tactics = new TacticalCommentary();
+            tactics.Observe(frame);
+            var materials = tactics.BackgroundAtOpening(background, scope, frame, null, "上半场", scope.Roster, scope.Saved);
+            string writerRequest = null;
+            using var writer = Capture("写词", settings.ApiType, index, WriterAnswer, null, body => writerRequest = body.ToJsonString(Json));
+            var line = await tactics.WriteAsync(new TextModelClient(writer), writerChoice, frame, "上半场", teams, scope.Roster,
+                matchDate: scope.Date, materials: materials);
+            if (line?.Text != "南岸正在调整节奏。" || writerRequest == null)
+                throw new InvalidDataException("The ordinary writer did not send its request and parse the fixture reply.");
+            Console.WriteLine(JsonSerializer.Serialize(new { kind = "背景整理", format = settings.ApiType, index, hadMatchSelection,
+                usable = rows.Any(row => row.Source == "game"), retained = existing.All(row => rows.Any(value => value.Id == row.Id)),
+                sharedInWriterRequest = existing.Where(row => writerRequest.Contains(row.Text, StringComparison.Ordinal)).Select(row => row.Text) }, Json));
+        }
+        finally { Directory.Delete(folder, true); }
+    }
+
     private static HttpClient Capture(string kind, string format, int index, string answer,
-        IReadOnlyDictionary<(string Kind, string Format, int Index), string> replies) => new(new TestHttpHandler(async request =>
+        IReadOnlyDictionary<(string Kind, string Format, int Index), string> replies, Action<JsonNode> captureRequest = null) => new(new TestHttpHandler(async request =>
     {
         if (replies == null)
         {
             var body = JsonNode.Parse(await request.Content.ReadAsStringAsync());
-            Console.WriteLine(JsonSerializer.Serialize(new { kind, format, index, body }, Json));
+            if (captureRequest != null) captureRequest(body);
+            else Console.WriteLine(JsonSerializer.Serialize(new { kind, format, index, body }, Json));
         }
         else answer = replies[(kind, format, index)];
         object response = format switch

@@ -205,7 +205,9 @@ internal sealed class BackgroundSearchClient
         var revision = reply.Revision;
         if (revision != null && (!canRecover || revision.Players?.Length != 0 || revision.Teams?.Length != 0 || revision.Competitions?.Length != 0 ||
             revision.General?.Length != 0 || revision.ByPlayer?.Count != 0 || revision.Checked?.Length > 0))
-            return revision with { Searched = searched, ToolFailed = rejected || reply.Failed || allowed && settings.UsesFlashSearch && evidence?.Searched != true };
+            return revision with { Searched = searched,
+                ToolFailed = rejected || reply.Failed || allowed && settings.UsesFlashSearch && evidence?.Searched != true,
+                PreserveGeneralForPlayerSupplement = cacheable && !searched };
         report(revision == null ? "混合背景回复超过字数，改为只整理存档一次。" : "混合背景回复全空，改为只整理存档一次。");
         token.ThrowIfCancellationRequested();
         var priorGame = existing.Where(e => e.Source == "game").ToArray();
