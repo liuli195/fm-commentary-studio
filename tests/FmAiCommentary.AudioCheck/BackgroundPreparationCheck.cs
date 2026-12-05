@@ -63,6 +63,8 @@ internal static class BackgroundPreparationCheck
         var scope = BackgroundScope.For(new FixtureDisplayNames("甲队", "乙队", "杯赛"), "2026-10-10",
             new[] { new MatchPlayer(21, "Home", "已确认球员") { KnownRealPlayer = true },
                 new MatchPlayer(22, "Away", "生成球员"), new MatchPlayer(0, "Away", "未确认球员") { KnownRealPlayer = true } }, null) with { Career = "verification", FixtureId = 10 };
+        if (flash && !failure && unfinished == null && format == ModelChoice.Responses)
+            scope = scope with { Saved = new SavedMatchHistory("2026-10-08", new[] { new SavedLeagueAppearance(21, 31, "旧俱乐部", 8) }) };
         var attempts = 0;
         using var http = new HttpClient(new TestHttpHandler(async request =>
         {
@@ -102,6 +104,9 @@ internal static class BackgroundPreparationCheck
                 var instructions = format == ModelChoice.Responses ? body.GetProperty("instructions").GetString() :
                     format == ModelChoice.AnthropicMessages ? body.GetProperty("system").GetString() :
                     body.GetProperty("messages")[0].GetProperty("content").GetString();
+                if (scope.Saved != null && (!instructions.Contains("\"source\":\"game\"") ||
+                    !instructions.Contains("网页无关也照常整理存档") || !instructions.Contains("旧条目已准确时无需变更")))
+                    throw new InvalidDataException("An organizer with saved game facts must see their separate example and selection rules.");
                 if (!instructions.Contains("\"teams\":[{\"action\":\"add\",\"id\":\"t1\",\"subject\":\"甲队\"") ||
                     !instructions.Contains("\"general\":[\"t1\"]"))
                     throw new InvalidDataException("The organizer must see a complete example with typed changes and reference-only selections.");
