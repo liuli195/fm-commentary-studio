@@ -65,6 +65,15 @@ internal static class BackgroundPreparationCheck
                 new MatchPlayer(22, "Away", "生成球员"), new MatchPlayer(0, "Away", "未确认球员") { KnownRealPlayer = true } }, null) with { Career = "verification", FixtureId = 10 };
         if (flash && !failure && unfinished == null && format == ModelChoice.Responses)
             scope = scope with { Saved = new SavedMatchHistory("2026-10-08", new[] { new SavedLeagueAppearance(21, 31, "旧俱乐部", 8) }) };
+        if (recovery == "empty")
+        {
+            var web = new LibraryEntry("old-general", "team", "甲队", "已选的旧球队故事。", "web", "队史", url, null, null, null, null, "long", DateTime.UtcNow, DateTime.UtcNow, null);
+            var webPlayer = web with { Id = "old-player", Kind = "player", Subject = "21", Text = "已选的旧球员故事。" };
+            var unused = web with { Id = "unused", Text = "未选的旧故事。" };
+            var obsolete = web with { Id = "obsolete", Source = "game", Career = scope.Career };
+            new BackgroundLibrary(new[] { web, webPlayer, unused, obsolete }.ToDictionary(e => e.Id),
+                new() { [scope.MatchKey] = new(new[] { web.Id }, new() { [21] = new[] { webPlayer.Id } }) }).Save(folder, publish => publish());
+        }
         var attempts = 0;
         using var http = new HttpClient(new TestHttpHandler(async request =>
         {
@@ -76,7 +85,7 @@ internal static class BackgroundPreparationCheck
             var isFlashSearch = flash && attempts == 1;
             if (isFlashSearch && (body.TryGetProperty("system", out _) || body.TryGetProperty("instructions", out _) || body.GetRawText().Contains("byPlayer")))
                 throw new InvalidDataException("The native search should receive just one question, without the organizer schema.");
-            if (isFlashSearch)
+            if (isFlashSearch && recovery != "empty")
             {
                 var question = format == ModelChoice.Responses ? body.GetProperty("input")[0].GetProperty("content")[0].GetProperty("text").GetString() :
                     body.GetProperty("messages")[0].GetProperty("content").GetString();
@@ -124,13 +133,17 @@ internal static class BackgroundPreparationCheck
             if (recovery != null && attempts == 3)
             {
                 using var input = JsonDocument.Parse(body.GetProperty("input")[0].GetProperty("content")[0].GetProperty("text").GetString());
+                var directions = body.GetProperty("instructions").GetString();
+                if (!directions.Contains("\"action\":\"add\",\"id\":\"g1\"") || !directions.Contains("\"general\":[\"g1\"]"))
+                    throw new InvalidDataException("A new game-only fact must be demonstrated as both a change and a selected reference.");
                 if (hasTool || input.RootElement.GetProperty("allowWeb").GetBoolean() || input.RootElement.GetProperty("nativeSearch").ValueKind != JsonValueKind.Null ||
                     input.RootElement.GetProperty("saved").GetArrayLength() != 1 || input.RootElement.GetProperty("existing").EnumerateArray().Any(r => r.GetProperty("source").GetString() != "game"))
                     throw new InvalidDataException("Recovery must use only current game evidence and existing game rows, without search.");
                 result = JsonSerializer.Serialize(new { players = Array.Empty<object>(),
                     teams = new[] { new { action = "add", id = "game", subject = "甲队", text = "存档中的已知履历。", source = "game", title = "存档", url = (string)null, freshness = (string)null },
-                        new { action = "add", id = "web", subject = "甲队", text = story, source = "web", title = "不应加入", url, freshness = "long" } },
-                    competitions = Array.Empty<object>(), general = new[] { "game", "web" }, byPlayer = new { } });
+                        new { action = "add", id = "web", subject = "甲队", text = story + new string('字', 101), source = "web", title = "不应加入", url, freshness = "long" } }.Concat(
+                        recovery == "empty" ? new[] { new { action = "remove", id = "obsolete", subject = "甲队", text = new string('删', 101), source = "game", title = "存档", url = (string)null, freshness = (string)null } } : Array.Empty<object>()),
+                    competitions = Array.Empty<object>(), general = new[] { "game", "web" }, byPlayer = new System.Collections.Generic.Dictionary<string, string[]> { ["21"] = new[] { "game" } } });
             }
             if (isFlashSearch) result = "A short source summary.";
             var sources = failure ? Array.Empty<object>() : new object[] { new { type = "url", url, title = "队史" } };
@@ -161,6 +174,14 @@ internal static class BackgroundPreparationCheck
         if (recovery != null)
         {
             await Until(() => reopened.ForWriting(scope, 0).Render(500).Contains("存档中的已知履历。"), "The recovered game item did not reach the reopened library.");
+            if (recovery == "empty")
+            {
+                var general = await BackgroundPlaybackCheck.Write(reopened, scope, 0);
+                var player = await BackgroundPlaybackCheck.Write(reopened, scope, 21, name: "已确认球员");
+                if (!general.Contains("已选的旧球队故事。") || general.Contains("已选的旧球员故事。") ||
+                    !player.Contains("已选的旧球员故事。") || player.Contains("未选的旧故事。"))
+                    throw new InvalidDataException("Game-only replacement must retain just the web choices previously selected for each group.");
+            }
             if (attempts != 3 || (await BackgroundPlaybackCheck.Write(reopened, scope, 0)).Contains(story))
                 throw new InvalidDataException("Retry only once and never authorize a new web row from game-only recovery.");
             return;

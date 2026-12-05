@@ -51,7 +51,7 @@ internal sealed class BackgroundSearchClient
             !existing.Any(e => e.Kind == group.Key && e.Subject == key && e.Source == "web"))) ||
             recent.Any(e => now - e.CheckedUtc >= TimeSpan.FromDays(7)));
         string MatchInput(object nativeSearch, bool liveSearch, LibraryEntry[] prior) => JsonSerializer.Serialize(new { match = scope.GameEvidence(), saveDate = scope.Saved?.SavedDate,
-            saved = scope.SavedFacts, seasonScope = "截至存档日期的本赛季各项赛事合计，不是单一联赛统计。球队缺失就不指定球队，不能从本场赛事或名单推断。", season = scope.Saved?.Season,
+            saved = scope.SavedFacts, seasonScope = "截至存档日期的本赛季各项赛事合计，不是单一联赛统计。球队缺失就不指定球队，不能从本场赛事或名单推断。归档年份标记不代表本赛季，不能把档案出场和赛季累计合并。", season = scope.Saved?.Season,
             meetingScope = "每条交锋只写同一场，gameDate 取该行比赛日期；按逐场日期和比分、主客队写，未给球场或赛事就不写。没有直接提供的相隔天数、时间范围或先后关系不要推断。", meetings = scope.Saved?.Meetings,
             teams = scope.Subjects.Where(s => s.Kind == "球队").Select(s => new { id = BackgroundLibrary.Subject(s), s.Name }),
             competitions = scope.Subjects.Where(s => s.Kind == "赛事").Select(s => new { id = BackgroundLibrary.Subject(s), s.Name }),
@@ -62,7 +62,7 @@ internal sealed class BackgroundSearchClient
             "以游戏比赛日期为叙述时点，存档日期只说明资料截至何时，查证日期不是新闻发生日。处理重复和冲突时以本存档为准，现实报道不得补写缺失的比赛数据。明确晚于本场游戏日期的现实事件，不作为本场背景新增或选用。报道发布日期晚于本场，仍可支持更早发生的事实；分别保留事件日期和发布日期。写往事保留已知年代或日期，避免把现实报道中的“今天”“目前”写成本场现状。只返回一个 JSON 对象：{\"players\":[],\"teams\":[],\"competitions\":[],\"general\":[],\"byPlayer\":{}}。前三个数组分别放球员、球队、赛事的变更。不改的旧条目省略。多条重复时保留或替换一条并移除其余。" +
             "每个变更形如 {\"action\":\"add\",\"id\":\"a1\",\"subject\":\"本场对象的id\",\"text\":\"可单独朗读的一条中文背景，必要时点出人名和时间\",\"source\":\"game或web\",\"title\":\"来源标题\",\"url\":null,\"gameDate\":null,\"saveDate\":null,\"eventDate\":null,\"publishedDate\":null,\"freshness\":\"long或recent\"}。subject 始终为字符串，对应输入的球队、赛事或球员 id。add 用本次唯一临时编号；replace 和 remove 用旧条目 id；remove 只需 action、id。游戏条目注明存档日期，网页注明标题和网址。四个日期分别是游戏事件、存档、现实事件、网页发布，未知填 null，知道多少精度就写多少。仅网页填 freshness。" +
             "general 是本场通用条目的 id 数组，byPlayer 以球员 id 字符串为键，其数组按优先程度列出适合该球员镜头的条目 id。清单可用旧编号和本次新增编号，无变更也交付清单。本次确实联网复查过的原有条目，请在额外的 checked 数组中返回其编号，即使无变更。正文每条最多100个普通字符，优先保留存档条目，变更正文合计以350字以内为目标，最多400，整份回复最多4000。只有存档、旧库和网页都没有适用于本场的资料时，才返回全空。";
-        async Task<Reply> Send(string system, string input, bool search, bool searchOnly = false, bool mixedDraft = false)
+        async Task<Reply> Send(string system, string input, bool search, bool searchOnly = false, bool mixedDraft = false, bool priorSearch = false)
         {
             var watch = System.Diagnostics.Stopwatch.StartNew();
             using var request = new HttpRequestMessage(HttpMethod.Post, settings.WriterEndpoint);
@@ -111,7 +111,7 @@ internal sealed class BackgroundSearchClient
                         text = "";
                     }
                     var searched = search && sources.Length > 0 && searchCount > 0;
-                    var revision = searchOnly ? null : ReadWithinBudget(text);
+                    var revision = searchOnly ? null : ReadWithinBudget(text, searched || priorSearch);
                     if (!searchOnly && revision == null && !(mixedDraft && (!search || searched)))
                         throw new InvalidDataException("背景整理回复超过字数。");
                     return new Reply(text, sources, searched,
@@ -174,7 +174,7 @@ internal sealed class BackgroundSearchClient
         }
         Reply reply;
         var rejected = false;
-        try { reply = await Send(instructions + guidance, input, combinedSearch, mixedDraft: hasSavedMaterial && (combinedSearch || evidence?.Searched == true)).ConfigureAwait(false); }
+        try { reply = await Send(instructions + guidance, input, combinedSearch, mixedDraft: hasSavedMaterial && (combinedSearch || evidence?.Searched == true), priorSearch: evidence?.Searched == true).ConfigureAwait(false); }
         catch (BackgroundSearchUnavailable) when (combinedSearch)
         {
             report("当前服务拒绝内置搜索，改用当前存档与已有资料整理。");
@@ -190,18 +190,22 @@ internal sealed class BackgroundSearchClient
         report(revision == null ? "混合背景回复超过字数，改为只整理存档一次。" : "混合背景回复全空，改为只整理存档一次。");
         token.ThrowIfCancellationRequested();
         var priorGame = existing.Where(e => e.Source == "game").ToArray();
-        var recovery = await Send(instructions + "本次只整理当前存档及旧游戏条目，不联网，不交付网页条目。选少量最有用的存档事实即可。",
+        const string gameInstructions = "只根据 saved、season、meetings 和旧游戏条目，写出本场有用的存档背景。选少量事实，总正文不超过350字，每条不超过100字。已有准确条目可直接引用。存在有用的新事实时，至少把一条完整的 add 放入 players、teams 或 competitions；只给编号不会入库。" +
+            "球员身份只作索引，保留存档日期及输入的统计范围；每条交锋按一场的日期、主客队、比分写。未给的信息留空。只返回以下形式的一个 JSON，不联网。尖括号必须换成输入的真实值：" +
+            "{\"players\":[],\"teams\":[{\"action\":\"add\",\"id\":\"g1\",\"subject\":\"<球队id字符串>\",\"text\":\"<单场交锋的存档事实>\",\"source\":\"game\",\"title\":\"存档\",\"gameDate\":\"<该场日期>\",\"saveDate\":\"<存档日期>\"}],\"competitions\":[],\"general\":[\"g1\"],\"byPlayer\":{}}。" +
+            "球员资料放 players，并在 byPlayer 按球员编号选用。general 和 byPlayer 只能引用本次实际添加或输入已有的编号。";
+        var recovery = await Send(gameInstructions,
             MatchInput(null, false, priorGame), false).ConfigureAwait(false);
         var gameRevision = recovery.Revision;
         if (gameRevision.Changes().Any(r => (r?.Action is "replace" or "remove") && !priorGame.Any(e => e.Id == r.Id)))
             throw new InvalidDataException("只整理存档时不能改动未提供的旧条目。");
-        return gameRevision with { Searched = false, ToolFailed = true };
+        return gameRevision with { Searched = false, ToolFailed = true, GameOnlyRecovery = true };
     }
 
     private static string Shorten(string value, int length) =>
         value == null || value.Length <= length ? value : value[..(char.IsHighSurrogate(value[length - 1]) ? length - 1 : length)];
 
-    private static BackgroundRevision ReadWithinBudget(string answer)
+    private static BackgroundRevision ReadWithinBudget(string answer, bool searched)
     {
         if (answer.EnumerateRunes().Count() > 4000) return null;
         var fence = answer.LastIndexOf("```json", StringComparison.OrdinalIgnoreCase);
@@ -221,13 +225,7 @@ internal sealed class BackgroundSearchClient
                 using var document = JsonDocument.Parse(candidate);
                 var revision = document.RootElement.Deserialize<BackgroundRevision>(BackgroundLibrary.Json) ??
                     throw new InvalidDataException("背景整理回复缺少变更。");
-                var total = 0;
-                foreach (var row in revision.Changes())
-                {
-                    var length = row?.Text?.EnumerateRunes().Count() ?? 0;
-                    total += length;
-                    if (length > 100 || total > 400) return null;
-                }
+                if (!revision.WithinProseBudget(searched)) return null;
                 return revision;
             }
             catch (JsonException) { }

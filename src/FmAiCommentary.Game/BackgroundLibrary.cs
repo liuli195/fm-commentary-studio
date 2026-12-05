@@ -34,12 +34,29 @@ internal sealed record LibraryEntry(string Id, string Kind, string Subject, stri
 }
 internal sealed record BackgroundSelection(string[] General, Dictionary<int, string[]> Players);
 internal sealed record LibraryChange(string Action, string Id, string Subject, string Text, string Source, string Title,
-    string Url, string GameDate, string SaveDate, string EventDate, string PublishedDate, string Freshness);
+    string Url, string GameDate, string SaveDate, string EventDate, string PublishedDate, string Freshness)
+{
+    internal bool HasSource(bool searched) => Source != "web" || searched && !string.IsNullOrWhiteSpace(Title) &&
+        Uri.TryCreate(Url, UriKind.Absolute, out var address) && address.Scheme is "http" or "https";
+}
 internal sealed record BackgroundRevision(LibraryChange[] Players, LibraryChange[] Teams, LibraryChange[] Competitions,
     string[] General, Dictionary<int, string[]> ByPlayer)
 {
     internal IEnumerable<LibraryChange> Changes() => (Players ?? Array.Empty<LibraryChange>())
         .Concat(Teams ?? Array.Empty<LibraryChange>()).Concat(Competitions ?? Array.Empty<LibraryChange>());
+    internal bool WithinProseBudget(bool searched)
+    {
+        var total = 0;
+        foreach (var row in Changes().Where(r => (r?.Action is "add" or "replace") && r.HasSource(searched)))
+        {
+            var length = row.Text?.EnumerateRunes().Count() ?? 0;
+            total += length;
+            if (length > 100 || total > 400) return false;
+        }
+        return true;
+    }
+    [System.Text.Json.Serialization.JsonIgnore]
+    internal bool GameOnlyRecovery { get; init; }
     public string[] Checked { get; init; }
     [System.Text.Json.Serialization.JsonIgnore]
     internal bool Searched { get; init; }
@@ -134,6 +151,7 @@ internal sealed record BackgroundLibrary(Dictionary<string, LibraryEntry> Entrie
         if (revision.Players == null || revision.Teams == null || revision.Competitions == null ||
             revision.General == null || revision.ByPlayer == null)
             throw new InvalidDataException("背景整理回复缺少变更或选材清单。");
+        if (!revision.WithinProseBudget(revision.Searched)) throw new InvalidDataException("背景整理正文超过字数。");
         if (revision.ToolFailed && revision.Players.Length == 0 && revision.Teams.Length == 0 &&
             revision.Competitions.Length == 0 && revision.General.Length == 0 && revision.ByPlayer.Count == 0)
             return WithVersion(scope);
@@ -158,8 +176,7 @@ internal sealed record BackgroundLibrary(Dictionary<string, LibraryEntry> Entrie
                 known.Remove(row.Id);
                 continue;
             }
-            if (row.Source == "web" && (!revision.Searched || string.IsNullOrWhiteSpace(row.Title) ||
-                !Uri.TryCreate(row.Url, UriKind.Absolute, out var source) || source.Scheme is not ("http" or "https")))
+            if (!row.HasSource(revision.Searched))
             {
                 missingWebEvidence |= !revision.Searched;
                 continue;
@@ -189,13 +206,21 @@ internal sealed record BackgroundLibrary(Dictionary<string, LibraryEntry> Entrie
             return (this with { Entries = entries }).WithVersion(scope);
         if (!Matches.TryGetValue(scope.MatchKey, out var previous))
             Matches.TryGetValue(CanonicalMatchKey(scope), out previous);
-        if (general.Length == 0 && (missingWebEvidence || revision.General.Length > 0))
+        if (revision.GameOnlyRecovery && previous != null)
+        {
+            string[] KeepSelectedWeb(string[] selected, string[] earlier) => selected.Concat(Resolve(earlier)
+                .Where(id => entries[id].Source == "web")).Distinct().ToArray();
+            general = KeepSelectedWeb(general, previous.General);
+            foreach (var pair in previous.Players.Where(p => objects["player"].Contains(p.Key.ToString())))
+                byPlayer[pair.Key] = KeepSelectedWeb(byPlayer.GetValueOrDefault(pair.Key) ?? Array.Empty<string>(), pair.Value);
+        }
+        if (!revision.GameOnlyRecovery && general.Length == 0 && (missingWebEvidence || revision.General.Length > 0))
         {
             var retained = previous?.General ?? (missingWebEvidence
                 ? previousEntries.Where(e => e.Kind != "player").Select(e => e.Id).ToArray() : Array.Empty<string>());
             general = Resolve(retained);
         }
-        if (missingWebEvidence)
+        if (missingWebEvidence && !revision.GameOnlyRecovery)
         {
             foreach (var id in byPlayer.Where(pair => pair.Value.Length == 0).Select(pair => pair.Key).ToArray())
                 byPlayer.Remove(id);
