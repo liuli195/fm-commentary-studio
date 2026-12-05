@@ -210,7 +210,7 @@ internal static class UsageCheck
                 await releaseLookup.Task.WaitAsync(token);
                 return new(HttpStatusCode.OK)
                 {
-                    Content = new StringContent("""{"id":"resp_late","status":"completed","usage":{"input_tokens":99,"input_tokens_details":{"cached_tokens":2},"output_tokens":1}}""")
+                    Content = new StringContent("""{"id":"resp_late","status":"completed","usage":{"input_tokens":3,"input_tokens_details":{"cached_tokens":2},"output_tokens":1}}""")
                 };
             }
             return new(HttpStatusCode.OK)
@@ -230,6 +230,16 @@ internal static class UsageCheck
         if (await lateLedger.FlushOnExitAsync(TimeSpan.FromSeconds(3)) != (true, 0) ||
             await lateLedger.ReadAsync(0) is not { Input: 3, Output: 1, UnknownInput: 0, Cache: { Read: 2, Missed: 1 } })
             throw new Exception("后台回查结束应将同一笔的用量补到账本。");
+
+        var supplement = lateLedger.BeginText(true).Sent();
+        supplement(10, null);
+        supplement(99, 2, cacheRead: 8, cacheWrite: 8);
+        supplement(10, 20, cacheRead: 4, cacheWrite: 3);
+        supplement(10, 20, cacheRead: 9, cacheWrite: 9);
+        var reopened = new UsageLedger(Path.Combine(directory, "late"), () => now);
+        if (!await lateLedger.FlushAsync() || await reopened.ReadAsync(0) is not
+            { Input: 13, Output: 3, Cache: { Read: 6, Missed: 7, Written: 3 } })
+            throw new Exception("重复回报只补齐相同输入的缺项，不重算已记录的用量和缓存。");
 
         var noStoreLedger = new UsageLedger(Path.Combine(directory, "not-stored"), () => now);
         var noStoreLookups = 0;

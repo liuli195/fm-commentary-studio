@@ -270,15 +270,22 @@ internal sealed class UsageLedger
                     pendingTextFinished = new(TaskCreationOptions.RunContinuationsAsynchronously);
                 Add(entry);
             }
-            int completed = 0;
+            Entry completed = null;
             return (input, output, reason, cacheRead, cacheWrite) =>
             {
-                if (Interlocked.Exchange(ref completed, 1) != 0) return;
+                var missingReason = input.HasValue && output.HasValue ? null : reason ?? "服务未返回完整用量";
+                var report = entry with { Kind = "textUsage", Input = input, Output = output, UsageReason = missingReason,
+                    CacheRead = cacheRead, CacheWrite = cacheWrite };
+                lock (gate)
+                {
+                    var first = completed == null;
+                    var merged = first ? report : MergeTextUsage(completed, report);
+                    if (merged == completed) return;
+                    Add(completed = merged);
+                    if (!first) return;
+                }
                 try
                 {
-                    var missingReason = input.HasValue && output.HasValue ? null : reason ?? "服务未返回完整用量";
-                    Add(entry with { Kind = "textUsage", Input = input, Output = output, UsageReason = missingReason,
-                        CacheRead = cacheRead, CacheWrite = cacheWrite });
                     var status = missingReason == null ? "" : $"，原因：{missingReason}";
                     var match = entry.Match.HasValue ? $"，场次 {entry.Match}" : "";
                     var cache = cacheRead.HasValue || cacheWrite.HasValue
@@ -459,7 +466,18 @@ internal sealed class UsageLedger
     {
         var written = entry.CacheWrite is >= 0 ? entry.CacheWrite : null;
         return entry.Input is int input && entry.CacheRead is int read && read >= 0 && read <= input
-            ? new(read, input - read, written) : new(null, null, written);
+            ? new(read, input - read, written) : new(entry.CacheRead == 0 ? 0 : null, null, written);
+    }
+
+    private static Entry MergeTextUsage(Entry known, Entry incoming)
+    {
+        var input = known.Input ?? incoming.Input;
+        var output = known.Output ?? incoming.Output;
+        var sameInput = !known.Input.HasValue || !incoming.Input.HasValue || known.Input == incoming.Input;
+        return known with { Input = input, Output = output,
+            CacheRead = known.CacheRead ?? (sameInput ? incoming.CacheRead : null),
+            CacheWrite = known.CacheWrite ?? (sameInput ? incoming.CacheWrite : null),
+            UsageReason = input.HasValue && output.HasValue ? null : incoming.UsageReason ?? known.UsageReason };
     }
 
     private static Dictionary<string, long> MissingTextReasons(IEnumerable<Entry> entries) => entries
@@ -492,13 +510,13 @@ internal sealed class UsageLedger
                     continue;
                 }
                 if (entry.Kind == "textReceipt")
-                    seen[entry.Id] = sent with { Receipt = entry.Receipt, Input = entry.Receipt?.Input ?? sent.Input,
-                        Output = entry.Receipt?.Output ?? sent.Output, CacheRead = entry.Receipt?.CacheRead ?? sent.CacheRead,
-                        CacheWrite = entry.Receipt?.CacheWrite ?? sent.CacheWrite };
-                else if (sent.Kind == "textSent")
-                    seen[entry.Id] = sent with { Kind = "text", Input = entry.Input ?? sent.Input, Output = entry.Output ?? sent.Output,
-                        UsageReason = entry.UsageReason, CacheRead = entry.CacheRead ?? sent.CacheRead,
-                        CacheWrite = entry.CacheWrite ?? sent.CacheWrite };
+                    seen[entry.Id] = MergeTextUsage(sent, entry with
+                    {
+                        Input = entry.Receipt?.Input, Output = entry.Receipt?.Output, CacheRead = entry.Receipt?.CacheRead,
+                        CacheWrite = entry.Receipt?.CacheWrite
+                    }) with { Receipt = entry.Receipt };
+                else
+                    seen[entry.Id] = MergeTextUsage(sent, entry) with { Kind = "text" };
             }
             else seen.TryAdd(entry.Id, entry);
         }

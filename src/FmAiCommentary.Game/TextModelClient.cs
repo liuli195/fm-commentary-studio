@@ -38,8 +38,12 @@ internal sealed class TextModelClient
 {
     private readonly record struct TextUsage(int? Input, int? Output, int? CacheRead, int? CacheWrite)
     {
-        internal TextUsage FillMissing(TextUsage other) => new(
-            Input ?? other.Input, Output ?? other.Output, CacheRead ?? other.CacheRead, CacheWrite ?? other.CacheWrite);
+        internal TextUsage FillMissing(TextUsage other)
+        {
+            var sameInput = !Input.HasValue || !other.Input.HasValue || Input == other.Input;
+            return new(Input ?? other.Input, Output ?? other.Output,
+                CacheRead ?? (sameInput ? other.CacheRead : null), CacheWrite ?? (sameInput ? other.CacheWrite : null));
+        }
     }
 
     private readonly HttpClient http;
@@ -295,12 +299,8 @@ internal sealed class TextModelClient
         {
             var cacheRead = UsageCount(usage, "cache_read_input_tokens");
             var cacheWrite = UsageCount(usage, "cache_creation_input_tokens");
-            foreach (var field in new[] { "cache_creation_input_tokens", "cache_read_input_tokens" })
-                if (usage.TryGetProperty(field, out var item) && item.ValueKind != JsonValueKind.Null)
-                {
-                    var count = UsageCount(usage, field);
-                    input = count <= int.MaxValue - input ? input + count : null;
-                }
+            input = AddCacheInput(AddCacheInput(input, usage, "cache_read_input_tokens", cacheRead),
+                usage, "cache_creation_input_tokens", cacheWrite);
             return new(input, output, cacheRead, cacheWrite);
         }
         // Pi's provider mapping covers the alternate cache fields used by compatible services.
@@ -314,4 +314,10 @@ internal sealed class TextModelClient
     private static int? UsageCount(JsonElement usage, string field) =>
         usage.ValueKind == JsonValueKind.Object && usage.TryGetProperty(field, out var item) &&
         item.ValueKind == JsonValueKind.Number && item.TryGetInt32(out var number) && number >= 0 ? number : null;
+
+    private static int? AddCacheInput(int? input, JsonElement usage, string field, int? count)
+    {
+        if (!usage.TryGetProperty(field, out var item) || item.ValueKind == JsonValueKind.Null) return input;
+        return count <= int.MaxValue - input ? input + count : null;
+    }
 }

@@ -715,11 +715,11 @@ public sealed partial class MatchPlaybackProbe
         foreach (var row in match.Models)
         {
             var line = SettingsBar(modelRows);
-            line.style.alignItems = Align.Center;
+            var voice = row.Kind == "voice";
+            line.style.alignItems = voice ? Align.Center : Align.FlexStart;
             line.style.paddingTop = line.style.paddingBottom = 11;
             line.style.borderTopWidth = 1;
             line.style.borderTopColor = SettingsRule;
-            var voice = row.Kind == "voice";
             var model = MatchTableColumn(line, 4);
             var kind = MatchDetailText(model, voice ? "配音模型" : "解说模型");
             kind.style.color = SettingsMuted;
