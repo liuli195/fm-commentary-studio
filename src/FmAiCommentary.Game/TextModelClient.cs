@@ -55,16 +55,7 @@ internal sealed class TextModelClient
             throw new InvalidDataException("请在配置中填好写词地址和模型名。");
         using var request = new HttpRequestMessage(HttpMethod.Post, endpoint);
         var anthropic = choice.ApiType == ModelChoice.AnthropicMessages;
-        if (choice.ApiKey.Any(char.IsControl))
-            throw new InvalidDataException("请检查密钥，去掉换行或控制字符。");
-        if (anthropic)
-        {
-            if (string.IsNullOrWhiteSpace(choice.ApiKey)) throw new InvalidDataException("请填写解说模型的访问密钥。");
-            request.Headers.Add("x-api-key", choice.ApiKey);
-            request.Headers.Add("anthropic-version", "2023-06-01");
-        }
-        else if (!string.IsNullOrWhiteSpace(choice.ApiKey))
-            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", choice.ApiKey);
+        Authorize(request, choice.ApiType, choice.ApiKey);
         const int testOutputLimit = 256;
         var payload = new Dictionary<string, object> { ["model"] = choice.Model };
         switch (choice.ApiType)
@@ -87,11 +78,25 @@ internal sealed class TextModelClient
         request.Content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json");
         return await SendWithUsageAsync(http, request, choice.ApiType,
             beginUsage?.Invoke(connectionTest || backgroundWork, choice.Model, connectionTest ? null : matchId), cancellation,
-            response => new TextModelRejection(choice, response.StatusCode),
+            (response, _) => new TextModelRejection(choice, response.StatusCode),
             (root, output) => ReadLine(choice.ApiType, root, output, connectionTest), explainCancellation, finishSentRequest).ConfigureAwait(false);
     }
 
-    private static string ReadLine(string format, JsonElement root, JsonElement[] output, bool connectionTest)
+    internal static void Authorize(HttpRequestMessage request, string format, string key)
+    {
+        if (key?.Any(char.IsControl) == true)
+            throw new InvalidDataException("请检查密钥，去掉换行或控制字符。");
+        if (format == ModelChoice.AnthropicMessages)
+        {
+            if (string.IsNullOrWhiteSpace(key)) throw new InvalidDataException("请填写解说模型的访问密钥。");
+            request.Headers.Add("x-api-key", key);
+            request.Headers.Add("anthropic-version", "2023-06-01");
+        }
+        else if (!string.IsNullOrWhiteSpace(key))
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key);
+    }
+
+    internal static string ReadLine(string format, JsonElement root, JsonElement[] output, bool connectionTest)
     {
         if (format == ModelChoice.Responses)
         {
@@ -132,7 +137,7 @@ internal sealed class TextModelClient
     }
 
     internal static async Task<T> SendWithUsageAsync<T>(HttpClient http, HttpRequestMessage request, string format,
-        RecordTextDispatch tracking, CancellationToken cancellation, Func<HttpResponseMessage, Exception> reject,
+        RecordTextDispatch tracking, CancellationToken cancellation, Func<HttpResponseMessage, JsonElement, Exception> reject,
         Func<JsonElement, JsonElement[], T> read, Func<string> explainCancellation, Func<bool> finishSentRequest = null)
     {
         cancellation.ThrowIfCancellationRequested();
@@ -188,7 +193,7 @@ internal sealed class TextModelClient
             catch (Exception error) when (rejected.HasValue &&
                 (error is JsonException or HttpRequestException or IOException ||
                  error is OperationCanceledException && !cancellation.IsCancellationRequested)) { }
-            if (rejected.HasValue) throw reject(response);
+            if (rejected.HasValue) throw reject(response, reply.Root);
             return read(reply.Root, reply.Items);
         }
         catch (Exception error)

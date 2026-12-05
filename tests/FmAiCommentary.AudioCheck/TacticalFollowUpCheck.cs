@@ -162,6 +162,18 @@ internal static class TacticalFollowUpCheck
         var version = SaveFileVersion.Read(temp.Path);
         previous.Prepare(version, names);
         await BackgroundPreparationCheck.Until(() => previous.Ready(version) == saved, "The initial saved roster did not finish.");
+        var refreshed = new TaskCompletionSource<SavedMatchHistory>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var newFile = version with { Size = version.Size + 1 };
+        var savingReader = new SaveHistoryReader(temp.Path, (requested, _, _) => requested == version ? Task.FromResult(saved) : refreshed.Task);
+        savingReader.Prepare(version, names);
+        await BackgroundPreparationCheck.Until(() => savingReader.Ready(version) == saved, "Initial version was not ready.");
+        savingReader.PauseForSave();
+        Check(savingReader.Ready(version) == saved, "Pausing disk reads removed the live match summary.");
+        savingReader.Prepare(newFile, names, version);
+        Check(savingReader.Ready(newFile) == saved, "Waiting for a trusted resave must preserve the previous good summary.");
+        refreshed.SetResult(saved with { SavedDate = "2027-02-03" });
+        await BackgroundPreparationCheck.Until(() => savingReader.Ready(newFile)?.SavedDate == "2027-02-03", "The trusted revision did not replace the old summary.");
+        savingReader.Reset();
         var extra = new MatchPlayer(81, "Away", "迟到球员");
         previous.Prepare(version, names.Append(extra).ToArray());
         Check(previous.Ready(version) == saved, "Expanding the same save's squad dropped the already verified history while rereading.");
@@ -191,6 +203,16 @@ internal static class TacticalFollowUpCheck
         Check(session.CurrentFile == null, "A load request alone cannot authorize reading the file.");
         session.Observe(true, false);
         Check(session.CurrentFile?.Path == temp.Path, "The loaded career should establish a versioned file.");
+        var loadedCareer = session.CareerVersion;
+        session.Saving(temp.Path);
+        System.IO.File.AppendAllText(temp.Path, "same active career");
+        Check(session.CurrentFile == loadedCareer, "A save already being rewritten must retain its trusted in-memory version.");
+        session.Saved();
+        Check(session.CurrentFile == SaveFileVersion.Read(temp.Path) && session.CareerVersion == loadedCareer,
+            "A game-confirmed save to the active path must expose the updated file without starting a new career.");
+        System.IO.File.AppendAllText(temp.Path, "external overwrite");
+        session.Saved();
+        Check(session.CurrentFile == null, "An external rewrite without a matching game save must stay unavailable.");
         Check(!session.ShouldPollCommentary(false, false, true) && session.ShouldPollCommentary(true, true, false) &&
             session.CurrentFile == null, "Re-enabling after creating a new career retained the previous save.");
         session.Loading(temp.Path, false);

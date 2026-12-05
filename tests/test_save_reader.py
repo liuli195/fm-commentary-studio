@@ -22,3 +22,21 @@ class SaveHistoryTest(TestCase):
                 "SavedDate": "2027-02-02", "People": [{"PlayerId": 22, "FullName": "Lin Hai", "BirthDate": "1998-02-04"}],
                 "Rows": [
                     {"PlayerId": 22, "ClubId": 11, "Club": "Club 11", "Appearances": 2, "ArchiveYear": 2026}]})
+
+    def test_season_and_previous_meeting_use_only_confirmed_match_clubs(self):
+        career = MagicMock()
+        career.info = SimpleNamespace(build="27.1.1+2511875", game_date=date(2027, 2, 2))
+        career.players.return_value = [SimpleNamespace(uid=i, unique_id=i, full_name=None, birth_date=None,
+            club_uid=i, club_name=f"Club {i}") for i in (11, 22)]
+        career.player_season_stats.return_value = [SimpleNamespace(player_uid=11, club_uid=11, club_name="Club 11",
+            kind="overall", starts=4, substitute_appearances=1, goals=3, assists=1, average_rating=7.3)]
+        career.fixtures.return_value = [SimpleNamespace(home_club_uid=11, away_club_uid=22, home_club_name="Club 11",
+            away_club_name="Club 22", home_team_slot=0, away_team_slot=0, date=date(2027,1,10),
+            played=True, home_goals=2, away_goals=0, competition_name="Cup")]
+        package = MagicMock()
+        package.open.return_value.__enter__.return_value = career
+        with patch.dict("sys.modules", fmsave=package):
+            summary = read_history("example.fm", {11,22}, {11}, {22})
+        self.assertEqual(summary["Season"][0]["Goals"], 3)
+        self.assertEqual(summary["Meetings"][0]["AwayGoals"], 0)
+        self.assertEqual(summary["Meetings"][0]["Date"], "2027-01-10")

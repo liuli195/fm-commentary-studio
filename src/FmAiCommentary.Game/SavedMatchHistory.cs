@@ -16,15 +16,9 @@ internal sealed record SavedMatchFact(string 存档日期, int 球员编号, str
 
 internal sealed record SavedMatchHistory(string SavedDate, SavedLeagueAppearance[] Rows, SavedPersonIdentity[] People = null)
 {
+    public System.Text.Json.JsonElement? Season { get; init; }
+    public System.Text.Json.JsonElement? Meetings { get; init; }
     internal static string CalendarDate(int year, int month, int day) => new DateTime(year, month, day).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
-
-    internal int? FormerClub(int playerId, string opponent, long opponentId)
-    {
-        if (opponent == null || Rows == null) return null;
-        var clubs = Rows.Where(row => row?.PlayerId == playerId && row.ClubId > 0 && row.Club == opponent &&
-            (opponentId == 0 || row.ClubId == opponentId) && row.Appearances > 0).Select(row => row.ClubId).Distinct().Take(2).ToArray();
-        return clubs.Length == 1 ? clubs[0] : null;
-    }
 
     internal SavedMatchFact[] For(string matchDate, IReadOnlyList<MatchPlayer> roster)
     {
