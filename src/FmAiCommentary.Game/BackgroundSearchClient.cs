@@ -120,9 +120,8 @@ internal sealed class BackgroundSearchClient
                 var tool = new JsonObject { ["type"] = settings.UsesFlashSearch ? "deepseek_web_search" : "web_search_20250305" };
                 if (settings.ApiType == ModelChoice.AnthropicMessages)
                     tool["name"] = settings.UsesFlashSearch ? "deepseek_web_search" : "web_search";
-                if (settings.UsesFlashSearch)
-                    body["thinking"] = new JsonObject { ["type"] = "disabled" };
-                else
+                body["thinking"] = new JsonObject { ["type"] = "disabled" };
+                if (!settings.UsesFlashSearch)
                     tool["max_uses"] = 1;
                 body["tools"] = new JsonArray(tool);
             }
