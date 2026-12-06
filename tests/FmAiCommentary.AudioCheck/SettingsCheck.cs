@@ -694,6 +694,9 @@ internal static class SettingsCheck
         File.WriteAllText(initialPath, fresh.ToJsonString());
         Check(!PluginConfiguration.Load(initialPath).RequiresVoiceApproval,
             "First-time manual setup while enabled must still allow initialization.");
+        File.WriteAllText(initialPath, fresh.ToJsonString());
+        Check(PluginConfiguration.Load(initialPath, ready).RequiresVoiceApproval,
+            "Recreating the config must not automatically approve a voice different from the verified recording library.");
     }
 
     private static async Task CheckRebuildConfirmation(string path)

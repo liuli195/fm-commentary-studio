@@ -368,7 +368,8 @@ internal sealed class PluginConfiguration
             var current = new PluginConfiguration(root) { savedContents = original };
             if (current.approvedVoice == null && (!current.Enabled || current.SelectedVoice != null))
             {
-                root["voicePreparationApproval"] = current.Enabled ? VoiceApproval(current.SelectedVoice) : "";
+                root["voicePreparationApproval"] = current.Enabled &&
+                    (ready == null || ReadyVoiceMatches(ready, current.SelectedVoice)) ? VoiceApproval(current.SelectedVoice) : "";
                 return Save(path, root, original);
             }
             if (current.VoiceRebuild is { PausedForSettings: false } && current.ApplicableVoiceRebuild == null)
@@ -452,8 +453,7 @@ internal sealed class PluginConfiguration
         }
         if (config.approvedVoice == null && config.SelectedVoice is { } existingVoice)
         {
-            var readySignature = ready == null ? null : StarterDrafts.VoiceSignature(existingVoice.VoiceSignature, ready.DraftKey);
-            root["voicePreparationApproval"] = readySignature != null && ready.VoiceKey == BaseVoiceCache.VoiceKey(readySignature)
+            root["voicePreparationApproval"] = ReadyVoiceMatches(ready, existingVoice)
                 ? VoiceApproval(existingVoice) : "";
         }
         else if (config.approvedVoice == null && !config.Enabled) root["voicePreparationApproval"] = "";
@@ -473,6 +473,9 @@ internal sealed class PluginConfiguration
             notices.Add($"{error} 已保留该配置，补齐后可重新选择。");
         }
     }
+
+    private static bool ReadyVoiceMatches(ReadyStarterProfile ready, ModelChoice voice) =>
+        ready != null && ready.VoiceKey == BaseVoiceCache.VoiceKey(StarterDrafts.VoiceSignature(voice.VoiceSignature, ready.DraftKey));
 
     private static void ConvertLegacy(JsonObject root, string oldKey, string key, Func<decimal, decimal> convert, bool integer)
     {
