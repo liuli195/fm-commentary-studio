@@ -52,6 +52,8 @@ public sealed partial class MatchPlaybackProbe
     private Action<CatalogModel[]> showModelCatalog;
     private Task<bool> voiceSaveCheck;
     private string voiceSaveDraft;
+    private Task<VoiceRebuildPlan> rebuildPlanRead;
+    private PluginConfiguration rebuildPlanConfig;
     private Toggle rebuildVoice;
     private bool rebuildRequested;
     private VisualElement settingsBody;
@@ -113,6 +115,7 @@ public sealed partial class MatchPlaybackProbe
         ReadSettingsInputs();
         UpdateModelCatalog();
         UpdateVoiceSaveCheck();
+        UpdateRebuildPlan();
         RefreshConnections();
         if (settingsTab == SettingsTab.Usage) RefreshUsage();
         SizeSettingsPanel();
@@ -205,6 +208,8 @@ public sealed partial class MatchPlaybackProbe
         CancelModelCatalog();
         voiceSaveCheck = null;
         voiceSaveDraft = null;
+        rebuildPlanRead = null;
+        rebuildPlanConfig = null;
         RemoveDiagnosticOverlay();
         if (settingsPanel != null && !settingsPanel.WasCollected && settingsPanel.parent != null)
             settingsPanel.RemoveFromHierarchy();
@@ -1495,7 +1500,7 @@ public sealed partial class MatchPlaybackProbe
         if (style) settingsStyleEdited = (string)settingsDraft["commentaryStyle"] != (string)savedSettingsView["commentaryStyle"];
         else settingsServicesEdited = new[] { "textModels", "activeTextModel", "voiceProfiles", "activeVoiceProfile" }
             .Any(key => settingsDraft[key].ToJsonString() != savedSettingsView[key].ToJsonString());
-        settingsSaveButton?.SetEnabled(settingsTab == SettingsTab.Style ? settingsStyleEdited : settingsServicesEdited);
+        settingsSaveButton?.SetEnabled(settingsTab == SettingsTab.Style ? settingsStyleEdited && rebuildPlanRead == null : settingsServicesEdited);
         if (style && rebuildVoice != null)
         {
             rebuildVoice.style.display = settingsStyleEdited ? DisplayStyle.Flex : DisplayStyle.None;
@@ -1619,6 +1624,7 @@ public sealed partial class MatchPlaybackProbe
 
     private void SaveSettings()
     {
+        if (settingsTab == SettingsTab.Style && rebuildPlanRead != null) return;
         if (settingsTab == SettingsTab.Style && rebuildRequested && settingsStyleEdited)
         {
             if (runningRebuild != null || configuration.SelectedTextModel == null ||
@@ -1634,9 +1640,12 @@ public sealed partial class MatchPlaybackProbe
             {
                 var oldKey = voiceLock.ActiveVoiceKey ??
                     (requestedVoiceSignature == null ? null : BaseVoiceCache.VoiceKey(requestedVoiceSignature));
-                var plan = VoiceRebuildPlan.Create((string)settingsDraft["commentaryStyle"], configuration.SelectedTextModel,
-                    configuration.SelectedVoice, baseVoiceCache.ReadRebuildSources(oldKey));
-                CommitSettings(plan);
+                var style = (string)settingsDraft["commentaryStyle"];
+                var current = rebuildPlanConfig = configuration;
+                settingsSaveButton?.SetEnabled(false);
+                rebuildPlanRead = Task.Run(() => VoiceRebuildPlan.Create(style, current.SelectedTextModel,
+                    current.SelectedVoice, baseVoiceCache.ReadRebuildSources(oldKey)));
+                _ = rebuildPlanRead.ContinueWith(task => { _ = task.Exception; }, TaskScheduler.Default);
             });
             return;
         }
@@ -1662,6 +1671,24 @@ public sealed partial class MatchPlaybackProbe
         voiceSaveDraft = settingsDraft.ToJsonString();
         settingsSaveButton?.SetEnabled(false);
         voiceSaveCheck = Task.Run(() => baseVoiceCache.HasPreparedStarters(signature, lines, legacy));
+    }
+
+    private void UpdateRebuildPlan()
+    {
+        if (rebuildPlanRead?.IsCompleted != true) return;
+        var completed = rebuildPlanRead;
+        var savedConfig = rebuildPlanConfig;
+        rebuildPlanRead = null;
+        rebuildPlanConfig = null;
+        if (settingsTab != SettingsTab.Style || !rebuildRequested) return;
+        if (completed.IsCompletedSuccessfully && ReferenceEquals(savedConfig, configuration) &&
+            completed.Result.Style == ((string)settingsDraft["commentaryStyle"]).Trim())
+        {
+            CommitSettings(completed.Result);
+            return;
+        }
+        configMessage = completed.IsFaulted ? "暂时无法读取原录音库，请稍后重新确认。" : "重录设置已变更，请重新确认。";
+        RenderSettings();
     }
 
     private void UpdateVoiceSaveCheck()
