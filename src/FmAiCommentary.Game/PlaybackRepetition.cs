@@ -25,7 +25,7 @@ internal sealed class PlaybackRepetition
     private readonly Dictionary<string, (CommentaryScene Scene, int Count)> unmet = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, HashSet<string>> shortageInventory = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<(string Position, string Source, int Clock, int Index)> unmetEvents = new();
-    private int crossMatchWindow = 6;
+    private int crossMatchWindow = PluginConfiguration.DefaultCrossMatchWindow;
 
     internal int CrossMatchWindow
     {

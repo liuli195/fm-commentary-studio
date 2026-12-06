@@ -513,7 +513,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         ResetAdaptiveConfiguration();
         if (refresh)
             StopStarterWriting();
-        repetition.CrossMatchWindow = configuration?.CrossMatchWindow ?? 6;
+        repetition.CrossMatchWindow = configuration?.CrossMatchWindow ?? PluginConfiguration.DefaultCrossMatchWindow;
         baseVoiceCache.SetGeneralCapacity((configuration?.VoiceLibraryCapacityMb ??
             PluginConfiguration.DefaultVoiceLibraryCapacityMb) * 1_000_000L);
         var choice = configuration?.SelectedVoice;
@@ -1445,7 +1445,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
             PlaybackRepetition pending = null;
             resumeHistory = voice != null && unreadVoiceHistories.Remove(voice, out pending);
             repetition = pending ?? new PlaybackRepetition();
-            repetition.CrossMatchWindow = configuration?.CrossMatchWindow ?? 6;
+            repetition.CrossMatchWindow = configuration?.CrossMatchWindow ?? PluginConfiguration.DefaultCrossMatchWindow;
             sentenceAliasCatalog = null;
         }
         pendingHistoryVoice = voice;

@@ -54,6 +54,8 @@ internal sealed class PluginConfiguration
     internal static double DefaultTacticalAnalysisInterval => ReadInterval(Defaults, "tacticalAnalysisIntervalSeconds");
     internal static double DefaultHighlightFollowUpWindow => ReadInterval(Defaults, "highlightFollowUpWindowSeconds");
     internal static int DefaultTacticalAnalysisMaxCharacters => Read<int>(Defaults, "tacticalAnalysisMaxBillableCharacters");
+    internal static int DefaultCrossMatchWindow => Read<int>(Defaults, "crossMatchWindow");
+    internal static int DefaultMatchBackgroundMaxCharacters => Read<int>(Defaults, "matchBackgroundMaxCharacters");
     internal static string DefaultReasoningEffort => Read<string>(Defaults, "reasoningEffort");
     internal string ReasoningEffort { get; }
     internal double RoutineCommentaryIntervalSeconds { get; }
