@@ -194,7 +194,7 @@ internal static class SettingsCheck
             var state = body.RootElement.GetProperty("State").GetString();
             return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(state == "Success"
                 ? """{"Result":{"Statuses":[{"SpeakerID":"S_test","Alias":"个人解说","ModelTypeDetails":[{"ModelType":5}]}],"TotalCount":1}}"""
-                : """{"Result":{"Statuses":null,"TotalCount":0}}""") };
+                : """{"Result":null}""") };
         }));
         var result = await VoiceCatalogClient.ReadAsync(http, "test-project", "test-access", "test-secret", CancellationToken.None);
         Check(result.Length == 2 && result[0] == new CatalogVoice("S_test", "个人解说", true) &&

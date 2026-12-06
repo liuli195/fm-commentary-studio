@@ -66,7 +66,8 @@ internal static class VoiceCatalogClient
                 using var response = await http.SendAsync(request, token).ConfigureAwait(false);
                 if (!response.IsSuccessStatusCode) break;
                 using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync(token).ConfigureAwait(false));
-                if (!json.RootElement.TryGetProperty("Result", out var payload) || !payload.TryGetProperty("Statuses", out var rows) ||
+                if (json.RootElement.ValueKind != JsonValueKind.Object || !json.RootElement.TryGetProperty("Result", out var payload) ||
+                    payload.ValueKind != JsonValueKind.Object || !payload.TryGetProperty("Statuses", out var rows) ||
                     rows.ValueKind != JsonValueKind.Array) break;
                 foreach (var row in rows.EnumerateArray())
                 {
@@ -77,7 +78,8 @@ internal static class VoiceCatalogClient
                     result.Add(new(id, string.IsNullOrWhiteSpace(alias) ? id : alias, true));
                 }
                 if (rows.GetArrayLength() < pageSize ||
-                    payload.TryGetProperty("TotalCount", out var total) && total.TryGetInt32(out var count) && page * pageSize >= count)
+                    payload.TryGetProperty("TotalCount", out var total) && total.ValueKind == JsonValueKind.Number &&
+                    total.TryGetInt32(out var count) && page * pageSize >= count)
                     break;
             }
         }
