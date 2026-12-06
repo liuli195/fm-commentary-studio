@@ -380,7 +380,7 @@ internal static class BackgroundPreparationCheck
             throw new InvalidDataException("The real writer must receive both old web selections and the newly organized game facts.");
     }
 
-    private static async Task CheckSameMatchModelChange(string directory)
+    private static async Task CheckSameMatchModelChange(string directory, bool failReplacement = false)
     {
         var scope = BackgroundScope.For(new FixtureDisplayNames("甲队", "乙队", "杯赛"), "2026-10-10",
             new[] { new MatchPlayer(21, "Home", "球员甲") }, null) with
@@ -393,21 +393,43 @@ internal static class BackgroundPreparationCheck
         new BackgroundLibrary(new() { [old.Id] = old },
             new() { [scope.MatchKey] = new(new[] { old.Id }, new()) }).Save(directory, publish => publish());
         var log = new ConcurrentQueue<string>();
-        var handler = new ModelSwitchHandler();
+        var handler = new ModelSwitchHandler(failReplacement);
         using var http = new HttpClient(handler);
         using var background = new MatchBackground(directory, new BackgroundSearchClient(http), log.Enqueue);
         var before = new BackgroundSearchSettings("old-model", "", "https://example.invalid/first", ModelChoice.ChatCompletions);
         var after = before with { Model = "new-model", WriterEndpoint = "https://example.invalid/second" };
         background.Prepare(scope, before);
         await handler.FirstStarted.Task.WaitAsync(TimeSpan.FromSeconds(4));
+        if (failReplacement)
+        {
+            background.Prepare(null, before);
+            await handler.FirstCanceled.Task.WaitAsync(TimeSpan.FromSeconds(4));
+            // Change and restore the setting while the previous fixture is still canceling.
+            background.Prepare(null, after);
+            background.Prepare(null, before);
+            background.Prepare(scope, before);
+        }
         background.Prepare(scope, after);
         await handler.FirstCanceled.Task.WaitAsync(TimeSpan.FromSeconds(4));
         await handler.SecondStarted.Task.WaitAsync(TimeSpan.FromSeconds(4));
+        handler.ReleaseFirst.TrySetResult();
         for (var i = 0; i < 10; i++) background.Prepare(scope, after);
         var whileWaiting = await BackgroundPlaybackCheck.Write(background, scope, 21, name: "球员甲");
         if (!whileWaiting.Contains(old.Text) || whileWaiting.Contains("换模后保留的新背景"))
             throw new InvalidDataException("Writing lost relevant existing background while the replacement request was waiting.");
         handler.ReleaseSecond.TrySetResult();
+        if (failReplacement)
+        {
+            await Until(() => log.Any(line => line.Contains("背景服务拒绝")), "The failing model did not finish.");
+            background.Prepare(null, after);
+            background.Prepare(null, before);
+            background.Prepare(scope, after);
+            if (!(await BackgroundPlaybackCheck.Write(background, scope, 21, name: "球员甲")).Contains(old.Text))
+                throw new InvalidDataException("Failed replacement or leaving the fixture discarded the old selection.");
+            var third = after with { Model = "third-model", WriterEndpoint = "https://example.invalid/third" };
+            background.Prepare(scope, third);
+            await handler.ThirdStarted.Task.WaitAsync(TimeSpan.FromSeconds(4));
+        }
         await Until(() => log.Any(line => line.Contains("本场背景整理完成") || line.Contains("背景整理失败")),
             "The replacement did not reach publication.");
         if (!log.Any(line => line.Contains("本场背景整理完成")))
@@ -421,12 +443,14 @@ internal static class BackgroundPreparationCheck
             throw new InvalidDataException("Switching again must not organize a match which has already been published.");
     }
 
-    private sealed class ModelSwitchHandler : HttpMessageHandler
+    private sealed class ModelSwitchHandler(bool failReplacement) : HttpMessageHandler
     {
         internal readonly TaskCompletionSource FirstStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal readonly TaskCompletionSource FirstCanceled = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal readonly TaskCompletionSource ReleaseFirst = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal readonly TaskCompletionSource SecondStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal readonly TaskCompletionSource ReleaseSecond = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal readonly TaskCompletionSource ThirdStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal int OriginalRequestCount, ReplacementRequestCount;
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
@@ -436,11 +460,21 @@ internal static class BackgroundPreparationCheck
                 Interlocked.Increment(ref OriginalRequestCount);
                 FirstStarted.TrySetResult();
                 try { await Task.Delay(Timeout.Infinite, token); }
-                catch (OperationCanceledException) { FirstCanceled.TrySetResult(); throw; }
+                catch (OperationCanceledException)
+                {
+                    FirstCanceled.TrySetResult();
+                    await ReleaseFirst.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                    throw;
+                }
             }
-            Interlocked.Increment(ref ReplacementRequestCount);
-            SecondStarted.TrySetResult();
-            await ReleaseSecond.Task.WaitAsync(token);
+            if (request.RequestUri.AbsolutePath == "/second")
+            {
+                Interlocked.Increment(ref ReplacementRequestCount);
+                SecondStarted.TrySetResult();
+                await ReleaseSecond.Task.WaitAsync(token);
+                if (failReplacement) return new HttpResponseMessage(HttpStatusCode.ServiceUnavailable);
+            }
+            else ThirdStarted.TrySetResult();
             const string body = """{"players":[],"teams":[{"action":"add","id":"fresh","subject":"甲队","topic":"存档新增","text":"换模后保留的新背景。","source":"game"}],"competitions":[],"general":["old-match","fresh"],"byPlayer":{}}""";
             return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(
                 new { choices = new[] { new { finish_reason = "stop", message = new { content = body } } } })) };
@@ -453,6 +487,7 @@ internal static class BackgroundPreparationCheck
         try
         {
             await CheckSameMatchModelChange(Path.Combine(directory, "mid-match-model-switch"));
+            await CheckSameMatchModelChange(Path.Combine(directory, "mid-match-model-switch-recovery"), failReplacement: true);
             await CheckRejectedSearchRetry(directory);
             foreach (var format in new[] { ModelChoice.ChatCompletions, ModelChoice.Responses, ModelChoice.AnthropicMessages })
             {
