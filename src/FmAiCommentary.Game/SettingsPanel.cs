@@ -319,7 +319,7 @@ public sealed partial class MatchPlaybackProbe
                 rebuildVoice.style.marginTop = 26.5f;
                 rebuildVoice.style.height = 22.5f;
                 rebuildVoice.style.color = SettingsText;
-                SetRebuildChoiceEnabled();
+                UpdateRebuildChoice();
                 var checkmark = rebuildVoice.Q<VisualElement>(className: "unity-toggle__checkmark");
                 VisualElement tick = null;
                 if (checkmark != null)
@@ -352,11 +352,12 @@ public sealed partial class MatchPlaybackProbe
         SizeSettingsChrome();
     }
 
-    private void SetRebuildChoiceEnabled()
+    private void UpdateRebuildChoice()
     {
-        rebuildVoice.SetEnabled(settingsStyleEdited);
-        rebuildVoice.style.opacity = settingsStyleEdited ? 1f : 0.65f;
-        if (!settingsStyleEdited) rebuildVoice.value = rebuildRequested = false;
+        var style = ((string)settingsDraft["commentaryStyle"]).Trim();
+        var show = settingsStyleEdited && style.Length > 0 && style != PluginConfiguration.DefaultStyle.Trim();
+        rebuildVoice.style.display = show ? DisplayStyle.Flex : DisplayStyle.None;
+        if (!show) rebuildVoice.value = rebuildRequested = false;
     }
 
     [HideFromIl2Cpp]
@@ -1318,7 +1319,7 @@ public sealed partial class MatchPlaybackProbe
     }
 
     [HideFromIl2Cpp]
-    private void OpenVoicePicker(VisualElement anchor, JsonObject profile, Action<CatalogModel> choose)
+    private void OpenVoicePicker(TextField anchor, JsonObject profile, Action<CatalogModel> choose)
     {
         voicePickerAnchor = anchor;
         voicePicker = new VisualElement { pickingMode = PickingMode.Ignore };
@@ -1381,9 +1382,6 @@ public sealed partial class MatchPlaybackProbe
                 .Where(entry => (bool)entry.Value["favorite"] && !publicIds.Contains(entry.Key))
                 .Select(entry => (Entry: new CatalogModel(entry.Key, (string)entry.Value["name"]), Favorite: true)).ToArray();
             var official = catalog.Where(entry => entry.Group == "官方音色").Select(entry => (Entry: entry, Favorite: false)).ToArray();
-            var repeatedNames = personal.Concat(official).Where(choice => choice.Entry.Id != null)
-                .GroupBy(choice => choice.Entry.Name, StringComparer.Ordinal).Where(group => group.Count() > 1)
-                .Select(group => group.Key).ToHashSet(StringComparer.Ordinal);
             RenderGroup("我的音色", personal);
             RenderGroup("官方音色", official);
             if (!shown && keyword.Length > 0) MatchDetailText(results, "没有匹配的音色。");
@@ -1421,7 +1419,7 @@ public sealed partial class MatchPlaybackProbe
                         row.RegisterCallback<PointerLeaveEvent>((Action<PointerLeaveEvent>)(_ =>
                             row.style.backgroundColor = Color.clear), TrickleDown.NoTrickleDown);
                     }
-                    var titleText = repeatedNames.Contains(entry.Name) ? $"{entry.Name}（{entry.Id}）" : entry.Name;
+                    var titleText = NamedVoice(entry.Id, entry.Name) ?? (favorite ? "个人音色" : "音色名称未记录");
                     var item = AddSettingsButton(row, titleText, () => { CloseProtocolMenu(); choose(entry); });
                     StyleVoicePickerButton(item);
                     item.tooltip = entry.Id;
@@ -1503,7 +1501,9 @@ public sealed partial class MatchPlaybackProbe
         search.Focus();
         showModelCatalog = models =>
         {
+            var showingVoiceName = anchor.value == VoiceFieldLabel(profile);
             if (models.Length > 0) lastPublicVoiceCatalog = models;
+            if (showingVoiceName) anchor.SetValueWithoutNotify(VoiceFieldLabel(profile));
             catalog = lastPublicVoiceCatalog.Length > 0 ? lastPublicVoiceCatalog :
                 new[] { new CatalogModel(null, "暂时读不到官方音色，可手动填写编号。", "官方音色") };
             var favorites = draft[PluginConfiguration.PersonalVoicesKey].AsObject();
@@ -1557,15 +1557,15 @@ public sealed partial class MatchPlaybackProbe
         var valueKey = voiceCatalog ? "voice" : "model";
         var nameKey = voiceCatalog ? "voiceDisplayName" : "modelDisplayName";
         var input = AddSettingsInput(holder, row, valueKey, voiceCatalog ? "解说音色" : "模型名称", first: voiceCatalog);
-        input.value = CatalogDisplayName(row, nameKey) ?? input.value;
+        input.value = voiceCatalog ? VoiceFieldLabel(row) : CatalogDisplayName(row, nameKey) ?? input.value;
         input.textInput.style.paddingRight = 30;
         Button arrow = null;
         void Choose(CatalogModel model)
         {
-            input.value = model.Name;
             row[valueKey] = model.Id;
-            if (model.Name == model.Id) row.Remove(nameKey);
+            if (model.Name == model.Id || string.IsNullOrWhiteSpace(model.Name)) row.Remove(nameKey);
             else row[nameKey] = model.Name;
+            input.value = voiceCatalog ? VoiceFieldLabel(row) : model.Name;
             MarkSettingsEdited();
             ResetConnection(voiceCatalog ? ModelChoices.Voice : ModelChoices.Text);
         }
@@ -1737,7 +1737,8 @@ public sealed partial class MatchPlaybackProbe
         {
             var displayKey = key == "model" ? "modelDisplayName" : key == "voice" ? "voiceDisplayName" : null;
             if (row[key].GetValue<string>() == input.value ||
-                displayKey != null && CatalogDisplayName(row, displayKey) == input.value) continue;
+                (key == "voice" ? VoiceFieldLabel(row) : displayKey == null ? null : CatalogDisplayName(row, displayKey)) == input.value)
+                continue;
             row[key] = input.value;
             if (displayKey != null) row.Remove(displayKey);
             if ((key is "endpoint" or "apiKey") && row.Parent == settingsDraft["textModels"] &&
@@ -1757,6 +1758,20 @@ public sealed partial class MatchPlaybackProbe
     private static string CatalogDisplayName(JsonObject row, string key) =>
         row[key] is JsonValue name && name.TryGetValue<string>(out var value) ? value : null;
 
+    [HideFromIl2Cpp]
+    private string VoiceFieldLabel(JsonObject profile)
+    {
+        var id = (string)profile["voice"];
+        if (id.Length == 0) return "";
+        var official = lastPublicVoiceCatalog.FirstOrDefault(entry => entry.Id == id);
+        var savedName = (string)settingsDraft[PluginConfiguration.PersonalVoicesKey][id]?["name"];
+        return NamedVoice(id, official?.Name) ?? NamedVoice(id, CatalogDisplayName(profile, "voiceDisplayName")) ??
+            NamedVoice(id, savedName) ?? "音色名称未记录";
+    }
+
+    private static string NamedVoice(string id, string name) =>
+        !string.IsNullOrWhiteSpace(name) && name.Trim() != id ? name : null;
+
     private void MarkSettingsEdited(bool style = false)
     {
         if (style) settingsStyleEdited = (string)settingsDraft["commentaryStyle"] != (string)savedSettingsView["commentaryStyle"];
@@ -1766,7 +1781,7 @@ public sealed partial class MatchPlaybackProbe
         SetSettingsSaveEnabled(settingsTab == SettingsTab.Style ? settingsStyleEdited && rebuildPlanRead == null : settingsServicesEdited);
         if (style && rebuildVoice != null)
         {
-            SetRebuildChoiceEnabled();
+            UpdateRebuildChoice();
             if (settingsTab == SettingsTab.Style && settingsSaveStatus != null)
                 settingsSaveStatus.text = settingsStyleEdited ? "有未保存的改动。" : rebuildStatus;
         }
