@@ -1327,7 +1327,7 @@ public sealed partial class MatchPlaybackProbe
                         searchTerms?.Add(model.Name);
                         continue;
                     }
-                    var title = !voiceCatalog && models.Count(other => other.Name == model.Name) > 1 ? $"{model.Name}（{model.Id}）" : model.Name;
+                    var title = models.Count(other => other.Name == model.Name) > 1 ? $"{model.Name}（{model.Id}）" : model.Name;
                     searchTerms?.Add(model.Name + " " + model.Id);
                     options.Add((title, model.Id == row[valueKey].GetValue<string>(), () =>
                     {
@@ -1368,9 +1368,12 @@ public sealed partial class MatchPlaybackProbe
         var access = Environment.GetEnvironmentVariable("VOLCENGINE_ACCESS_KEY");
         var secret = Environment.GetEnvironmentVariable("VOLCENGINE_SECRET_KEY");
         var voices = await VoiceCatalogClient.ReadAsync(speechHttp, project, access, secret, token).ConfigureAwait(false);
-        var options = voices.Select(voice => new CatalogModel(voice.Id, voice.Name, voice.Personal ? "我的音色" : "官方音色"));
-        return voices.Any(voice => voice.Personal) ? options.ToArray() :
-            options.Prepend(new CatalogModel(null, "未读取到个人音色，可手动填写编号。", "我的音色")).ToArray();
+        IEnumerable<CatalogModel> options = voices.Select(voice => new CatalogModel(voice.Id, voice.Name, voice.Personal ? "我的音色" : "官方音色"));
+        if (!voices.Any(voice => voice.Personal))
+            options = options.Prepend(new(null, "未读取到个人音色，可手动填写编号。", "我的音色"));
+        if (!voices.Any(voice => !voice.Personal))
+            options = options.Append(new(null, "暂时读不到官方音色，可手动填写编号。", "官方音色"));
+        return options.ToArray();
     }
 
     private void UpdateModelCatalog()
