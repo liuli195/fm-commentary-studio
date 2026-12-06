@@ -71,7 +71,7 @@ internal static class VoiceCatalogClient
                     rows.ValueKind != JsonValueKind.Array) break;
                 foreach (var row in rows.EnumerateArray())
                 {
-                    if (row.ValueKind != JsonValueKind.Object || !row.TryGetProperty("SpeakerID", out var idValue) ||
+                    if (row.ValueKind != JsonValueKind.Object || !SupportsVoice3(row) || !row.TryGetProperty("SpeakerID", out var idValue) ||
                         idValue.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(idValue.GetString())) continue;
                     var id = idValue.GetString();
                     var alias = row.TryGetProperty("Alias", out var name) && name.ValueKind == JsonValueKind.String ? name.GetString() : null;
@@ -84,6 +84,23 @@ internal static class VoiceCatalogClient
             }
         }
         return result.ToArray();
+    }
+
+    private static bool SupportsVoice3(JsonElement row)
+    {
+        if (!row.TryGetProperty("ModelTypeDetails", out var details) || details.ValueKind != JsonValueKind.Array) return false;
+        foreach (var detail in details.EnumerateArray())
+        {
+            if (detail.ValueKind != JsonValueKind.Object) continue;
+            if (detail.TryGetProperty("ModelType", out var type) && type.ValueKind == JsonValueKind.Number &&
+                type.TryGetInt32(out var version) && version == 5) return true;
+            if (detail.TryGetProperty("SupportedModels", out var models) && models.ValueKind == JsonValueKind.Array &&
+                models.EnumerateArray().Any(model => model.ValueKind == JsonValueKind.Object &&
+                    model.TryGetProperty("Model", out var name) && name.ValueKind == JsonValueKind.String &&
+                    name.GetString() is "doubao-seed-tts-3.0" or "volc.seedtts3.default"))
+                return true;
+        }
+        return false;
     }
 
     private static HttpRequestMessage SignedRequest(string body, string access, string secret)

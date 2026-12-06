@@ -193,7 +193,7 @@ internal static class SettingsCheck
             Check(body.RootElement.GetProperty("ProjectName").GetString() == "test-project", "The selected project must be queried.");
             var state = body.RootElement.GetProperty("State").GetString();
             return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(state == "Success"
-                ? """{"Result":{"Statuses":[{"SpeakerID":"S_test","Alias":"个人解说","ModelTypeDetails":[{"ModelType":5}]}],"TotalCount":1}}"""
+                ? """{"Result":{"Statuses":[{"SpeakerID":"S_test","Alias":"个人解说","ModelTypeDetails":[{"ModelType":5}]},{"SpeakerID":"S_old","Alias":"旧版","ModelTypeDetails":[{"ModelType":1}]}],"TotalCount":2}}"""
                 : """{"Result":null}""") };
         }));
         var result = await VoiceCatalogClient.ReadAsync(http, "test-project", "test-access", "test-secret", CancellationToken.None);

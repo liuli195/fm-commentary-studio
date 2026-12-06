@@ -41,6 +41,7 @@ public sealed partial class MatchPlaybackProbe
     private JsonObject settingsDraft;
     private bool configFileError;
     private GenericDropdownMenu protocolMenu;
+    private VisualElement voicePicker;
     private Button settingsSaveButton;
     private bool settingsServicesEdited, settingsStyleEdited;
     private JsonObject savedSettingsView;
@@ -92,14 +93,14 @@ public sealed partial class MatchPlaybackProbe
             CloseProfileDialog();
             return;
         }
-        if (protocolMenu != null)
+        if (protocolMenu != null || voicePicker != null)
         {
             if (keyboard?.escapeKey.wasPressedThisFrame == true)
             {
                 CloseProtocolMenu(giveFocusBack: true);
                 return;
             }
-            if (protocolMenu.contentContainer.panel == null) protocolMenu = null;
+            if (protocolMenu != null && protocolMenu.contentContainer.panel == null) protocolMenu = null;
         }
         if (keyboard?.escapeKey.wasPressedThisFrame == true || settingsHost == null || settingsHost.WasCollected ||
             settingsPanel.WasCollected || settingsPanel.panel == null)
@@ -152,7 +153,8 @@ public sealed partial class MatchPlaybackProbe
         for (var i = 0; i < settingsPanel.childCount; i++)
         {
             var child = settingsPanel.ElementAt(i);
-            if (child.Pointer != settingsScroll.Pointer && (profileDialog == null || child.Pointer != profileDialog.Pointer))
+            if (child.Pointer != settingsScroll.Pointer && (profileDialog == null || child.Pointer != profileDialog.Pointer) &&
+                (voicePicker == null || child.Pointer != voicePicker.Pointer))
                 available -= child.layout.height;
         }
         var contentHeight = settingsBody.layout.height;
@@ -1185,12 +1187,16 @@ public sealed partial class MatchPlaybackProbe
     }
 
     [HideFromIl2Cpp]
-    private void OpenSettingsMenu(VisualElement anchor, IEnumerable<(string Title, bool Selected, Action Choose)> options, bool searchable = false)
+    private void OpenSettingsMenu(VisualElement anchor, IEnumerable<(string Title, bool Selected, Action Choose)> options, IReadOnlyList<string> searchTerms = null)
     {
         CloseProtocolMenu();
+        if (searchTerms != null)
+        {
+            OpenVoicePicker(anchor, options, searchTerms);
+            return;
+        }
         var menu = new GenericDropdownMenu();
         var menuLabels = new HashSet<string>(StringComparer.Ordinal);
-        var searchableItems = new List<(VisualElement Item, string Title, bool Heading)>();
         foreach (var (title, selected, choose) in options)
         {
             var label = title.EndsWith("/", StringComparison.Ordinal) ? title + "\u200B" : title;
@@ -1199,7 +1205,6 @@ public sealed partial class MatchPlaybackProbe
             if (choose == null) menu.AddDisabledItem(label, false);
             else menu.AddItem(label, selected, choose);
             var item = menu.contentContainer.ElementAt(menu.contentContainer.childCount - 1);
-            if (searchable) searchableItems.Add((item, title, choose == null));
             item.style.backgroundColor = selected ? new Color(0.15f, 0.21f, 0.17f) : new Color(0.09f, 0.12f, 0.13f);
             StyleProtocolText(item, selected ? SettingsAccent : Color.white);
         }
@@ -1210,30 +1215,73 @@ public sealed partial class MatchPlaybackProbe
         menu.m_OuterContainer.style.backgroundColor = new Color(0.09f, 0.12f, 0.13f);
         SettingsOutline(menu.m_OuterContainer, SettingsRule, 6);
         menu.contentContainer.style.backgroundColor = menu.m_OuterContainer.style.backgroundColor;
-        if (searchable)
-        {
-            var search = new TextField { tooltip = "搜索音色名称或编号" };
-            search.style.height = 34;
-            search.style.marginBottom = 4;
-            search.style.marginLeft = search.style.marginRight = 4;
-            StyleSettingsField(search, search.textInput);
-            search.RegisterCallback<ChangeEvent<string>>((Action<ChangeEvent<string>>)(change =>
-            {
-                var keyword = change.newValue.Trim();
-                var groupHasMatch = false;
-                for (var i = searchableItems.Count - 1; i >= 0; i--)
-                {
-                    var (item, title, heading) = searchableItems[i];
-                    var visible = heading ? groupHasMatch : title.Contains(keyword, StringComparison.OrdinalIgnoreCase);
-                    if (heading) groupHasMatch = false;
-                    else groupHasMatch |= visible;
-                    item.style.display = visible ? DisplayStyle.Flex : DisplayStyle.None;
-                }
-            }), TrickleDown.NoTrickleDown);
-            menu.m_OuterContainer.Insert(0, search);
-        }
         protocolMenu = menu;
         menu.DropDown(anchor.worldBound, anchor, true);
+    }
+
+    [HideFromIl2Cpp]
+    private void OpenVoicePicker(VisualElement anchor, IEnumerable<(string Title, bool Selected, Action Choose)> options,
+        IReadOnlyList<string> searchTerms)
+    {
+        voicePicker = new VisualElement();
+        voicePicker.style.position = Position.Absolute;
+        voicePicker.style.top = voicePicker.style.bottom = voicePicker.style.left = voicePicker.style.right = 0;
+        var popup = new VisualElement();
+        popup.style.position = Position.Absolute;
+        var bounds = anchor.worldBound;
+        var panel = settingsPanel.worldBound;
+        popup.style.left = bounds.xMin - panel.xMin;
+        popup.style.width = bounds.width;
+        if (panel.yMax - bounds.yMax >= 210) popup.style.top = bounds.yMax - panel.yMin + 4;
+        else popup.style.bottom = panel.yMax - bounds.yMin + 4;
+        popup.style.paddingLeft = popup.style.paddingRight = popup.style.paddingTop = popup.style.paddingBottom = 4;
+        popup.style.backgroundColor = (Color)new Color32(23, 31, 33, 255);
+        SettingsOutline(popup, SettingsRule, 6);
+        var search = new TextField { tooltip = "搜索音色名称或编号" };
+        search.textEdition.placeholder = "搜索音色名称或编号";
+        search.style.height = 34;
+        search.style.marginBottom = 4;
+        StyleSettingsField(search, search.textInput);
+        popup.Add(search);
+        var results = new ScrollView();
+        results.style.maxHeight = 196;
+        popup.Add(results);
+        var entries = options.ToArray();
+        void RenderVoiceResults(string keyword)
+        {
+            results.Clear();
+            Label heading = null;
+            var shown = false;
+            for (var index = 0; index < entries.Length; index++)
+            {
+                var (title, selected, choose) = entries[index];
+                if (choose == null)
+                {
+                    heading = MatchDetailText(results, title);
+                    heading.style.display = keyword.Length == 0 ? DisplayStyle.Flex : DisplayStyle.None;
+                    heading.style.color = SettingsMuted;
+                    continue;
+                }
+                if (!searchTerms[index].Contains(keyword, StringComparison.OrdinalIgnoreCase)) continue;
+                if (heading != null) heading.style.display = DisplayStyle.Flex;
+                shown = true;
+                var item = AddSettingsButton(results, title, () => { CloseProtocolMenu(); choose(); }, selected);
+                ClearThemeFrame(item);
+                item.style.unityTextAlign = TextAnchor.MiddleLeft;
+                item.style.backgroundColor = selected ? new Color(0.15f, 0.21f, 0.17f) : Color.clear;
+                item.style.color = selected ? SettingsAccent : Color.white;
+            }
+            if (!shown && keyword.Length > 0) MatchDetailText(results, "没有匹配的音色。");
+        }
+        RenderVoiceResults("");
+        search.RegisterCallback<ChangeEvent<string>>((Action<ChangeEvent<string>>)(change => RenderVoiceResults(change.newValue.Trim())), TrickleDown.NoTrickleDown);
+        voicePicker.RegisterCallback<PointerDownEvent>((Action<PointerDownEvent>)(e =>
+        {
+            if (!popup.Contains(e.target.TryCast<VisualElement>())) CloseProtocolMenu();
+        }), TrickleDown.NoTrickleDown);
+        voicePicker.Add(popup);
+        settingsPanel.Add(voicePicker);
+        search.Focus();
     }
 
     [HideFromIl2Cpp]
@@ -1263,6 +1311,7 @@ public sealed partial class MatchPlaybackProbe
             {
                 if (arrow.panel == null || endpoint != row["endpoint"].GetValue<string>() || key != row["apiKey"].GetValue<string>()) return;
                 var options = new List<(string Title, bool Selected, Action Choose)>();
+                var searchTerms = voiceCatalog ? new List<string>() : null;
                 string group = null;
                 foreach (var model in models)
                 {
@@ -1270,8 +1319,16 @@ public sealed partial class MatchPlaybackProbe
                     {
                         group = model.Group;
                         options.Add((group, false, null));
+                        searchTerms?.Add(group);
                     }
-                    var title = voiceCatalog || models.Count(other => other.Name == model.Name) > 1 ? $"{model.Name}（{model.Id}）" : model.Name;
+                    if (model.Id == null)
+                    {
+                        options.Add((model.Name, false, null));
+                        searchTerms?.Add(model.Name);
+                        continue;
+                    }
+                    var title = !voiceCatalog && models.Count(other => other.Name == model.Name) > 1 ? $"{model.Name}（{model.Id}）" : model.Name;
+                    searchTerms?.Add(model.Name + " " + model.Id);
                     options.Add((title, model.Id == row[valueKey].GetValue<string>(), () =>
                     {
                         input.value = model.Name;
@@ -1284,7 +1341,7 @@ public sealed partial class MatchPlaybackProbe
                 }
                 if (options.Count == 0)
                     options.Add((voiceCatalog ? "暂时读不到音色列表，请手动填写编号。" : "服务没有返回模型列表，请手动填写。", false, () => input.Focus()));
-                OpenSettingsMenu(input, options, searchable: voiceCatalog && models.Length > 0);
+                OpenSettingsMenu(input, options, models.Length > 0 ? searchTerms : null);
             };
         }
         arrow = AddSettingsButton(holder, "▾", RequestCatalog);
@@ -1299,7 +1356,7 @@ public sealed partial class MatchPlaybackProbe
         arrow.tooltip = voiceCatalog ? "选择解说音色" : "从服务获取模型列表";
         input.RegisterCallback<PointerDownEvent>((Action<PointerDownEvent>)(e =>
         {
-            if (e.button != 0 || modelCatalog != null || protocolMenu != null) return;
+            if (e.button != 0 || modelCatalog != null || protocolMenu != null || voicePicker != null) return;
             ReadSettingsInputs();
             RequestCatalog();
         }), TrickleDown.NoTrickleDown);
@@ -1311,7 +1368,9 @@ public sealed partial class MatchPlaybackProbe
         var access = Environment.GetEnvironmentVariable("VOLCENGINE_ACCESS_KEY");
         var secret = Environment.GetEnvironmentVariable("VOLCENGINE_SECRET_KEY");
         var voices = await VoiceCatalogClient.ReadAsync(speechHttp, project, access, secret, token).ConfigureAwait(false);
-        return voices.Select(voice => new CatalogModel(voice.Id, voice.Name, voice.Personal ? "我的音色" : "官方音色")).ToArray();
+        var options = voices.Select(voice => new CatalogModel(voice.Id, voice.Name, voice.Personal ? "我的音色" : "官方音色"));
+        return voices.Any(voice => voice.Personal) ? options.ToArray() :
+            options.Prepend(new CatalogModel(null, "未读取到个人音色，可手动填写编号。", "我的音色")).ToArray();
     }
 
     private void UpdateModelCatalog()
@@ -1339,6 +1398,8 @@ public sealed partial class MatchPlaybackProbe
     {
         if (protocolMenu?.contentContainer.panel != null) protocolMenu.Hide(giveFocusBack);
         protocolMenu = null;
+        voicePicker?.RemoveFromHierarchy();
+        voicePicker = null;
     }
 
     [HideFromIl2Cpp]
@@ -1566,13 +1627,11 @@ public sealed partial class MatchPlaybackProbe
             CommitSettings();
             return;
         }
-        var key = BaseVoiceCache.VoiceKey(signature);
         var legacy = StarterDrafts.LegacyVoiceKey(pendingVoice.VoiceSignature, starterStyle);
         var lines = baseVoiceLines;
         voiceSaveDraft = settingsDraft.ToJsonString();
         settingsSaveButton?.SetEnabled(false);
-        voiceSaveCheck = Task.Run(() =>
-            baseVoiceCache.ReadLastVoice(lines, includeLegacy: true, readyVoiceKey: key, legacyVoiceKey: legacy)?.StarterComplete == true);
+        voiceSaveCheck = Task.Run(() => baseVoiceCache.HasPreparedStarters(signature, lines, legacy));
     }
 
     private void UpdateVoiceSaveCheck()

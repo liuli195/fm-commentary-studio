@@ -247,6 +247,22 @@ internal sealed class BaseVoiceCache
         Action<BaseVoiceLine, Recording> read, CancellationToken cancellation = default) =>
         ReadDirectory(Path.Combine(root, key), lines, read, cancellation);
 
+    internal bool HasPreparedStarters(string voiceSignature, IReadOnlyList<BaseVoiceLine> lines, string legacyKey)
+    {
+        var positions = new HashSet<string>();
+        var key = VoiceKey(voiceSignature);
+        ReadAvailableByKey(key, lines, (line, _) => positions.Add(line.Position));
+        ReadLegacyStarters(key, legacyKey, positions.Contains, (line, _) => positions.Add(line.Position), default);
+        if (positions.Count < StarterDrafts.OrdinaryCount)
+        {
+            var missing = StarterDrafts.Positions.Where(slot => !positions.Contains(slot.Position)).Select(slot => slot.Position).ToHashSet();
+            foreach (var item in ReadAdaptiveIndex(key, default))
+                if (missing.Contains(item.Line.Position) && Read(item.Path) != null) missing.Remove(item.Line.Position);
+            return missing.Count == 0;
+        }
+        return StarterDrafts.Positions.All(slot => positions.Contains(slot.Position));
+    }
+
     internal async Task<PreparedAdaptiveAudio> PrepareAdaptiveAudio(BaseVoiceLine line,
         Func<BaseVoiceLine, CancellationToken, Task<byte[]>> synthesize, CancellationToken cancellation)
     {
