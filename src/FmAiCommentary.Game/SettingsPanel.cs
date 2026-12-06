@@ -1961,10 +1961,14 @@ public sealed partial class MatchPlaybackProbe
         if (settingsTab == SettingsTab.Style && rebuildPlanRead != null) return;
         if (settingsTab == SettingsTab.Style && rebuildRequested)
         {
-            if (runningRebuild != null || !VoiceRebuildPlan.HasServices(configuration.SelectedTextModel, configuration.SelectedVoice) ||
+            var style = ((string)settingsDraft["commentaryStyle"]).Trim();
+            var alreadyQueued = runningRebuild != null || configuration.VoiceRebuild?.Style == style;
+            if (alreadyQueued || !VoiceRebuildPlan.HasServices(configuration.SelectedTextModel, configuration.SelectedVoice) ||
                 !configuration.Enabled)
             {
-                configMessage = runningRebuild != null ? "已有重录任务，请等待它完成。" : "请先保存有效的解说和配音模型。";
+                configMessage = alreadyQueued
+                    ? runningRebuild != null ? "已有重录任务，请等待它完成。" : "此风格已有重录任务，重启游戏可继续。"
+                    : "请先保存有效的解说和配音模型。";
                 RenderSettings();
                 return;
             }
@@ -1975,7 +1979,6 @@ public sealed partial class MatchPlaybackProbe
                 CloseProfileDialog();
                 var oldKey = voiceLock.ActiveVoiceKey ??
                     (requestedVoiceSignature == null ? null : BaseVoiceCache.VoiceKey(requestedVoiceSignature));
-                var style = (string)settingsDraft["commentaryStyle"];
                 var current = rebuildPlanConfig = configuration;
                 SetSettingsSaveEnabled(false);
                 rebuildPlanRead = Task.Run(() => VoiceRebuildPlan.Create(style, current.SelectedTextModel,
