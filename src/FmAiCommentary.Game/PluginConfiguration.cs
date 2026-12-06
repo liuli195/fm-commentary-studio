@@ -18,6 +18,7 @@ internal sealed class ModelChoice
     internal string Endpoint { get; }
     internal string ApiKey { get; }
     internal string Model { get; }
+    internal string ModelDisplayName { get; }
     internal string Provider { get; }
     internal string Voice { get; }
 
@@ -30,6 +31,8 @@ internal sealed class ModelChoice
         LibraryOrigin = options["libraryOrigin"]?.GetValue<string>() ?? Endpoint;
         ApiKey = options["apiKey"]?.GetValue<string>() ?? "";
         Model = options["model"]?.GetValue<string>()?.Trim() ?? "";
+        ModelDisplayName = options["modelDisplayName"] is JsonValue modelName && modelName.TryGetValue<string>(out var display)
+            ? display?.Trim() : null;
         Provider = options["provider"]?.GetValue<string>()?.Trim() ?? "";
         Voice = options["voice"]?.GetValue<string>()?.Trim() ?? "";
     }

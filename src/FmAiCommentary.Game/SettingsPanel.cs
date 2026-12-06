@@ -60,7 +60,6 @@ public sealed partial class MatchPlaybackProbe
     private ScrollView settingsScroll;
     private float settingsScrollHeight;
     private bool narrowPanel;
-    private bool compactMatchList;
     private const int SingleLineInputHeight = 44;
     private static readonly Color SettingsRule = new(0.19f, 0.24f, 0.25f);
     private static readonly Color SettingsAccent = new(0.76f, 0.91f, 0.56f);
@@ -132,8 +131,6 @@ public sealed partial class MatchPlaybackProbe
         settingsPanel.style.left = (hostWidth - width) / 2;
         settingsPanel.style.width = width;
         var narrowChanged = narrowPanel != narrow;
-        var matchWidthChanged = compactMatchList != (hostWidth <= 760);
-        compactMatchList = hostWidth <= 760;
         if (narrowChanged)
         {
             narrowPanel = narrow;
@@ -148,8 +145,6 @@ public sealed partial class MatchPlaybackProbe
                 else RenderSettings();
             }
         }
-        if (panelOpen && matchWidthChanged && !narrowChanged && settingsTab == SettingsTab.Usage && showMatchUsage)
-            SizeMatchColumns();
         if (!panelOpen || settingsScroll == null) return;
         // Measure the content inside the viewport. The title, tabs and save row stay outside its scroll range.
         var available = maxHeight - 2;
@@ -372,11 +367,11 @@ public sealed partial class MatchPlaybackProbe
 
     private void RenderUsage()
     {
-        var views = SettingsBar(settingsBody);
-        views.style.justifyContent = Justify.FlexStart;
-        views.style.marginBottom = 25;
-        AddUsageChoice(views, "时间汇总", () => { showMatchUsage = false; RenderSettings(); }, !showMatchUsage);
-        AddUsageChoice(views, "场次明细", () => { showMatchUsage = true; RenderSettings(); }, showMatchUsage);
+        var views = UsageSelector(settingsBody);
+        views.style.alignSelf = Align.FlexStart;
+        views.style.marginBottom = 14;
+        AddUsageChoice(views, "时间汇总", () => { showMatchUsage = false; RenderSettings(); }, !showMatchUsage, 87);
+        AddUsageChoice(views, "场次明细", () => { showMatchUsage = true; RenderSettings(); }, showMatchUsage, 87);
         if (showMatchUsage)
         {
             RenderMatchUsage();
@@ -394,13 +389,10 @@ public sealed partial class MatchPlaybackProbe
         usagePeriod.style.minHeight = 20.15f;
         usagePeriod.style.marginRight = 12;
         usagePeriod.style.marginTop = 12;
-        var filters = SettingsBar(toolbar);
+        var filters = UsageSelector(toolbar);
         filters.style.marginTop = 12;
-        filters.style.backgroundColor = new Color(0.07f, 0.09f, 0.10f);
-        SettingsOutline(filters, SettingsRule, 7);
-        filters.style.paddingLeft = filters.style.paddingRight = filters.style.paddingTop = filters.style.paddingBottom = 4;
         foreach (var (days, label) in new[] { (7, "最近 7 天"), (30, "最近 30 天"), (0, "全部") })
-            AddUsageChoice(filters, label, () => { usageDays = days; RenderSettings(); }, usageDays == days, segment: true);
+            AddUsageChoice(filters, label, () => { usageDays = days; RenderSettings(); }, usageDays == days);
 
         AddUsageHeader(settingsBody, summary: true);
         for (int rowIndex = 0; rowIndex < UsageRows.Length; rowIndex++)
@@ -482,6 +474,11 @@ public sealed partial class MatchPlaybackProbe
                 var average = usageValues[row * 2 + 1];
                 average.Number.Set(average.Label, readable && totals.Matches > 0 ? (decimal?)total / totals.Matches : null,
                     "", unit, "", readable ? "—" : "未知");
+                if (row == 2 && readable)
+                {
+                    sum.Label.tooltip = $"{total:N0} 估算计费字符";
+                    if (totals.Matches > 0) average.Label.tooltip = $"{(decimal?)total / totals.Matches:N2} 估算计费字符";
+                }
             }
             SetUsageNote(usageFootnote, readable ? totals.MissingTextNote() : "");
             usageWarning.text = totals?.Warning ?? "暂时无法读取用量，将稍后重试。";
@@ -502,6 +499,7 @@ public sealed partial class MatchPlaybackProbe
         columns.style.display = matchHistory?.Matches.Length > 0 ? DisplayStyle.Flex : DisplayStyle.None;
         settingsBody.Add(columns);
         matchList = new ScrollView();
+        matchList.verticalScrollerVisibility = ScrollerVisibility.Auto;
         var scroller = matchList.verticalScroller;
         var slider = scroller.slider;
         foreach (var part in new VisualElement[] { matchList.m_ContentAndVerticalScrollContainer, matchList.contentViewport,
@@ -517,6 +515,7 @@ public sealed partial class MatchPlaybackProbe
         SettingsOutline(slider.dragElement, Color.clear, 3);
         columns.Add(matchList);
         matchDetails = SettingsColumn(columns);
+        matchDetails.style.paddingBottom = 0;
         SizeMatchColumns();
         visibleMatches = 0;
         selectedMatchButton = null;
@@ -531,9 +530,10 @@ public sealed partial class MatchPlaybackProbe
     private void SizeMatchColumns()
     {
         matchList.parent.style.flexDirection = narrowPanel ? FlexDirection.Column : FlexDirection.Row;
-        // At narrow widths the 165-pixel viewport sits above 14 pixels of padding and a divider.
-        matchList.style.height = narrowPanel ? 180 : 460;
-        matchList.style.width = narrowPanel ? new StyleLength(StyleKeyword.Auto) : new StyleLength(compactMatchList ? 210f : 254f);
+        matchList.style.height = StyleKeyword.Auto;
+        matchList.style.maxHeight = narrowPanel ? 180 : 460;
+        matchList.style.width = narrowPanel ? new StyleLength(StyleKeyword.Auto) : new StyleLength(Length.Percent(26));
+        matchList.style.minWidth = narrowPanel ? 0 : 176;
         matchList.style.paddingRight = narrowPanel ? 0 : 16;
         matchList.style.paddingBottom = narrowPanel ? 16 : 0;
         matchList.style.borderBottomWidth = narrowPanel ? 1 : 0;
@@ -611,7 +611,10 @@ public sealed partial class MatchPlaybackProbe
             button.style.marginBottom = 4;
             button.style.paddingLeft = button.style.paddingRight = 10;
             button.style.paddingTop = button.style.paddingBottom = 8;
-            var date = AddUsageText(button, match.Start.ToString("MM-dd"), fontSize: 12);
+            button.tooltip = match.Start.ToString("yyyy-MM-dd HH:mm");
+            var repeated = matchHistory.Matches.Count(other => other.Start.Date == match.Start.Date &&
+                other.Home == match.Home && other.Away == match.Away && other.Score == match.Score) > 1;
+            var date = AddUsageText(button, match.Start.ToString(repeated ? "MM-dd HH:mm" : "MM-dd"), fontSize: 12);
             date.pickingMode = PickingMode.Ignore;
             date.style.color = SettingsMuted;
             date.style.unityTextAlign = TextAnchor.MiddleCenter;
@@ -655,8 +658,13 @@ public sealed partial class MatchPlaybackProbe
             var requests = models.Sum(model => model.Requests);
             if (i != 1)
             {
-                foreach (var name in models.Select(model => UsageModelName(model.Model)).Distinct(StringComparer.Ordinal))
-                    SetUsageNote(AddUsageNote(cells[0], left: true), name);
+                foreach (var model in models)
+                {
+                    var name = UsageModelName(model.Model);
+                    var detail = i == 2 ? $"{model.Amount(model.Voice, model.MissingVoice)} 字符" :
+                        $"输入 {model.Amount(model.Input, model.MissingInput)} · 输出 {model.Amount(model.Output, model.MissingOutput)} 词元";
+                    SetUsageNote(AddUsageNote(cells[0], left: true), models.Length == 1 ? name : $"{name}\n{model.Requests:N0} 次 · {detail}");
+                }
                 AddUsageText(cells[1], $"{requests:N0} 次");
             }
             if (i == 0)
@@ -675,6 +683,7 @@ public sealed partial class MatchPlaybackProbe
             total.style.color = SettingsAccent;
             total.style.unityFontStyleAndWeight = FontStyle.Bold;
             new UsageNumber(total, smallUnit: true).Set(total, requests == 0 || missing < requests ? amount : null, "", unit, "", "未记录");
+            if (i == 2 && missing < requests) total.tooltip = $"{amount:N0} 估算计费字符";
             if (missing > 0) SetUsageNote(AddUsageNote(cells[4]), $"{missing:N0} 次请求未记录用量");
         }
         var note = UsageTotals.FormatMissingTextNote(match.MissingTextReasons);
@@ -715,7 +724,8 @@ public sealed partial class MatchPlaybackProbe
     [HideFromIl2Cpp]
     private static void SetCacheRate(Label label, CacheUsage cache)
     {
-        SetUsageNote(label, cache.HitRate is decimal rate ? $"缓存命中率 {rate:0.0%}" : "");
+        var coverage = cache.Measured < cache.Requests ? $"（{cache.Measured:N0}/{cache.Requests:N0} 笔）" : "";
+        SetUsageNote(label, cache.HitRate is decimal rate ? $"缓存命中率 {rate:0.0%}{coverage}" : "");
     }
 
     private sealed class UsageNumber
@@ -880,12 +890,14 @@ public sealed partial class MatchPlaybackProbe
     }
 
     [HideFromIl2Cpp]
-    private static string UsageModelName(string model) => model switch
+    private string UsageModelName(string model)
     {
-        DoubaoSpeechClient.Model => "Doubao-Seed-TTS 3.0",
-        null or "" => "未记录",
-        _ => model,
-    };
+        if (model == DoubaoSpeechClient.Model) return "Doubao-Seed-TTS 3.0";
+        if (string.IsNullOrEmpty(model)) return "未记录";
+        var profiles = configuration.TextModels.Where(choice => choice.Model == model).ToArray();
+        var names = profiles.Select(choice => choice.ModelDisplayName).Distinct(StringComparer.Ordinal).ToArray();
+        return names.Length == 1 && !string.IsNullOrWhiteSpace(names[0]) ? names[0] : model;
+    }
 
     private void RenderServices()
     {
@@ -1783,28 +1795,32 @@ public sealed partial class MatchPlaybackProbe
     }
 
     [HideFromIl2Cpp]
-    private void AddUsageChoice(VisualElement parent, string title, Action action, bool selected, bool segment = false)
+    private VisualElement UsageSelector(VisualElement parent)
+    {
+        var selector = SettingsBar(parent);
+        selector.style.justifyContent = Justify.FlexStart;
+        selector.style.flexWrap = Wrap.Wrap;
+        selector.style.backgroundColor = (Color)new Color32(17, 23, 25, 255);
+        SettingsOutline(selector, SettingsRule, 7);
+        selector.style.paddingLeft = selector.style.paddingRight = selector.style.paddingTop = selector.style.paddingBottom = 3;
+        return selector;
+    }
+
+    [HideFromIl2Cpp]
+    private void AddUsageChoice(VisualElement parent, string title, Action action, bool selected, int minWidth = 0)
     {
         var button = AddSettingsButton(parent, title, action);
         ClearThemeFrame(button);
-        SettingsOutline(button, selected && !segment ? new Color(0.24f, 0.33f, 0.26f) : Color.clear, segment ? 4 : 6);
+        SettingsOutline(button, Color.clear, 4);
+        button.style.borderLeftWidth = button.style.borderRightWidth = button.style.borderTopWidth = button.style.borderBottomWidth = 0;
         button.style.color = selected ? SettingsAccent : SettingsMuted;
-        button.style.backgroundColor = selected ? new Color(0.15f, 0.20f, 0.17f) : Color.clear;
-        button.style.paddingLeft = button.style.paddingRight = segment ? 11 : 15;
+        button.style.backgroundColor = selected ? (Color)new Color32(38, 53, 43, 255) : Color.clear;
+        button.style.paddingLeft = button.style.paddingRight = 9;
+        button.style.paddingTop = button.style.paddingBottom = 6;
         button.style.marginTop = button.style.marginBottom = button.style.marginLeft = button.style.marginRight = 0;
-        if (segment)
-        {
-            if (parent.childCount > 1) button.style.marginLeft = 4;
-            button.style.height = button.style.minHeight = button.style.maxHeight = 32;
-            button.style.paddingTop = button.style.paddingBottom = 0;
-        }
-        else
-        {
-            if (parent.childCount > 1) button.style.marginLeft = 8;
-            button.style.height = button.style.minHeight = 41.25f;
-            button.style.paddingTop = button.style.paddingBottom = 8;
-        }
-        button.style.fontSize = segment ? 13 : 15;
+        if (parent.childCount > 1) button.style.marginLeft = 2;
+        button.style.height = button.style.minHeight = 34.5f;
+        button.style.minWidth = minWidth;
     }
 
     [HideFromIl2Cpp]
