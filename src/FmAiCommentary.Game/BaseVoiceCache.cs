@@ -359,14 +359,14 @@ internal sealed class BaseVoiceCache
     internal IReadOnlyList<(BaseVoiceLine Line, Recording Recording)> ReadAdaptive(string voiceSignature,
         CancellationToken cancellation = default) => ReadAdaptiveByKey(VoiceKey(voiceSignature), cancellation);
 
-    internal BaseVoiceLine[] ReadRebuildSources(string key)
+    internal RebuildRecording[] ReadRebuildSources(string key)
     {
-        if (key == null) return Array.Empty<BaseVoiceLine>();
-        var entries = ReadAdaptiveIndex(key, default).Where(entry => Read(entry.Path) != null).ToArray();
+        if (key == null) return Array.Empty<RebuildRecording>();
+        var entries = ReadAdaptiveIndex(key, default);
         var retired = entries.Where(entry => entry.RetiredAdaptive != null)
             .Select(entry => (entry.Line.Position, entry.RetiredAdaptive)).ToHashSet();
         return entries.Where(entry => !retired.Contains((entry.Line.Position, Path.GetFileName(entry.Path))))
-            .Select(entry => entry.Line).ToArray();
+            .Select(entry => new RebuildRecording(entry.Line, entry.SupersededStarter != null)).ToArray();
     }
 
     internal string[] ReadAdaptiveStatements(string voiceSignature, string position, CancellationToken cancellation) =>
@@ -514,6 +514,28 @@ internal sealed class BaseVoiceCache
     {
         var path = LinePath(directory, line);
         return Read(path) is { } audio ? FromFile(path, audio, line.Text) : null;
+    }
+
+    internal async Task<string> PrepareRebuildStarter(string signature, BaseVoiceLine line,
+        Func<BaseVoiceLine, CancellationToken, Task<byte[]>> synthesize, CancellationToken token)
+    {
+        var directory = VoiceDirectory(signature);
+        var path = LinePath(directory, line);
+        if (ReadExisting(directory, line) != null) return Path.GetFileName(path);
+        EnsureGeneralCapacity(path, 46);
+        var prepared = await PrepareAdaptiveAudio(line, synthesize, token).ConfigureAwait(false);
+        await prepareGate.WaitAsync(token).ConfigureAwait(false);
+        try
+        {
+            EnsureGeneralCapacity(path, prepared.Bytes.LongLength);
+            Directory.CreateDirectory(directory);
+            await Store(path, prepared.Bytes, token).ConfigureAwait(false);
+            return Path.GetFileName(path);
+        }
+        finally
+        {
+            prepareGate.Release();
+        }
     }
 
     internal async Task<BaseVoiceProgress> PrepareAsync(string voiceSignature, IReadOnlyList<BaseVoiceLine> lines,

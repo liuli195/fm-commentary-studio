@@ -34,7 +34,7 @@ internal static class SettingsCheck
             CheckWriterProfileManagement(path);
             CheckProviderCatalog().GetAwaiter().GetResult();
             CheckVoiceCatalog().GetAwaiter().GetResult();
-            CheckRebuildConfirmation(path);
+            CheckRebuildConfirmation(path).GetAwaiter().GetResult();
             CheckWriterKey(path);
             var text = new string('球', 49) + "。";
             var reply = JsonSerializer.Serialize(new { text, direction = "自然", parameters = new { } });
@@ -258,7 +258,7 @@ internal static class SettingsCheck
         Check(File.ReadAllText(path) == modified.ToJsonString(), "Invalid settings must remain available for correction.");
     }
 
-    private static void CheckRebuildConfirmation(string path)
+    private static async Task CheckRebuildConfirmation(string path)
     {
         File.WriteAllText(path, """{"activeTextModel":"a","textModels":[{"id":"a","endpoint":"https://example.invalid/v1/responses","model":"one","apiType":"responses","apiKey":"private-test"}],"activeVoiceProfile":"v","voiceProfiles":[{"id":"v","voice":"v1","apiKey":"sample"}]}""");
         var config = PluginConfiguration.Load(path);
@@ -270,13 +270,63 @@ internal static class SettingsCheck
         draft = PluginConfiguration.EditServices(config);
         draft["commentaryStyle"] = "第二种风格。";
         var plan = VoiceRebuildPlan.Create("第二种风格。", config.SelectedTextModel, config.SelectedVoice,
-            new[] {new BaseVoiceLine(CommentaryScene.Goal, "旧词。", "goal", "自然")});
+            new[] { new RebuildRecording(new BaseVoiceLine(CommentaryScene.Goal, "旧词。", "goal", "自然"), true) });
         config.SaveSettings(path, draft, saveServices: false, rebuild: plan);
         config = PluginConfiguration.Load(path);
         var savedPlan = config.Edit()["voiceRebuild"]?.Deserialize<VoiceRebuildPlan>();
         Check(savedPlan != null && savedPlan.Key == plan.Key && savedPlan.Additional.Length == 1 &&
             config.StarterLibraryKey == originalKey && config.CommentaryStyle == plan.Style,
             "A confirmed rebuild must persist once and leave the old library active until it is ready.");
+        var root = Path.GetDirectoryName(path);
+        var starters = Path.Combine(root, "rebuild-starters");
+        var cache = new BaseVoiceCache(Path.Combine(root, "rebuild-audio"), TimeSpan.Zero);
+        var signature = StarterDrafts.VoiceSignature(config.SelectedVoice.VoiceSignature, plan.Key);
+        using var pcm = new MemoryStream(new byte[] { 80, 1, 100, 1, 130, 1 });
+        var clip = WavePcm.WrapMono16(pcm, 24000);
+        var writeCount = 0;
+        var synthCount = 0;
+        Task<BaseVoiceLine[][]> Write(AdaptiveWritingTask[] tasks, CancellationToken token)
+        {
+            writeCount++;
+            return Task.FromResult(tasks.Select(task => new[] { new BaseVoiceLine(task.Scene,
+                task.Initial ? "这球继续往前送。" : "门前把握住了机会。", task.Position, "自然解说。") }).ToArray());
+        }
+        async Task<byte[]> Synthesize(BaseVoiceLine line, CancellationToken token)
+        {
+            synthCount++;
+            if (synthCount == 1)
+                await Task.Run(() => cache.ReadAdaptive("old-voice", token), token).WaitAsync(TimeSpan.FromSeconds(2), token);
+            if (synthCount == 2) throw new VoiceServiceException(VoiceServiceFailure.NoBalance);
+            return clip;
+        }
+
+        try
+        {
+            await VoiceRebuildRun.PrepareAsync(plan, starters, cache, config.SelectedVoice, Write, Synthesize, default);
+            throw new Exception("A failed rebuild was allowed to finish.");
+        }
+        catch (VoiceServiceException error) when (error.Failure == VoiceServiceFailure.NoBalance) { }
+        Check(PluginConfiguration.Load(path).StarterLibraryKey == originalKey, "A failed rebuild must keep the old library active.");
+        var fixedWriting = writeCount;
+        await VoiceRebuildRun.PrepareAsync(plan, starters, cache, config.SelectedVoice, Write, Synthesize, default);
+        Check(writeCount == fixedWriting + 1 && synthCount == StarterDrafts.OrdinaryCount + 2 &&
+            cache.ReadAdaptive(signature).Single().Recording.SupersededStarter != null,
+            "Restart must reuse written and checked audio, rebuild supplements, and keep their replacement relationship.");
+        await VoiceRebuildRun.PrepareAsync(plan, starters, cache, config.SelectedVoice, Write, Synthesize, default);
+        Check(writeCount == fixedWriting + 1 && synthCount == StarterDrafts.OrdinaryCount + 2,
+            "Reopening a prepared rebuild must not make additional calls.");
+        config = config.FinishVoiceRebuild(path, plan);
+        Check(config.StarterLibraryKey == plan.Key && config.VoiceRebuild == null, "Only the finished rebuild should replace the old library.");
+
+        draft = PluginConfiguration.EditServices(config);
+        draft["commentaryStyle"] = "第三种风格。";
+        var next = VoiceRebuildPlan.Create("第三种风格。", config.SelectedTextModel, config.SelectedVoice, Array.Empty<RebuildRecording>());
+        config = config.SaveSettings(path, draft, saveServices: false, rebuild: next);
+        draft = PluginConfiguration.EditServices(config);
+        ((JsonObject)draft["textModels"].AsArray().Single())["apiKey"] = "replacement-key";
+        config = config.SaveSettings(path, draft, saveServices: true);
+        Check(config.VoiceRebuild == null && config.StarterLibraryKey == plan.Key,
+            "Rotating credentials must invalidate the accepted job without removing the old library.");
     }
 
     private static void Check(bool passed, string message)

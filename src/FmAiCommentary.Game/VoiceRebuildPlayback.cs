@@ -36,6 +36,17 @@ public sealed partial class MatchPlaybackProbe
             {
                 var reason = finished.Exception?.GetBaseException();
                 Record($"录音重录已暂停，旧录音仍可播放。{reason?.GetType().Name}");
+                if (plan?.Key == completed.Key)
+                {
+                    var detail = reason switch
+                    {
+                        VoiceServiceException { Failure: VoiceServiceFailure.Capacity or VoiceServiceFailure.Storage } => "请检查配音库容量或磁盘空间。",
+                        VoiceServiceException { Failure: VoiceServiceFailure.NoBalance } => "请检查配音账号余额。",
+                        VoiceServiceException { Failure: VoiceServiceFailure.InvalidCredentials } => "请检查配音密钥。",
+                        _ => "",
+                    };
+                    ShowRebuildStatus($"录音重录已暂停，旧录音仍可播放。{detail}重启游戏可继续。");
+                }
                 return;
             }
             try
@@ -44,15 +55,25 @@ public sealed partial class MatchPlaybackProbe
                 ApplyConfiguration(updated);
                 ReadSelectedVoice();
                 Record("重录库已全部准备完成，下一场可采用新录音库。");
+                ShowRebuildStatus("重录完成，新录音从下一场开始使用。");
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException)
             {
                 Record("已保留重录结果，配置已变化或无法写入，重新启动后可继续。");
+                ShowRebuildStatus("已保留重录结果。请检查配置文件，重启游戏可继续。");
             }
             return;
         }
         if (configuration?.Enabled != true || plan == null || plan.Key == attemptedRebuild || !plan.Matches(writer, voice)) return;
         StartVoiceRebuild(plan, writer, voice);
+    }
+
+    private void ShowRebuildStatus(string message)
+    {
+        if (!panelOpen || settingsTab != SettingsTab.Style || profileDialog != null) return;
+        ReadSettingsInputs();
+        configMessage = message;
+        RenderSettings();
     }
 
     [HideFromIl2Cpp]

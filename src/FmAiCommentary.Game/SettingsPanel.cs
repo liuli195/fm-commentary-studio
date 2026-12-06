@@ -1407,7 +1407,7 @@ public sealed partial class MatchPlaybackProbe
         if (label.Length > 0) AddFieldLabel(parent, label);
         var input = new TextField { multiline = multiline, isPasswordField = password, value = row[key].GetValue<string>() };
         if (multiline) input.maxLength = 2000;
-        input.style.height = input.style.minHeight = multiline ? 232 : SingleLineInputHeight;
+        input.style.height = input.style.minHeight = multiline ? 210 : SingleLineInputHeight;
         input.style.flexShrink = 0;
         input.style.fontSize = 15;
         input.style.paddingLeft = input.style.paddingRight = input.style.paddingTop = input.style.paddingBottom = 0;
@@ -1609,17 +1609,15 @@ public sealed partial class MatchPlaybackProbe
     {
         if (settingsTab == SettingsTab.Style && rebuildRequested && settingsStyleEdited)
         {
-            if (configuration.VoiceRebuild != null || configuration.SelectedTextModel == null ||
+            if (runningRebuild != null || configuration.SelectedTextModel == null ||
                 configuration.SelectedVoice == null || !configuration.Enabled)
             {
-                configMessage = configuration.VoiceRebuild != null ? "已有重录任务，请等待它完成。" : "请先保存有效的解说和配音模型。";
+                configMessage = runningRebuild != null ? "已有重录任务，请等待它完成。" : "请先保存有效的解说和配音模型。";
                 RenderSettings();
                 return;
             }
             var dialog = OpenProfileDialog("重录所有配音");
-            var notice = SettingsLabel("重录所有配音需要一次性消耗大量解说和配音模型的预算。将重做打底语音和当前库中仍可用的补录。", 72);
-            notice.style.whiteSpace = WhiteSpace.Normal;
-            dialog.Add(notice);
+            AddBudgetNotice(dialog, "重录所有配音需要一次性消耗大量解说和配音模型的预算。");
             AddProfileActions(dialog, "确认并保存", () =>
             {
                 var oldKey = voiceLock.ActiveVoiceKey ??
@@ -1670,10 +1668,16 @@ public sealed partial class MatchPlaybackProbe
             return;
         }
         var dialog = OpenProfileDialog("切换配音音色");
-        var notice = SettingsLabel("切换音色会重新合成打底语音，可能一次性消耗大量配音预算。本场比赛继续用原音色。", 72);
-        notice.style.whiteSpace = WhiteSpace.Normal;
-        dialog.Add(notice);
+        AddBudgetNotice(dialog, "切换音色会重新合成基础解说配音，会一次性消耗大量配音预算。");
         AddProfileActions(dialog, "确认并保存", () => CommitSettings());
+    }
+
+    [HideFromIl2Cpp]
+    private void AddBudgetNotice(VisualElement parent, string message)
+    {
+        var notice = AddUsageText(parent, message, left: true, fontSize: 14);
+        notice.style.color = SettingsMuted;
+        notice.style.marginBottom = 18;
     }
 
     [HideFromIl2Cpp]
@@ -1682,6 +1686,7 @@ public sealed partial class MatchPlaybackProbe
         try
         {
             var saveServices = settingsTab == SettingsTab.Services;
+            var pendingRebuild = configuration.VoiceRebuild;
             var updated = configuration.SaveSettings(configPath, settingsDraft, saveServices, plan);
             ApplyConfiguration(updated);
             ReadSelectedVoice();
@@ -1698,7 +1703,8 @@ public sealed partial class MatchPlaybackProbe
                 settingsStyleEdited = false;
                 rebuildRequested = false;
             }
-            configMessage = plan == null ? "设置已保存。" : "设置已保存，旧录音会播放到新库准备好。";
+            configMessage = plan != null ? "设置已保存，旧录音会播放到新库准备好。" :
+                pendingRebuild != null && updated.VoiceRebuild == null ? "设置已保存。原重录任务已取消。" : "设置已保存。";
         }
         catch (Exception error) { configMessage = SettingsError(error); }
         RenderSettings();

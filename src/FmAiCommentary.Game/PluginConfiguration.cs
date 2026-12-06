@@ -263,9 +263,11 @@ internal sealed class PluginConfiguration
     {
         var next = Edit();
         if (!saveServices) next["commentaryStyle"] = Read<string>(draft, "commentaryStyle");
+        if (VoiceRebuild != null && !saveServices && VoiceRebuild.Style != Read<string>(next, "commentaryStyle").Trim())
+            next.Remove("voiceRebuild");
         if (rebuild != null)
         {
-            if (saveServices || VoiceRebuild != null || rebuild.Style != Read<string>(next, "commentaryStyle").Trim() ||
+            if (saveServices || rebuild.Style != Read<string>(next, "commentaryStyle").Trim() ||
                 !rebuild.Matches(SelectedTextModel, SelectedVoice))
                 throw new InvalidDataException("重录任务或服务配置已改变，请重新打开设置。");
             next["voiceRebuild"] = JsonSerializer.SerializeToNode(rebuild);
@@ -278,6 +280,12 @@ internal sealed class PluginConfiguration
                 VoiceProfiles.All(voice => voice.Voice == "" && voice.ApiKey == "");
             ApplyService("textModels", "activeTextModel", ModelChoices.Text);
             ApplyService("voiceProfiles", "activeVoiceProfile", ModelChoices.Voice);
+            if (VoiceRebuild != null)
+            {
+                var services = new PluginConfiguration(next);
+                if (!VoiceRebuild.Matches(services.SelectedTextModel, services.SelectedVoice))
+                    next.Remove("voiceRebuild");
+            }
 
             void ApplyService(string listKey, string activeKey, ModelChoices kind)
             {
