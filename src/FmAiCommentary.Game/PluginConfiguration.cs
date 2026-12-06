@@ -96,6 +96,8 @@ internal sealed class PluginConfiguration
     internal int CrossMatchWindow { get; }
     internal double CrossMatchRepeatRatio { get; }
     internal int CrossMatchRotationGap { get; }
+    private const string ExperimentalBackgroundKey = "experimentalMatchBackgroundEnabled";
+    internal bool ExperimentalMatchBackgroundEnabled { get; }
     internal BackgroundSearchSettings BackgroundSearch { get; }
     internal string VoiceTranscriptEndpoint { get; }
     internal IReadOnlyList<ModelChoice> TextModels { get; }
@@ -110,8 +112,7 @@ internal sealed class PluginConfiguration
     {
         document = root;
         RequireFields(root, Defaults, "");
-        if (root["backgroundSearch"] is not JsonObject search) throw new InvalidDataException("backgroundSearch 必须是一组设置。");
-        RequireFields(search, Defaults["backgroundSearch"].AsObject(), "backgroundSearch.");
+        ExperimentalMatchBackgroundEnabled = Read<bool>(root, ExperimentalBackgroundKey);
         CheckRows(root, "textModels");
         CheckRows(root, "voiceProfiles");
         Enabled = Read<bool>(root, "enabled");
@@ -200,7 +201,7 @@ internal sealed class PluginConfiguration
         }
         if (VoiceRebuild is { PausedForSettings: false } plan && RebuildMatchesSettings(plan))
             ApplicableVoiceRebuild = plan;
-        if (Read<bool>(search, "enabled", "backgroundSearch.") && SelectedTextModel is { Endpoint.Length: > 0, Model.Length: > 0 } selected)
+        if (SelectedTextModel is { Endpoint.Length: > 0, Model.Length: > 0 } selected)
             BackgroundSearch = new(selected.Model, selected.ApiKey, selected.Endpoint, selected.ApiType, ReasoningEffort);
     }
 
@@ -359,6 +360,8 @@ internal sealed class PluginConfiguration
         var old = version == 1;
         if (version < 1 || version > currentVersion)
             throw new InvalidDataException("配置文件版本无法识别。");
+        if (!root.ContainsKey(ExperimentalBackgroundKey))
+            root[ExperimentalBackgroundKey] = Copy(Defaults[ExperimentalBackgroundKey]);
         if (version == currentVersion)
         {
             foreach (var oldKey in new[] { "matchStreamingBudgetYuan", "tacticalAnalysisMaxCharacters", "nameLibraryCapacityMb", "repeatWindowMatches", "averageRepeatsTarget" })
@@ -393,10 +396,6 @@ internal sealed class PluginConfiguration
             if (root.Remove(retired)) notices.Add($"已移除停用字段 {retired}。");
         foreach (var pair in Defaults)
             if (!root.ContainsKey(pair.Key)) root[pair.Key] = Copy(pair.Value);
-        if (root["backgroundSearch"] is not JsonObject search)
-            throw new InvalidDataException("backgroundSearch 必须是一组设置。");
-        if (!search.ContainsKey("enabled")) search["enabled"] = Copy(Defaults["backgroundSearch"]["enabled"]);
-        Read<bool>(search, "enabled");
         foreach (var name in new[] { "textModels", "voiceProfiles" })
         {
             if (root[name] is not JsonArray list) throw new InvalidDataException($"{name} 必须是列表。");

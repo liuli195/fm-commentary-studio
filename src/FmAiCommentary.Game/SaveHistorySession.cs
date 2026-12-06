@@ -27,6 +27,7 @@ internal sealed class SaveHistorySession
     private bool awaitingLoadResult;
     private bool pending;
     private bool leftWorld;
+    private bool hasLoadedCareer;
     private SaveFileVersion selected;
     private SaveFileVersion active;
     private SaveFileVersion saving;
@@ -201,8 +202,9 @@ internal sealed class SaveHistorySession
         if (!inWorld)
         {
             leftWorld = true;
-            if (!atMenu || active == null)
+            if (!atMenu || !hasLoadedCareer)
                 return false;
+            hasLoadedCareer = false;
             active = null;
             saving = null;
             CareerVersion = null;
@@ -211,6 +213,7 @@ internal sealed class SaveHistorySession
         }
         if (!pending || !leftWorld)
             return false;
+        hasLoadedCareer = true;
         active = selected;
         CareerVersion = selected;
         PreviousSavedVersion = null;

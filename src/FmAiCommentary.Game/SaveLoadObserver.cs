@@ -13,9 +13,10 @@ internal static class SaveLoadObserver
     private const string Owner = "fm-ai-commentary.save-history";
     private static SaveHistorySession session;
     private static Action<string> report;
+    private static bool captureHistory;
     private static (SI.Core.Record Record, string Path) selectedFile;
 
-    internal static void Install(SaveHistorySession history, Action<string> reportLoad)
+    internal static void Install(SaveHistorySession history, Action<string> reportLoad, bool enableHistory)
     {
         var type = typeof(LoadGameHandlerModule);
         var harmony = new Harmony(Owner);
@@ -27,12 +28,29 @@ internal static class SaveLoadObserver
             harmony.Patch(failure, prefix: new HarmonyMethod(typeof(SaveLoadObserver), nameof(CaptureError)));
             session = history;
             report = reportLoad;
+            captureHistory = enableHistory;
         }
         catch
         {
             harmony.UnpatchSelf();
             throw;
         }
+        if (enableHistory)
+            InstallHistoryHooks(harmony);
+        try
+        {
+            var receive = AccessTools.Method(typeof(GameReceiver), nameof(GameReceiver.SendEvent));
+            if (receive != null)
+                harmony.Patch(receive, prefix: new HarmonyMethod(typeof(SaveLoadObserver), nameof(CaptureLoadedSave)));
+        }
+        catch (Exception)
+        {
+            // The world transition remains available on versions with a different game event entry point.
+        }
+    }
+
+    private static void InstallHistoryHooks(Harmony harmony)
+    {
         try
         {
             var mapped = AccessTools.Method(typeof(MapFileBrowserEntryToSaveReferenceEventContext),
@@ -50,29 +68,20 @@ internal static class SaveLoadObserver
             if (save != null) harmony.Patch(save, prefix: new HarmonyMethod(typeof(SaveLoadObserver), nameof(CaptureSave)));
         }
         catch (Exception) { /* A version without this event can still use the originally loaded file. */ }
-        try
-        {
-            var receive = AccessTools.Method(typeof(GameReceiver), nameof(GameReceiver.SendEvent));
-            if (receive != null)
-                harmony.Patch(receive, prefix: new HarmonyMethod(typeof(SaveLoadObserver), nameof(CaptureLoadedSave)));
-        }
-        catch (Exception)
-        {
-            // The world transition remains available on versions with a different game event entry point.
-        }
     }
 
     internal static void Detach()
     {
         session = null;
         report = null;
+        captureHistory = false;
         selectedFile = default;
     }
 
     private static void CaptureSelectedFile(MapFileBrowserEntryToSaveReferenceEventContext __instance,
         MapFileBrowserEntryToSaveReferenceEvent __0)
     {
-        if (session == null)
+        if (session == null || !captureHistory)
             return;
         selectedFile = default;
         try
@@ -98,6 +107,11 @@ internal static class SaveLoadObserver
         try
         {
             inWorld = MultiplayerManager.Exists() && MultiplayerManager.Instance.GameState is GameState.GameWorld or GameState.Match;
+            if (!captureHistory)
+            {
+                session.Loading(null, inWorld);
+                return;
+            }
             var fieldTypes = new Dictionary<string, int>(StringComparer.Ordinal);
             var values = RecordPaths(__0, fieldTypes);
             if (__0 != null && mappedSelection.Record != null && mappedSelection.Record.Pointer == __0.Pointer &&
@@ -160,7 +174,7 @@ internal static class SaveLoadObserver
 
     private static void CaptureSave(SI.Core.Record __0)
     {
-        if (session == null) return;
+        if (session == null || !captureHistory) return;
         try { session.Saving(SaveHistorySession.Identify(RecordPaths(__0), ReadBrowserLocations())); }
         catch (Exception) { session.Saving(null); }
     }
@@ -175,7 +189,7 @@ internal static class SaveLoadObserver
     {
         if (__0 == (uint)InteropEventIDs.EventFmxLoadedSaveGame)
             session?.ConfirmLoaded();
-        else if (__0 == (uint)InteropEventIDs.EventFmxSaveGameCompleted)
+        else if (captureHistory && __0 == (uint)InteropEventIDs.EventFmxSaveGameCompleted)
             session?.Saved();
     }
 
