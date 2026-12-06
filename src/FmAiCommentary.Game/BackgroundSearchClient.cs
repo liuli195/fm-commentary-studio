@@ -11,7 +11,7 @@ using System.Threading.Tasks;
 
 namespace FmAiCommentary;
 
-internal sealed record BackgroundSearchSettings(string Model, string Key, string WriterEndpoint, string ApiType)
+internal sealed record BackgroundSearchSettings(string Model, string Key, string WriterEndpoint, string ApiType, string ReasoningEffort = null)
 {
     internal bool UsesFlashSearch => IsFlash(Model);
     private static bool IsFlash(string model) => string.Equals(model, "deepseek-flash", StringComparison.Ordinal);
@@ -73,14 +73,14 @@ internal sealed class BackgroundSearchClient
             "每个新增或替换条目形如 {\"action\":\"add\",\"id\":\"a1\",\"subject\":\"对象id\",\"topic\":\"主题短标题\",\"text\":\"中文背景正文\",\"source\":\"game或web\"}。同一主题可合写多条有据事实，在正文写相关日期。网页必附 url；可附来源标题 title 和 freshness（long 或 recent）。subject 用输入对象编号字符串。add 用本次唯一临时编号，replace 和 remove 用旧编号；remove 只需 action、id。" +
             "general 是本场通用条目的 id 数组，byPlayer 以球员 id 字符串为键，其数组按优先程度列出适合该球员镜头的条目 id。清单可用旧编号和本次新增编号，无变更也交付清单。本次确实联网复查过的原有条目，请在额外的 checked 数组中返回其编号，即使无变更。正文每条最多100个普通字符，优先保留存档条目，变更正文合计以350字以内为目标，最多400，整份回复最多4000。只有存档、旧库和网页都没有适用于本场的资料时，才返回全空。";
         async Task<Reply> Send(string system, string input, bool search, bool searchOnly = false, bool mixedDraft = false,
-            bool priorSearch = false, bool gameOnly = false, bool cacheable = false)
+            bool priorSearch = false, bool gameOnly = false)
         {
             var watch = System.Diagnostics.Stopwatch.StartNew();
             using var request = new HttpRequestMessage(HttpMethod.Post, settings.WriterEndpoint);
             TextModelClient.Authorize(request, settings.ApiType, settings.Key);
             var body = BuildRequest(settings, system, input, search);
-            if (cacheable && settings.ApiType == ModelChoice.ChatCompletions)
-                body["thinking"] = new JsonObject { ["type"] = "disabled" };
+            TextModelClient.SetReasoning(settings.Model, settings.ApiType, settings.ReasoningEffort ?? PluginConfiguration.DefaultReasoningEffort,
+                (name, value) => body[name] = JsonSerializer.SerializeToNode(value), report);
             request.Content = new StringContent(body.ToJsonString(), Encoding.UTF8, "application/json");
             return await TextModelClient.SendWithUsageAsync(http, request, settings.ApiType,
                 beginUsage?.Invoke(true, settings.Model, scope.UsageMatchId), token, RejectSearch,
@@ -193,7 +193,7 @@ internal sealed class BackgroundSearchClient
                 "正文很短，按原存档的人、球队、出场数和归档年份写。每条选入对应的 byPlayer。网页是否可用不影响这个任务。最后按指定字段给出完整对象。" +
                 "当前输入中确有适用且已有资料未覆盖的存档事实时，需要实际返回这些选材。严格遵守正文合计 400 字和整份回复 4000 字的上限，提交前只保留最有用的内容。";
         try { reply = await Send(instructions + guidance, input, combinedSearch, mixedDraft: hasSavedMaterial && (combinedSearch || evidence?.Searched == true),
-            priorSearch: evidence?.Searched == true, cacheable: cacheable).ConfigureAwait(false); }
+            priorSearch: evidence?.Searched == true).ConfigureAwait(false); }
         catch (BackgroundSearchUnavailable) when (combinedSearch)
         {
             report("当前服务拒绝内置搜索，改用当前存档与已有资料整理。");
@@ -293,7 +293,6 @@ internal sealed class BackgroundSearchClient
             body["input"] = JsonSerializer.SerializeToNode(ResponsesProtocol.Input(input));
             body["max_output_tokens"] = 4096;
             body["stream"] = true;
-            body["reasoning"] = new JsonObject { ["effort"] = "none" };
             if (search)
             {
                 body["tools"] = new JsonArray(flash ? new JsonObject { ["type"] = "deepseek_web_search" } :
@@ -314,7 +313,6 @@ internal sealed class BackgroundSearchClient
         messages.Add(new JsonObject { ["role"] = "user", ["content"] = input });
         body["messages"] = messages;
         body["max_tokens"] = 4096;
-        if (anthropic || flash && search) body["thinking"] = new JsonObject { ["type"] = "disabled" };
         if (search)
         {
             var tool = new JsonObject { ["type"] = flash ? "deepseek_web_search" : "web_search_20250305" };

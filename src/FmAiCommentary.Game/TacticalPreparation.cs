@@ -102,12 +102,12 @@ internal sealed class TacticalPreparation
 
     internal bool TryStartWriting(MatchCommentary match, MatchSnapshot frame, double now, int statisticsRevision,
         Func<(CommentaryCue Cue, string OriginalText)?, CancellationToken, Task<LiveLine>> write,
-        double followUpSeconds = PluginConfiguration.DefaultHighlightFollowUpWindow) =>
+        double? followUpSeconds = null) =>
         TryStartWriting(match, frame, now, statisticsRevision, (topic, token, _, _) => write(topic, token), followUpSeconds);
 
     internal bool TryStartWriting(MatchCommentary match, MatchSnapshot frame, double now, int statisticsRevision,
         Func<(CommentaryCue Cue, string OriginalText)?, CancellationToken, Func<string>, Func<bool>, Task<LiveLine>> write,
-        double followUpSeconds = PluginConfiguration.DefaultHighlightFollowUpWindow)
+        double? followUpSeconds = null)
     {
         var whole = wholeOffered;
         ConsumeWhole();
@@ -131,7 +131,7 @@ internal sealed class TacticalPreparation
         {
             topic = (selected.Cue, selected.Text);
             seen.Add(HighlightIdentity(selected.Cue));
-            followUp = (selected.Cue, followUpSeconds, null);
+            followUp = (selected.Cue, followUpSeconds ?? PluginConfiguration.DefaultHighlightFollowUpWindow, null);
             ForgetHighlight();
             if (whole)
                 ReportWholeSkipped(frame.Clock, now, "优先准备当前精彩镜头");
@@ -162,7 +162,7 @@ internal sealed class TacticalPreparation
 
     internal void AdvanceWriting(MatchCommentary match, MatchSnapshot frame, double now, int statisticsRevision,
         Func<CommentaryCue, LiveSpeechAudio> prepare, Action<Exception> reportError,
-        int maxCharacters = PluginConfiguration.DefaultTacticalAnalysisMaxCharacters)
+        int? maxCharacters = null)
     {
         if (writing == null)
             return;
@@ -189,7 +189,7 @@ internal sealed class TacticalPreparation
             CancelFollowUp();
             return;
         }
-        if (DoubaoSpeechClient.EstimateBillableCharacters(line.Text) > maxCharacters)
+        if (DoubaoSpeechClient.EstimateBillableCharacters(line.Text) > (maxCharacters ?? PluginConfiguration.DefaultTacticalAnalysisMaxCharacters))
         {
             ReportDiagnostic?.Invoke(diagnostic, now, "未播放", "正文超过当前配置上限");
             CancelFollowUp();

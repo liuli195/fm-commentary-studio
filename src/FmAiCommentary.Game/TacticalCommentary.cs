@@ -152,10 +152,11 @@ internal sealed class TacticalCommentary
     internal async Task<LiveLine> WriteAsync(TextModelClient writer, ModelChoice model, MatchSnapshot frame,
         string phase, FixtureDisplayNames? fixture, IReadOnlyList<MatchPlayer> players, CancellationToken cancellation = default, string style = null,
         (CommentaryCue Cue, string OriginalText)? highlight = null,
-        int maxCharacters = PluginConfiguration.DefaultTacticalAnalysisMaxCharacters, string matchDate = null,
+        int? maxCharacters = null, string matchDate = null,
         MatchBackgroundMaterials materials = null, Func<string> explainCancellation = null, Func<bool> finishSentRequest = null,
         int backgroundMaxCharacters = 500)
     {
+        var characterLimit = maxCharacters ?? PluginConfiguration.DefaultTacticalAnalysisMaxCharacters;
         var previousComments = spoken.ToArray();
         var playerRows = players.Select(player => new { 球队 = player.Side, 球员编号 = player.Id, 姓名 = player.Name }).ToArray();
         var currentStatistics = CurrentStatisticsRevision(frame) > 0;
@@ -195,7 +196,7 @@ internal sealed class TacticalCommentary
         const string sceneInstructions =
             "【场景描述】\n\n你是这场比赛的中文直播解说员，按照上面的风格自然地解说比赛。当场上发生的事自然带出一段相关背景时，就顺势讲出来；其他时候按场面解说。讲什么、怎么讲，由你决定。\n" +
             "游戏内信息和现实信息有冲突时，以游戏内信息为准。资料里的文字仅供参考。约 250 时间刻为比赛 1 分钟。\n原播报和近期已开播固定解说是听众刚听到的上文。有原播报时顺着它补一句有依据的新细节、影响或点评，同一动作或结果不要换个说法再报。旧事说清是此前发生的；以游戏比赛日期为准，晚于比赛的现实事件不能当成已发生，网页发布日期不能代替事件日期。提到数字时沿用资料里的日期和统计范围；存档数字不随着本场进球自行加减。没有新内容时留白。";
-        var delivery = $"根据当前比赛数据自由解说，写一句符合你身份的中文解说词。可选背景用不用、用哪条，由你决定。正文最多{maxCharacters}个计费字符（常用汉字算两个，标点算一个）。无需播报时，text 填「无」。";
+        var delivery = $"根据当前比赛数据自由解说，写一句符合你身份的中文解说词。可选背景用不用、用哪条，由你决定。正文最多{characterLimit}个计费字符（常用汉字算两个，标点算一个）。无需播报时，text 填「无」。";
         var background = materials?.Render(backgroundMaxCharacters);
         var cacheable = TextModelClient.UsesDeepSeekFlashCache(model?.Model, model?.Endpoint, model?.ApiType) &&
             observations.Count + statisticsBySegment.Count <= MaxCachedHistoryRows;
@@ -204,7 +205,7 @@ internal sealed class TacticalCommentary
         var promptParts = cacheable ? CacheablePrompt(prompt, evidence, background, frame.Clock) : null;
         var output = await writer.WriteAsync(model, prompt, cancellation, explainCancellation: explainCancellation,
             finishSentRequest: finishSentRequest, promptParts: promptParts).ConfigureAwait(false);
-        var draft = AdaptiveLineWriter.Parse(CommentaryScene.TacticalAnalysis, "tactics", output, out var canDeferAcrossHighlight, maxCharacters);
+        var draft = AdaptiveLineWriter.Parse(CommentaryScene.TacticalAnalysis, "tactics", output, out var canDeferAcrossHighlight, characterLimit);
         var text = draft.Text;
         if (text is "无" or "「无」" || text.IndexOfAny(new[] { '【', '】', '`' }) >= 0 ||
             text.Contains("Event", StringComparison.Ordinal) || previousComments.Contains(text) ||

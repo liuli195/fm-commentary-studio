@@ -43,7 +43,7 @@ internal sealed class ModelConnectionTest
         }
     }
 
-    internal async Task TestAsync(JsonObject draft)
+    internal async Task TestAsync(JsonObject draft, string reasoningEffort = null)
     {
         CancellationTokenSource reset;
         CancellationTokenSource attempt;
@@ -60,7 +60,7 @@ internal sealed class ModelConnectionTest
         string result;
         try
         {
-            var choice = new ModelChoice("", "", draft);
+            var choice = new ModelChoice("", "", draft, reasoningEffort);
             if (kind == ModelChoices.Text)
                 await writer.WriteAsync(choice, "只答好", attempt.Token, connectionTest: true,
                         explainCancellation: () => reset.IsCancellationRequested ? "连接测试取消" : "连接测试等待超时")

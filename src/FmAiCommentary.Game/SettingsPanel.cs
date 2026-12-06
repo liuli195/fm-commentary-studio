@@ -1874,7 +1874,7 @@ public sealed partial class MatchPlaybackProbe
         var test = connectionTests[index];
         connectionButtons[index] = AddSecondaryButton(row, "测试连接", 90, () =>
         {
-            _ = test.TestAsync(draft);
+            _ = test.TestAsync(draft, configuration.ReasoningEffort);
             RefreshConnections();
         });
         connectionLabels[index] = AddSettingsHint(row, "");

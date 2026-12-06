@@ -23,6 +23,17 @@ internal static class SettingsCheck
                 first.MatchStreamingBudgetCharacters == 1000 && stored["backgroundSearch"]["enabled"].GetValue<bool>(),
                 "First launch must write complete settings, both limits, search and an editable style.");
 
+            Check((string)stored["reasoningEffort"] == "LOW", "First launch must write LOW in the actual configuration.");
+            File.WriteAllText(path, """{"schemaVersion":2,"routineCommentaryIntervalSeconds":31}""");
+            var upgraded = PluginConfiguration.Load(path);
+            var migrated = JsonNode.Parse(File.ReadAllText(path));
+            Check((string)migrated["reasoningEffort"] == "LOW" && upgraded.RoutineCommentaryIntervalSeconds == 31,
+                "Upgrading must write LOW and preserve existing settings.");
+            migrated.AsObject().Remove("reasoningEffort");
+            File.WriteAllText(path, migrated.ToJsonString());
+            try { PluginConfiguration.Load(path); throw new Exception("A current configuration omitted its reasoning effort."); }
+            catch (InvalidDataException) { }
+
             foreach (var style in new[] { "", "旧的自定义风格。", null })
                 CheckMigration(path, style);
             File.WriteAllText(path, """{"voiceProfiles":[{"id":"bad","voice":"two words","apiKey":"secret-example"}]}""");
@@ -37,6 +48,7 @@ internal static class SettingsCheck
             CheckVoiceCatalog().GetAwaiter().GetResult();
             CheckRebuildConfirmation(path).GetAwaiter().GetResult();
             CheckWriterKey(path);
+            CheckReasoningRequests(path).GetAwaiter().GetResult();
             var text = new string('球', 49) + "。";
             var reply = JsonSerializer.Serialize(new { text, direction = "自然", parameters = new { } });
             Check(DoubaoSpeechClient.EstimateBillableCharacters(text) == 99 &&
@@ -51,6 +63,45 @@ internal static class SettingsCheck
             Console.WriteLine("Settings: first launch, old libraries, editing, read-only recovery and billable text passed.");
         }
         finally { temp.Delete(true); }
+    }
+
+    private static async Task CheckReasoningRequests(string path)
+    {
+        foreach (var (format, endpoint, answer) in new[]
+        {
+            (ModelChoice.Responses, "/responses",
+                """{"status":"completed","output":[{"type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"好"}]}]}"""),
+            (ModelChoice.ChatCompletions, "/chat/completions", """{"choices":[{"message":{"content":"好"},"finish_reason":"stop"}]}"""),
+            (ModelChoice.AnthropicMessages, "/anthropic/v1/messages", """{"type":"message","role":"assistant","content":[{"type":"text","text":"好"}],"stop_reason":"end_turn"}""")
+        })
+        {
+            File.WriteAllText(path, JsonSerializer.Serialize(new
+            {
+                activeTextModel = "flash", textModels = new[]
+                { new { id = "flash", endpoint = "https://api.deepseek.com" + endpoint, model = "deepseek-flash", apiType = format, apiKey = "test" } }
+            }));
+            var config = PluginConfiguration.Load(path);
+            var count = 0;
+            using var http = new HttpClient(new TestHttpHandler(async request =>
+            {
+                count++;
+                var body = JsonNode.Parse(await request.Content.ReadAsStringAsync());
+                var sent = format switch
+                {
+                    ModelChoice.Responses => (string)body["reasoning"]?["effort"],
+                    ModelChoice.AnthropicMessages => (string)body["output_config"]?["effort"],
+                    _ => (string)body["reasoning_effort"]
+                };
+                Check(sent == "low" && (string)body["thinking"]?["type"] != "disabled",
+                    "Configured LOW must travel to the model's real request field.");
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(answer) };
+            }));
+            var client = new TextModelClient(http);
+            Check(await client.WriteAsync(config.SelectedTextModel, "只答好") == "好", "The writer must still parse the reply.");
+            var probe = new ModelConnectionTest(ModelChoices.Text, client, null);
+            await probe.TestAsync((JsonObject)PluginConfiguration.EditServices(config)["textModels"][0], config.ReasoningEffort);
+            Check(count == 2 && probe.Status == "连接成功", "The F8 connection probe must request the same effort.");
+        }
     }
 
     private static void CheckPersonalVoiceSaving(string path)

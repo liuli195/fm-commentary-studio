@@ -252,7 +252,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         }, usageLedger.BeginSpeech);
         background = new MatchBackground(Path.Combine(directory, "background"),
             new BackgroundSearchClient(speechHttp, usageLedger.BeginBackgroundSearch), Record);
-        adaptiveWriter = new TextModelClient(speechHttp, usageLedger.BeginText);
+        adaptiveWriter = new TextModelClient(speechHttp, usageLedger.BeginText, Record);
         voiceLock = new MatchVoiceLock(recordings, baseVoiceCache.RememberLastVoice);
         readingPreviousVoice = Task.Run(ReadPreviousStarters);
         commentary = new MatchCommentary(

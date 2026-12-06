@@ -50,11 +50,13 @@ internal sealed class TextModelClient
 
     private readonly HttpClient http;
     private readonly Func<bool, string, Guid?, RecordTextDispatch> beginUsage;
+    private readonly Action<string> report;
 
-    internal TextModelClient(HttpClient http, Func<bool, string, Guid?, RecordTextDispatch> beginUsage = null)
+    internal TextModelClient(HttpClient http, Func<bool, string, Guid?, RecordTextDispatch> beginUsage = null, Action<string> report = null)
     {
         this.http = http;
         this.beginUsage = beginUsage;
+        this.report = report;
     }
 
     internal static bool UsesDeepSeekFlashCache(string model, string address, string format)
@@ -104,11 +106,43 @@ internal sealed class TextModelClient
             default:
                 throw new InvalidDataException("请在模型配置中选择支持的接口类型。");
         }
+        SetReasoning(choice.Model, choice.ApiType, choice.ReasoningEffort, (name, value) => payload[name] = value, report);
         request.Content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json");
         return await SendWithUsageAsync(http, request, choice.ApiType,
             beginUsage?.Invoke(connectionTest || backgroundWork, choice.Model, connectionTest ? null : matchId), cancellation,
             (response, _) => new TextModelRejection(choice, response.StatusCode),
             (root, output) => ReadLine(choice.ApiType, root, output, connectionTest), explainCancellation, finishSentRequest).ConfigureAwait(false);
+    }
+
+    internal static void SetReasoning(string model, string format, string configuredEffort,
+        Action<string, object> set, Action<string> report = null)
+    {
+        var name = model.Split('/')[^1].ToLowerInvariant();
+        var deepSeek = name is "deepseek-flash" or "deepseek-v4-pro";
+        var openAi = !name.Contains("-chat", StringComparison.Ordinal) &&
+            (name.StartsWith("gpt-5", StringComparison.Ordinal) || name.StartsWith("gpt-6", StringComparison.Ordinal) ||
+             name == "o3" || name.StartsWith("o3-mini", StringComparison.Ordinal) || name.StartsWith("o4-mini", StringComparison.Ordinal));
+        var claude = name.StartsWith("claude-opus-4-5", StringComparison.Ordinal) ||
+            name.StartsWith("claude-opus-4-6", StringComparison.Ordinal) ||
+            name.StartsWith("claude-sonnet-4-6", StringComparison.Ordinal) ||
+            name.StartsWith("claude-opus-4-7", StringComparison.Ordinal) ||
+            name.StartsWith("claude-opus-4-8", StringComparison.Ordinal) ||
+            name.StartsWith("claude-opus-5", StringComparison.Ordinal) ||
+            name.StartsWith("claude-sonnet-5", StringComparison.Ordinal) ||
+            name.StartsWith("claude-haiku-5", StringComparison.Ordinal);
+        var effort = configuredEffort.ToLowerInvariant();
+        if (format == ModelChoice.Responses && (deepSeek || openAi))
+            set("reasoning", new { effort });
+        else if (format == ModelChoice.ChatCompletions && (deepSeek || openAi))
+            set("reasoning_effort", effort);
+        else if (format == ModelChoice.AnthropicMessages && (deepSeek || claude))
+        {
+            set("output_config", new { effort });
+            if (claude && !name.StartsWith("claude-opus-4-5", StringComparison.Ordinal))
+                set("thinking", new { type = "adaptive" });
+        }
+        else
+            report?.Invoke($"模型 {model} 在当前接口未确认支持思考强度，沿用兼容请求。");
     }
 
     internal static void Authorize(HttpRequestMessage request, string format, string key)
