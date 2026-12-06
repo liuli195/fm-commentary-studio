@@ -1348,7 +1348,7 @@ public sealed partial class MatchPlaybackProbe
         popup.style.width = bounds.width;
         var roomBelow = panel.yMax - bounds.yMax - 4;
         var roomAbove = bounds.yMin - panel.yMin - 4;
-        var openBelow = roomBelow >= 297 || roomBelow >= roomAbove;
+        var openBelow = roomBelow >= 313 || roomBelow >= roomAbove;
         if (openBelow) popup.style.top = bounds.yMax - panel.yMin + 4;
         else popup.style.bottom = panel.yMax - bounds.yMin + 4;
         popup.style.paddingLeft = popup.style.paddingRight = popup.style.paddingTop = popup.style.paddingBottom = 4;
@@ -1359,7 +1359,7 @@ public sealed partial class MatchPlaybackProbe
         popup.Add(search);
         var results = new ScrollView();
         results.horizontalScrollerVisibility = results.verticalScrollerVisibility = ScrollerVisibility.Hidden;
-        results.style.maxHeight = Math.Clamp((openBelow ? roomBelow : roomAbove) - 100, 36, 196);
+        results.style.maxHeight = Math.Clamp((openBelow ? roomBelow : roomAbove) - 116, 36, 196);
         popup.Add(results);
         var footer = SettingsBar(popup);
         footer.style.alignItems = Align.Center;
@@ -1485,12 +1485,12 @@ public sealed partial class MatchPlaybackProbe
             search.SetValueWithoutNotify("");
             RenderVoiceResults("");
             results.scrollOffset = Vector2.zero;
-            ReportEdit("已加入「我的音色」，请保存设置。");
+            ReportEdit("已添加到「我的音色」，请保存设置。");
         }
 
-        var add = AddSecondaryButton(footer, "加入我的音色", 101, AddFavorite);
+        var add = AddSecondaryButton(footer, "添加我的音色", 101, AddFavorite);
         add.style.marginRight = 0;
-        add.style.height = add.style.minHeight = 34;
+        add.style.height = add.style.minHeight = SingleLineInputHeight;
         add.style.paddingTop = add.style.paddingBottom = 5;
         add.style.paddingLeft = add.style.paddingRight = 11;
         add.style.fontSize = 13;
@@ -1547,10 +1547,27 @@ public sealed partial class MatchPlaybackProbe
     {
         var input = new TextField { tooltip = placeholder };
         input.textEdition.placeholder = placeholder;
-        input.style.height = input.style.minHeight = 34;
+        input.style.height = input.style.minHeight = SingleLineInputHeight;
+        input.style.flexShrink = 0;
+        input.style.fontSize = 15;
+        input.style.paddingLeft = input.style.paddingRight = input.style.paddingTop = input.style.paddingBottom = 0;
         input.style.marginLeft = input.style.marginTop = input.style.marginRight = input.style.marginBottom = 0;
-        StyleSettingsField(input, input.textInput);
-        input.textInput.style.paddingLeft = input.textInput.style.paddingRight = 11;
+        var editor = input.textInput;
+        var text = editor.textElement;
+        editor.style.marginLeft = editor.style.marginRight = editor.style.marginTop = editor.style.marginBottom = 0;
+        editor.style.paddingLeft = editor.style.paddingRight = 11;
+        editor.style.paddingTop = editor.style.paddingBottom = 7;
+        text.style.marginLeft = text.style.marginRight = text.style.marginTop = text.style.marginBottom = 0;
+        text.style.paddingLeft = text.style.paddingRight = text.style.paddingTop = text.style.paddingBottom = 0;
+        text.style.fontSize = 15;
+        text.style.minHeight = 23.25f;
+        text.style.unityTextAlign = TextAnchor.MiddleLeft;
+        ClearThemeFrame(input);
+        for (VisualElement layer = text; layer != null && layer.Pointer != editor.Pointer; layer = layer.parent)
+            ClearThemeFrame(layer);
+        StyleSettingsField(input, editor);
+        text.style.color = SettingsText;
+        text.cursorColor = Color.white;
         return input;
     }
 
