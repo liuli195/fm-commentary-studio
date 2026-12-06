@@ -68,7 +68,8 @@ internal sealed class BackgroundSearchClient
             foreach (var field in new[] { "seasonScope", "meetingScope", "teams", "competitions", "saved",
                 "season", "meetings", "players", "existing", "saveDate", "match", "nativeSearch", "allowWeb", "checkedToday" })
                 if (input.Remove(field, out var value)) ordered[field] = value;
-            foreach (var (field, value) in input) ordered[field] = value?.DeepClone();
+            foreach (var field in input.Select(pair => pair.Key).ToArray())
+                if (input.Remove(field, out var value)) ordered[field] = value;
             ordered["organizingGuidance"] = guidance;
             return ordered.ToJsonString(BackgroundLibrary.Json);
         }

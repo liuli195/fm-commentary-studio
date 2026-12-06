@@ -236,15 +236,21 @@ internal sealed record BackgroundLibrary(Dictionary<string, LibraryEntry> Entrie
                 if (retained.Length > 0) byPlayer[pair.Key] = retained;
             }
         }
-        if (revision.PreservePreviousWebSelection && previous != null)
+        if (revision.PreservePreviousWebSelection)
         {
             string[] KeepWeb(string[] selected, string[] earlier) => selected.Concat(
                 Resolve(earlier).Where(id => entries[id].Source == "web")).Distinct().ToArray();
-            general = KeepWeb(general, previous.General);
-            foreach (var pair in previous.Players.Where(p => objects["player"].Contains(p.Key.ToString())))
+            var priorGeneral = previous?.General ?? previousEntries.Where(entry => entry.Kind != "player").Select(entry => entry.Id).ToArray();
+            general = KeepWeb(general, priorGeneral);
+            var existingPlayerSelections = previous?.Players ?? new Dictionary<int, string[]>();
+            foreach (var id in byPlayer.Keys.Concat(existingPlayerSelections.Keys).Distinct().ToArray())
             {
-                var retained = KeepWeb(byPlayer.GetValueOrDefault(pair.Key) ?? Array.Empty<string>(), pair.Value);
-                if (retained.Length > 0) byPlayer[pair.Key] = retained;
+                var player = id.ToString();
+                if (!objects["player"].Contains(player)) continue;
+                var earlier = existingPlayerSelections.GetValueOrDefault(id) ??
+                    previousEntries.Where(entry => entry.Kind == "player" && entry.Subject == player).Select(entry => entry.Id).ToArray();
+                var retained = KeepWeb(byPlayer.GetValueOrDefault(id) ?? Array.Empty<string>(), earlier);
+                if (retained.Length > 0) byPlayer[id] = retained;
             }
         }
         var playerSupplement = revision.PreserveGeneralForPlayerSupplement && revision.General.Length == 0 &&

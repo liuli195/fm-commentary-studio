@@ -324,9 +324,9 @@ internal static class BackgroundPreparationCheck
             throw new InvalidDataException("A rejected background search should retry offline exactly once.");
     }
 
-    private static async Task CheckPartialNativeFailure(string directory, string format)
+    private static async Task CheckPartialNativeFailure(string directory, string format, bool existingSelection)
     {
-        var folder = Path.Combine(directory, "native-partial-" + format);
+        var folder = Path.Combine(directory, $"native-partial-{format}-{existingSelection}");
         var now = DateTime.UtcNow;
         var players = new[] { new MatchPlayer(21, "Home", "已确认球员") { KnownRealPlayer = true } };
         var saved = new SavedMatchHistory("2026-10-08", new[] { new SavedLeagueAppearance(21, 31, "旧俱乐部", 8) });
@@ -336,7 +336,7 @@ internal static class BackgroundPreparationCheck
             "https://example.org/club", null, null, null, null, "long", now, now, null);
         var player = web with { Id = "prior-player", Subject = "21", Kind = "player", Text = "已有网页球员故事。" };
         new BackgroundLibrary(new[] { web, player }.ToDictionary(entry => entry.Id),
-            new() { [scope.MatchKey] = new(new[] { web.Id }, new() { [21] = new[] { player.Id } }) })
+            existingSelection ? new() { [scope.MatchKey] = new(new[] { web.Id }, new() { [21] = new[] { player.Id } }) } : new())
             .Save(folder, publish => publish());
         var attempts = 0;
         using var http = new HttpClient(new TestHttpHandler(async request =>
@@ -390,7 +390,8 @@ internal static class BackgroundPreparationCheck
             {
                 await CheckSharedFlashLibrary(directory, format, "deepseek-flash");
                 await CheckSharedFlashLibrary(directory, format, "deepseek-flash", failure: true);
-                await CheckPartialNativeFailure(directory, format);
+                await CheckPartialNativeFailure(directory, format, existingSelection: true);
+                await CheckPartialNativeFailure(directory, format, existingSelection: false);
             }
             foreach (var format in new[] { ModelChoice.ChatCompletions, ModelChoice.Responses, ModelChoice.AnthropicMessages })
                 await CheckSharedFlashLibrary(directory, format, "deepseek-v4-pro");
