@@ -1,8 +1,11 @@
 using System;
 using System.IO;
 using System.Linq;
+using System.Net;
+using System.Net.Http;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Threading;
 using System.Threading.Tasks;
 using FmAiCommentary;
 
@@ -28,6 +31,8 @@ internal static class SettingsCheck
 
             CheckOptionalModelFields(path);
             CheckIndependentSaving(path);
+            CheckWriterProfileManagement(path);
+            CheckProviderCatalog().GetAwaiter().GetResult();
             CheckWriterKey(path);
             var text = new string('球', 49) + "。";
             var reply = JsonSerializer.Serialize(new { text, direction = "自然", parameters = new { } });
@@ -126,6 +131,49 @@ internal static class SettingsCheck
         var suggested = withoutSelection.SaveSettings(path, PluginConfiguration.EditServices(withoutSelection), saveServices: true);
         Check(suggested.ActiveVoiceProfile == "one" && suggested.SelectedTextModel == null,
             "Saving the displayed, complete voice should activate it while leaving the empty writer inactive.");
+    }
+
+    private static void CheckWriterProfileManagement(string path)
+    {
+        File.WriteAllText(path, """{"activeTextModel":"a","textModels":[{"id":"a","name":"常用","endpoint":"https://example.invalid/v1/responses","model":"one","apiType":"responses","apiKey":"test"},{"id":"b","name":"备用","endpoint":"https://example.invalid/v1/responses","model":"two","apiType":"responses"}]}""");
+        var config = PluginConfiguration.Load(path);
+        var draft = PluginConfiguration.EditServices(config);
+        draft["textModels"].AsArray().RemoveAt(1);
+        config.SaveSettings(path, draft, saveServices: true);
+        config = PluginConfiguration.Load(path);
+        Check(config.TextModels.Count == 1 && config.SelectedTextModel?.Id == "a",
+            "Deleting only an unselected writer must be saved.");
+        draft = PluginConfiguration.EditServices(config);
+        draft["textModels"][0]["name"] = "比赛解说";
+        draft["textModels"].AsArray().Add(JsonNode.Parse("""{"id":"c","name":"另一配置","endpoint":"https://example.invalid/v1/responses","model":"three","apiType":"responses","apiKey":""}"""));
+        draft["activeTextModel"] = "c";
+        config.SaveSettings(path, draft, saveServices: true);
+        config = PluginConfiguration.Load(path);
+        Check(config.SelectedTextModel?.Id == "c" && config.SelectedTextModel.Model == "three" &&
+            config.TextModels[0].Name == "比赛解说" && config.TextModels[0].ApiKey == "test", "Profile edits and active selection must persist together.");
+    }
+
+    private static async Task CheckProviderCatalog()
+    {
+        foreach (var (endpoint, expected) in new[] {
+            ("https://api.deepseek.com/responses", "https://api.deepseek.com/models"),
+            ("https://api.openai.com/v1/responses", "https://api.openai.com/v1/models"),
+            ("https://proxy.example.invalid/litellm/v1/chat/completions", "https://proxy.example.invalid/litellm/v1/models") })
+        {
+            using var http = new HttpClient(new TestHttpHandler(request =>
+            {
+                Check(request.Method == HttpMethod.Get && request.RequestUri.AbsoluteUri == expected &&
+                    request.Headers.Authorization?.Parameter == "sample", "Model lists must use the selected service and credentials.");
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                { Content = new StringContent("""{"data":[{"id":"from-service","name":"Service model"},{"id":"manual-name"},{"id":"from-service"}]}""") });
+            }));
+            var models = await ModelCatalogClient.ReadAsync(http, endpoint, "sample", CancellationToken.None);
+            Check(models.Length == 2 && models[0] == new CatalogModel("from-service", "Service model") &&
+                models[1].Name == "manual-name", "The selectable models must come from the live response, with local display fallback.");
+        }
+        using var denied = new HttpClient(new TestHttpHandler(_ => Task.FromResult(new HttpResponseMessage(HttpStatusCode.Forbidden))));
+        Check((await ModelCatalogClient.ReadAsync(denied, "https://proxy.example.invalid/v1/responses", "", CancellationToken.None)).Length == 0,
+            "A failed model list must allow the manual entry path.");
     }
 
     private static void CheckMigration(string path, string oldStyle)

@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Threading;
 using System.Threading.Tasks;
 using Il2CppInterop.Runtime.Attributes;
 using UnityEngine;
@@ -39,8 +40,11 @@ public sealed partial class MatchPlaybackProbe
     private SettingsTab settingsTab;
     private JsonObject settingsDraft;
     private bool configFileError;
-    private string openChoiceList;
     private GenericDropdownMenu protocolMenu;
+    private VisualElement profileDialog;
+    private CancellationTokenSource catalogCancellation;
+    private Task<CatalogModel[]> modelCatalog;
+    private Action<CatalogModel[]> showModelCatalog;
     private VisualElement settingsBody;
     private Label settingsTitle;
     private VisualElement settingsTabs, settingsFooter;
@@ -79,6 +83,11 @@ public sealed partial class MatchPlaybackProbe
             return;
         }
         if (!panelOpen) return;
+        if (profileDialog != null && keyboard?.escapeKey.wasPressedThisFrame == true)
+        {
+            CloseProfileDialog();
+            return;
+        }
         if (protocolMenu != null)
         {
             if (keyboard?.escapeKey.wasPressedThisFrame == true)
@@ -95,6 +104,7 @@ public sealed partial class MatchPlaybackProbe
             return;
         }
         ReadSettingsInputs();
+        UpdateModelCatalog();
         RefreshConnections();
         if (settingsTab == SettingsTab.Usage) RefreshUsage();
         SizeSettingsPanel();
@@ -163,7 +173,6 @@ public sealed partial class MatchPlaybackProbe
         selectedUsageMatch = null;
         matchHistory = null;
         settingsTab = SettingsTab.Services;
-        openChoiceList = null;
         connectionTests[(int)ModelChoices.Text] = new(ModelChoices.Text, adaptiveWriter, speech, report: Record);
         connectionTests[(int)ModelChoices.Voice] = new(ModelChoices.Voice, adaptiveWriter, speech, report: Record);
         settingsPanel = new VisualElement();
@@ -186,6 +195,8 @@ public sealed partial class MatchPlaybackProbe
     private void CloseSettingsPanel()
     {
         CloseProtocolMenu();
+        CloseProfileDialog();
+        CancelModelCatalog();
         RemoveDiagnosticOverlay();
         if (settingsPanel != null && !settingsPanel.WasCollected && settingsPanel.parent != null)
             settingsPanel.RemoveFromHierarchy();
@@ -205,6 +216,8 @@ public sealed partial class MatchPlaybackProbe
     private void RenderSettings()
     {
         CloseProtocolMenu();
+        CloseProfileDialog();
+        CancelModelCatalog();
         settingsInputs.Clear();
         Array.Clear(connectionLabels, 0, connectionLabels.Length);
         Array.Clear(connectionButtons, 0, connectionButtons.Length);
@@ -233,7 +246,7 @@ public sealed partial class MatchPlaybackProbe
         foreach (var (tab, title) in new[] { (SettingsTab.Services, "服务设置"), (SettingsTab.Style, "解说风格"), (SettingsTab.Usage, "用量统计") })
         {
             var selected = tab == settingsTab;
-            var button = AddSettingsButton(tabs, title, () => { settingsTab = tab; openChoiceList = null; RenderSettings(); });
+            var button = AddSettingsButton(tabs, title, () => { settingsTab = tab; RenderSettings(); });
             ClearThemeFrame(button);
             button.style.height = button.style.minHeight = 53.25f;
             button.style.width = 60;
@@ -305,18 +318,19 @@ public sealed partial class MatchPlaybackProbe
 
     private void RenderSettingsFooter()
     {
+        if (settingsTab == SettingsTab.Usage) return;
         var footer = settingsFooter = SettingsBar(settingsPanel);
         footer.style.alignItems = Align.Center;
         footer.style.borderTopWidth = 1;
         footer.style.borderTopColor = SettingsRule;
         footer.style.paddingTop = footer.style.paddingBottom = 16;
         footer.style.minHeight = 68;
-        AddSecondaryButton(footer, "导出日志", 96, OpenDiagnosticExport);
         var settingsSaveStatus = SettingsLabel(configMessage, 36);
         settingsSaveStatus.style.whiteSpace = WhiteSpace.Normal;
         settingsSaveStatus.style.flexGrow = 1;
         settingsSaveStatus.style.minWidth = 0;
         footer.Add(settingsSaveStatus);
+        if (settingsTab == SettingsTab.Services) AddSecondaryButton(footer, "导出日志", 96, OpenDiagnosticExport);
         if (settingsTab != SettingsTab.Usage && settingsDraft != null && !configFileError)
         {
             var save = AddSettingsButton(footer, "保存设置", SaveSettings);
@@ -920,7 +934,7 @@ public sealed partial class MatchPlaybackProbe
         modelField.style.flexBasis = formatField.style.flexBasis = 0;
         modelField.style.marginRight = 16;
         modelField.style.paddingBottom = formatField.style.paddingBottom = 0;
-        AddSettingsInput(modelField, writer, "model", "模型名称");
+        AddModelCatalogField(modelField, writer);
         var formats = new[] { (ModelChoice.Responses, "OpenAI（响应接口）"), (ModelChoice.ChatCompletions, "OpenAI（聊天接口）"),
             (ModelChoice.AnthropicMessages, "Anthropic（消息接口）") };
         var format = writer["apiType"].GetValue<string>().Trim();
@@ -1018,30 +1032,206 @@ public sealed partial class MatchPlaybackProbe
             product.style.height = product.style.minHeight = 20.15f;
             product.style.marginTop = 8;
         }
-        if (rows.Length > 1)
+        if (kind == ModelChoices.Text)
         {
-            string Name(JsonObject row)
-            {
-                var name = row["name"].GetValue<string>();
-                return rows.Count(item => item["name"].GetValue<string>() == name) == 1 ? name : $"{name}（{row["id"]}）";
-            }
-            AddSettingsButton(parent, Name(selected) + " ▼", () => ToggleSettingsList(listKey));
-            if (openChoiceList == listKey)
-                foreach (var row in rows)
-                    AddSettingsButton(parent, Name(row), () =>
+            AddFieldLabel(parent, "配置名称");
+            var controls = SettingsBar(parent);
+            controls.style.alignItems = Align.Center;
+            controls.style.marginBottom = 10;
+            string Name(JsonObject row) => row["name"].GetValue<string>();
+            Button chooser = null;
+            chooser = AddSettingsButton(controls, Name(selected) + "  ▾", () =>
+                OpenSettingsMenu(chooser, rows.Select(row => (
+                    rows.Count(other => Name(other) == Name(row)) == 1 ? Name(row) : $"{Name(row)}（{row["id"]}）",
+                    ReferenceEquals(row, selected), (Action)(() =>
                     {
                         settingsDraft[activeKey] = row["id"].GetValue<string>();
                         ResetConnection(kind);
-                        ToggleSettingsList(listKey);
-                    });
+                        RenderSettings();
+                    })))));
+            StyleSettingsField(chooser, chooser);
+            chooser.style.flexGrow = 1;
+            chooser.style.flexBasis = 0;
+            chooser.style.minWidth = 0;
+            chooser.style.height = SingleLineInputHeight;
+            chooser.style.unityTextAlign = TextAnchor.MiddleLeft;
+            AddSettingsButton(controls, "＋ 新增", () => EditWriterProfile("新增配置", rows, null));
+            AddSettingsButton(controls, "改名", () => EditWriterProfile("修改配置名", rows, selected));
+            var delete = AddSettingsButton(controls, "删除", () => DeleteWriterProfile(rows, selected));
+            delete.SetEnabled(rows.Length > 1);
         }
         return selected;
     }
 
-    private void ToggleSettingsList(string key)
+    [HideFromIl2Cpp]
+    private void EditWriterProfile(string title, JsonObject[] rows, JsonObject selected)
     {
-        openChoiceList = openChoiceList == key ? null : key;
-        RenderSettings();
+        var content = OpenProfileDialog(title);
+        AddFieldLabel(content, "配置名称");
+        var input = new TextField { value = selected?["name"]?.GetValue<string>() ?? "", maxLength = 45 };
+        StyleSettingsField(input, input.textInput);
+        input.style.height = SingleLineInputHeight;
+        content.Add(input);
+        var note = SettingsLabel("", 23);
+        content.Add(note);
+        AddProfileActions(content, "确定", () =>
+        {
+            var name = input.value.Trim();
+            if (name.Length == 0 || rows.Any(row => !ReferenceEquals(row, selected) && row["name"].GetValue<string>() == name))
+            {
+                note.text = name.Length == 0 ? "请填写配置名称。" : "已有同名配置。";
+                return;
+            }
+            if (selected == null)
+            {
+                var id = Guid.NewGuid().ToString("N");
+                settingsDraft["textModels"].AsArray().Add(new JsonObject
+                {
+                    ["id"] = id, ["name"] = name, ["endpoint"] = "", ["model"] = "", ["apiKey"] = "", ["apiType"] = ModelChoice.Responses
+                });
+                settingsDraft["activeTextModel"] = id;
+            }
+            else selected["name"] = name;
+            ResetConnection(ModelChoices.Text);
+            RenderSettings();
+        });
+        input.Focus();
+    }
+
+    [HideFromIl2Cpp]
+    private void DeleteWriterProfile(JsonObject[] rows, JsonObject selected)
+    {
+        var content = OpenProfileDialog("删除配置");
+        content.Add(SettingsLabel($"删除「{selected["name"]}」？保存前仍可换选其他配置。", 42));
+        AddProfileActions(content, "删除配置", () =>
+        {
+            settingsDraft["textModels"].AsArray().Remove(selected);
+            settingsDraft["activeTextModel"] = rows.First(row => !ReferenceEquals(row, selected))["id"].GetValue<string>();
+            ResetConnection(ModelChoices.Text);
+            RenderSettings();
+        });
+    }
+
+    [HideFromIl2Cpp]
+    private VisualElement OpenProfileDialog(string title)
+    {
+        CloseProtocolMenu();
+        CloseProfileDialog();
+        profileDialog = new VisualElement();
+        profileDialog.style.position = Position.Absolute;
+        profileDialog.style.top = profileDialog.style.bottom = profileDialog.style.left = profileDialog.style.right = 0;
+        profileDialog.style.alignItems = Align.Center;
+        profileDialog.style.justifyContent = Justify.Center;
+        profileDialog.style.backgroundColor = new Color(0.03f, 0.06f, 0.07f, 0.68f);
+        var content = new VisualElement();
+        content.style.width = Length.Percent(85);
+        content.style.maxWidth = 400;
+        content.style.paddingLeft = content.style.paddingRight = content.style.paddingTop = content.style.paddingBottom = 21;
+        content.style.backgroundColor = (Color)new Color32(24, 33, 35, 255);
+        SettingsOutline(content, SettingsRule, 10);
+        content.Add(SettingsLabel(title, 34));
+        profileDialog.Add(content);
+        settingsPanel.Add(profileDialog);
+        return content;
+    }
+
+    [HideFromIl2Cpp]
+    private void AddProfileActions(VisualElement content, string label, Action confirm)
+    {
+        var actions = SettingsBar(content);
+        actions.style.justifyContent = Justify.FlexEnd;
+        AddSecondaryButton(actions, "取消", 78, CloseProfileDialog);
+        StyleSettingsPrimary(AddSettingsButton(actions, label, confirm));
+    }
+
+    private void CloseProfileDialog()
+    {
+        profileDialog?.RemoveFromHierarchy();
+        profileDialog = null;
+    }
+
+    [HideFromIl2Cpp]
+    private void OpenSettingsMenu(VisualElement anchor, IEnumerable<(string Title, bool Selected, Action Choose)> options)
+    {
+        CloseProtocolMenu();
+        var menu = new GenericDropdownMenu();
+        foreach (var (title, selected, choose) in options)
+        {
+            menu.AddItem(title, selected, choose);
+            var item = menu.contentContainer.ElementAt(menu.contentContainer.childCount - 1);
+            item.style.backgroundColor = selected ? new Color(0.15f, 0.21f, 0.17f) : new Color(0.09f, 0.12f, 0.13f);
+            StyleProtocolText(item, selected ? SettingsAccent : Color.white);
+        }
+        var scroll = menu.m_ScrollView;
+        scroll.horizontalScrollerVisibility = ScrollerVisibility.Hidden;
+        foreach (var part in new VisualElement[] { menu.m_OuterContainer, scroll, scroll.m_ContentAndVerticalScrollContainer,
+            scroll.contentViewport, scroll.contentContainer }) ClearThemeFrame(part);
+        menu.m_OuterContainer.style.backgroundColor = new Color(0.09f, 0.12f, 0.13f);
+        SettingsOutline(menu.m_OuterContainer, SettingsRule, 6);
+        menu.contentContainer.style.backgroundColor = menu.m_OuterContainer.style.backgroundColor;
+        protocolMenu = menu;
+        menu.DropDown(anchor.worldBound, anchor, true);
+    }
+
+    [HideFromIl2Cpp]
+    private void AddModelCatalogField(VisualElement parent, JsonObject writer)
+    {
+        var holder = new VisualElement();
+        parent.Add(holder);
+        var input = AddSettingsInput(holder, writer, "model", "模型名称");
+        input.textInput.style.paddingRight = 30;
+        Button arrow = null;
+        arrow = AddSettingsButton(holder, "▾", () =>
+        {
+            CloseProtocolMenu();
+            CancelModelCatalog();
+            var endpoint = writer["endpoint"].GetValue<string>();
+            var key = writer["apiKey"].GetValue<string>();
+            catalogCancellation = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            modelCatalog = ModelCatalogClient.ReadAsync(speechHttp, endpoint, key, catalogCancellation.Token);
+            showModelCatalog = models =>
+            {
+                if (arrow.panel == null || endpoint != writer["endpoint"].GetValue<string>() || key != writer["apiKey"].GetValue<string>()) return;
+                var options = models.Select(model => (model.Name, model.Id == input.value, (Action)(() =>
+                {
+                    input.value = model.Id;
+                    writer["model"] = model.Id;
+                    ResetConnection(ModelChoices.Text);
+                }))).ToArray();
+                OpenSettingsMenu(input, options.Length == 0
+                    ? new[] { ("服务没有返回模型列表，请手动填写。", false, (Action)(() => input.Focus())) } : options);
+            };
+        });
+        ClearThemeFrame(arrow);
+        arrow.style.position = Position.Absolute;
+        arrow.style.top = 29;
+        arrow.style.right = 4;
+        arrow.style.width = 27;
+        arrow.style.height = 40;
+        arrow.style.marginRight = arrow.style.marginTop = 0;
+        arrow.style.backgroundColor = Color.clear;
+        arrow.tooltip = "从服务获取模型列表";
+    }
+
+    private void UpdateModelCatalog()
+    {
+        if (modelCatalog?.IsCompleted != true) return;
+        var completed = modelCatalog;
+        var show = showModelCatalog;
+        CancelModelCatalog();
+        show?.Invoke(completed.IsCompletedSuccessfully ? completed.Result : Array.Empty<CatalogModel>());
+        if (completed.IsFaulted) _ = completed.Exception;
+    }
+
+    private void CancelModelCatalog()
+    {
+        catalogCancellation?.Cancel();
+        catalogCancellation?.Dispose();
+        catalogCancellation = null;
+        if (modelCatalog != null)
+            _ = modelCatalog.ContinueWith(task => _ = task.Exception, TaskContinuationOptions.OnlyOnFaulted);
+        modelCatalog = null;
+        showModelCatalog = null;
     }
 
     private void CloseProtocolMenu(bool giveFocusBack = false)
@@ -1058,7 +1248,7 @@ public sealed partial class MatchPlaybackProbe
     }
 
     [HideFromIl2Cpp]
-    private void AddSettingsInput(VisualElement parent, JsonObject row, string key, string label, bool password = false, bool multiline = false)
+    private TextField AddSettingsInput(VisualElement parent, JsonObject row, string key, string label, bool password = false, bool multiline = false)
     {
         AddFieldLabel(parent, label);
         var input = new TextField { multiline = multiline, isPasswordField = password, value = row[key].GetValue<string>() };
@@ -1091,6 +1281,7 @@ public sealed partial class MatchPlaybackProbe
         text.cursorColor = Color.white;
         parent.Add(input);
         settingsInputs.Add((input, row, key));
+        return input;
     }
 
     [HideFromIl2Cpp]

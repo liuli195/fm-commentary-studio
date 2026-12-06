@@ -269,12 +269,11 @@ internal sealed class PluginConfiguration
                 var selected = Read<string>(draft, activeKey);
                 var originalRows = form[listKey].AsArray().ToDictionary(row => Read<string>(row.AsObject(), "id"));
                 var changedSelection = selected != Read<string>(form, activeKey);
-                var changedRows = false;
+                var changedRows = form[listKey].ToJsonString() != draft[listKey].ToJsonString();
                 foreach (var row in draft[listKey].AsArray().Select(node => node.AsObject()))
                 {
                     var id = Read<string>(row, "id");
                     var changed = !originalRows.TryGetValue(id, out var before) || before.ToJsonString() != row.ToJsonString();
-                    changedRows |= changed;
                     var required = kind == ModelChoices.Text ? ("endpoint", "model") : ("voice", "apiKey");
                     var complete = !string.IsNullOrWhiteSpace(Read<string>(row, required.Item1)) &&
                         !string.IsNullOrWhiteSpace(Read<string>(row, required.Item2));
