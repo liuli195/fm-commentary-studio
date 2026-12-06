@@ -43,6 +43,7 @@ public sealed partial class MatchPlaybackProbe
     private GenericDropdownMenu protocolMenu;
     private Button settingsSaveButton;
     private bool settingsServicesEdited, settingsStyleEdited;
+    private JsonObject savedSettingsView;
     private VisualElement profileDialog;
     private CancellationTokenSource catalogCancellation;
     private Task<CatalogModel[]> modelCatalog;
@@ -167,6 +168,7 @@ public sealed partial class MatchPlaybackProbe
         if (settingsHost == null) return false;
         LoadSettingsFont();
         settingsDraft = configuration == null ? null : PluginConfiguration.EditServices(configuration);
+        savedSettingsView = configuration == null ? null : PluginConfiguration.EditServices(configuration);
         settingsServicesEdited = settingsStyleEdited = false;
         usageDays = 30;
         showMatchUsage = false;
@@ -1017,7 +1019,7 @@ public sealed partial class MatchPlaybackProbe
             {
                 Button chooser = null;
                 chooser = AddSettingsButton(parent, selected["name"].GetValue<string>() + "  ▾", () =>
-                    OpenSettingsMenu(chooser, rows.Select(row => (row["name"].GetValue<string>(), ReferenceEquals(row, selected), (Action)(() =>
+                    OpenSettingsMenu(chooser, rows.Select(row => (ProfileName(rows, row), ReferenceEquals(row, selected), (Action)(() =>
                     {
                         settingsDraft[activeKey] = row["id"].GetValue<string>();
                         MarkSettingsEdited();
@@ -1033,11 +1035,10 @@ public sealed partial class MatchPlaybackProbe
             var controls = SettingsBar(parent);
             controls.style.alignItems = Align.Center;
             controls.style.marginBottom = 10;
-            string Name(JsonObject row) => row["name"].GetValue<string>();
             Button chooser = null;
-            chooser = AddSettingsButton(controls, Name(selected) + "  ▾", () =>
+            chooser = AddSettingsButton(controls, ProfileName(rows, selected) + "  ▾", () =>
                 OpenSettingsMenu(chooser, rows.Select(row => (
-                    rows.Count(other => Name(other) == Name(row)) == 1 ? Name(row) : $"{Name(row)}（{row["id"]}）",
+                    ProfileName(rows, row),
                     ReferenceEquals(row, selected), (Action)(() =>
                     {
                         settingsDraft[activeKey] = row["id"].GetValue<string>();
@@ -1058,6 +1059,13 @@ public sealed partial class MatchPlaybackProbe
             delete.SetEnabled(replacement != null);
         }
         return selected;
+    }
+
+    [HideFromIl2Cpp]
+    private static string ProfileName(JsonObject[] rows, JsonObject selected)
+    {
+        var name = selected["name"].GetValue<string>();
+        return rows.Count(row => row["name"].GetValue<string>() == name) == 1 ? name : $"{name}（{selected["id"]}）";
     }
 
     [HideFromIl2Cpp]
@@ -1176,7 +1184,7 @@ public sealed partial class MatchPlaybackProbe
         var menu = new GenericDropdownMenu();
         foreach (var (title, selected, choose) in options)
         {
-            menu.AddItem(title, selected, choose);
+            menu.AddItem(title.EndsWith("/", StringComparison.Ordinal) ? title + "\u200B" : title, selected, choose);
             var item = menu.contentContainer.ElementAt(menu.contentContainer.childCount - 1);
             item.style.backgroundColor = selected ? new Color(0.15f, 0.21f, 0.17f) : new Color(0.09f, 0.12f, 0.13f);
             StyleProtocolText(item, selected ? SettingsAccent : Color.white);
@@ -1343,8 +1351,9 @@ public sealed partial class MatchPlaybackProbe
 
     private void MarkSettingsEdited(bool style = false)
     {
-        if (style) settingsStyleEdited = true;
-        else settingsServicesEdited = true;
+        if (style) settingsStyleEdited = (string)settingsDraft["commentaryStyle"] != (string)savedSettingsView["commentaryStyle"];
+        else settingsServicesEdited = new[] { "textModels", "activeTextModel", "voiceProfiles", "activeVoiceProfile" }
+            .Any(key => settingsDraft[key].ToJsonString() != savedSettingsView[key].ToJsonString());
         settingsSaveButton?.SetEnabled(settingsTab == SettingsTab.Style ? settingsStyleEdited : settingsServicesEdited);
     }
 
@@ -1470,6 +1479,7 @@ public sealed partial class MatchPlaybackProbe
             var updated = configuration.SaveSettings(configPath, settingsDraft, saveServices);
             ApplyConfiguration(updated);
             ReadSelectedVoice();
+            savedSettingsView = PluginConfiguration.EditServices(updated);
             if (saveServices)
             {
                 settingsDraft = PluginConfiguration.EditServices(updated);
