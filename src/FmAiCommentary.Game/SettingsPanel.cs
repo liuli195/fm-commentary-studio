@@ -162,7 +162,8 @@ public sealed partial class MatchPlaybackProbe
         {
             var child = settingsPanel.ElementAt(i);
             if (child.Pointer != settingsScroll.Pointer && (profileDialog == null || child.Pointer != profileDialog.Pointer) &&
-                (voicePicker == null || child.Pointer != voicePicker.Pointer))
+                (voicePicker == null || child.Pointer != voicePicker.Pointer) &&
+                (voiceIdHint == null || child.Pointer != voiceIdHint.Pointer))
                 available -= child.layout.height;
         }
         var contentHeight = settingsBody.layout.height;
@@ -1568,7 +1569,8 @@ public sealed partial class MatchPlaybackProbe
             {
                 if (change.relatedTarget?.TryCast<VisualElement>() is { } next && input.Contains(next)) return;
                 ReadSettingsInputs();
-                input.SetValueWithoutNotify(VoiceFieldLabel(row));
+                if (PluginConfiguration.IsVoiceId(((string)row[valueKey]).Trim()))
+                    input.SetValueWithoutNotify(VoiceFieldLabel(row));
             }), TrickleDown.NoTrickleDown);
         }
         input.textInput.style.paddingRight = 30;
