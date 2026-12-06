@@ -453,7 +453,7 @@ internal sealed class PluginConfiguration
         }
         if (config.approvedVoice == null && config.SelectedVoice is { } existingVoice)
         {
-            root["voicePreparationApproval"] = ReadyVoiceMatches(ready, existingVoice)
+            root["voicePreparationApproval"] = config.Enabled && ReadyVoiceMatches(ready, existingVoice)
                 ? VoiceApproval(existingVoice) : "";
         }
         else if (config.approvedVoice == null && !config.Enabled) root["voicePreparationApproval"] = "";

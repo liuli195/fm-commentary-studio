@@ -670,6 +670,11 @@ internal static class SettingsCheck
         File.WriteAllText(oldPath, beforeUpgrade.ToJsonString());
         Check(PluginConfiguration.Load(oldPath, ready).RequiresVoiceApproval,
             "An enabled older file may still select a different voice from the last verified library.");
+        beforeUpgrade["activeVoiceProfile"] = "a";
+        beforeUpgrade["enabled"] = false;
+        File.WriteAllText(oldPath, beforeUpgrade.ToJsonString());
+        Check(PluginConfiguration.Load(oldPath, ready).RequiresVoiceApproval,
+            "A disabled old config is not implicit authorization to prepare more recordings.");
         var document = config.Edit();
         document["enabled"] = false;
         document["activeVoiceProfile"] = "b";
