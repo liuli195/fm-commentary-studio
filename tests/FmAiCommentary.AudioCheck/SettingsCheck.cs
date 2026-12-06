@@ -676,6 +676,19 @@ internal static class SettingsCheck
         Check(savedPlan != null && savedPlan.Key == plan.Key && savedPlan.Additional.Length == 1 &&
             config.StarterLibraryKey == originalKey && config.CommentaryStyle == plan.Style,
             "A confirmed rebuild must persist once and leave the old library active until it is ready.");
+        var originalPlanFile = File.ReadAllText(path);
+        var changedStyle = config.Edit();
+        changedStyle["commentaryStyle"] = "手动更新了风格。";
+        File.WriteAllText(path, changedStyle.ToJsonString());
+        var stale = PluginConfiguration.Load(path);
+        try { stale.FinishVoiceRebuild(path, plan); throw new Exception("The completed old-style job replaced the live library after a hand edit."); }
+        catch (InvalidDataException)
+        {
+            Check(stale.VoiceRebuild?.Key == plan.Key && stale.StarterLibraryKey == originalKey,
+                "An inapplicable plan must retain its progress and leave the working recording library intact.");
+        }
+        File.WriteAllText(path, originalPlanFile);
+        config = PluginConfiguration.Load(path);
         var root = Path.GetDirectoryName(path);
         var legacyConfig = config.Edit();
         legacyConfig["schemaVersion"] = 4;
@@ -812,8 +825,8 @@ internal static class SettingsCheck
         draft = PluginConfiguration.EditServices(config);
         draft["textModels"][0]["model"] = "replacement-model";
         config = config.SaveSettings(path, draft, saveServices: true);
-        Check(config.VoiceRebuild == null && config.StarterLibraryKey == plan.Key,
-            "Changing the writing model must invalidate the accepted job without removing the old library.");
+        Check(config.ApplicableVoiceRebuild == null && config.VoiceRebuild?.Key == next.Key && config.StarterLibraryKey == plan.Key,
+            "Changing the writing model must pause the accepted job without losing progress or removing the old library.");
     }
 
     private static void Check(bool passed, string message)

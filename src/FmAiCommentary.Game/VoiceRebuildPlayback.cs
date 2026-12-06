@@ -17,7 +17,7 @@ public sealed partial class MatchPlaybackProbe
 
     private void UpdateVoiceRebuild()
     {
-        var plan = configuration?.VoiceRebuild;
+        var plan = configuration?.ApplicableVoiceRebuild;
         var writer = configuration?.SelectedTextModel;
         var voice = configuration?.SelectedVoice;
         if (rebuildTask != null)
@@ -70,7 +70,7 @@ public sealed partial class MatchPlaybackProbe
             return;
         }
         if (plan == null) attemptedRebuild = default;
-        if (configuration?.Enabled != true || plan == null || (plan.Key, plan.Voice) == attemptedRebuild || !plan.Matches(writer, voice)) return;
+        if (configuration?.Enabled != true || plan == null || (plan.Key, plan.Voice) == attemptedRebuild) return;
         StartVoiceRebuild(plan, writer, voice);
     }
 

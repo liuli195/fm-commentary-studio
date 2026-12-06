@@ -116,7 +116,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
     private bool publishingRepairedLibrary;
     private string repairedMatchVoiceKey;
     private readonly HashSet<string> repairedMatchPositions = new(StringComparer.OrdinalIgnoreCase);
-    private bool RequestedLibraryIsRepairing => configuration?.VoiceRebuild is { } plan &&
+    private bool RequestedLibraryIsRepairing => configuration?.ApplicableVoiceRebuild is { } plan &&
         (plan.SwitchesVoice || plan.Key == starterDrafts?.Key);
     private string requestedVoiceSignature;
     private ModelChoice requestedVoiceChoice;
@@ -464,6 +464,12 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
             ReadSelectedVoice(refreshVoice);
             Record("插件配置读取成功。");
             if (!string.IsNullOrEmpty(updated.UpgradeNotice)) Record(updated.UpgradeNotice);
+            if (updated.VoiceRebuild != null && updated.ApplicableVoiceRebuild == null)
+            {
+                rebuildStatus = "原重录任务与当前模型、音色或风格不一致，已暂停并保留进度。";
+                configMessage = rebuildStatus;
+                Record(rebuildStatus);
+            }
         }
         catch (Exception error)
         {
@@ -739,7 +745,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
     {
         if (starterDrafts == null)
             return;
-        if (configuration?.VoiceRebuild != null)
+        if (configuration?.ApplicableVoiceRebuild != null)
         {
             if (!RequestedLibraryIsRepairing) RememberReadyStarterProfile(now);
             return;

@@ -1990,7 +1990,7 @@ public sealed partial class MatchPlaybackProbe
         if (settingsTab == SettingsTab.Style && rebuildRequested)
         {
             var style = ((string)settingsDraft["commentaryStyle"]).Trim();
-            var alreadyQueued = runningRebuild != null || configuration.VoiceRebuild?.Style == style;
+            var alreadyQueued = runningRebuild != null || configuration.ApplicableVoiceRebuild?.Style == style;
             if (alreadyQueued)
             {
                 configMessage = runningRebuild != null ? "已有重录任务，请等待它完成。" : "此风格已有重录任务，重启游戏可继续。";
@@ -2000,7 +2000,7 @@ public sealed partial class MatchPlaybackProbe
             CheckVoiceLibrary(configuration.SelectedVoice, style);
             return;
         }
-        if (settingsTab != SettingsTab.Services || !configuration.Enabled)
+        if (settingsTab != SettingsTab.Services)
         {
             CommitSettings();
             return;
@@ -2178,7 +2178,7 @@ public sealed partial class MatchPlaybackProbe
         {
             var saveServices = settingsTab == SettingsTab.Services;
             if (saveServices) settingsFavoriteMessage = null;
-            var pendingRebuild = configuration.VoiceRebuild;
+            var pendingRebuild = configuration.ApplicableVoiceRebuild;
             var updated = configuration.SaveSettings(configPath, settingsDraft, saveServices, rebuild: repair, reuseLibraryKey: reuse?.Key);
             if (saveServices && !PluginConfiguration.ServiceProfilesChanged(settingsDraft, savedSettingsView))
                 configuration = updated;
@@ -2200,11 +2200,11 @@ public sealed partial class MatchPlaybackProbe
                 settingsStyleEdited = false;
                 rebuildRequested = false;
             }
-            configMessage = pendingRebuild != null && updated.VoiceRebuild == null
-                ? "设置已保存。原重录任务已取消。" : "设置已保存。";
+            configMessage = pendingRebuild != null && updated.ApplicableVoiceRebuild == null
+                ? "设置已保存。原重录任务与当前设置不一致，已暂停并保留进度。" : "设置已保存。";
             if (reuse != null) configMessage = "设置已保存，已复用现有录音。";
             if (repair != null) configMessage = "设置已保存，将补齐缺少的录音。";
-            if (pendingRebuild != null && updated.VoiceRebuild == null) rebuildStatus = "";
+            if (pendingRebuild != null && updated.ApplicableVoiceRebuild == null) rebuildStatus = configMessage;
         }
         catch (Exception error) { configMessage = SettingsError(error); }
         RenderSettings();

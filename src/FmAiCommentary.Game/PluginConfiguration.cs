@@ -72,6 +72,11 @@ internal sealed class PluginConfiguration
     internal string LibraryStyle { get; }
     internal string StarterLibraryKey { get; }
     internal VoiceRebuildPlan VoiceRebuild { get; }
+    internal VoiceRebuildPlan ApplicableVoiceRebuild => VoiceRebuild is { } plan && RebuildMatchesSettings(plan) ? plan : null;
+
+    private bool RebuildMatchesSettings(VoiceRebuildPlan plan) =>
+        plan.Matches(SelectedTextModel, SelectedVoice) &&
+        plan.Style == VoiceLibraryReuse.EffectiveStyle(plan.SwitchesVoice ? LibraryStyle : CommentaryStyle);
     private readonly JsonObject document;
     private string savedContents;
     private static readonly JsonObject Defaults = LoadTemplate();
@@ -464,21 +469,12 @@ internal sealed class PluginConfiguration
             draft[PersonalVoicesKey]?.ToJsonString() != next[PersonalVoicesKey].ToJsonString();
         if (favoritesChanged) next[PersonalVoicesKey] = draft[PersonalVoicesKey] is { } favorites ? Copy(favorites) : null;
         if (!saveServices) next["commentaryStyle"] = Read<string>(draft, "commentaryStyle");
-        if (VoiceRebuild is { SwitchesVoice: false } && !saveServices &&
-            VoiceRebuild.Style != Read<string>(next, "commentaryStyle").Trim())
-            next["voiceRebuild"] = null;
         if (saveServices && (!favoritesChanged || ServiceProfilesChanged(draft, EditServices(this))))
         {
             var form = EditServices(this);
             ApplyService("textModels", "activeTextModel", ModelChoices.Text);
             ApplyService("voiceProfiles", "activeVoiceProfile", ModelChoices.Voice);
             RememberVoiceProfileNames(next);
-            if (VoiceRebuild != null)
-            {
-                var services = new PluginConfiguration(next);
-                if (!VoiceRebuild.Matches(services.SelectedTextModel, services.SelectedVoice))
-                    next["voiceRebuild"] = null;
-            }
 
             void ApplyService(string listKey, string activeKey, ModelChoices kind)
             {
@@ -503,9 +499,7 @@ internal sealed class PluginConfiguration
         if (rebuild != null)
         {
             var target = new PluginConfiguration(next);
-            var requestedStyle = saveServices ? LibraryStyle : target.CommentaryStyle;
-            if (rebuild.Style != VoiceLibraryReuse.EffectiveStyle(requestedStyle) ||
-                !rebuild.Matches(target.SelectedTextModel, target.SelectedVoice))
+            if (!target.RebuildMatchesSettings(rebuild))
                 throw new InvalidDataException("重录任务或服务配置已改变，请重新打开设置。");
             next["voiceRebuild"] = JsonSerializer.SerializeToNode(rebuild);
         }
@@ -519,7 +513,7 @@ internal sealed class PluginConfiguration
 
     internal PluginConfiguration FinishVoiceRebuild(string path, VoiceRebuildPlan completed)
     {
-        if (VoiceRebuild?.Key != completed.Key || !completed.Matches(SelectedTextModel, SelectedVoice))
+        if (ApplicableVoiceRebuild?.Key != completed.Key || !RebuildMatchesSettings(completed))
             throw new InvalidDataException("录音已准备好，配置已变化，暂未切换录音库。");
         var next = Edit();
         next["starterLibraryKey"] = completed.Key;
