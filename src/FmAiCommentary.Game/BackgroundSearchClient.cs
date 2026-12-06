@@ -66,11 +66,13 @@ internal sealed class BackgroundSearchClient
             var input = JsonSerializer.SerializeToNode(data, BackgroundLibrary.Json).AsObject();
             var ordered = new JsonObject();
             foreach (var field in new[] { "seasonScope", "meetingScope", "teams", "competitions", "saved",
-                "season", "meetings", "players", "existing", "saveDate", "match", "nativeSearch", "allowWeb", "checkedToday" })
+                "season", "meetings", "players", "existing", "saveDate", "nativeSearch", "allowWeb", "checkedToday" })
                 if (input.Remove(field, out var value)) ordered[field] = value;
+            input.Remove("match", out var match);
             foreach (var field in input.Select(pair => pair.Key).ToArray())
                 if (input.Remove(field, out var value)) ordered[field] = value;
             ordered["organizingGuidance"] = guidance;
+            ordered["match"] = match;
             return ordered.ToJsonString(BackgroundLibrary.Json);
         }
         const string instructions =
@@ -193,14 +195,13 @@ internal sealed class BackgroundSearchClient
         }
         Reply reply;
         var rejected = false;
-        if (cacheable)
-            guidance += "本场名单中的球员为曾效力的其他球队留下的存档履历也能入选，历史球队保持原样。已有客观履历可用时优先选最有用的一两条。未联网不影响存档选材。" +
+        const string archiveGuidance = "本场名单中的球员为曾效力的其他球队留下的存档履历也能入选，历史球队保持原样。已有客观履历可用时优先选最有用的一两条。未联网不影响存档选材。" +
                 "如果 saved 有本场名单里球员的联赛出场履历，且 existing 没有同一事实，请选择最值得提到的一到两条写入 players，不需要给全队逐人写。" +
                 "正文很短，按原存档的人、球队、出场数和归档年份写。每条选入对应的 byPlayer。网页是否可用不影响这个任务。最后按指定字段给出完整对象。" +
                 "当前输入中确有适用且已有资料未覆盖的存档事实时，需要实际返回这些选材。严格遵守正文合计 400 字和整份回复 4000 字的上限，提交前只保留最有用的内容。";
         var input = MatchInput(webEvidence, combinedSearch, existing, cacheable ? guidance : null);
         var organizerInstructions = cacheable
-            ? instructions + " organizingGuidance 由程序提供，补充本次整理范围；nativeSearch 只包含已查到的网页资料。"
+            ? instructions + " organizingGuidance 由程序提供，补充本次整理范围；nativeSearch 只包含已查到的网页资料。" + archiveGuidance
             : instructions + guidance;
         try { reply = await Send(organizerInstructions, input, combinedSearch, mixedDraft: hasSavedMaterial && (combinedSearch || evidence?.Searched == true),
             priorSearch: evidence?.Searched == true).ConfigureAwait(false); }

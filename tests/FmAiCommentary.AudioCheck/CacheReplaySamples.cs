@@ -21,6 +21,108 @@ internal static class CacheReplaySamples
     private const string EmptyRevision = """{"players":[],"teams":[],"competitions":[],"general":[],"byPlayer":{}}""";
     private const string WriterAnswer = """{"text":"南岸正在调整节奏。","direction":"自然","parameters":{},"canDeferAcrossHighlight":false}""";
 
+    internal static async Task CheckPromptOrder()
+    {
+        var teams = new FixtureDisplayNames("远湾联合", "峰林竞技", "滨海挑战杯");
+        var nextTeams = new FixtureDisplayNames("远湾联合", "海湾竞技", "滨海挑战杯");
+        var roster = new[] { new MatchPlayer(1, "Home", "陈澄"), new MatchPlayer(2, "Away", "许安") };
+        var nextRoster = roster.Append(new MatchPlayer(3, "Home", "周淮")).ToArray();
+        const string general = "远湾联合的老看台由志愿者修建。";
+        const string career = "周淮曾为东港队在联赛出场七次。";
+        var materials = new MatchBackgroundMaterials(Array.Empty<SavedMatchFact>(), Array.Empty<BackgroundFact>())
+        { Selected = new[] { general, career } };
+        var saved = new SavedMatchHistory("2026-11-03",
+            new[] { new SavedLeagueAppearance(3, 71, "东港队", 7, 2025) },
+            new[] { new SavedPersonIdentity(3, "周淮", "2000-01-02") });
+
+        static void Check(bool condition, string message)
+        {
+            if (!condition) throw new InvalidDataException(message);
+        }
+
+        foreach (var format in Formats)
+        {
+            var endpoint = format switch
+            {
+                ModelChoice.ChatCompletions => "https://api.deepseek.com/chat/completions",
+                ModelChoice.Responses => "https://api.deepseek.com/responses",
+                _ => "https://api.deepseek.com/anthropic/v1/messages"
+            };
+            var choice = new ModelChoice("replay", "replay", new JsonObject
+            { ["model"] = "deepseek-flash", ["apiType"] = format, ["endpoint"] = endpoint, ["apiKey"] = "sample-only" });
+            var tactical = new TacticalCommentary();
+            var signals = Enumerable.Range(1, 255).Select(i => new MatchSignal(i, i * 10,
+                i == 255 ? "EventGoal" : "EventDefaultShot", team: "Home", playerText: "陈澄", playerId: 1)).ToArray();
+            var kickoff = new MatchSnapshot(2600, 1, 0, MatchMode.Highlights, signals);
+            tactical.Observe(kickoff);
+            tactical.ObserveStatistics(new(2600, 1, 0, new Dictionary<string, double> { ["shots"] = 255 },
+                new Dictionary<string, double> { ["shots"] = 0 }));
+
+            async Task<string[]> Write(MatchSnapshot frame, FixtureDisplayNames names, MatchPlayer[] players,
+                (CommentaryCue, string)? highlight = null)
+            {
+                JsonNode body = null;
+                using var http = Capture("写词", format, 0, WriterAnswer, null, request => body = request);
+                var line = await tactical.WriteAsync(new TextModelClient(http), choice, frame, "上半场", names, players,
+                    highlight: highlight, matchDate: "2026-11-07", materials: materials);
+                Check(line?.Text == "南岸正在调整节奏。", $"{format}: the existing reply must still reach the writer.");
+                return (body["input"] ?? body["messages"]).AsArray()
+                    .Select(message => message["content"] is JsonArray content ? content[0]["text"].GetValue<string>() : message["content"].GetValue<string>()).ToArray();
+            }
+
+            var before = await Write(kickoff, teams, roster);
+            var substitution = new MatchSignal(256, 3790, "EventSubstitution", team: "Home", playerText: "周淮", playerId: 3);
+            var corrected = new MatchSignal(257, 3800, "EventGoalDisallowed", team: "Home", playerText: "陈澄", playerId: 1);
+            var current = new MatchSnapshot(3800, 0, 0, MatchMode.Highlights, new[] { substitution, corrected });
+            tactical.Observe(current);
+            tactical.ObserveStatistics(new(3800, 0, 0, new Dictionary<string, double> { ["shots"] = 256 },
+                new Dictionary<string, double> { ["shots"] = 0 }));
+            var cue = new CommentaryCue(CommentaryScene.Goal, corrected.Code, current.Clock, 0) { Team = "Home", Player = "陈澄" };
+            const string original = "裁判判定，陈澄进球无效。";
+            var after = await Write(current, teams, nextRoster, (cue, original));
+            var next = await Write(current, nextTeams, nextRoster, (cue, original));
+            Check(before[0] == after[0] && after[0] == next[0] && before[0].Contains("改判后的旧进球") &&
+                !before[0].Contains("峰林竞技"), $"{format}: rules must survive roster changes, opponents and the history boundary.");
+            Check(before.Skip(2).SkipLast(1).All(part => after.Contains(part)), $"{format}: keep earlier history past 256 records.");
+            Check(after.Skip(2).SkipLast(1).SelectMany(part => part.Split('\n'))
+                .Count(row => row.StartsWith("[\"镜头\",")) == 257, $"{format}: keep all 257 observations.");
+            Check(string.Join('\n', after).Contains("\"统计\",2600,1,0,{\"shots\":255}") &&
+                after.Any(part => part.Contains("[\"镜头\",2550,\"EventGoal\",\"Home\",\"陈澄\"]")) &&
+                after.Any(part => part.Contains("EventSubstitution") && part.Contains("周淮")) &&
+                after[^1].Contains("[\"上半场\",3800,0,0,") && after[^1].Contains(original) &&
+                after[^1].Contains("EventGoalDisallowed") && after[^1].Contains(general) && after[^1].Contains(career) &&
+                after[1].Contains("\"球员编号\":3") && next[1].Contains("海湾竞技") && !next[1].Contains("峰林竞技"),
+                $"{format}: keep statistics, substitution, corrected score, real names and both kinds of background.");
+
+            async Task<(string Rules, JsonObject Input)> Organize(FixtureDisplayNames names, MatchPlayer[] players)
+            {
+                JsonNode body = null;
+                var scope = BackgroundScope.For(names, "2026-11-07", players.Select(p => p with { KnownRealPlayer = true }).ToArray(), saved)
+                    with { SavedFacts = saved.For("2026-11-07", players) };
+                using var http = Capture("背景整理", format, 0, EmptyRevision, null, request => body = request, nativeBackground: true);
+                await new BackgroundSearchClient(http).Organize(scope, Array.Empty<LibraryEntry>(),
+                    new BackgroundSearchSettings("deepseek-flash", "sample-only", endpoint, format), Now, _ => { }, CancellationToken.None);
+                var input = format == ModelChoice.Responses ? body["input"][0]["content"][0]["text"] : body["messages"].AsArray().Last()["content"];
+                var rules = format == ModelChoice.Responses ? body["instructions"] : format == ModelChoice.AnthropicMessages
+                    ? body["system"] : body["messages"][0]["content"];
+                return (rules.GetValue<string>(), JsonNode.Parse(input.GetValue<string>()).AsObject());
+            }
+
+            var firstBackground = await Organize(teams, nextRoster);
+            var nextBackground = await Organize(nextTeams, nextRoster);
+            Check(firstBackground.Rules == nextBackground.Rules && firstBackground.Rules.Contains("本场名单中的球员为曾效力") &&
+                !firstBackground.Input["organizingGuidance"].GetValue<string>().Contains("本场名单中的球员为曾效力") &&
+                firstBackground.Input.Last().Key == "match", $"{format}: keep standing guidance ahead of varying match and web facts.");
+            var backgroundInput = nextBackground.Input.ToJsonString(Json);
+            Check(backgroundInput.Contains("海湾竞技") && backgroundInput.Contains("周淮"), $"{format}: keep opponent and roster.");
+            Check(backgroundInput.Contains("东港队"), $"{format}: keep saved history.");
+            Check(backgroundInput.Contains("https://example.org/native-team-story") &&
+                nextBackground.Input["organizingGuidance"].GetValue<string>().Contains("网页部分的完整格式示例"),
+                $"{format}: keep web source and example.");
+            Console.WriteLine($"{format}: substitution, overturned goal, opponent change, 257 observations, saved and web background passed.");
+        }
+    }
+
     internal static Task CheckReplies(string path, bool requireBackgroundPreservation)
     {
         using var replies = JsonDocument.Parse(File.ReadAllText(path));

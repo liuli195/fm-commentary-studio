@@ -13,6 +13,12 @@ using System.Threading;
 using System.Threading.Tasks;
 using FmAiCommentary;
 
+if (args.SequenceEqual(new[] { "--check-cache-prompt-order" }))
+{
+    await CacheReplaySamples.CheckPromptOrder();
+    return;
+}
+
 if (args.Length == 1 && args[0] is "--cache-replay-samples" or "--cache-replay-samples-optimized" or "--cache-replay-native-background")
 {
     await CacheReplaySamples.Run(args[0] != "--cache-replay-samples", nativeBackground: args[0] == "--cache-replay-native-background");
@@ -3934,6 +3940,7 @@ PlaybackPolicyCheck.Run();
 await TacticalCommentaryCheck.Run(doubaoProfile, completedResponse);
 await TacticalFollowUpCheck.Run(doubaoProfile, completedResponse);
 await BackgroundPreparationCheck.Run(doubaoProfile, completedResponse);
+await CacheReplaySamples.CheckPromptOrder();
 SentenceRepetitionCheck.Run();
 
 
