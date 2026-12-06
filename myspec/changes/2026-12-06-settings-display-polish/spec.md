@@ -22,4 +22,3 @@
 - 建议独立工作区：C:/Users/liuli/.codex/worktrees/settings-display-polish/fm-commentary-studio。
 - 拟建分支：codex/settings-display-polish。
 - 快速处理一票，主代理串行修改，完成后独立核对规格和代码。新工作区使用 `uv sync --locked`，用现有游戏引用构建，无新增依赖。
-

@@ -45,6 +45,7 @@ public sealed partial class MatchPlaybackProbe
     private CatalogModel[] lastPublicVoiceCatalog = Array.Empty<CatalogModel>();
     private VisualElement voicePicker;
     private VisualElement voicePickerAnchor;
+    private Label voiceIdHint;
     private EventCallback<PointerDownEvent> voicePickerOutsideClick;
     private Button settingsSaveButton;
     private Label settingsSaveStatus;
@@ -355,7 +356,8 @@ public sealed partial class MatchPlaybackProbe
     private void UpdateRebuildChoice()
     {
         var style = ((string)settingsDraft["commentaryStyle"]).Trim();
-        var show = settingsStyleEdited && style.Length > 0 && style != PluginConfiguration.DefaultStyle.Trim();
+        var savedStyle = ((string)savedSettingsView["commentaryStyle"]).Trim();
+        var show = style.Length > 0 && style != savedStyle && style != PluginConfiguration.DefaultStyle.Trim();
         rebuildVoice.style.display = show ? DisplayStyle.Flex : DisplayStyle.None;
         if (!show) rebuildVoice.value = rebuildRequested = false;
     }
@@ -1375,6 +1377,7 @@ public sealed partial class MatchPlaybackProbe
 
         void RenderVoiceResults(string keyword)
         {
+            HideVoiceIdHint();
             results.Clear();
             var shown = false;
             var publicIds = catalog.Select(entry => entry.Id).ToHashSet(StringComparer.Ordinal);
@@ -1422,7 +1425,7 @@ public sealed partial class MatchPlaybackProbe
                     var titleText = NamedVoice(entry.Id, entry.Name) ?? (favorite ? "个人音色" : "音色名称未记录");
                     var item = AddSettingsButton(row, titleText, () => { CloseProtocolMenu(); choose(entry); });
                     StyleVoicePickerButton(item);
-                    item.tooltip = entry.Id;
+                    AddVoiceIdHint(item, () => entry.Id);
                     item.style.unityTextAlign = TextAnchor.MiddleLeft;
                     item.style.flexGrow = 1;
                     item.style.minWidth = 0;
@@ -1558,6 +1561,16 @@ public sealed partial class MatchPlaybackProbe
         var nameKey = voiceCatalog ? "voiceDisplayName" : "modelDisplayName";
         var input = AddSettingsInput(holder, row, valueKey, voiceCatalog ? "解说音色" : "模型名称", first: voiceCatalog);
         input.value = voiceCatalog ? VoiceFieldLabel(row) : CatalogDisplayName(row, nameKey) ?? input.value;
+        if (voiceCatalog)
+        {
+            AddVoiceIdHint(input, () => (string)row[valueKey]);
+            input.RegisterCallback<FocusOutEvent>((Action<FocusOutEvent>)(change =>
+            {
+                if (change.relatedTarget?.TryCast<VisualElement>() is { } next && input.Contains(next)) return;
+                ReadSettingsInputs();
+                input.SetValueWithoutNotify(VoiceFieldLabel(row));
+            }), TrickleDown.NoTrickleDown);
+        }
         input.textInput.style.paddingRight = 30;
         Button arrow = null;
         void Choose(CatalogModel model)
@@ -1659,6 +1672,7 @@ public sealed partial class MatchPlaybackProbe
 
     private void CloseProtocolMenu(bool giveFocusBack = false)
     {
+        HideVoiceIdHint();
         if (protocolMenu?.contentContainer.panel != null) protocolMenu.Hide(giveFocusBack);
         protocolMenu = null;
         if (voicePicker == null) return;
@@ -1736,9 +1750,8 @@ public sealed partial class MatchPlaybackProbe
         foreach (var (input, row, key) in settingsInputs)
         {
             var displayKey = key == "model" ? "modelDisplayName" : key == "voice" ? "voiceDisplayName" : null;
-            if (row[key].GetValue<string>() == input.value ||
-                (key == "voice" ? VoiceFieldLabel(row) : displayKey == null ? null : CatalogDisplayName(row, displayKey)) == input.value)
-                continue;
+            var displayValue = key == "voice" ? VoiceFieldLabel(row) : displayKey == null ? null : CatalogDisplayName(row, displayKey);
+            if (row[key].GetValue<string>() == input.value || displayValue == input.value) continue;
             row[key] = input.value;
             if (displayKey != null) row.Remove(displayKey);
             if ((key is "endpoint" or "apiKey") && row.Parent == settingsDraft["textModels"] &&
@@ -1761,7 +1774,7 @@ public sealed partial class MatchPlaybackProbe
     [HideFromIl2Cpp]
     private string VoiceFieldLabel(JsonObject profile)
     {
-        var id = (string)profile["voice"];
+        var id = ((string)profile["voice"]).Trim();
         if (id.Length == 0) return "";
         var official = lastPublicVoiceCatalog.FirstOrDefault(entry => entry.Id == id);
         var savedName = (string)settingsDraft[PluginConfiguration.PersonalVoicesKey][id]?["name"];
@@ -1771,6 +1784,35 @@ public sealed partial class MatchPlaybackProbe
 
     private static string NamedVoice(string id, string name) =>
         !string.IsNullOrWhiteSpace(name) && name.Trim() != id ? name : null;
+
+    [HideFromIl2Cpp]
+    private void AddVoiceIdHint(VisualElement target, Func<string> readId)
+    {
+        target.RegisterCallback<PointerEnterEvent>((Action<PointerEnterEvent>)(_ =>
+        {
+            HideVoiceIdHint();
+            var id = readId().Trim();
+            if (id.Length == 0) return;
+            var hint = voiceIdHint = MatchDetailText(settingsPanel, id);
+            ClearLabelSpacing(hint);
+            hint.pickingMode = PickingMode.Ignore;
+            hint.style.position = Position.Absolute;
+            hint.style.left = target.worldBound.xMin - settingsPanel.worldBound.xMin;
+            hint.style.top = target.worldBound.yMax - settingsPanel.worldBound.yMin;
+            hint.style.backgroundColor = (Color)new Color32(17, 23, 25, 255);
+            hint.style.color = SettingsText;
+            hint.style.paddingLeft = hint.style.paddingRight = 6;
+            hint.style.paddingTop = hint.style.paddingBottom = 3;
+            SettingsOutline(hint, SettingsRule, 3);
+        }), TrickleDown.NoTrickleDown);
+        target.RegisterCallback<PointerLeaveEvent>((Action<PointerLeaveEvent>)(_ => HideVoiceIdHint()), TrickleDown.NoTrickleDown);
+    }
+
+    private void HideVoiceIdHint()
+    {
+        voiceIdHint?.RemoveFromHierarchy();
+        voiceIdHint = null;
+    }
 
     private void MarkSettingsEdited(bool style = false)
     {
