@@ -200,6 +200,7 @@ internal sealed class MatchBackground : IDisposable
     private BackgroundScope libraryScope;
     private BackgroundSearchSettings librarySettings;
     private CancellationTokenSource libraryRequest;
+    private List<string> provisionalMatchKeys;
     private bool libraryStarted;
     private string lastVersionAttempt;
     private readonly HashSet<string> organizedMatches = new(StringComparer.Ordinal);
@@ -218,7 +219,16 @@ internal sealed class MatchBackground : IDisposable
                 libraryRequest?.Cancel();
                 libraryStarted = false;
             }
-            else if (settings != librarySettings) libraryRequest?.Cancel();
+            else if (settings != librarySettings)
+            {
+                if (provisionalMatchKeys != null)
+                {
+                    organizedMatches.ExceptWith(provisionalMatchKeys);
+                    provisionalMatchKeys = null;
+                    libraryStarted = false;
+                }
+                libraryRequest?.Cancel();
+            }
             var saved = scope?.Saved;
             if (saved != null)
                 scope = scope with { SavedFacts = ReferenceEquals(saved, libraryScope?.Saved) && ReferenceEquals(scope.Roster, libraryScope?.Roster)
@@ -229,7 +239,8 @@ internal sealed class MatchBackground : IDisposable
             var canonicalKey = library?.CanonicalMatchKey(scope) ?? scope.MatchKey;
             var alreadyOrganized = organizedMatches.Contains(canonicalKey) || organizedMatches.Contains(scope.MatchKey) ||
                 organizedMatches.Contains(scope.ExactMatchKey);
-            if (alreadyOrganized) organizedMatches.Add(scope.ExactMatchKey);
+            if (alreadyOrganized && organizedMatches.Add(scope.ExactMatchKey))
+                provisionalMatchKeys?.Add(scope.ExactMatchKey);
             if (scope.Subjects.Length == 0 || waiting && (settings != null || library != null || libraryStarted)) return;
             if (libraryStarted || settings != null && alreadyOrganized)
             {
@@ -240,12 +251,8 @@ internal sealed class MatchBackground : IDisposable
             }
             libraryStarted = true;
             lastVersionAttempt = scope.SavedVersionKey;
-            if (settings != null)
-            {
-                organizedMatches.Add(canonicalKey);
-                organizedMatches.Add(scope.MatchKey);
-                organizedMatches.Add(scope.ExactMatchKey);
-            }
+            provisionalMatchKeys = settings == null ? null :
+                new[] { canonicalKey, scope.MatchKey, scope.ExactMatchKey }.Where(organizedMatches.Add).ToList();
             var stop = new CancellationTokenSource(TimeSpan.FromSeconds(90));
             libraryRequest = stop;
             _ = Task.Run(() => PrepareLibrary(scope, settings, stop, waiting));
@@ -284,6 +291,7 @@ internal sealed class MatchBackground : IDisposable
                     if (disposed || libraryScope?.MatchKey != scope.MatchKey || !scope.SaveStillCurrent)
                         throw new OperationCanceledException();
                     library = commit();
+                    if (ReferenceEquals(libraryRequest, stop)) provisionalMatchKeys = null;
                 }
             });
             if (revision == null) report("已记录本次确认保存的背景库版本。");
@@ -294,7 +302,14 @@ internal sealed class MatchBackground : IDisposable
         catch (Exception error) { report($"背景整理失败（{error.GetType().Name}），沿用已有资料。"); }
         finally
         {
-            lock (gate) { if (ReferenceEquals(libraryRequest, stop)) libraryRequest = null; }
+            lock (gate)
+            {
+                if (ReferenceEquals(libraryRequest, stop))
+                {
+                    libraryRequest = null;
+                    provisionalMatchKeys = null;
+                }
+            }
             stop.Dispose();
         }
     }
