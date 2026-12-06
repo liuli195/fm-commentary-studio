@@ -115,6 +115,53 @@ internal static class CacheReplaySamples
                 next[2].Contains("海湾竞技") && !next[2].Contains("峰林竞技") && next.Length == 4,
                 $"{format}: keep statistics, substitution, corrected score, real names and both kinds of background.");
 
+            void CheckSceneOnly(JsonObject request, string use)
+            {
+                var payload = request.ToJsonString(Json);
+                Check(!request.ContainsKey("tools") && !request.ContainsKey("tool_choice") && !payload.Contains("背景") &&
+                    !payload.Contains(general) && !payload.Contains(career) && !payload.Contains("网页"),
+                    $"{format}/{use}: a formal request must not contain background guidance, facts, or search tools.");
+            }
+
+            foreach (var modelName in new[] { "deepseek-flash", "plain-writer" })
+            {
+                var sceneModel = new ModelChoice("scene", "scene", new JsonObject
+                { ["model"] = modelName, ["apiType"] = format, ["endpoint"] = endpoint, ["apiKey"] = "sample-only" });
+                JsonObject request = null;
+                using var http = Capture("写词", format, 0, WriterAnswer, null, body => request = body.AsObject());
+                var scene = new TacticalCommentary();
+                scene.Observe(kickoff);
+                scene.Observe(current);
+                var line = await scene.WriteAsync(new TextModelClient(http), sceneModel, current, "上半场", teams, nextRoster,
+                    highlight: (cue, original), matchDate: "2026-11-07");
+                var payload = request.ToJsonString(Json);
+                Check(line?.Text == "南岸正在调整节奏。" && payload.Contains(original) &&
+                    payload.Contains("EventGoalDisallowed") && payload.Contains("周淮"),
+                    $"{format}/{modelName}: keep the current scene and deliver the reply.");
+                CheckSceneOnly(request, modelName);
+            }
+
+            const string recordingAnswer = """{"text":"精彩进球！","direction":"兴奋","parameters":{}}""";
+            using (var http = Capture("单条固定录音写词", format, 0, recordingAnswer, null, body => CheckSceneOnly(body.AsObject(), "single recording")))
+            {
+                var line = await AdaptiveLineWriter.WriteAsync(new TextModelClient(http), choice, CommentaryScene.Goal, "goal", default);
+                Check(line.Text == "精彩进球！", $"{format}: a formally requested recording must still accept the reply.");
+            }
+            const string batchAnswer = """[{"taskId":"01","text":"精彩进球！","direction":"兴奋","parameters":{}}]""";
+            using (var http = Capture("批量固定录音写词", format, 0, batchAnswer, null, body => CheckSceneOnly(body.AsObject(), "batch recording")))
+            {
+                var lines = await AdaptiveLineWriter.WriteAsync(new TextModelClient(http), choice,
+                    new[] { new AdaptiveWritingTask(CommentaryScene.Goal, "goal", 1, null) }, default);
+                Check(lines.Single().Single().Text == "精彩进球！", $"{format}: a formally requested batch must still accept the reply.");
+            }
+            using (var http = Capture("连接测试", format, 0, "好", null, body => CheckSceneOnly(body.AsObject(), "connection test")))
+            {
+                var connection = new ModelConnectionTest(ModelChoices.Text, new TextModelClient(http), null);
+                await connection.TestAsync(new JsonObject
+                { ["model"] = "deepseek-flash", ["apiType"] = format, ["endpoint"] = endpoint, ["apiKey"] = "sample-only" });
+                Check(connection.Status == "连接成功", $"{format}: the connection test must still succeed.");
+            }
+
             async Task<(string Rules, JsonObject Input)> Organize(FixtureDisplayNames names, MatchPlayer[] players)
             {
                 JsonNode body = null;
