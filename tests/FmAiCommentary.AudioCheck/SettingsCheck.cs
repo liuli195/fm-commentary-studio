@@ -194,7 +194,7 @@ internal static class SettingsCheck
             {
                 activeMatch = nextMatch;
                 return new HttpResponseMessage(HttpStatusCode.BadRequest) { Content = new StringContent(
-                    """{"error":{"code":"unsupported_parameter","message":"Unsupported parameter: 'reasoning'."}}""") };
+                    """{"error":{"code":"unsupported_parameter","message":"Unsupported parameter 'reasoning'."}}""") };
             }
             return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(complete) };
         }));
@@ -233,6 +233,19 @@ internal static class SettingsCheck
             new BackgroundSearchSettings(alias.Model, "test", "https://PROXY.example.invalid:443/responses", ModelChoice.Responses),
             DateTime.UtcNow, _ => { }, CancellationToken.None);
         Check(backgroundRequests == 1, "Equivalent gateway addresses must share the compatibility result.");
+        using var badRequest = new HttpResponseMessage(HttpStatusCode.BadRequest);
+        foreach (var (field, code, message, expected) in new[]
+        {
+            ("thinking", "unknown_parameter", "Unknown parameter: 'thinking'.", true),
+            ("thinking", "unsupported_parameter", "Unsupported parameter 'thinking'.", true),
+            ("thinking", "unsupported_parameter", "Unsupported parameter: 'thinking-tool'.", false),
+            ("reasoning", "unsupported_value", "Unsupported value: 'none' is not supported.", false)
+        })
+        {
+            using var error = JsonDocument.Parse(JsonSerializer.Serialize(new { error = new { code, message } }));
+            Check(TextModelClient.RejectsReasoningOff(badRequest, error.RootElement, field) == expected,
+                $"Only a rejection that names the exact sent field should retry: {message}");
+        }
 
         foreach (var (status, parameter, message) in new[]
         {

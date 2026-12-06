@@ -170,10 +170,9 @@ internal sealed class TextModelClient
             _ => @"reasoning(?:_| )effort\b"
         };
         const string quote = "[`'\"]?";
-        return Regex.IsMatch(message, $@"(?:unsupported parameter\s*:\s*|does not support\s+(?:the\s+)?)" + quote + control) ||
-            Regex.IsMatch(message, $@"(?:^|[.:]\s+){quote}{control}{quote}\s+(?:is not supported|is not allowed|must be|cannot be disabled|can't be disabled)") ||
-            offField != "thinking" && code == "unsupported_value" &&
-                Regex.IsMatch(message, @"unsupported value\s*:\s*['""]none['""]\s+is not supported");
+        const string fieldEnd = @"(?=['""\x60]?(?:[.:?!,;](?![a-z0-9_-])|\s|$))";
+        return Regex.IsMatch(message, $@"(?:(?:unsupported|unknown|unrecognized) parameter(?:\s*:\s*|\s+)|does not support\s+(?:the\s+)?){quote}{control}{fieldEnd}") ||
+            Regex.IsMatch(message, $@"(?:^|[.:]\s+){quote}{control}{quote}\s+(?:is not supported|is not allowed|must be|cannot be disabled|can't be disabled)");
     }
 
     internal static string SetReasoning(string model, string format, string configuredEffort,
