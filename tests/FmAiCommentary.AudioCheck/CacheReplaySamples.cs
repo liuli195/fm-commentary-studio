@@ -124,6 +124,7 @@ internal static class CacheReplaySamples
             }
 
             foreach (var modelName in new[] { "deepseek-flash", "plain-writer" })
+            foreach (var sceneMaterials in new[] { null, new MatchBackgroundMaterials(Array.Empty<SavedMatchFact>(), Array.Empty<BackgroundFact>()) })
             {
                 var sceneModel = new ModelChoice("scene", "scene", new JsonObject
                 { ["model"] = modelName, ["apiType"] = format, ["endpoint"] = endpoint, ["apiKey"] = "sample-only" });
@@ -133,7 +134,7 @@ internal static class CacheReplaySamples
                 scene.Observe(kickoff);
                 scene.Observe(current);
                 var line = await scene.WriteAsync(new TextModelClient(http), sceneModel, current, "上半场", teams, nextRoster,
-                    highlight: (cue, original), matchDate: "2026-11-07");
+                    highlight: (cue, original), matchDate: "2026-11-07", materials: sceneMaterials);
                 var payload = request.ToJsonString(Json);
                 Check(line?.Text == "南岸正在调整节奏。" && payload.Contains(original) &&
                     payload.Contains("EventGoalDisallowed") && payload.Contains("周淮"),

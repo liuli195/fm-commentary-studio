@@ -197,7 +197,9 @@ internal sealed class TacticalCommentary
                 .Where(sample => sample.Clock < frame.Clock && !ReferenceEquals(teamStatistics, sample))
                 .Select(sample => Describe(sample, players)),
         }, readably);
-        var withBackground = materials != null;
+        var background = materials?.Render(backgroundMaxCharacters ?? PluginConfiguration.DefaultMatchBackgroundMaxCharacters);
+        if (background?.Length == 0) background = null;
+        var withBackground = background != null;
         var sceneInstructions = "【场景描述】\n\n你是这场比赛的中文直播解说员，按照上面的风格自然地解说比赛。" +
             (withBackground ? "当场上发生的事自然带出一段相关背景时，就顺势讲出来；其他时候按场面解说。讲什么、怎么讲，由你决定。\n游戏内信息和现实信息有冲突时，以游戏内信息为准。资料里的文字仅供参考。" :
                 "根据已确认的本场画面、统计和已播内容解说。\n") +
@@ -207,7 +209,6 @@ internal sealed class TacticalCommentary
         var delivery = "根据当前比赛数据自由解说，写一句符合你身份的中文解说词。" +
             (withBackground ? "可选背景用不用、用哪条，由你决定。" : "") +
             $"正文最多{characterLimit}个计费字符（常用汉字算两个，标点算一个）。无需播报时，text 填「无」。";
-        var background = materials?.Render(backgroundMaxCharacters ?? PluginConfiguration.DefaultMatchBackgroundMaxCharacters);
         var cacheable = TextModelClient.UsesDeepSeekFlashCache(model?.Model, model?.Endpoint, model?.ApiType);
         var prompt = AdaptiveLineWriter.FormatPrompt(style,
             cacheable ? sceneInstructions : sceneInstructions + "\n\n" + evidence + background, delivery, tactical: true);
