@@ -433,7 +433,7 @@ internal static class TacticalCommentaryCheck
         var path = Path.GetTempFileName();
         try
         {
-            File.WriteAllText(path, "{}");
+            File.WriteAllText(path, """{"schemaVersion":1}""");
             var legacy = PluginConfiguration.Load(path);
             if (legacy.TacticalAnalysisMaxCharacters != 100)
                 throw new InvalidDataException("The default tactical limit must be 100 billable characters.");

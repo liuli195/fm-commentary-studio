@@ -116,7 +116,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
     private bool publishingRepairedLibrary;
     private string repairedMatchVoiceKey;
     private readonly HashSet<string> repairedMatchPositions = new(StringComparer.OrdinalIgnoreCase);
-    private bool RequestedLibraryIsRepairing => configuration?.VoiceRebuild is { } plan &&
+    private bool RequestedLibraryIsRepairing => configuration?.ApplicableVoiceRebuild is { } plan &&
         (plan.SwitchesVoice || plan.Key == starterDrafts?.Key);
     private string requestedVoiceSignature;
     private ModelChoice requestedVoiceChoice;
@@ -457,11 +457,24 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
     {
         try
         {
-            ApplyConfiguration(PluginConfiguration.Load(configPath, lastReadyStarters));
+            var updated = PluginConfiguration.Load(configPath, lastReadyStarters);
+            ApplyConfiguration(updated);
             configFileError = false;
-            configMessage = "";
+            configMessage = updated.UpgradeNotice ?? "";
             ReadSelectedVoice(refreshVoice);
             Record("插件配置读取成功。");
+            if (!string.IsNullOrEmpty(updated.UpgradeNotice)) Record(updated.UpgradeNotice);
+            if (updated.RequiresVoiceApproval)
+            {
+                configMessage = "当前音色还未检查录音库或确认费用。请在服务设置点击「保存设置」。";
+                Record(configMessage);
+            }
+            if (updated.VoiceRebuild != null && updated.ApplicableVoiceRebuild == null)
+            {
+                rebuildStatus = "原重录任务与当前模型、音色或风格不一致，已暂停并保留进度。";
+                configMessage = string.IsNullOrEmpty(configMessage) ? rebuildStatus : configMessage + " " + rebuildStatus;
+                Record(rebuildStatus);
+            }
         }
         catch (Exception error)
         {
@@ -518,7 +531,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
             PluginConfiguration.DefaultVoiceLibraryCapacityMb) * 1_000_000L);
         var choice = configuration?.SelectedVoice;
         var signature = StarterVoiceSignature(choice);
-        var generate = configuration?.Enabled == true && !RequestedLibraryIsRepairing &&
+        var generate = configuration?.Enabled == true && !configuration.RequiresVoiceApproval && !RequestedLibraryIsRepairing &&
             choice is { Voice.Length: > 0 } && !string.IsNullOrWhiteSpace(choice.ApiKey);
         if (!switchedDrafts && signature == requestedVoiceSignature && choice?.ApiKey == requestedVoiceChoice?.ApiKey &&
             generate == voiceGenerationEnabled &&
@@ -737,7 +750,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
     {
         if (starterDrafts == null)
             return;
-        if (configuration?.VoiceRebuild != null)
+        if (configuration?.ApplicableVoiceRebuild != null)
         {
             if (!RequestedLibraryIsRepairing) RememberReadyStarterProfile(now);
             return;

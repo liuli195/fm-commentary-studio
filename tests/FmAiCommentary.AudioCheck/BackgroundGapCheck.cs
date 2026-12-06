@@ -30,6 +30,7 @@ internal static class BackgroundGapCheck
             File.WriteAllText(config, document.ToJsonString());
             Check(PluginConfiguration.Load(config).MatchBackgroundMaxCharacters == value, "Stored background settings were ignored.");
         }
+        document["schemaVersion"] = 4;
         document.Remove("matchBackgroundMaxCharacters");
         File.WriteAllText(config, document.ToJsonString());
         Check(PluginConfiguration.Load(config).MatchBackgroundMaxCharacters == 500, "Existing configs without the new field must use 500.");
@@ -212,7 +213,7 @@ internal static class BackgroundGapCheck
         stage = 3;
         var noWeb = scope with { FixtureId = 104 };
         organizer.Prepare(noWeb, settings);
-        await BackgroundPreparationCheck.Until(() => log.Count(m => m.Contains("本场背景整理完成")) == 4, "No-search fallback failed to finish.");
+        await BackgroundPreparationCheck.Until(() => log.Any(m => m.Contains("背景整理未取得结果")), "No-search fallback failed to finish.");
         Check(!(await BackgroundPlaybackCheck.Write(organizer, noWeb, 0)).Contains("没有搜索的故事。") &&
             !File.ReadAllText(Path.Combine(directory, "library.json")).Contains("没有搜索的故事。") &&
             !File.ReadAllText(Path.Combine(directory, "library.json")).Contains("无网换对象及日期。"),
@@ -297,7 +298,7 @@ internal static class BackgroundGapCheck
         var previousSelection = await BackgroundPlaybackCheck.Write(fromDisk, reloaded, 21);
         using var failedSearch = new MatchBackground(versionFolder, new BackgroundSearchClient(http), versionLog.Enqueue);
         failedSearch.Prepare(reloaded, settings);
-        await BackgroundPreparationCheck.Until(() => versionLog.Count(m => m.Contains("本场背景整理完成")) == 3,
+        await BackgroundPreparationCheck.Until(() => versionLog.Any(m => m.Contains("背景整理未取得结果")),
             "Reported tool failure did not finish preparation.");
         Check(await BackgroundPlaybackCheck.Write(failedSearch, reloaded, 21) == previousSelection,
             "An empty reply after a tool failure erased the existing curated selection.");

@@ -3228,7 +3228,9 @@ try
         if (File.ReadAllText(configPath) != beforeInvalid)
             throw new InvalidDataException("A rejected choice changed the file.");
     }
+    expectedConfig["schemaVersion"] = 4;
     expectedConfig["nameLibraryCapacityMb"] = 96;
+    expectedConfig["averageRepeatsTarget"] = 1;
     expectedConfig["crossMatchWindow"] = 8;
     expectedConfig["repeatWindowMatches"] = "ignored legacy setting";
     expectedConfig["crossMatchRepeatRatio"] = 0.875;
@@ -3237,8 +3239,9 @@ try
     PluginConfiguration.Select(configPath, ModelChoices.Text, "a");
     if (PluginConfiguration.Load(configPath) is not
         { CrossMatchWindow: 8, CrossMatchRepeatRatio: 0.875, CrossMatchRotationGap: 2 } ||
-        JsonNode.Parse(File.ReadAllText(configPath))["nameLibraryCapacityMb"].GetValue<int>() != 96)
-        throw new InvalidDataException("Rotation settings and old configuration fields must survive model changes.");
+        new[] { "nameLibraryCapacityMb", "repeatWindowMatches", "averageRepeatsTarget" }.Any(
+            key => JsonNode.Parse(File.ReadAllText(configPath)).AsObject().ContainsKey(key)))
+        throw new InvalidDataException("Upgrade must retain current rotation values and remove confirmed obsolete fields.");
     Console.WriteLine("Configuration: verified loading, saving a single choice and preserving the rest.");
 }
 finally

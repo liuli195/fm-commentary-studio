@@ -440,7 +440,7 @@ public sealed partial class MatchPlaybackProbe
     private void RefreshSettingsSaveButton() =>
         SetSettingsSaveEnabled(voiceSaveCheck == null && (settingsTab == SettingsTab.Style
             ? (settingsStyleEdited || rebuildRequested) && rebuildPlanRead == null
-            : settingsServicesEdited));
+            : settingsServicesEdited || settingsTab == SettingsTab.Services && configuration?.RequiresVoiceApproval == true));
 
     private void SetSettingsSaveEnabled(bool enabled)
     {
@@ -553,7 +553,7 @@ public sealed partial class MatchPlaybackProbe
             {
                 var (total, unknown) = rows[row];
                 var missing = usageMissingNotes[row];
-                SetUsageNote(missing, readable && unknown > 0 ? $"{unknown:N0} 次请求未记录用量" : "");
+                SetUsageNote(missing, readable && unknown > 0 ? $"{unknown:N0} 次未记录" : "");
                 missing.tooltip = readable && unknown > 0 && row != 2 ? totals.MissingTextNote() : null;
                 missing.pickingMode = string.IsNullOrEmpty(missing.tooltip) ? PickingMode.Ignore : PickingMode.Position;
                 var unit = row == 2 ? "字符" : "词元";
@@ -752,7 +752,7 @@ public sealed partial class MatchPlaybackProbe
                     var detail = i == 2 ? $"{model.Amount(model.Voice, model.MissingVoice)} 字符" :
                         $"输入 {model.Amount(model.Input, model.MissingInput)} · 输出 {model.Amount(model.Output, model.MissingOutput)} 词元";
                     if (i == 0 && models.Length > 1 && model.Cache.HitRate is decimal rate)
-                        detail += $"\n未命中 {model.Cache.Missed:N0} · 命中 {model.Cache.Read:N0}\n缓存命中率 {rate:0.0%}";
+                        detail += $"\n未命中 {model.Cache.Missed:N0} · 命中 {model.Cache.Read:N0}\n{rate:0.0%}";
                     SetUsageNote(AddUsageNote(cells[0], left: true), models.Length == 1 ? name : $"{name}\n{model.Requests:N0} 次 · {detail}");
                 }
                 AddUsageText(cells[1], $"{requests:N0} 次");
@@ -780,7 +780,7 @@ public sealed partial class MatchPlaybackProbe
             if (missing > 0)
             {
                 var note = AddUsageNote(cells[4]);
-                SetUsageNote(note, $"{missing:N0} 次请求未记录用量");
+                SetUsageNote(note, $"{missing:N0} 次未记录");
                 if (i != 2 && missingTextReason.Length > 0)
                 {
                     note.tooltip = missingTextReason;
@@ -824,7 +824,7 @@ public sealed partial class MatchPlaybackProbe
     [HideFromIl2Cpp]
     private static void SetCacheRate(Label label, CacheUsage cache)
     {
-        SetUsageNote(label, cache.HitRate is decimal rate ? $"缓存命中率 {rate:0.0%}" : "");
+        SetUsageNote(label, cache.HitRate is decimal rate ? $"{rate:0.0%}" : "");
         label.pickingMode = PickingMode.Ignore;
     }
 
@@ -1107,7 +1107,8 @@ public sealed partial class MatchPlaybackProbe
     private JsonObject RenderModelChoice(VisualElement parent, string title, string listKey, string activeKey, ModelChoices kind)
     {
         var rows = settingsDraft[listKey].AsArray().Select(item => item.AsObject()).ToArray();
-        var selected = rows.Single(row => row["id"].GetValue<string>() == settingsDraft[activeKey].GetValue<string>());
+        var active = settingsDraft[activeKey].GetValue<string>();
+        var selected = rows.FirstOrDefault(row => row["id"].GetValue<string>() == active) ?? rows[0];
         var titleRow = SettingsBar(parent);
         titleRow.style.justifyContent = Justify.FlexStart;
         titleRow.style.alignItems = Align.FlexStart;
@@ -1131,11 +1132,11 @@ public sealed partial class MatchPlaybackProbe
             product.style.flexShrink = 0;
             product.style.height = product.style.minHeight = 20.15f;
             product.style.marginTop = 5;
-            if (rows.Length > 1)
+            if (rows.Length > 1 || active == "")
             {
                 Button chooser = null;
-                chooser = AddSettingsButton(parent, selected["name"].GetValue<string>() + "  ▾", () =>
-                    OpenSettingsMenu(chooser, rows.Select(row => (ProfileName(rows, row), ReferenceEquals(row, selected), (Action)(() =>
+                chooser = AddSettingsButton(parent, "", () =>
+                    OpenSettingsMenu(chooser, rows.Select(row => (ProfileName(rows, row), (string)row["id"] == active, (Action)(() =>
                     {
                         settingsDraft[activeKey] = row["id"].GetValue<string>();
                         MarkSettingsEdited();
@@ -1143,6 +1144,11 @@ public sealed partial class MatchPlaybackProbe
                         RenderSettings();
                     })))));
                 StyleSettingsField(chooser, chooser);
+                chooser.style.flexDirection = FlexDirection.Row;
+                chooser.style.justifyContent = Justify.SpaceBetween;
+                chooser.style.paddingLeft = chooser.style.paddingRight = 11;
+                AddUsageText(chooser, active == "" ? "未选择" : ProfileName(rows, selected), left: true, fontSize: 15);
+                chooser.Add(SettingsChevron());
             }
         }
         if (kind == ModelChoices.Text)
@@ -1154,7 +1160,7 @@ public sealed partial class MatchPlaybackProbe
             chooser = AddSettingsButton(controls, "", () =>
                 OpenSettingsMenu(chooser, rows.Select(row => (
                     ProfileName(rows, row),
-                    ReferenceEquals(row, selected), (Action)(() =>
+                    (string)row["id"] == active, (Action)(() =>
                     {
                         settingsDraft[activeKey] = row["id"].GetValue<string>();
                         MarkSettingsEdited();
@@ -1172,7 +1178,7 @@ public sealed partial class MatchPlaybackProbe
             chooser.style.marginLeft = chooser.style.marginTop = chooser.style.marginBottom = 0;
             chooser.style.marginRight = 4;
             chooser.style.paddingLeft = chooser.style.paddingRight = 11;
-            var name = AddUsageText(chooser, ProfileName(rows, selected), left: true, fontSize: 15);
+            var name = AddUsageText(chooser, active == "" ? "未选择" : ProfileName(rows, selected), left: true, fontSize: 15);
             name.style.whiteSpace = WhiteSpace.NoWrap;
             name.style.overflow = Overflow.Hidden;
             name.style.textOverflow = TextOverflow.Ellipsis;
@@ -1239,7 +1245,8 @@ public sealed partial class MatchPlaybackProbe
                 var id = Guid.NewGuid().ToString("N");
                 settingsDraft["textModels"].AsArray().Add(new JsonObject
                 {
-                    ["id"] = id, ["name"] = name, ["endpoint"] = "", ["model"] = "", ["apiKey"] = "", ["apiType"] = ModelChoice.Responses
+                    ["id"] = id, ["name"] = name, ["endpoint"] = "", ["model"] = "", ["modelDisplayName"] = null,
+                    ["apiKey"] = "", ["apiType"] = ModelChoice.Responses
                 });
                 settingsDraft["activeTextModel"] = id;
             }
@@ -1607,7 +1614,7 @@ public sealed partial class MatchPlaybackProbe
         void Choose(CatalogModel model)
         {
             row[valueKey] = model.Id;
-            if (model.Name == model.Id || string.IsNullOrWhiteSpace(model.Name)) row.Remove(nameKey);
+            if (model.Name == model.Id || string.IsNullOrWhiteSpace(model.Name)) row[nameKey] = null;
             else row[nameKey] = model.Name;
             input.value = voiceCatalog ? VoiceFieldLabel(row) : model.Name;
             MarkSettingsEdited();
@@ -1784,13 +1791,13 @@ public sealed partial class MatchPlaybackProbe
             var displayValue = key == "voice" ? VoiceFieldLabel(row) : displayKey == null ? null : CatalogDisplayName(row, displayKey);
             if (row[key].GetValue<string>() == input.value || displayValue == input.value) continue;
             row[key] = input.value;
-            if (displayKey != null) row.Remove(displayKey);
+            if (displayKey != null) row[displayKey] = null;
             if ((key is "endpoint" or "apiKey") && row.Parent == settingsDraft["textModels"] &&
                 CatalogDisplayName(row, "modelDisplayName") is { } oldName)
             {
                 var modelBox = settingsInputs.FirstOrDefault(entry => ReferenceEquals(entry.Row, row) && entry.Key == "model").Input;
                 if (modelBox != null && modelBox.value == oldName) modelBox.value = row["model"].GetValue<string>();
-                row.Remove("modelDisplayName");
+                row["modelDisplayName"] = null;
                 CancelModelCatalog();
             }
             MarkSettingsEdited(style: key == "commentaryStyle");
@@ -1983,7 +1990,7 @@ public sealed partial class MatchPlaybackProbe
         if (settingsTab == SettingsTab.Style && rebuildRequested)
         {
             var style = ((string)settingsDraft["commentaryStyle"]).Trim();
-            var alreadyQueued = runningRebuild != null || configuration.VoiceRebuild?.Style == style;
+            var alreadyQueued = runningRebuild != null || configuration.ApplicableVoiceRebuild?.Style == style;
             if (alreadyQueued)
             {
                 configMessage = runningRebuild != null ? "已有重录任务，请等待它完成。" : "此风格已有重录任务，重启游戏可继续。";
@@ -1993,12 +2000,12 @@ public sealed partial class MatchPlaybackProbe
             CheckVoiceLibrary(configuration.SelectedVoice, style);
             return;
         }
-        if (settingsTab != SettingsTab.Services || !configuration.Enabled)
+        if (settingsTab != SettingsTab.Services)
         {
             CommitSettings();
             return;
         }
-        if (!PluginConfiguration.ServiceProfilesChanged(settingsDraft, savedSettingsView))
+        if (!PluginConfiguration.ServiceProfilesChanged(settingsDraft, savedSettingsView) && !configuration.RequiresVoiceApproval)
         {
             CommitSettings();
             return;
@@ -2009,7 +2016,7 @@ public sealed partial class MatchPlaybackProbe
         var pendingVoice = row == null ? null : new ModelChoice(selected, (string)row["name"], row);
         var signature = StarterVoiceSignature(pendingVoice);
         if (pendingVoice == null || pendingVoice.Voice.Length == 0 || string.IsNullOrWhiteSpace(pendingVoice.ApiKey) ||
-            signature == StarterVoiceSignature(configuration.SelectedVoice))
+            signature == StarterVoiceSignature(configuration.SelectedVoice) && !configuration.RequiresVoiceApproval)
         {
             CommitSettings();
             return;
@@ -2114,7 +2121,7 @@ public sealed partial class MatchPlaybackProbe
                 ? VoiceRebuildPlan.Create(VoiceLibraryReuse.EffectiveStyle(checkedStyle), writer, voice, library.Additional,
                     library.Key, library.Repair, switchesVoice: true)
                 : null;
-            CommitSettings(repair: repair);
+            CommitSettings(repair: repair, approveVoicePreparation: true);
         });
     }
 
@@ -2165,15 +2172,17 @@ public sealed partial class MatchPlaybackProbe
     }
 
     [HideFromIl2Cpp]
-    private void CommitSettings(VoiceLibraryMatch reuse = null, VoiceRebuildPlan repair = null)
+    private void CommitSettings(VoiceLibraryMatch reuse = null, VoiceRebuildPlan repair = null, bool approveVoicePreparation = false)
     {
         try
         {
             var saveServices = settingsTab == SettingsTab.Services;
             if (saveServices) settingsFavoriteMessage = null;
-            var pendingRebuild = configuration.VoiceRebuild;
-            var updated = configuration.SaveSettings(configPath, settingsDraft, saveServices, rebuild: repair, reuseLibraryKey: reuse?.Key);
-            if (saveServices && !PluginConfiguration.ServiceProfilesChanged(settingsDraft, savedSettingsView))
+            var pendingRebuild = configuration.ApplicableVoiceRebuild;
+            var updated = configuration.SaveSettings(configPath, settingsDraft, saveServices, rebuild: repair,
+                reuseLibraryKey: reuse?.Key, approveVoicePreparation: approveVoicePreparation);
+            if (saveServices && updated.RequiresVoiceApproval == configuration.RequiresVoiceApproval &&
+                !PluginConfiguration.ServiceProfilesChanged(settingsDraft, savedSettingsView))
                 configuration = updated;
             else
             {
@@ -2193,11 +2202,11 @@ public sealed partial class MatchPlaybackProbe
                 settingsStyleEdited = false;
                 rebuildRequested = false;
             }
-            configMessage = pendingRebuild != null && updated.VoiceRebuild == null
-                ? "设置已保存。原重录任务已取消。" : "设置已保存。";
+            configMessage = pendingRebuild != null && updated.ApplicableVoiceRebuild == null
+                ? "设置已保存。原重录任务与当前设置不一致，已暂停并保留进度。" : "设置已保存。";
             if (reuse != null) configMessage = "设置已保存，已复用现有录音。";
             if (repair != null) configMessage = "设置已保存，将补齐缺少的录音。";
-            if (pendingRebuild != null && updated.VoiceRebuild == null) rebuildStatus = "";
+            if (pendingRebuild != null && updated.ApplicableVoiceRebuild == null) rebuildStatus = configMessage;
         }
         catch (Exception error) { configMessage = SettingsError(error); }
         RenderSettings();

@@ -722,7 +722,7 @@ internal static class PlaybackPolicyCheck
             match.MarkPlaybackStarted(afterReload, 100);
             Check(Step(match, 102, 820, 12, "EventHeadClear").Next != null,
                 "A rejected reload must preserve the zero routine interval. " + string.Join(", ", skips));
-            Load("{}");
+            Load("""{"schemaVersion":1}""");
             Check(match.CanQueueTactical(103), "Fixed trends and unplayed analyses must not start the tactical interval.");
         }
         finally { File.Delete(path); }

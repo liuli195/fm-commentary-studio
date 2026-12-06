@@ -203,6 +203,7 @@ internal sealed class MatchBackground : IDisposable
     private bool libraryStarted;
     private string lastVersionAttempt;
     private readonly HashSet<string> organizedMatches = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, BackgroundSearchSettings> lastModelAttempt = new(StringComparer.Ordinal);
     internal void Prepare(BackgroundScope scope, BackgroundSearchSettings settings)
     {
         lock (gate)
@@ -213,12 +214,11 @@ internal sealed class MatchBackground : IDisposable
             var changedMatch = scope?.MatchKey != libraryScope?.MatchKey;
             // Cold starts can read the local library before paid organization becomes eligible.
             if (waiting && (changedMatch || !libraryStarted || librarySettings == null)) settings = null;
-            if (changedMatch || librarySettings == null && settings != null)
+            if (changedMatch || settings != librarySettings)
             {
                 libraryRequest?.Cancel();
                 libraryStarted = false;
             }
-            else if (settings != librarySettings) libraryRequest?.Cancel();
             var saved = scope?.Saved;
             if (saved != null)
                 scope = scope with { SavedFacts = ReferenceEquals(saved, libraryScope?.Saved) && ReferenceEquals(scope.Roster, libraryScope?.Roster)
@@ -227,11 +227,13 @@ internal sealed class MatchBackground : IDisposable
             librarySettings = settings;
             if (scope == null) return;
             var canonicalKey = library?.CanonicalMatchKey(scope) ?? scope.MatchKey;
-            var alreadyOrganized = organizedMatches.Contains(canonicalKey) || organizedMatches.Contains(scope.MatchKey) ||
-                organizedMatches.Contains(scope.ExactMatchKey);
+            var matchKeys = new[] { canonicalKey, scope.MatchKey, scope.ExactMatchKey };
+            var alreadyOrganized = matchKeys.Any(organizedMatches.Contains);
+            var sameModelAttempted = settings != null && matchKeys.Any(key => lastModelAttempt.GetValueOrDefault(key) == settings);
             if (alreadyOrganized) organizedMatches.Add(scope.ExactMatchKey);
+            if (sameModelAttempted) lastModelAttempt[scope.ExactMatchKey] = settings;
             if (scope.Subjects.Length == 0 || waiting && (settings != null || library != null || libraryStarted)) return;
-            if (libraryStarted || settings != null && alreadyOrganized)
+            if (libraryStarted || settings != null && (alreadyOrganized || sameModelAttempted))
             {
                 // A verified same-path save can advance while this fixture already has its selections.
                 if (libraryRequest != null || scope.SavedVersionKey == null || scope.SavedVersionKey == scope.Career ||
@@ -241,11 +243,7 @@ internal sealed class MatchBackground : IDisposable
             libraryStarted = true;
             lastVersionAttempt = scope.SavedVersionKey;
             if (settings != null)
-            {
-                organizedMatches.Add(canonicalKey);
-                organizedMatches.Add(scope.MatchKey);
-                organizedMatches.Add(scope.ExactMatchKey);
-            }
+                foreach (var key in matchKeys) lastModelAttempt[key] = settings;
             var stop = new CancellationTokenSource(TimeSpan.FromSeconds(90));
             libraryRequest = stop;
             _ = Task.Run(() => PrepareLibrary(scope, settings, stop, waiting));
@@ -267,15 +265,17 @@ internal sealed class MatchBackground : IDisposable
             if (loadOnly) return;
             var updated = previous.WithVersion(scope);
             BackgroundRevision revision = null;
+            var keptPreviousSelection = false;
             var existingCount = 0;
             if (settings != null)
             {
                 var existing = updated.Relevant(scope);
                 existingCount = existing.Length;
                 revision = await client.Organize(scope, existing, settings, utc(), report, stop.Token).ConfigureAwait(false);
-                updated = updated.Apply(scope, revision, utc());
+                updated = updated.Apply(scope, revision, utc(), out keptPreviousSelection);
             }
             else if (ReferenceEquals(updated, previous)) return;
+            var organized = revision != null && (!keptPreviousSelection || revision.SearchDeclined);
             updated.Save(directory, commit =>
             {
                 lock (gate)
@@ -284,9 +284,17 @@ internal sealed class MatchBackground : IDisposable
                     if (disposed || libraryScope?.MatchKey != scope.MatchKey || !scope.SaveStillCurrent)
                         throw new OperationCanceledException();
                     library = commit();
+                    if (organized)
+                    {
+                        organizedMatches.Add(library.CanonicalMatchKey(scope));
+                        organizedMatches.Add(scope.MatchKey);
+                        organizedMatches.Add(scope.ExactMatchKey);
+                        organizedMatches.Add(libraryScope.ExactMatchKey);
+                    }
                 }
             });
             if (revision == null) report("已记录本次确认保存的背景库版本。");
+            else if (!organized) report("本次背景整理未取得结果，沿用已有资料。");
             else report($"本场背景整理完成：原有相关条目 {existingCount}，模型返回通用编号 {revision.General.Length} 个，球员清单 {revision.ByPlayer.Count} 份。");
         }
         catch (OperationCanceledException) { report("背景整理已取消或超时，沿用已有资料。"); }

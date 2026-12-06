@@ -17,7 +17,7 @@ public sealed partial class MatchPlaybackProbe
 
     private void UpdateVoiceRebuild()
     {
-        var plan = configuration?.VoiceRebuild;
+        var plan = configuration?.ApplicableVoiceRebuild;
         var writer = configuration?.SelectedTextModel;
         var voice = configuration?.SelectedVoice;
         if (rebuildTask != null)
@@ -31,6 +31,7 @@ public sealed partial class MatchPlaybackProbe
             }
             var finished = rebuildTask;
             var completed = runningRebuild;
+            var canceledBySettings = rebuildStop.IsCancellationRequested;
             rebuildTask = null;
             runningRebuild = null;
             runningRebuildCredentials = default;
@@ -38,6 +39,7 @@ public sealed partial class MatchPlaybackProbe
             rebuildStop = null;
             if (!finished.IsCompletedSuccessfully)
             {
+                if (canceledBySettings) attemptedRebuild = default;
                 var reason = finished.Exception?.GetBaseException();
                 Record($"录音重录已暂停，旧录音仍可播放。{reason?.GetType().Name}");
                 if (plan?.Key == completed.Key)
@@ -70,7 +72,7 @@ public sealed partial class MatchPlaybackProbe
             return;
         }
         if (plan == null) attemptedRebuild = default;
-        if (configuration?.Enabled != true || plan == null || (plan.Key, plan.Voice) == attemptedRebuild || !plan.Matches(writer, voice)) return;
+        if (configuration?.Enabled != true || plan == null || (plan.Key, plan.Voice) == attemptedRebuild) return;
         StartVoiceRebuild(plan, writer, voice);
     }
 
