@@ -386,6 +386,10 @@ internal static class SettingsCheck
         File.WriteAllText(path, missingVersion.ToJsonString());
         RejectConfiguration(path, "schemaVersion", "A current configuration with a pending task was mistaken for an old version.");
         File.WriteAllText(path + ".recovery", unchanged);
+        var mixed = migrated.Edit();
+        mixed["commentaryStyle"] = "部分写入也可能是合法文字";
+        File.WriteAllText(path, mixed.ToJsonString());
+        RejectConfiguration(path, "config.json.recovery", "An interrupted write was trusted solely because JSON still parsed.");
         File.WriteAllText(path, "{");
         RejectConfiguration(path, "config.json.recovery", "An interrupted write did not identify the intact recovery file.");
         Check(File.ReadAllText(path + ".recovery") == unchanged, "The recovery contents were changed.");

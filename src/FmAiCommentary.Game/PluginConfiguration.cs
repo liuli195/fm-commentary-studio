@@ -328,14 +328,11 @@ internal sealed class PluginConfiguration
 
     internal static PluginConfiguration Load(string path, ReadyStarterProfile ready = null)
     {
+        EnsureNoInterruptedWrite(path);
         var original = ReadContents(path);
-        if (original == null)
-        {
-            if (File.Exists(path + ".recovery"))
-                throw new InvalidDataException("配置文件缺失。" + RecoveryNotice(path));
-            return Save(path, Copy(Defaults).AsObject(), null);
-        }
-        var root = ReadFile(original, path);
+        EnsureNoInterruptedWrite(path);
+        if (original == null) return Save(path, Copy(Defaults).AsObject(), null);
+        var root = ReadFile(original);
         if (!root.ContainsKey("schemaVersion") &&
             (root.Any(field => field.Key is "voiceRebuild" or "reasoningEffort" or "matchStreamingBudgetCharacters" or
                 "libraryStyle" or "starterLibraryKey" or "personalVoices") ||
@@ -568,7 +565,7 @@ internal sealed class PluginConfiguration
                     current.CopyTo(recovery);
                     recovery.Flush(flushToDisk: true);
                 }
-                if (File.Exists(previous)) File.Move(previous, staged + ".previous-recovery");
+                EnsureNoInterruptedWrite(path);
                 File.Move(backupDraft, previous);
                 try
                 {
@@ -627,7 +624,13 @@ internal sealed class PluginConfiguration
         ? $" 原配置可从 {Path.GetFileName(path)}.recovery 恢复。"
         : "";
 
-    private static JsonObject ReadFile(string contents, string path)
+    private static void EnsureNoInterruptedWrite(string path)
+    {
+        if (File.Exists(path + ".recovery"))
+            throw new InvalidDataException("上次配置写入可能未完成，请确认或恢复配置后移走恢复文件。" + RecoveryNotice(path));
+    }
+
+    private static JsonObject ReadFile(string contents)
     {
         try
         {
@@ -636,7 +639,7 @@ internal sealed class PluginConfiguration
         }
         catch (JsonException error)
         {
-            throw new InvalidDataException("插件配置的文件格式不完整，请检查配置文件。" + RecoveryNotice(path), error);
+            throw new InvalidDataException("插件配置的文件格式不完整，请检查配置文件。", error);
         }
     }
 
