@@ -185,6 +185,7 @@ internal static class SettingsCheck
             if (request.RequestUri.Host == "docs.volcengine.com")
                 return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("""
                     <table><tr><th>场景</th><th>音色名称</th><th>voice_type</th></tr>
+                    <tr><td>场景&#8203;</td><td>音色名称&#8203;</td><td>voice_type&#8203;</td></tr>
                     <tr><td>通用</td><td><span>官方音色&#8203;</span></td><td>sample_public_voice&#8203;</td></tr></table>
                     """) };
             Check(request.RequestUri.Host == "open.volcengineapi.com" &&

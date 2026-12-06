@@ -62,7 +62,7 @@ public sealed partial class MatchPlaybackProbe
     private ScrollView settingsScroll;
     private float settingsScrollHeight;
     private bool narrowPanel;
-    private const int SingleLineInputHeight = 44;
+    private const int SingleLineInputHeight = 42;
     private static readonly Color SettingsRule = new(0.19f, 0.24f, 0.25f);
     private static readonly Color SettingsAccent = new(0.76f, 0.91f, 0.56f);
     private static readonly Color SettingsMuted = new(0.71f, 0.76f, 0.76f);
@@ -269,7 +269,7 @@ public sealed partial class MatchPlaybackProbe
             button.style.paddingTop = button.style.paddingBottom = 11;
             button.style.paddingLeft = button.style.paddingRight = 0;
             button.style.marginTop = button.style.marginLeft = button.style.marginBottom = 0;
-            button.style.unityFontStyleAndWeight = FontStyle.Bold;
+            button.style.unityFontStyleAndWeight = selected ? FontStyle.Bold : FontStyle.Normal;
             button.style.borderBottomWidth = 2;
             button.style.borderBottomColor = selected ? SettingsAccent : Color.clear;
             button.style.color = selected ? SettingsAccent : SettingsMuted;
@@ -351,19 +351,20 @@ public sealed partial class MatchPlaybackProbe
         settingsSaveStatus.style.flexGrow = 1;
         settingsSaveStatus.style.minWidth = 0;
         footer.Add(settingsSaveStatus);
-        if (settingsTab == SettingsTab.Services) AddSecondaryButton(footer, "导出日志", 96, OpenDiagnosticExport);
+        if (settingsTab == SettingsTab.Services)
+            AddSecondaryButton(footer, "导出日志", 90, OpenDiagnosticExport).style.marginRight = 0;
         if (settingsTab != SettingsTab.Usage && settingsDraft != null && !configFileError)
         {
             var save = settingsSaveButton = AddSettingsButton(footer, "保存设置", SaveSettings);
             save.SetEnabled(settingsTab == SettingsTab.Style ? settingsStyleEdited && rebuildPlanRead == null : settingsServicesEdited);
-            save.style.width = 96;
+            save.style.width = 90;
             save.style.flexShrink = 0;
             StyleSettingsPrimary(save);
-            save.style.marginLeft = 10;
+            save.style.marginLeft = 8;
             save.style.marginTop = save.style.marginRight = save.style.marginBottom = 0;
             save.style.paddingLeft = save.style.paddingRight = 18;
             save.style.paddingTop = save.style.paddingBottom = 9;
-            save.style.height = save.style.minHeight = 41.25f;
+            save.style.height = save.style.minHeight = 38.5f;
             save.style.unityFontStyleAndWeight = FontStyle.Bold;
         }
     }
@@ -719,7 +720,7 @@ public sealed partial class MatchPlaybackProbe
         ClearLabelSpacing(label);
         label.style.minHeight = 0;
         label.style.marginTop = 4;
-        label.style.fontSize = 12;
+        label.style.fontSize = 13;
         label.style.unityTextAlign = TextAnchor.MiddleRight;
         label.style.color = SettingsMuted;
         return label;
@@ -833,6 +834,7 @@ public sealed partial class MatchPlaybackProbe
         for (int i = 0; i < cells.Length; i++)
         {
             var heading = AddUsageText(cells[i], titles[i], left: i == 0, fontSize: 12);
+            heading.style.minHeight = 18;
             heading.style.color = SettingsMuted;
             heading.style.unityFontStyleAndWeight = FontStyle.Bold;
         }
@@ -976,7 +978,7 @@ public sealed partial class MatchPlaybackProbe
         formatButton.style.paddingLeft = formatButton.style.paddingRight = 11;
         formatButton.style.paddingTop = formatButton.style.paddingBottom = 0;
         formatButton.style.marginLeft = formatButton.style.marginTop = formatButton.style.marginRight = 0;
-        formatButton.style.marginBottom = narrowPanel ? 15 : 20;
+        formatButton.style.marginBottom = 0;
         formatButton.style.flexGrow = formatButton.style.flexShrink = 0;
         formatButton.style.height = formatButton.style.minHeight = formatButton.style.maxHeight = SingleLineInputHeight;
         ClearLabelSpacing(formatLabel);
@@ -986,6 +988,18 @@ public sealed partial class MatchPlaybackProbe
         formatLabel.style.unityTextAlign = TextAnchor.MiddleLeft;
         formatLabel.pickingMode = PickingMode.Ignore;
         formatButton.Add(formatLabel);
+        formatButton.Add(SettingsChevron());
+        AddSettingsInput(writingSection, writer, "apiKey", "访问密钥", password: true);
+        AddConnectionRow(writingSection, ModelChoices.Text, writer);
+        var voice = RenderModelChoice(voiceSection, "配音模型", "voiceProfiles", "activeVoiceProfile", ModelChoices.Voice);
+        AddCatalogField(voiceSection, voice, voiceCatalog: true);
+        AddSettingsInput(voiceSection, voice, "apiKey", "配音密钥", password: true);
+        AddConnectionRow(voiceSection, ModelChoices.Voice, voice);
+    }
+
+    [HideFromIl2Cpp]
+    private static VisualElement SettingsChevron()
+    {
         var arrow = new VisualElement();
         arrow.style.width = arrow.style.height = 7;
         arrow.style.flexShrink = 0;
@@ -995,13 +1009,7 @@ public sealed partial class MatchPlaybackProbe
         arrow.style.borderBottomColor = arrow.style.borderRightColor = SettingsMuted;
         arrow.style.rotate = new Rotate(Angle.Degrees(45f));
         arrow.pickingMode = PickingMode.Ignore;
-        formatButton.Add(arrow);
-        AddSettingsInput(writingSection, writer, "apiKey", "访问密钥（如需）", password: true);
-        AddConnectionRow(writingSection, ModelChoices.Text, writer);
-        var voice = RenderModelChoice(voiceSection, "配音模型", "voiceProfiles", "activeVoiceProfile", ModelChoices.Voice);
-        AddCatalogField(voiceSection, voice, voiceCatalog: true);
-        AddSettingsInput(voiceSection, voice, "apiKey", "配音密钥", password: true);
-        AddConnectionRow(voiceSection, ModelChoices.Voice, voice);
+        return arrow;
     }
 
     [HideFromIl2Cpp]
@@ -1013,13 +1021,13 @@ public sealed partial class MatchPlaybackProbe
         titleRow.style.justifyContent = Justify.FlexStart;
         titleRow.style.alignItems = Align.FlexStart;
         titleRow.style.flexWrap = Wrap.Wrap;
-        titleRow.style.minHeight = 32;
-        titleRow.style.marginBottom = narrowPanel ? 15 : 20;
+        titleRow.style.minHeight = 27;
+        titleRow.style.marginBottom = 17;
         var heading = SettingsLabel(title, 31);
         ClearLabelSpacing(heading);
-        heading.style.fontSize = 20;
-        heading.style.width = 80;
-        heading.style.marginBottom = 1;
+        heading.style.fontSize = 18;
+        heading.style.height = heading.style.minHeight = 27;
+        heading.style.width = 72;
         heading.style.unityFontStyleAndWeight = FontStyle.Bold;
         heading.style.unityTextAlign = TextAnchor.MiddleLeft;
         titleRow.Add(heading);
@@ -1029,7 +1037,7 @@ public sealed partial class MatchPlaybackProbe
             var product = AddSettingsHint(titleRow, "Doubao-Seed-TTS 3.0");
             ClearLabelSpacing(product);
             product.style.height = product.style.minHeight = 20.15f;
-            product.style.marginTop = 8;
+            product.style.marginTop = 5;
             if (rows.Length > 1)
             {
                 Button chooser = null;
@@ -1046,12 +1054,11 @@ public sealed partial class MatchPlaybackProbe
         }
         if (kind == ModelChoices.Text)
         {
-            AddFieldLabel(parent, "配置名称");
+            AddFieldLabel(parent, "配置名称", first: true);
             var controls = SettingsBar(parent);
             controls.style.alignItems = Align.Center;
-            controls.style.marginBottom = 10;
             Button chooser = null;
-            chooser = AddSettingsButton(controls, ProfileName(rows, selected) + "  ▾", () =>
+            chooser = AddSettingsButton(controls, "", () =>
                 OpenSettingsMenu(chooser, rows.Select(row => (
                     ProfileName(rows, row),
                     ReferenceEquals(row, selected), (Action)(() =>
@@ -1066,7 +1073,17 @@ public sealed partial class MatchPlaybackProbe
             chooser.style.flexBasis = 0;
             chooser.style.minWidth = 0;
             chooser.style.height = SingleLineInputHeight;
-            chooser.style.unityTextAlign = TextAnchor.MiddleLeft;
+            chooser.style.flexDirection = FlexDirection.Row;
+            chooser.style.alignItems = Align.Center;
+            chooser.style.justifyContent = Justify.SpaceBetween;
+            chooser.style.marginLeft = chooser.style.marginTop = chooser.style.marginBottom = 0;
+            chooser.style.marginRight = 4;
+            chooser.style.paddingLeft = chooser.style.paddingRight = 11;
+            var name = AddUsageText(chooser, ProfileName(rows, selected), left: true, fontSize: 15);
+            name.style.whiteSpace = WhiteSpace.NoWrap;
+            name.style.overflow = Overflow.Hidden;
+            name.style.textOverflow = TextOverflow.Ellipsis;
+            chooser.Add(SettingsChevron());
             AddProfileLink(controls, "＋ 新增", () => EditWriterProfile("新增配置", rows, null), SettingsAccent);
             AddProfileLink(controls, "改名", () => EditWriterProfile("修改配置名", rows, selected), Color.white);
             var replacement = rows.FirstOrDefault(row => !ReferenceEquals(row, selected) && WriterProfileComplete(row));
@@ -1091,6 +1108,9 @@ public sealed partial class MatchPlaybackProbe
         button.style.backgroundColor = Color.clear;
         button.style.color = color;
         button.style.fontSize = 13;
+        button.style.marginTop = button.style.marginBottom = button.style.marginLeft = 0;
+        button.style.marginRight = title == "删除" ? 0 : 4;
+        button.style.paddingLeft = button.style.paddingRight = 6;
         return button;
     }
 
@@ -1303,7 +1323,7 @@ public sealed partial class MatchPlaybackProbe
         parent.Add(holder);
         var valueKey = voiceCatalog ? "voice" : "model";
         var nameKey = voiceCatalog ? "voiceDisplayName" : "modelDisplayName";
-        var input = AddSettingsInput(holder, row, valueKey, voiceCatalog ? "解说音色" : "模型名称");
+        var input = AddSettingsInput(holder, row, valueKey, voiceCatalog ? "解说音色" : "模型名称", first: voiceCatalog);
         input.value = CatalogDisplayName(row, nameKey) ?? input.value;
         input.textInput.style.paddingRight = 30;
         Button arrow = null;
@@ -1311,14 +1331,15 @@ public sealed partial class MatchPlaybackProbe
         {
             CloseProtocolMenu();
             CancelModelCatalog();
-            var endpoint = row["endpoint"].GetValue<string>();
+            var endpoint = voiceCatalog ? null : row["endpoint"].GetValue<string>();
             var key = row["apiKey"].GetValue<string>();
             catalogCancellation = new CancellationTokenSource(TimeSpan.FromSeconds(voiceCatalog ? 22 : 10));
             modelCatalog = voiceCatalog ? ReadVoiceChoices(catalogCancellation.Token) :
                 ModelCatalogClient.ReadAsync(speechHttp, endpoint, key, catalogCancellation.Token);
             showModelCatalog = models =>
             {
-                if (arrow.panel == null || endpoint != row["endpoint"].GetValue<string>() || key != row["apiKey"].GetValue<string>()) return;
+                if (arrow.panel == null || (!voiceCatalog && endpoint != row["endpoint"].GetValue<string>()) ||
+                    key != row["apiKey"].GetValue<string>()) return;
                 var options = new List<(string Title, bool Selected, Action Choose)>();
                 var searchTerms = voiceCatalog ? new List<string>() : null;
                 string group = null;
@@ -1353,15 +1374,21 @@ public sealed partial class MatchPlaybackProbe
                 OpenSettingsMenu(input, options, models.Length > 0 ? searchTerms : null);
             };
         }
-        arrow = AddSettingsButton(holder, "▾", RequestCatalog);
+        arrow = AddSettingsButton(holder, "", RequestCatalog);
         ClearThemeFrame(arrow);
         arrow.style.position = Position.Absolute;
-        arrow.style.top = 29;
+        arrow.style.top = voiceCatalog ? 25.5f : 40.5f;
         arrow.style.right = 4;
         arrow.style.width = 27;
-        arrow.style.height = 40;
-        arrow.style.marginRight = arrow.style.marginTop = 0;
+        arrow.style.height = SingleLineInputHeight;
+        arrow.style.marginRight = arrow.style.marginTop = arrow.style.marginBottom = 0;
+        arrow.style.paddingLeft = arrow.style.paddingRight = arrow.style.paddingTop = arrow.style.paddingBottom = 0;
+        arrow.style.alignItems = Align.Center;
+        arrow.style.justifyContent = Justify.Center;
         arrow.style.backgroundColor = Color.clear;
+        var chevron = SettingsChevron();
+        chevron.style.marginLeft = 0;
+        arrow.Add(chevron);
         arrow.tooltip = voiceCatalog ? "选择解说音色" : "从服务获取模型列表";
         input.RegisterCallback<PointerDownEvent>((Action<PointerDownEvent>)(e =>
         {
@@ -1422,9 +1449,10 @@ public sealed partial class MatchPlaybackProbe
     }
 
     [HideFromIl2Cpp]
-    private TextField AddSettingsInput(VisualElement parent, JsonObject row, string key, string label, bool password = false, bool multiline = false)
+    private TextField AddSettingsInput(VisualElement parent, JsonObject row, string key, string label,
+        bool password = false, bool multiline = false, bool first = false)
     {
-        if (label.Length > 0) AddFieldLabel(parent, label);
+        if (label.Length > 0) AddFieldLabel(parent, label, first);
         var input = new TextField { multiline = multiline, isPasswordField = password, value = row[key].GetValue<string>() };
         if (multiline) input.maxLength = 2000;
         input.style.height = input.style.minHeight = multiline ? 210 : SingleLineInputHeight;
@@ -1433,7 +1461,7 @@ public sealed partial class MatchPlaybackProbe
         input.style.paddingLeft = input.style.paddingRight = input.style.paddingTop = input.style.paddingBottom = 0;
         input.style.marginLeft = input.style.marginRight = input.style.marginTop = 0;
         if (multiline) input.style.whiteSpace = WhiteSpace.Normal;
-        input.style.marginBottom = multiline ? 0 : narrowPanel ? 15 : 20;
+        input.style.marginBottom = 0;
         var editor = input.textInput;
         var text = editor.textElement;
         editor.style.marginLeft = editor.style.marginRight = editor.style.marginTop = editor.style.marginBottom = 0;
@@ -1459,14 +1487,15 @@ public sealed partial class MatchPlaybackProbe
     }
 
     [HideFromIl2Cpp]
-    private void AddFieldLabel(VisualElement parent, string title)
+    private void AddFieldLabel(VisualElement parent, string title, bool first = false)
     {
         var label = SettingsLabel(title, 22);
-        label.style.height = 21.7f;
-        label.style.marginLeft = label.style.marginRight = label.style.marginTop = 0;
-        label.style.marginBottom = 7;
+        label.style.height = label.style.minHeight = 19.5f;
+        label.style.marginLeft = label.style.marginRight = 0;
+        label.style.marginTop = first ? 0 : 15;
+        label.style.marginBottom = 6;
         label.style.paddingLeft = label.style.paddingRight = label.style.paddingTop = label.style.paddingBottom = 0;
-        label.style.fontSize = 14;
+        label.style.fontSize = 13;
         label.style.color = (Color)new Color32(216, 226, 223, 255);
         label.style.unityTextAlign = TextAnchor.MiddleLeft;
         parent.Add(label);
@@ -1518,9 +1547,10 @@ public sealed partial class MatchPlaybackProbe
         row.style.justifyContent = Justify.FlexStart;
         row.style.flexWrap = Wrap.Wrap;
         row.style.alignItems = Align.Center;
+        row.style.marginTop = 15;
         var index = (int)kind;
         var test = connectionTests[index];
-        connectionButtons[index] = AddSecondaryButton(row, "测试连接", 86, () =>
+        connectionButtons[index] = AddSecondaryButton(row, "测试连接", 90, () =>
         {
             _ = test.TestAsync(draft);
             RefreshConnections();

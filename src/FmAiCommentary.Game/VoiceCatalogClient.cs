@@ -46,7 +46,7 @@ internal static class VoiceCatalogClient
             .Select(row => Regex.Matches(row.Groups[1].Value, @"<td\b[^>]*>(.*?)</td>", RegexOptions.IgnoreCase | RegexOptions.Singleline))
             .Where(cells => cells.Count >= 3)
             .Select(cells => new CatalogVoice(CellText(cells[2]), CellText(cells[1]), false))
-            .Where(voice => voice.Name.Length > 0 && Regex.IsMatch(voice.Id, @"\A[A-Za-z0-9_-]+\z"))
+            .Where(voice => voice.Name.Length > 0 && voice.Id != "voice_type" && Regex.IsMatch(voice.Id, @"\A[A-Za-z0-9_-]+\z"))
             .ToArray();
     }
 
