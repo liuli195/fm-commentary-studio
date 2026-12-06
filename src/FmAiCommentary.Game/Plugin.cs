@@ -716,6 +716,8 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         if (starterDrafts == null)
             return;
         RememberReadyStarterProfile(now);
+        if (configuration?.VoiceRebuild != null)
+            return;
         var current = starterDrafts;
         if (starterWriting?.IsCompleted == true)
         {

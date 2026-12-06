@@ -56,8 +56,10 @@ public sealed partial class MatchPlaybackProbe
     private CancellationTokenSource catalogCancellation;
     private Task<CatalogModel[]> modelCatalog;
     private Action<CatalogModel[]> showModelCatalog;
-    private Task<bool> voiceSaveCheck;
+    private Task<VoiceLibraryMatch> voiceSaveCheck;
     private string voiceSaveDraft;
+    private PluginConfiguration voiceSaveConfiguration;
+    private SettingsTab voiceSaveTab;
     private Task<VoiceRebuildPlan> rebuildPlanRead;
     private PluginConfiguration rebuildPlanConfig;
     private Toggle rebuildVoice;
@@ -436,9 +438,9 @@ public sealed partial class MatchPlaybackProbe
     }
 
     private void RefreshSettingsSaveButton() =>
-        SetSettingsSaveEnabled(settingsTab == SettingsTab.Style
+        SetSettingsSaveEnabled(voiceSaveCheck == null && (settingsTab == SettingsTab.Style
             ? (settingsStyleEdited || rebuildRequested) && rebuildPlanRead == null
-            : settingsServicesEdited);
+            : settingsServicesEdited));
 
     private void SetSettingsSaveEnabled(bool enabled)
     {
@@ -1958,33 +1960,18 @@ public sealed partial class MatchPlaybackProbe
 
     private void SaveSettings()
     {
-        if (settingsTab == SettingsTab.Style && rebuildPlanRead != null) return;
+        if (voiceSaveCheck != null || settingsTab == SettingsTab.Style && rebuildPlanRead != null) return;
         if (settingsTab == SettingsTab.Style && rebuildRequested)
         {
             var style = ((string)settingsDraft["commentaryStyle"]).Trim();
             var alreadyQueued = runningRebuild != null || configuration.VoiceRebuild?.Style == style;
-            if (alreadyQueued || !VoiceRebuildPlan.HasServices(configuration.SelectedTextModel, configuration.SelectedVoice) ||
-                !configuration.Enabled)
+            if (alreadyQueued)
             {
-                configMessage = alreadyQueued
-                    ? runningRebuild != null ? "已有重录任务，请等待它完成。" : "此风格已有重录任务，重启游戏可继续。"
-                    : "请先保存有效的解说和配音模型。";
+                configMessage = runningRebuild != null ? "已有重录任务，请等待它完成。" : "此风格已有重录任务，重启游戏可继续。";
                 RenderSettings();
                 return;
             }
-            var dialog = OpenProfileDialog("重录所有配音");
-            AddBudgetNotice(dialog, "重录所有配音需要一次性消耗大量解说和配音模型的预算。");
-            AddProfileActions(dialog, "确认并保存", () =>
-            {
-                CloseProfileDialog();
-                var oldKey = voiceLock.ActiveVoiceKey ??
-                    (requestedVoiceSignature == null ? null : BaseVoiceCache.VoiceKey(requestedVoiceSignature));
-                var current = rebuildPlanConfig = configuration;
-                SetSettingsSaveEnabled(false);
-                rebuildPlanRead = Task.Run(() => VoiceRebuildPlan.Create(style, current.SelectedTextModel,
-                    current.SelectedVoice, baseVoiceCache.ReadRebuildSources(oldKey)));
-                _ = rebuildPlanRead.ContinueWith(task => { _ = task.Exception; }, TaskScheduler.Default);
-            });
+            CheckVoiceLibrary(configuration.SelectedVoice, style);
             return;
         }
         if (settingsTab != SettingsTab.Services || !configuration.Enabled)
@@ -1992,7 +1979,6 @@ public sealed partial class MatchPlaybackProbe
             CommitSettings();
             return;
         }
-        if (voiceSaveCheck != null) return;
         if (!PluginConfiguration.ServiceProfilesChanged(settingsDraft, savedSettingsView))
         {
             CommitSettings();
@@ -2009,11 +1995,25 @@ public sealed partial class MatchPlaybackProbe
             CommitSettings();
             return;
         }
-        var legacy = StarterDrafts.LegacyVoiceKey(pendingVoice.VoiceSignature, starterStyle);
-        var lines = baseVoiceLines;
+        CheckVoiceLibrary(pendingVoice, starterStyle);
+    }
+
+    [HideFromIl2Cpp]
+    private void CheckVoiceLibrary(ModelChoice voice, string style)
+    {
+        var current = starterDrafts == null ? null : new ReadyStarterProfile(starterDrafts.Key, null, starterStyle);
+        var lastReady = lastReadyStarters;
+        var writer = configuration.SelectedTextModel;
+        voiceSaveConfiguration = configuration;
+        voiceSaveTab = settingsTab;
         voiceSaveDraft = settingsDraft.ToJsonString();
-        SetSettingsSaveEnabled(false);
-        voiceSaveCheck = Task.Run(() => baseVoiceCache.HasPreparedStarters(signature, lines, legacy));
+        voiceSaveCheck = Task.Run(() =>
+        {
+            if (current != null) VoiceLibraryReuse.Remember(starterDirectory, current.DraftKey, current.Style);
+            return VoiceLibraryReuse.Find(starterDirectory, baseVoiceCache, writer, voice, style, current, lastReady);
+        });
+        _ = voiceSaveCheck.ContinueWith(task => { _ = task.Exception; }, TaskScheduler.Default);
+        RefreshSettingsSaveButton();
     }
 
     private void UpdateRebuildPlan()
@@ -2051,19 +2051,73 @@ public sealed partial class MatchPlaybackProbe
         if (voiceSaveCheck?.IsCompleted != true) return;
         var completed = voiceSaveCheck;
         voiceSaveCheck = null;
-        var validDraft = settingsTab == SettingsTab.Services && settingsDraft?.ToJsonString() == voiceSaveDraft;
+        var validDraft = settingsTab == voiceSaveTab && configuration == voiceSaveConfiguration &&
+            settingsDraft?.ToJsonString() == voiceSaveDraft && (settingsTab != SettingsTab.Style || rebuildRequested);
         voiceSaveDraft = null;
-        if (completed.IsFaulted) _ = completed.Exception;
-        SetSettingsSaveEnabled(settingsServicesEdited);
+        voiceSaveConfiguration = null;
+        RefreshSettingsSaveButton();
         if (!validDraft) return;
-        if (completed.IsCompletedSuccessfully && completed.Result)
+        if (!completed.IsCompletedSuccessfully)
         {
-            CommitSettings();
+            configMessage = "暂时无法检查已有录音，请重试。";
+            RenderSettings();
+            return;
+        }
+        var library = completed.Result;
+        if (library?.Complete == true)
+        {
+            CommitSettings(library);
+            return;
+        }
+        if (settingsTab == SettingsTab.Style)
+        {
+            ConfirmStyleRebuild(library);
             return;
         }
         var dialog = OpenProfileDialog("切换配音音色");
-        AddBudgetNotice(dialog, "切换音色会重新合成基础解说配音，会一次性消耗大量配音预算。");
-        AddProfileActions(dialog, "确认并保存", () => CommitSettings());
+        AddBudgetNotice(dialog, library == null ? "切换音色会合成基础解说配音，可能一次性消耗大量配音预算。"
+            : "会复用已有文稿和录音，只补齐缺少的内容，可能消耗写词或配音预算。");
+        AddProfileActions(dialog, "确认并保存", () =>
+        {
+            var selected = (string)settingsDraft["activeVoiceProfile"];
+            var row = settingsDraft["voiceProfiles"].AsArray().Select(item => item.AsObject())
+                .First(option => (string)option["id"] == selected);
+            var voice = new ModelChoice(selected, (string)row["name"], row);
+            var writerId = (string)settingsDraft["activeTextModel"];
+            var writerRow = settingsDraft["textModels"].AsArray().Select(item => item.AsObject())
+                .FirstOrDefault(option => (string)option["id"] == writerId);
+            var writer = writerRow == null ? null : new ModelChoice(writerId, (string)writerRow["name"], writerRow);
+            var repair = library != null && VoiceRebuildPlan.HasServices(writer, voice)
+                ? VoiceRebuildPlan.Create(VoiceLibraryReuse.EffectiveStyle(starterStyle), writer, voice, library.Additional, library.Key)
+                : null;
+            CommitSettings(repair: repair);
+        });
+    }
+
+    [HideFromIl2Cpp]
+    private void ConfirmStyleRebuild(VoiceLibraryMatch library)
+    {
+        if (!configuration.Enabled || !VoiceRebuildPlan.HasServices(configuration.SelectedTextModel, configuration.SelectedVoice))
+        {
+            configMessage = "请先保存有效的解说和配音模型。";
+            RenderSettings();
+            return;
+        }
+        var dialog = OpenProfileDialog("重录所有配音");
+        AddBudgetNotice(dialog, library == null ? "重录所有配音需要一次性消耗大量解说和配音模型的预算。"
+            : "会复用已有文稿和录音，只补齐缺少的内容，可能消耗写词或配音预算。");
+        AddProfileActions(dialog, "确认并保存", () =>
+        {
+            CloseProfileDialog();
+            var oldKey = voiceLock.ActiveVoiceKey ??
+                (requestedVoiceSignature == null ? null : BaseVoiceCache.VoiceKey(requestedVoiceSignature));
+            var style = (string)settingsDraft["commentaryStyle"];
+            var current = rebuildPlanConfig = configuration;
+            SetSettingsSaveEnabled(false);
+            rebuildPlanRead = Task.Run(() => VoiceRebuildPlan.Create(style, current.SelectedTextModel,
+                current.SelectedVoice, library?.Additional ?? baseVoiceCache.ReadRebuildSources(oldKey), library?.Key));
+            _ = rebuildPlanRead.ContinueWith(task => { _ = task.Exception; }, TaskScheduler.Default);
+        });
     }
 
     [HideFromIl2Cpp]
@@ -2075,14 +2129,14 @@ public sealed partial class MatchPlaybackProbe
     }
 
     [HideFromIl2Cpp]
-    private void CommitSettings()
+    private void CommitSettings(VoiceLibraryMatch reuse = null, VoiceRebuildPlan repair = null)
     {
         try
         {
             var saveServices = settingsTab == SettingsTab.Services;
             if (saveServices) settingsFavoriteMessage = null;
             var pendingRebuild = configuration.VoiceRebuild;
-            var updated = configuration.SaveSettings(configPath, settingsDraft, saveServices);
+            var updated = configuration.SaveSettings(configPath, settingsDraft, saveServices, rebuild: repair, reuseLibraryKey: reuse?.Key);
             if (saveServices && !PluginConfiguration.ServiceProfilesChanged(settingsDraft, savedSettingsView))
                 configuration = updated;
             else
@@ -2105,6 +2159,8 @@ public sealed partial class MatchPlaybackProbe
             }
             configMessage = pendingRebuild != null && updated.VoiceRebuild == null
                 ? "设置已保存。原重录任务已取消。" : "设置已保存。";
+            if (reuse != null) configMessage = "设置已保存，已复用现有录音。";
+            if (repair != null) configMessage = "设置已保存，将补齐缺少的录音。";
             if (pendingRebuild != null && updated.VoiceRebuild == null) rebuildStatus = "";
         }
         catch (Exception error) { configMessage = SettingsError(error); }

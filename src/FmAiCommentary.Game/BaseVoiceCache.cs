@@ -248,19 +248,28 @@ internal sealed class BaseVoiceCache
         ReadDirectory(Path.Combine(root, key), lines, read, cancellation);
 
     internal bool HasPreparedStarters(string voiceSignature, IReadOnlyList<BaseVoiceLine> lines, string legacyKey)
+        => CountReusableStarters(voiceSignature, lines, legacyKey) == StarterDrafts.OrdinaryCount;
+
+    internal int CountReusableStarters(string voiceSignature, IReadOnlyList<BaseVoiceLine> lines, string legacyKey)
+        => ReusableStarterPositions(voiceSignature, lines, legacyKey).Count;
+
+    internal HashSet<string> ReusableStarterPositions(string voiceSignature, IReadOnlyList<BaseVoiceLine> lines, string legacyKey)
     {
         var positions = new HashSet<string>();
         var key = VoiceKey(voiceSignature);
         ReadAvailableByKey(key, lines, (line, _) => positions.Add(line.Position));
         ReadLegacyStarters(key, legacyKey, positions.Contains, (line, _) => positions.Add(line.Position), default);
-        if (positions.Count < StarterDrafts.OrdinaryCount)
+        var missing = StarterDrafts.Positions.Where(slot => !positions.Contains(slot.Position)).Select(slot => slot.Position).ToHashSet();
+        if (missing.Count != 0)
         {
-            var missing = StarterDrafts.Positions.Where(slot => !positions.Contains(slot.Position)).Select(slot => slot.Position).ToHashSet();
             foreach (var item in ReadAdaptiveIndex(key, default))
-                if (missing.Contains(item.Line.Position) && Read(item.Path) != null) missing.Remove(item.Line.Position);
-            return missing.Count == 0;
+                if (missing.Contains(item.Line.Position) && Read(item.Path) != null)
+                {
+                    positions.Add(item.Line.Position);
+                    missing.Remove(item.Line.Position);
+                }
         }
-        return StarterDrafts.Positions.All(slot => positions.Contains(slot.Position));
+        return positions;
     }
 
     internal async Task<PreparedAdaptiveAudio> PrepareAdaptiveAudio(BaseVoiceLine line,
@@ -272,7 +281,7 @@ internal sealed class BaseVoiceCache
     }
 
     internal Recording TryCommitAdaptive(string voiceSignature, PreparedAdaptiveAudio prepared, string retired,
-        CancellationToken cancellation, string supersededStarter = null)
+        CancellationToken cancellation, string supersededStarter = null, bool repairInvalid = false)
     {
         if (!prepareGate.Wait(0, cancellation))
             return null;
@@ -283,7 +292,8 @@ internal sealed class BaseVoiceCache
             var path = LinePath(directory, line);
             var oldPath = FindRetirableAdaptive(voiceSignature, line.Position, retired);
             EnsureGeneralCapacity(oldPath, prepared.Bytes.LongLength);
-            if (File.Exists(path))
+            var replace = File.Exists(path);
+            if (replace && (!repairInvalid || Read(path) != null || !CanRemoveAdaptive(path)))
                 throw new InvalidDataException("通用录音文件已存在。");
             Directory.CreateDirectory(directory);
             var index = path + AdaptiveSuffix;
@@ -315,7 +325,7 @@ internal sealed class BaseVoiceCache
                     indexed = true;
                 }
                 finally { TryDelete(pendingIndex); }
-                File.Move(temporary, path);
+                File.Move(temporary, path, overwrite: replace);
                 installed = true;
                 if (oldPath != null)
                     File.Delete(oldPath);
@@ -370,6 +380,27 @@ internal sealed class BaseVoiceCache
                 .Select(entry => (entry.Line.Position, entry.RetiredAdaptive)).ToHashSet();
             return entries.Where(entry => !retired.Contains((entry.Line.Position, Path.GetFileName(entry.Path))))
                 .Select(entry => new RebuildRecording(entry.Line, entry.SupersededStarter != null)).ToArray();
+        }
+        finally
+        {
+            prepareGate.Release();
+        }
+    }
+
+    internal HashSet<BaseVoiceLine> ReusableRebuildSupplements(string signature, IReadOnlyCollection<BaseVoiceLine> expected)
+    {
+        if (expected.Count == 0) return new HashSet<BaseVoiceLine>();
+        var key = VoiceKey(signature);
+        prepareGate.Wait();
+        try
+        {
+            var entries = ReadAdaptiveIndex(key, default).Where(entry => Read(entry.Path) != null).ToArray();
+            var covered = entries.Select(entry => entry.Line).ToHashSet();
+            var replacements = entries.Where(entry => entry.RetiredAdaptive != null)
+                .Select(entry => (entry.Line.Position, entry.RetiredAdaptive)).ToHashSet();
+            var directory = VoiceDirectory(signature);
+            return expected.Where(line => covered.Contains(line) ||
+                replacements.Contains((line.Position, Path.GetFileName(LinePath(directory, line))))).ToHashSet();
         }
         finally
         {
@@ -523,6 +554,9 @@ internal sealed class BaseVoiceCache
         var path = LinePath(directory, line);
         return Read(path) is { } audio ? FromFile(path, audio, line.Text) : null;
     }
+
+    internal string RebuildStarterFileName(string signature, BaseVoiceLine line) =>
+        Path.GetFileName(LinePath(VoiceDirectory(signature), line));
 
     internal async Task<string> PrepareRebuildStarter(string signature, BaseVoiceLine line,
         Func<BaseVoiceLine, CancellationToken, Task<byte[]>> synthesize, CancellationToken token)

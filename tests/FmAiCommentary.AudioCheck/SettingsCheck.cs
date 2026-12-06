@@ -404,6 +404,22 @@ internal static class SettingsCheck
             "A full voice library must keep old recordings active and must not send another paid synthesis request.");
         config = config.FinishVoiceRebuild(path, plan);
         Check(config.StarterLibraryKey == plan.Key && config.VoiceRebuild == null, "Only the finished rebuild should replace the old library.");
+        var reopenedLibrary = VoiceLibraryReuse.Find(starters, cache, writer, voice, plan.Style, current: null, lastReady: null);
+        Check(reopenedLibrary is { Complete: true } && reopenedLibrary.Key == plan.Key,
+            "A previously completed style and voice must be discoverable after reopening without the active library pointer.");
+        var missingLine = new StarterDrafts(starters, plan.Key).Ordinary.First(line => line.Position != "goal");
+        var voiceDirectory = Path.Combine(root, "rebuild-audio", BaseVoiceCache.VoiceKey(signature));
+        var missingFile = Path.Combine(voiceDirectory, cache.PrepareRebuildStarter(signature, missingLine,
+            (_, _) => throw new Exception("An existing clip was requested again."), default).GetAwaiter().GetResult());
+        File.Delete(missingFile);
+        var partial = VoiceLibraryReuse.Find(starters, cache, writer, voice, plan.Style, current: null, lastReady: null);
+        Check(partial is { Complete: false } && partial.Key == plan.Key, "A partial library must retain its original key.");
+        var beforeRepair = synthCount;
+        await VoiceRebuildRun.PrepareAsync(plan, starters, cache, voice, Write, Synthesize, default);
+        Check(synthCount == beforeRepair + 1 && writeCount == fixedWriting + 1,
+            "A missing clip must be repaired with one synthesis and no writing.");
+        Check(VoiceLibraryReuse.Find(starters, cache, writer, voice, "另一种风格。", null, null) == null,
+            "Another style must not select this library.");
 
         draft = PluginConfiguration.EditServices(config);
         draft["commentaryStyle"] = "第三种风格。";

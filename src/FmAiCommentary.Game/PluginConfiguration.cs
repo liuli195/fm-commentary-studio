@@ -339,7 +339,8 @@ internal sealed class PluginConfiguration
         root.Remove(oldKey);
     }
 
-    internal PluginConfiguration SaveSettings(string path, JsonObject draft, bool saveServices, VoiceRebuildPlan rebuild = null)
+    internal PluginConfiguration SaveSettings(string path, JsonObject draft, bool saveServices, VoiceRebuildPlan rebuild = null,
+        string reuseLibraryKey = null)
     {
         var next = Edit();
         var favoritesChanged = saveServices && draft.ContainsKey(PersonalVoicesKey) &&
@@ -348,13 +349,6 @@ internal sealed class PluginConfiguration
         if (!saveServices) next["commentaryStyle"] = Read<string>(draft, "commentaryStyle");
         if (VoiceRebuild != null && !saveServices && VoiceRebuild.Style != Read<string>(next, "commentaryStyle").Trim())
             next.Remove("voiceRebuild");
-        if (rebuild != null)
-        {
-            if (saveServices || rebuild.Style != Read<string>(next, "commentaryStyle").Trim() ||
-                !rebuild.Matches(SelectedTextModel, SelectedVoice))
-                throw new InvalidDataException("重录任务或服务配置已改变，请重新打开设置。");
-            next["voiceRebuild"] = JsonSerializer.SerializeToNode(rebuild);
-        }
         if (saveServices && (!favoritesChanged || ServiceProfilesChanged(draft, EditServices(this))))
         {
             var form = EditServices(this);
@@ -397,6 +391,20 @@ internal sealed class PluginConfiguration
                 next[listKey] = Copy(draft[listKey]);
                 next[activeKey] = selected;
             }
+        }
+        if (rebuild != null)
+        {
+            var target = new PluginConfiguration(next);
+            var requestedStyle = saveServices ? LibraryStyle : target.CommentaryStyle;
+            if (rebuild.Style != VoiceLibraryReuse.EffectiveStyle(requestedStyle) ||
+                !rebuild.Matches(target.SelectedTextModel, target.SelectedVoice))
+                throw new InvalidDataException("重录任务或服务配置已改变，请重新打开设置。");
+            next["voiceRebuild"] = JsonSerializer.SerializeToNode(rebuild);
+        }
+        if (reuseLibraryKey != null)
+        {
+            next["starterLibraryKey"] = reuseLibraryKey;
+            if (!saveServices) next["libraryStyle"] = VoiceLibraryReuse.EffectiveStyle(Read<string>(next, "commentaryStyle"));
         }
         if (!File.Exists(path) || ReadFile(path).ToJsonString() != document.ToJsonString())
             throw new InvalidDataException("配置文件已在面板外更改，请重新打开设置后再保存。");
