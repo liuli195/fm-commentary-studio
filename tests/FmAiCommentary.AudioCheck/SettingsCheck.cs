@@ -1,8 +1,11 @@
 using System;
 using System.IO;
 using System.Linq;
+using System.Net;
+using System.Net.Http;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Threading;
 using System.Threading.Tasks;
 using FmAiCommentary;
 
@@ -28,6 +31,11 @@ internal static class SettingsCheck
 
             CheckOptionalModelFields(path);
             CheckIndependentSaving(path);
+            CheckPersonalVoiceSaving(path);
+            CheckWriterProfileManagement(path);
+            CheckProviderCatalog().GetAwaiter().GetResult();
+            CheckVoiceCatalog().GetAwaiter().GetResult();
+            CheckRebuildConfirmation(path).GetAwaiter().GetResult();
             CheckWriterKey(path);
             var text = new string('球', 49) + "。";
             var reply = JsonSerializer.Serialize(new { text, direction = "自然", parameters = new { } });
@@ -43,6 +51,62 @@ internal static class SettingsCheck
             Console.WriteLine("Settings: first launch, old libraries, editing, read-only recovery and billable text passed.");
         }
         finally { temp.Delete(true); }
+    }
+
+    private static void CheckPersonalVoiceSaving(string path)
+    {
+        File.WriteAllText(path, """
+            {"activeVoiceProfile":"v","voiceProfiles":[{"id":"v","voice":"S_saved","voiceDisplayName":"比赛解说"}]}
+            """);
+        var config = PluginConfiguration.Load(path);
+        var draft = PluginConfiguration.EditServices(config);
+        Check((string)draft["personalVoices"]?["S_saved"]?["name"] == "比赛解说" &&
+            (bool?)draft["personalVoices"]?["S_saved"]?["favorite"] == true,
+            "An already configured cloned voice should migrate into My Voices under its saved name.");
+        var favorites = draft["personalVoices"].AsObject();
+        PluginConfiguration.RemovePersonalVoice(draft, PluginConfiguration.EditServices(config), "S_saved");
+        PluginConfiguration.AddPersonalVoice(draft, " S_new ");
+        PluginConfiguration.AddPersonalVoice(draft, "two words");
+        PluginConfiguration.AddPersonalVoice(draft, "S_new");
+        PluginConfiguration.AddPersonalVoice(draft, "official_sample", official: true);
+        PluginConfiguration.AddPersonalVoice(draft, "S_undo");
+        PluginConfiguration.RemovePersonalVoice(draft, PluginConfiguration.EditServices(config), "S_undo");
+        Check(favorites.Count == 2 && (string)favorites["S_new"]?["name"] == "S_new",
+            "Adding voices should trim IDs, reject invalid or duplicate IDs, and let a new favorite be undone before saving.");
+        var unopened = PluginConfiguration.EditServices(PluginConfiguration.Load(path));
+        Check(!unopened["personalVoices"].AsObject().ContainsKey("S_new") && (bool)unopened["personalVoices"]["S_saved"]["favorite"],
+            "An unsaved favorites draft must not change the saved list.");
+        config.SaveSettings(path, draft, saveServices: true);
+        config = PluginConfiguration.Load(path);
+        favorites = PluginConfiguration.EditServices(config)["personalVoices"].AsObject();
+        Check(config.SelectedVoice.Voice == "S_saved" && config.StarterLibraryKey == "" && config.VoiceRebuild == null &&
+            !(bool)favorites["S_saved"]["favorite"] && (string)favorites["S_saved"]["name"] == "比赛解说" &&
+            (bool)favorites["S_new"]["favorite"] && (string)favorites["S_new"]["name"] == "S_new",
+            "Save must keep the chosen voice, save the new favorite, and remember a removed voice's name without reviving it.");
+
+        draft = PluginConfiguration.EditServices(config);
+        PluginConfiguration.AddPersonalVoice(draft, "S_saved");
+        PluginConfiguration.AddPersonalVoice(draft, "S_unknown");
+        config = config.SaveSettings(path, draft, saveServices: true);
+        favorites = PluginConfiguration.EditServices(config)["personalVoices"].AsObject();
+        Check((string)favorites["S_saved"]["name"] == "比赛解说" && (string)favorites["S_unknown"]["name"] == "S_unknown",
+            "A favorite must use a previously saved name or its pasted ID without a project lookup.");
+
+        draft = PluginConfiguration.EditServices(config);
+        PluginConfiguration.RemovePersonalVoice(draft, PluginConfiguration.EditServices(config), "S_new");
+        config = config.SaveSettings(path, draft, saveServices: true);
+        favorites = PluginConfiguration.EditServices(config)["personalVoices"].AsObject();
+        Check((bool?)favorites["S_new"]?["favorite"] == false,
+            "Removing a saved ID-only favorite must survive a reload.");
+
+        File.WriteAllText(path, "{}");
+        config = PluginConfiguration.Load(path);
+        draft = PluginConfiguration.EditServices(config);
+        draft["personalVoices"]["S_new"] = new JsonObject { ["name"] = "S_new", ["favorite"] = true };
+        config = config.SaveSettings(path, draft, saveServices: true);
+        Check(config.SelectedVoice == null && config.SelectedTextModel == null &&
+            (bool)PluginConfiguration.EditServices(PluginConfiguration.Load(path))["personalVoices"]["S_new"]["favorite"],
+            "Saving favorites must not require or activate unrelated services on first setup.");
     }
 
     private static void CheckOptionalModelFields(string path)
@@ -128,6 +192,73 @@ internal static class SettingsCheck
             "Saving the displayed, complete voice should activate it while leaving the empty writer inactive.");
     }
 
+    private static void CheckWriterProfileManagement(string path)
+    {
+        File.WriteAllText(path, """{"activeTextModel":"a","textModels":[{"id":"a","name":"常用","endpoint":"https://example.invalid/v1/responses","model":"one","apiType":"responses","apiKey":"test"},{"id":"b","name":"备用","endpoint":"https://example.invalid/v1/responses","model":"two","apiType":"responses"}]}""");
+        var config = PluginConfiguration.Load(path);
+        var draft = PluginConfiguration.EditServices(config);
+        draft["textModels"].AsArray().RemoveAt(1);
+        config.SaveSettings(path, draft, saveServices: true);
+        config = PluginConfiguration.Load(path);
+        Check(config.TextModels.Count == 1 && config.SelectedTextModel?.Id == "a",
+            "Deleting only an unselected writer must be saved.");
+        draft = PluginConfiguration.EditServices(config);
+        draft["textModels"][0]["name"] = "比赛解说";
+        draft["textModels"].AsArray().Add(JsonNode.Parse("""{"id":"c","name":"另一配置","endpoint":"https://example.invalid/v1/responses","model":"three","apiType":"responses","apiKey":""}"""));
+        draft["activeTextModel"] = "c";
+        config.SaveSettings(path, draft, saveServices: true);
+        config = PluginConfiguration.Load(path);
+        Check(config.SelectedTextModel?.Id == "c" && config.SelectedTextModel.Model == "three" &&
+            config.TextModels[0].Name == "比赛解说" && config.TextModels[0].ApiKey == "test", "Profile edits and active selection must persist together.");
+    }
+
+    private static async Task CheckProviderCatalog()
+    {
+        foreach (var (endpoint, expected) in new[] {
+            ("https://api.deepseek.com/responses", "https://api.deepseek.com/models"),
+            ("https://api.openai.com/v1/responses", "https://api.openai.com/v1/models"),
+            ("https://proxy.example.invalid/litellm/v1/chat/completions", "https://proxy.example.invalid/litellm/v1/models") })
+        {
+            using var http = new HttpClient(new TestHttpHandler(request =>
+            {
+                Check(request.Method == HttpMethod.Get && request.RequestUri.AbsoluteUri == expected &&
+                    request.Headers.Authorization?.Parameter == "sample", "Model lists must use the selected service and credentials.");
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                { Content = new StringContent("""{"data":[{"id":"from-service","name":"Service model"},{"id":"manual-name"},{"id":"from-service"}]}""") });
+            }));
+            var models = await ModelCatalogClient.ReadAsync(http, endpoint, "sample", CancellationToken.None);
+            Check(models.Length == 2 && models[0] == new CatalogModel("from-service", "Service model") &&
+                models[1].Name == "manual-name", "The selectable models must come from the live response, with local display fallback.");
+        }
+        using var denied = new HttpClient(new TestHttpHandler(_ => Task.FromResult(new HttpResponseMessage(HttpStatusCode.Forbidden))));
+        Check((await ModelCatalogClient.ReadAsync(denied, "https://proxy.example.invalid/v1/responses", "", CancellationToken.None)).Length == 0,
+            "A failed model list must allow the manual entry path.");
+    }
+
+    private static async Task CheckVoiceCatalog()
+    {
+        var requests = 0;
+        using var http = new HttpClient(new TestHttpHandler(request =>
+        {
+            requests++;
+            Check(request.Method == HttpMethod.Get && request.RequestUri.Host == "docs.volcengine.com" &&
+                !request.Headers.Contains("Authorization"), "The voice list must use only the public catalog.");
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("""
+                <table><tr><th>场景</th><th>音色名称</th><th>voice_type</th></tr>
+                <tr><td>场景&#8203;</td><td>音色名称&#8203;</td><td>voice_type&#8203;</td></tr>
+                <tr><td>通用</td><td><span>官方音色&#8203;</span></td><td>sample_public_voice&#8203;</td></tr>
+                <tr><td>通用</td><td>同一个编号</td><td>sample_public_voice</td></tr></table>
+                """) });
+        }));
+        var result = await VoiceCatalogClient.ReadAsync(http, CancellationToken.None);
+        Check(requests == 1 && result.SequenceEqual(new[] { new CatalogVoice("sample_public_voice", "官方音色") }),
+            "The public directory must load without account permissions and retain official IDs once.");
+        using var denied = new HttpClient(new TestHttpHandler(_ =>
+            Task.FromResult(new HttpResponseMessage(HttpStatusCode.Forbidden))));
+        Check((await VoiceCatalogClient.ReadAsync(denied, CancellationToken.None)).Length == 0,
+            "An unavailable public directory must leave local favorites usable.");
+    }
+
     private static void CheckMigration(string path, string oldStyle)
     {
         var writerRow = new { id = "one", model = "m", apiKey = (string)null, endpoint = "https://example.invalid/write" };
@@ -182,6 +313,107 @@ internal static class SettingsCheck
         try { PluginConfiguration.Load(path); throw new Exception("Conflicting budget fields were accepted."); }
         catch (InvalidDataException) { }
         Check(File.ReadAllText(path) == modified.ToJsonString(), "Invalid settings must remain available for correction.");
+    }
+
+    private static async Task CheckRebuildConfirmation(string path)
+    {
+        File.WriteAllText(path, """{"activeTextModel":"a","textModels":[{"id":"a","endpoint":"https://example.invalid/v1/responses","model":"one","apiType":"responses","apiKey":"private-test"}],"activeVoiceProfile":"v","voiceProfiles":[{"id":"v","voice":"v1","apiKey":"sample"}]}""");
+        var config = PluginConfiguration.Load(path);
+        var originalKey = config.StarterLibraryKey;
+        var draft = PluginConfiguration.EditServices(config);
+        draft["commentaryStyle"] = "第一种风格。";
+        config = config.SaveSettings(path, draft, saveServices: false);
+        Check(!config.Edit().ContainsKey("voiceRebuild"), "Saving only the style must not schedule a rebuild.");
+        draft = PluginConfiguration.EditServices(config);
+        draft["commentaryStyle"] = "第二种风格。";
+        var plan = VoiceRebuildPlan.Create("第二种风格。", config.SelectedTextModel, config.SelectedVoice,
+            new[] { new RebuildRecording(new BaseVoiceLine(CommentaryScene.Goal, "旧词。", "goal", "自然"), true) });
+        config.SaveSettings(path, draft, saveServices: false, rebuild: plan);
+        config = PluginConfiguration.Load(path);
+        var savedPlan = config.Edit()["voiceRebuild"]?.Deserialize<VoiceRebuildPlan>();
+        Check(savedPlan != null && savedPlan.Key == plan.Key && savedPlan.Additional.Length == 1 &&
+            config.StarterLibraryKey == originalKey && config.CommentaryStyle == plan.Style,
+            "A confirmed rebuild must persist once and leave the old library active until it is ready.");
+        var root = Path.GetDirectoryName(path);
+        var legacyConfig = config.Edit();
+        var writer = config.SelectedTextModel;
+        var voice = config.SelectedVoice;
+        legacyConfig["voiceRebuild"] = JsonSerializer.SerializeToNode(plan with
+        {
+            Writer = BaseVoiceCache.VoiceKey(JsonSerializer.Serialize(new[] { writer.Endpoint, writer.Model, writer.ApiType, writer.ApiKey })),
+            Voice = BaseVoiceCache.VoiceKey(JsonSerializer.Serialize(new[] { voice.VoiceSignature, voice.ApiKey })),
+        });
+        File.WriteAllText(path, legacyConfig.ToJsonString());
+        config = PluginConfiguration.Load(path);
+        Check(config.VoiceRebuild.Key == plan.Key && config.VoiceRebuild.Matches(config.SelectedTextModel, config.SelectedVoice),
+            "Earlier rebuild plans must stay resumable and retain the same recording directory.");
+        var starters = Path.Combine(root, "rebuild-starters");
+        var cache = new BaseVoiceCache(Path.Combine(root, "rebuild-audio"), TimeSpan.Zero);
+        var signature = StarterDrafts.VoiceSignature(config.SelectedVoice.VoiceSignature, plan.Key);
+        using var pcm = new MemoryStream(new byte[] { 80, 1, 100, 1, 130, 1 });
+        var clip = WavePcm.WrapMono16(pcm, 24000);
+        var writeCount = 0;
+        var synthCount = 0;
+        Task<BaseVoiceLine[][]> Write(AdaptiveWritingTask[] tasks, CancellationToken token)
+        {
+            writeCount++;
+            return Task.FromResult(tasks.Select(task => new[] { new BaseVoiceLine(task.Scene,
+                task.Initial ? "这球继续往前送。" : "门前把握住了机会。", task.Position, "自然解说。") }).ToArray());
+        }
+        async Task<byte[]> Synthesize(BaseVoiceLine line, CancellationToken token)
+        {
+            synthCount++;
+            if (synthCount == 1)
+                await Task.Run(() => cache.ReadAdaptive("old-voice", token), token).WaitAsync(TimeSpan.FromSeconds(2), token);
+            if (synthCount == 2) throw new VoiceServiceException(VoiceServiceFailure.NoBalance);
+            return clip;
+        }
+
+        try
+        {
+            await VoiceRebuildRun.PrepareAsync(plan, starters, cache, config.SelectedVoice, Write, Synthesize, default);
+            throw new Exception("A failed rebuild was allowed to finish.");
+        }
+        catch (VoiceServiceException error) when (error.Failure == VoiceServiceFailure.NoBalance) { }
+        Check(PluginConfiguration.Load(path).StarterLibraryKey == originalKey, "A failed rebuild must keep the old library active.");
+        draft = PluginConfiguration.EditServices(config);
+        draft["textModels"][0]["apiKey"] = "replacement-writing-key";
+        draft["voiceProfiles"][0]["apiKey"] = "replacement-voice-key";
+        config.SaveSettings(path, draft, saveServices: true);
+        config = PluginConfiguration.Load(path);
+        Check(config.VoiceRebuild?.Key == plan.Key && config.StarterLibraryKey == originalKey,
+            "Updating both service keys after a balance error must preserve the accepted job and the active library.");
+        plan = config.VoiceRebuild;
+        var fixedWriting = writeCount;
+        await VoiceRebuildRun.PrepareAsync(plan, starters, cache, config.SelectedVoice, Write, Synthesize, default);
+        Check(writeCount == fixedWriting + 1 && synthCount == StarterDrafts.OrdinaryCount + 2 &&
+            cache.ReadAdaptive(signature).Single().Recording.SupersededStarter != null,
+            "Restart must reuse written and checked audio, rebuild supplements, and keep their replacement relationship.");
+        await VoiceRebuildRun.PrepareAsync(plan, starters, cache, config.SelectedVoice, Write, Synthesize, default);
+        Check(writeCount == fixedWriting + 1 && synthCount == StarterDrafts.OrdinaryCount + 2,
+            "Reopening a prepared rebuild must not make additional calls.");
+        var fullCache = new BaseVoiceCache(Path.Combine(root, "rebuild-full"), TimeSpan.Zero);
+        fullCache.SetGeneralCapacity(0);
+        try
+        {
+            await VoiceRebuildRun.PrepareAsync(plan, starters, fullCache, config.SelectedVoice, Write, Synthesize, default);
+            throw new Exception("A rebuild with no space was allowed to finish.");
+        }
+        catch (VoiceServiceException error) when (error.Failure == VoiceServiceFailure.Capacity) { }
+        Check(synthCount == StarterDrafts.OrdinaryCount + 2 && PluginConfiguration.Load(path).StarterLibraryKey == originalKey,
+            "A full voice library must keep old recordings active and must not send another paid synthesis request.");
+        config = config.FinishVoiceRebuild(path, plan);
+        Check(config.StarterLibraryKey == plan.Key && config.VoiceRebuild == null, "Only the finished rebuild should replace the old library.");
+
+        draft = PluginConfiguration.EditServices(config);
+        draft["commentaryStyle"] = "第三种风格。";
+        var next = VoiceRebuildPlan.Create("第三种风格。", config.SelectedTextModel, config.SelectedVoice, Array.Empty<RebuildRecording>());
+        config = config.SaveSettings(path, draft, saveServices: false, rebuild: next);
+        draft = PluginConfiguration.EditServices(config);
+        draft["textModels"][0]["model"] = "replacement-model";
+        config = config.SaveSettings(path, draft, saveServices: true);
+        Check(config.VoiceRebuild == null && config.StarterLibraryKey == plan.Key,
+            "Changing the writing model must invalidate the accepted job without removing the old library.");
     }
 
     private static void Check(bool passed, string message)

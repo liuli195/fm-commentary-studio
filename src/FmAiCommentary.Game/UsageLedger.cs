@@ -26,7 +26,7 @@ internal readonly record struct CacheUsage(long? Read, long? Missed, long? Writt
 
 internal sealed record UsageTotals(DateTime Start, DateTime End, long Matches = 0, long Input = 0, long Output = 0,
     long Voice = 0, long UnknownInput = 0, long UnknownOutput = 0, string Warning = "", bool Readable = true, long UnknownVoice = 0,
-    IReadOnlyDictionary<string, long> MissingTextReasons = null, CacheUsage Cache = default)
+    IReadOnlyDictionary<string, long> MissingTextReasons = null, CacheUsage Cache = default, long VoiceRequests = 0)
 {
     internal string MissingTextNote() => FormatMissingTextNote(MissingTextReasons);
 
@@ -419,7 +419,7 @@ internal sealed class UsageLedger
                     Matches = total.Matches + counts.Matches, Input = total.Input + counts.Input,
                     Output = total.Output + counts.Output, Voice = total.Voice + counts.Voice,
                     UnknownInput = total.UnknownInput + counts.UnknownInput, UnknownOutput = total.UnknownOutput + counts.UnknownOutput,
-                    UnknownVoice = total.UnknownVoice + counts.UnknownVoice,
+                    UnknownVoice = total.UnknownVoice + counts.UnknownVoice, VoiceRequests = total.VoiceRequests + counts.VoiceRequests,
                     Cache = total.Cache + counts.Cache,
                     Warning = counts.Warning.Length > 0 ? counts.Warning : total.Warning };
             }
@@ -437,6 +437,7 @@ internal sealed class UsageLedger
         if (daysRead.TryGetValue(file, out var cached) && cached.Size == info.Length && cached.Written == info.LastWriteTimeUtc)
             return cached;
         long matches = 0, input = 0, output = 0, voice = 0, unknownInput = 0, unknownOutput = 0, unknownVoice = 0;
+        long voiceRequests = 0;
         CacheUsage cache = default;
         var warning = "";
         var entries = ReadEntries(file, date, () => warning = DamageWarning).ToArray();
@@ -446,6 +447,7 @@ internal sealed class UsageLedger
             {
                 case "match": matches++; break;
                 case "voice":
+                    voiceRequests++;
                     if (entry.Voice.HasValue) voice += entry.Voice.Value;
                     else unknownVoice++;
                     break;
@@ -459,7 +461,7 @@ internal sealed class UsageLedger
             }
         }
         var total = new UsageTotals(date, date, matches, input, output, voice, unknownInput, unknownOutput, warning,
-            UnknownVoice: unknownVoice, MissingTextReasons: MissingTextReasons(entries), Cache: cache);
+            UnknownVoice: unknownVoice, MissingTextReasons: MissingTextReasons(entries), Cache: cache, VoiceRequests: voiceRequests);
         return daysRead[file] = new(info.Length, info.LastWriteTimeUtc, total,
             entries.Where(e => e.Match.HasValue || e.Kind == "match").ToArray());
     }

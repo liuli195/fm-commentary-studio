@@ -99,6 +99,8 @@ internal static class UsageCheck
                 catch (VoiceServiceException) { }
             }
             var month = await ledger.ReadAsync(30);
+            if (month.VoiceRequests != 2 || month.Cache.Requests != 5)
+                throw new Exception($"最近 30 天请求次数有误：写词 {month.Cache.Requests}，配音 {month.VoiceRequests}。");
             if (month.Matches != 1 || month.Input != 151 || month.UnknownInput != 1 ||
                 month.Output != 21 || month.Voice != 10 || month.Start != now.Date.AddDays(-29))
                 throw new Exception("最近 30 天的场数、合计或未知用量有误。");

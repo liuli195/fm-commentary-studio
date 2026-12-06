@@ -41,6 +41,9 @@
     <Compile Include="../../src/FmAiCommentary.Game/MissingAudio.cs" Link="MissingAudio.cs" />
     <Compile Include="../../src/FmAiCommentary.Game/BaseVoiceCache.cs" Link="BaseVoiceCache.cs" />
     <Compile Include="../../src/FmAiCommentary.Game/ModelConnectionTest.cs" Link="ModelConnectionTest.cs" />
+    <Compile Include="../../src/FmAiCommentary.Game/ModelCatalogClient.cs" Link="ModelCatalogClient.cs" />
+    <Compile Include="../../src/FmAiCommentary.Game/VoiceCatalogClient.cs" Link="VoiceCatalogClient.cs" />
+    <Compile Include="../../src/FmAiCommentary.Game/VoiceRebuildPlan.cs" Link="VoiceRebuildPlan.cs" />
     <Compile Include="../../src/FmAiCommentary.Game/TextModelClient.cs" Link="TextModelClient.cs" />
     <Compile Include="../../src/FmAiCommentary.Game/AdaptiveLineWriter.cs" Link="AdaptiveLineWriter.cs" />
     <Compile Include="../../src/FmAiCommentary.Game/AdaptiveSceneDescription.cs" Link="AdaptiveSceneDescription.cs" />

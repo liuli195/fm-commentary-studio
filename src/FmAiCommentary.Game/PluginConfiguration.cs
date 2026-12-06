@@ -18,8 +18,10 @@ internal sealed class ModelChoice
     internal string Endpoint { get; }
     internal string ApiKey { get; }
     internal string Model { get; }
+    internal string ModelDisplayName { get; }
     internal string Provider { get; }
     internal string Voice { get; }
+    internal string VoiceDisplayName { get; }
 
     internal ModelChoice(string id, string name, JsonObject options)
     {
@@ -30,8 +32,12 @@ internal sealed class ModelChoice
         LibraryOrigin = options["libraryOrigin"]?.GetValue<string>() ?? Endpoint;
         ApiKey = options["apiKey"]?.GetValue<string>() ?? "";
         Model = options["model"]?.GetValue<string>()?.Trim() ?? "";
+        ModelDisplayName = options["modelDisplayName"] is JsonValue modelName && modelName.TryGetValue<string>(out var display)
+            ? display?.Trim() : null;
         Provider = options["provider"]?.GetValue<string>()?.Trim() ?? "";
         Voice = options["voice"]?.GetValue<string>()?.Trim() ?? "";
+        VoiceDisplayName = options["voiceDisplayName"] is JsonValue voiceName && voiceName.TryGetValue<string>(out var alias)
+            ? alias?.Trim() : null;
     }
 
     private string LibraryOrigin { get; }
@@ -58,6 +64,7 @@ internal sealed class PluginConfiguration
     internal int MatchStreamingBudgetCharacters { get; }
     internal string LibraryStyle { get; }
     internal string StarterLibraryKey { get; }
+    internal VoiceRebuildPlan VoiceRebuild { get; }
     private readonly JsonObject document;
     private static readonly JsonObject Defaults = LoadTemplate();
     internal static string DefaultStyle => Read<string>(Defaults, "commentaryStyle");
@@ -81,6 +88,7 @@ internal sealed class PluginConfiguration
     internal string ActiveVoiceProfile { get; }
     internal ModelChoice SelectedVoice => VoiceProfiles.FirstOrDefault(profile => profile.Id == ActiveVoiceProfile);
     internal ModelChoice SelectedTextModel => TextModels.FirstOrDefault(profile => profile.Id == ActiveTextModel);
+    internal const string PersonalVoicesKey = "personalVoices";
 
     private PluginConfiguration(JsonObject root)
     {
@@ -102,6 +110,13 @@ internal sealed class PluginConfiguration
             throw new InvalidDataException("请填写解说风格。");
         LibraryStyle = Read<string>(root, "libraryStyle");
         StarterLibraryKey = Read<string>(root, "starterLibraryKey");
+        if (root["voiceRebuild"] is JsonObject pending)
+        {
+            VoiceRebuild = pending.Deserialize<VoiceRebuildPlan>();
+            if (VoiceRebuild?.Key is not { Length: 64 } rebuildKey || !rebuildKey.All(Uri.IsHexDigit) ||
+                VoiceRebuild.Additional == null || VoiceRebuild.Additional.Length > 10000 || string.IsNullOrWhiteSpace(VoiceRebuild.Style))
+                throw new InvalidDataException("录音重录记录无效。");
+        }
         if (StarterLibraryKey.Length > 0 && (StarterLibraryKey.Length != 64 ||
             !StarterLibraryKey.All(Uri.IsHexDigit)))
             throw new InvalidDataException("starterLibraryKey 不是有效的录音库编号。");
@@ -133,8 +148,16 @@ internal sealed class PluginConfiguration
                 throw new InvalidDataException("模型密钥不能包含换行或控制字符。");
         foreach (var voice in VoiceProfiles)
             if (voice.Provider != DoubaoSpeechClient.Provider || voice.Model != DoubaoSpeechClient.Model ||
-                voice.Voice != "" && !System.Text.RegularExpressions.Regex.IsMatch(voice.Voice, @"\A[A-Za-z0-9_-]+\z"))
+                voice.Voice != "" && !IsVoiceId(voice.Voice))
                 throw new InvalidDataException("请检查豆包配音模型和音色编号。");
+        if (root[PersonalVoicesKey] is not JsonObject personalVoices)
+            throw new InvalidDataException("我的音色设置无效。");
+        foreach (var (id, value) in personalVoices)
+        {
+            if (!IsVoiceId(id) || value is not JsonObject record || string.IsNullOrWhiteSpace(Read<string>(record, "name")))
+                throw new InvalidDataException("我的音色设置无效。");
+            Read<bool>(record, "favorite");
+        }
         foreach (var model in TextModels)
         {
             if (model.ApiType is not (ModelChoice.ChatCompletions or ModelChoice.Responses or ModelChoice.AnthropicMessages))
@@ -142,6 +165,11 @@ internal sealed class PluginConfiguration
             if (model.Endpoint != "" && (!Uri.TryCreate(model.Endpoint, UriKind.Absolute, out var uri) ||
                 uri.Scheme is not ("http" or "https") || uri.Host.Length == 0))
                 throw new InvalidDataException("请填写有效的解说模型服务地址。");
+        }
+        if (VoiceRebuild is { } pendingPlan)
+        {
+            VoiceRebuild = pendingPlan.UpgradeServiceIdentity(SelectedTextModel, SelectedVoice);
+            if (VoiceRebuild != pendingPlan) root["voiceRebuild"] = JsonSerializer.SerializeToNode(VoiceRebuild);
         }
         if (root["backgroundSearch"] is not JsonObject search) throw new InvalidDataException("backgroundSearch 必须是一组设置。");
         if (Read<bool>(search, "enabled") && SelectedTextModel is { Endpoint.Length: > 0, Model.Length: > 0 } selected)
@@ -163,6 +191,53 @@ internal sealed class PluginConfiguration
 
     internal JsonObject Edit() => Copy(document).AsObject();
     private static JsonNode Copy(JsonNode value) => JsonNode.Parse(value.ToJsonString());
+
+    internal static bool IsVoiceId(string value) => System.Text.RegularExpressions.Regex.IsMatch(value, @"\A[A-Za-z0-9_-]+\z");
+
+    internal static bool ServiceProfilesChanged(JsonObject draft, JsonObject saved) =>
+        new[] { "textModels", "activeTextModel", "voiceProfiles", "activeVoiceProfile" }
+            .Any(key => draft[key].ToJsonString() != saved[key].ToJsonString());
+
+    internal static string AddPersonalVoice(JsonObject draft, string pastedId, bool official = false)
+    {
+        var id = pastedId.Trim();
+        if (!IsVoiceId(id)) return "请粘贴有效的音色编号。";
+        var names = draft[PersonalVoicesKey].AsObject();
+        if (official || (bool?)names[id]?["favorite"] == true) return "这个音色已在列表里。";
+        var knownName = (string)names[id]?["name"];
+        if (knownName == id) knownName = null;
+        names.Remove(id);
+        names[id] = new JsonObject { ["name"] = knownName ?? id, ["favorite"] = true };
+        return "";
+    }
+
+    internal static void RemovePersonalVoice(JsonObject draft, JsonObject saved, string id)
+    {
+        var names = draft[PersonalVoicesKey].AsObject();
+        var previous = saved[PersonalVoicesKey][id];
+        if ((bool?)previous?["favorite"] == true)
+            names[id]["favorite"] = false;
+        else if ((bool?)previous?["favorite"] == false)
+            names[id] = Copy(previous);
+        else
+            names.Remove(id);
+    }
+
+    private static void RememberVoiceProfileNames(JsonObject root)
+    {
+        var names = root[PersonalVoicesKey].AsObject();
+        foreach (var row in root["voiceProfiles"].AsArray().Select(node => node.AsObject()))
+        {
+            var profile = new ModelChoice((string)row["id"], (string)row["name"], row);
+            if (profile.Voice.Length == 0 || string.IsNullOrEmpty(profile.VoiceDisplayName) || profile.VoiceDisplayName == profile.Voice)
+                continue;
+            var id = profile.Voice;
+            if (names[id] == null)
+                names[id] = new JsonObject { ["name"] = profile.VoiceDisplayName, ["favorite"] = false };
+            else if ((string)names[id]["name"] == id)
+                names[id]["name"] = profile.VoiceDisplayName;
+        }
+    }
 
     private static double ReadInterval(JsonObject root, string key)
     {
@@ -227,6 +302,19 @@ internal sealed class PluginConfiguration
                 if (string.IsNullOrWhiteSpace(Read<string>(row, "name"))) row["name"] = id;
             }
         }
+        if (!root.ContainsKey(PersonalVoicesKey))
+        {
+            var names = new JsonObject();
+            root[PersonalVoicesKey] = names;
+            RememberVoiceProfileNames(root);
+            var selected = root["voiceProfiles"].AsArray().FirstOrDefault(row => (string)row["id"] == (string)root["activeVoiceProfile"]);
+            var id = ((string)selected?["voice"])?.Trim();
+            if (id?.StartsWith("S_", StringComparison.Ordinal) == true && IsVoiceId(id))
+            {
+                if (names[id] == null) names[id] = new JsonObject { ["name"] = id };
+                names[id]["favorite"] = true;
+            }
+        }
         var config = new PluginConfiguration(root);
         if (old && config.SelectedTextModel is { } writer)
         {
@@ -251,11 +339,23 @@ internal sealed class PluginConfiguration
         root.Remove(oldKey);
     }
 
-    internal PluginConfiguration SaveSettings(string path, JsonObject draft, bool saveServices)
+    internal PluginConfiguration SaveSettings(string path, JsonObject draft, bool saveServices, VoiceRebuildPlan rebuild = null)
     {
         var next = Edit();
-        next["commentaryStyle"] = Read<string>(draft, "commentaryStyle");
-        if (saveServices)
+        var favoritesChanged = saveServices && draft.ContainsKey(PersonalVoicesKey) &&
+            draft[PersonalVoicesKey]?.ToJsonString() != next[PersonalVoicesKey].ToJsonString();
+        if (favoritesChanged) next[PersonalVoicesKey] = draft[PersonalVoicesKey] is { } favorites ? Copy(favorites) : null;
+        if (!saveServices) next["commentaryStyle"] = Read<string>(draft, "commentaryStyle");
+        if (VoiceRebuild != null && !saveServices && VoiceRebuild.Style != Read<string>(next, "commentaryStyle").Trim())
+            next.Remove("voiceRebuild");
+        if (rebuild != null)
+        {
+            if (saveServices || rebuild.Style != Read<string>(next, "commentaryStyle").Trim() ||
+                !rebuild.Matches(SelectedTextModel, SelectedVoice))
+                throw new InvalidDataException("重录任务或服务配置已改变，请重新打开设置。");
+            next["voiceRebuild"] = JsonSerializer.SerializeToNode(rebuild);
+        }
+        if (saveServices && (!favoritesChanged || ServiceProfilesChanged(draft, EditServices(this))))
         {
             var form = EditServices(this);
             var firstSetup = ActiveTextModel == "" && ActiveVoiceProfile == "" &&
@@ -263,18 +363,24 @@ internal sealed class PluginConfiguration
                 VoiceProfiles.All(voice => voice.Voice == "" && voice.ApiKey == "");
             ApplyService("textModels", "activeTextModel", ModelChoices.Text);
             ApplyService("voiceProfiles", "activeVoiceProfile", ModelChoices.Voice);
+            RememberVoiceProfileNames(next);
+            if (VoiceRebuild != null)
+            {
+                var services = new PluginConfiguration(next);
+                if (!VoiceRebuild.Matches(services.SelectedTextModel, services.SelectedVoice))
+                    next.Remove("voiceRebuild");
+            }
 
             void ApplyService(string listKey, string activeKey, ModelChoices kind)
             {
                 var selected = Read<string>(draft, activeKey);
                 var originalRows = form[listKey].AsArray().ToDictionary(row => Read<string>(row.AsObject(), "id"));
                 var changedSelection = selected != Read<string>(form, activeKey);
-                var changedRows = false;
+                var changedRows = form[listKey].ToJsonString() != draft[listKey].ToJsonString();
                 foreach (var row in draft[listKey].AsArray().Select(node => node.AsObject()))
                 {
                     var id = Read<string>(row, "id");
                     var changed = !originalRows.TryGetValue(id, out var before) || before.ToJsonString() != row.ToJsonString();
-                    changedRows |= changed;
                     var required = kind == ModelChoices.Text ? ("endpoint", "model") : ("voice", "apiKey");
                     var complete = !string.IsNullOrWhiteSpace(Read<string>(row, required.Item1)) &&
                         !string.IsNullOrWhiteSpace(Read<string>(row, required.Item2));
@@ -294,6 +400,18 @@ internal sealed class PluginConfiguration
         }
         if (!File.Exists(path) || ReadFile(path).ToJsonString() != document.ToJsonString())
             throw new InvalidDataException("配置文件已在面板外更改，请重新打开设置后再保存。");
+        return Save(path, next);
+    }
+
+    internal PluginConfiguration FinishVoiceRebuild(string path, VoiceRebuildPlan completed)
+    {
+        if (VoiceRebuild?.Key != completed.Key || !completed.Matches(SelectedTextModel, SelectedVoice) ||
+            !File.Exists(path) || ReadFile(path).ToJsonString() != document.ToJsonString())
+            throw new InvalidDataException("录音已准备好，配置已变化，暂未切换录音库。");
+        var next = Edit();
+        next["starterLibraryKey"] = completed.Key;
+        next["libraryStyle"] = completed.Style;
+        next.Remove("voiceRebuild");
         return Save(path, next);
     }
 

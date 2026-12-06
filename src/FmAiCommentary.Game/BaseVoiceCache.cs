@@ -247,6 +247,22 @@ internal sealed class BaseVoiceCache
         Action<BaseVoiceLine, Recording> read, CancellationToken cancellation = default) =>
         ReadDirectory(Path.Combine(root, key), lines, read, cancellation);
 
+    internal bool HasPreparedStarters(string voiceSignature, IReadOnlyList<BaseVoiceLine> lines, string legacyKey)
+    {
+        var positions = new HashSet<string>();
+        var key = VoiceKey(voiceSignature);
+        ReadAvailableByKey(key, lines, (line, _) => positions.Add(line.Position));
+        ReadLegacyStarters(key, legacyKey, positions.Contains, (line, _) => positions.Add(line.Position), default);
+        if (positions.Count < StarterDrafts.OrdinaryCount)
+        {
+            var missing = StarterDrafts.Positions.Where(slot => !positions.Contains(slot.Position)).Select(slot => slot.Position).ToHashSet();
+            foreach (var item in ReadAdaptiveIndex(key, default))
+                if (missing.Contains(item.Line.Position) && Read(item.Path) != null) missing.Remove(item.Line.Position);
+            return missing.Count == 0;
+        }
+        return StarterDrafts.Positions.All(slot => positions.Contains(slot.Position));
+    }
+
     internal async Task<PreparedAdaptiveAudio> PrepareAdaptiveAudio(BaseVoiceLine line,
         Func<BaseVoiceLine, CancellationToken, Task<byte[]>> synthesize, CancellationToken cancellation)
     {
@@ -342,6 +358,24 @@ internal sealed class BaseVoiceCache
 
     internal IReadOnlyList<(BaseVoiceLine Line, Recording Recording)> ReadAdaptive(string voiceSignature,
         CancellationToken cancellation = default) => ReadAdaptiveByKey(VoiceKey(voiceSignature), cancellation);
+
+    internal RebuildRecording[] ReadRebuildSources(string key)
+    {
+        if (key == null) return Array.Empty<RebuildRecording>();
+        prepareGate.Wait();
+        try
+        {
+            var entries = ReadAdaptiveIndex(key, default).Where(entry => Read(entry.Path) != null).ToArray();
+            var retired = entries.Where(entry => entry.RetiredAdaptive != null)
+                .Select(entry => (entry.Line.Position, entry.RetiredAdaptive)).ToHashSet();
+            return entries.Where(entry => !retired.Contains((entry.Line.Position, Path.GetFileName(entry.Path))))
+                .Select(entry => new RebuildRecording(entry.Line, entry.SupersededStarter != null)).ToArray();
+        }
+        finally
+        {
+            prepareGate.Release();
+        }
+    }
 
     internal string[] ReadAdaptiveStatements(string voiceSignature, string position, CancellationToken cancellation) =>
         ReadAdaptiveIndex(VoiceKey(voiceSignature), cancellation)
@@ -488,6 +522,28 @@ internal sealed class BaseVoiceCache
     {
         var path = LinePath(directory, line);
         return Read(path) is { } audio ? FromFile(path, audio, line.Text) : null;
+    }
+
+    internal async Task<string> PrepareRebuildStarter(string signature, BaseVoiceLine line,
+        Func<BaseVoiceLine, CancellationToken, Task<byte[]>> synthesize, CancellationToken token)
+    {
+        var directory = VoiceDirectory(signature);
+        var path = LinePath(directory, line);
+        if (ReadExisting(directory, line) != null) return Path.GetFileName(path);
+        EnsureGeneralCapacity(path, 46);
+        var prepared = await PrepareAdaptiveAudio(line, synthesize, token).ConfigureAwait(false);
+        await prepareGate.WaitAsync(token).ConfigureAwait(false);
+        try
+        {
+            EnsureGeneralCapacity(path, prepared.Bytes.LongLength);
+            Directory.CreateDirectory(directory);
+            await Store(path, prepared.Bytes, token).ConfigureAwait(false);
+            return Path.GetFileName(path);
+        }
+        finally
+        {
+            prepareGate.Release();
+        }
     }
 
     internal async Task<BaseVoiceProgress> PrepareAsync(string voiceSignature, IReadOnlyList<BaseVoiceLine> lines,
