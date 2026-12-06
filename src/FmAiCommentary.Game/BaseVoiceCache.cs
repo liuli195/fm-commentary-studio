@@ -152,8 +152,12 @@ internal sealed class BaseVoiceCache
     internal void EnsureRebuildSupplementCapacity(string signature, BaseVoiceLine line)
     {
         var path = LinePath(VoiceDirectory(signature), line);
-        if (File.Exists(path) && !CanRemoveAdaptive(path))
-            throw new VoiceServiceException(VoiceServiceFailure.Capacity);
+        if (File.Exists(path))
+        {
+            if (!CanRemoveAdaptive(path))
+                throw new VoiceServiceException(VoiceServiceFailure.Capacity);
+            using var writableAudio = File.Open(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+        }
         EnsureGeneralCapacity(path, 46);
     }
 
@@ -305,7 +309,9 @@ internal sealed class BaseVoiceCache
             EnsureGeneralCapacity(replace ? path : oldPath, prepared.Bytes.LongLength);
             Directory.CreateDirectory(directory);
             var index = path + AdaptiveSuffix;
-            var previousIndex = replace && File.Exists(index) ? File.ReadAllBytes(index) : null;
+            var prior = repairInvalid ? ReadAdaptiveIndex(VoiceKey(voiceSignature), cancellation, includeMissing: true)
+                .FirstOrDefault(entry => entry.Path == path) : default;
+            var previousIndex = prior.Path != null ? File.ReadAllBytes(index) : null;
             var temporary = path + ".adaptive-" + Environment.ProcessId + "-" + Guid.NewGuid().ToString("N") + ".tmp";
             var indexed = false;
             var installed = false;
@@ -328,10 +334,8 @@ internal sealed class BaseVoiceCache
                         var ancestors = ReadRetiredHistory(oldPath);
                         if (ancestors.Length > 0) metadata["RetiredAdaptiveHistory"] = JsonSerializer.SerializeToNode(ancestors);
                     }
-                    if (replace)
+                    if (prior.Path != null)
                     {
-                        var prior = ReadAdaptiveIndex(VoiceKey(voiceSignature), cancellation)
-                            .FirstOrDefault(entry => entry.Path == path);
                         if (prior.RetiredAdaptive != null)
                             metadata["RetiredAdaptive"] = prior.RetiredAdaptive;
                         var history = ReadRetiredHistory(path);
@@ -420,7 +424,7 @@ internal sealed class BaseVoiceCache
         prepareGate.Wait();
         try
         {
-            var entries = ReadAdaptiveIndex(key, default, includeMissing: true);
+            var entries = RebuildSupplementIndices(key);
             var covered = entries.Where(entry => Read(entry.Path) != null).Select(entry => entry.Line).ToHashSet();
             var replacements = entries.SelectMany(entry => ReadRetiredHistory(entry.Path)
                 .Select(file => (entry.Line.Position, file))).ToHashSet();
@@ -440,7 +444,7 @@ internal sealed class BaseVoiceCache
         prepareGate.Wait();
         try
         {
-            var entries = ReadAdaptiveIndex(key, default, includeMissing: true);
+            var entries = RebuildSupplementIndices(key);
             var retired = entries.SelectMany(entry => ReadRetiredHistory(entry.Path)
                 .Select(file => (entry.Line.Position, file))).ToHashSet();
             return entries.Where(entry => !retired.Contains((entry.Line.Position, Path.GetFileName(entry.Path))))
@@ -450,6 +454,17 @@ internal sealed class BaseVoiceCache
         {
             prepareGate.Release();
         }
+    }
+
+    private (BaseVoiceLine Line, string Path, string SupersededStarter, string RetiredAdaptive)[] RebuildSupplementIndices(string key)
+    {
+        var entries = ReadAdaptiveIndex(key, default, includeMissing: true);
+        var playable = entries.Where(entry => Read(entry.Path) != null)
+            .Select(entry => (entry.Line.Position, Path.GetFileName(entry.Path))).ToHashSet();
+        // An interrupted rotation can leave the new index on disk before its audio is installed.
+        return entries.Where(entry => entry.RetiredAdaptive == null ||
+            playable.Contains((entry.Line.Position, Path.GetFileName(entry.Path))) ||
+            !playable.Contains((entry.Line.Position, entry.RetiredAdaptive))).ToArray();
     }
 
     internal bool RestoreRebuildSupplementIndex(string signature, BaseVoiceLine line, string superseded)

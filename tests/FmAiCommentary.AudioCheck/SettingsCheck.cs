@@ -449,6 +449,16 @@ internal static class SettingsCheck
             cache.ReadAdaptive(signature).Single().Line == rotatedLine &&
             VoiceLibraryReuse.Find(starters, cache, writer, voice, plan.Style, null, null) is { Complete: true },
             "Repair must reuse the corrupt file's capacity, keep retirement history, and make exactly one speech request.");
+        File.Delete(rotationPath);
+        var absentRotation = VoiceLibraryReuse.Find(starters, cache, writer, voice, plan.Style, null, null);
+        Check(absentRotation is { Complete: false } && absentRotation.Repair.Single().Line == rotatedLine,
+            "A missing rotation WAV with its index still present must keep the same repair target.");
+        beforeRepair = synthCount;
+        await VoiceRebuildRun.PrepareAsync(plan with { Repair = absentRotation.Repair },
+            starters, cache, voice, Write, Synthesize, default);
+        Check(synthCount == beforeRepair + 1 && writeCount == fixedWriting + 1 &&
+            VoiceLibraryReuse.Find(starters, cache, writer, voice, plan.Style, null, null) is { Complete: true },
+            "Repair of a wholly missing WAV must retain the retirement history on subsequent lookups.");
         Check(VoiceLibraryReuse.Find(starters, cache, writer, voice, "另一种风格。", null, null) == null,
             "Another style must not select this library.");
 

@@ -581,13 +581,14 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
                 if (line.Position != null && starterDrafts?.IsStarterPosition(line.Position) == true)
                     starterAudioReady.Add(line.Position);
                 if (RequestedLibraryIsRepairing) return;
-                if (!publishingRepairedLibrary)
-                {
-                    PublishToMatch(line, recording);
-                    return;
-                }
                 var key = BaseVoiceCache.VoiceKey(requestedVoiceSignature);
                 var position = line.Position ?? RecordingCatalog.DefaultPosition(line.Scene);
+                if (!publishingRepairedLibrary)
+                {
+                    if (key != repairedMatchVoiceKey || !repairedMatchPositions.Contains(position))
+                        PublishToMatch(line, recording);
+                    return;
+                }
                 missingAudio.Complete(key, position);
                 if (key == voiceLock.ActiveVoiceKey)
                 {
