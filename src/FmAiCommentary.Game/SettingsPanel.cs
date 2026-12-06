@@ -1359,7 +1359,7 @@ public sealed partial class MatchPlaybackProbe
         popup.Add(search);
         var results = new ScrollView();
         results.horizontalScrollerVisibility = results.verticalScrollerVisibility = ScrollerVisibility.Hidden;
-        results.style.maxHeight = Math.Clamp((openBelow ? roomBelow : roomAbove) - 116, 36, 196);
+        results.style.maxHeight = Math.Clamp((openBelow ? roomBelow : roomAbove) - 116, 20, 196);
         popup.Add(results);
         var footer = SettingsBar(popup);
         footer.style.alignItems = Align.Center;
