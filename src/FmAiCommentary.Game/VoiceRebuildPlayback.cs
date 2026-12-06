@@ -31,6 +31,7 @@ public sealed partial class MatchPlaybackProbe
             }
             var finished = rebuildTask;
             var completed = runningRebuild;
+            var canceledBySettings = rebuildStop.IsCancellationRequested;
             rebuildTask = null;
             runningRebuild = null;
             runningRebuildCredentials = default;
@@ -38,6 +39,7 @@ public sealed partial class MatchPlaybackProbe
             rebuildStop = null;
             if (!finished.IsCompletedSuccessfully)
             {
+                if (canceledBySettings) attemptedRebuild = default;
                 var reason = finished.Exception?.GetBaseException();
                 Record($"录音重录已暂停，旧录音仍可播放。{reason?.GetType().Name}");
                 if (plan?.Key == completed.Key)

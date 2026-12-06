@@ -11,7 +11,7 @@ namespace FmAiCommentary;
 internal sealed record RebuildRecording(BaseVoiceLine Line, bool ReplacesStarter);
 
 internal sealed record VoiceRebuildPlan(string Key, string Style, string Writer, string Voice, RebuildRecording[] Additional,
-    RebuildRecording[] Repair = null, bool SwitchesVoice = false)
+    RebuildRecording[] Repair = null, bool SwitchesVoice = false, bool PausedForSettings = false)
 {
     internal static VoiceRebuildPlan Create(string style, ModelChoice writer, ModelChoice voice, RebuildRecording[] additional,
         string existingKey = null, RebuildRecording[] repair = null, bool switchesVoice = false) =>

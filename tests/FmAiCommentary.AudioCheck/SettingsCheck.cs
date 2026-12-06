@@ -64,6 +64,7 @@ internal static class SettingsCheck
             CheckProviderCatalog().GetAwaiter().GetResult();
             CheckVoiceCatalog().GetAwaiter().GetResult();
             CheckRebuildConfirmation(path).GetAwaiter().GetResult();
+            CheckVoicePreparationApproval(path);
             CheckWriterKey(path);
             CheckReasoningRequests(path).GetAwaiter().GetResult();
             var text = new string('球', 49) + "。";
@@ -648,6 +649,31 @@ internal static class SettingsCheck
         Check(File.ReadAllText(path) == modified.ToJsonString(), "Invalid settings must remain available for correction.");
     }
 
+    private static void CheckVoicePreparationApproval(string path)
+    {
+        File.WriteAllText(path, """
+            {"schemaVersion":4,"enabled":true,"activeVoiceProfile":"a","voiceProfiles":[
+                {"id":"a","voice":"old-voice","apiKey":"test"},{"id":"b","voice":"other-voice","apiKey":"test"}]}
+            """);
+        var config = PluginConfiguration.Load(path);
+        Check(!config.RequiresVoiceApproval, "Migration must not interrupt the existing approved voice.");
+        var document = config.Edit();
+        document["enabled"] = false;
+        document["activeVoiceProfile"] = "b";
+        File.WriteAllText(path, document.ToJsonString());
+        config = PluginConfiguration.Load(path);
+        document = config.Edit();
+        document["enabled"] = true;
+        File.WriteAllText(path, document.ToJsonString());
+        config = PluginConfiguration.Load(path);
+        Check(config.RequiresVoiceApproval && config.SelectedVoice.Id == "b",
+            "Hand editing the voice while disabled must not authorize paid preparation after enabling.");
+        config.SaveSettings(path, PluginConfiguration.EditServices(config), saveServices: true,
+            approveVoicePreparation: true);
+        Check(!PluginConfiguration.Load(path).RequiresVoiceApproval,
+            "Explicit approval for this voice must survive a restart.");
+    }
+
     private static async Task CheckRebuildConfirmation(string path)
     {
         File.WriteAllText(path, """{"activeTextModel":"a","textModels":[{"id":"a","endpoint":"https://example.invalid/v1/responses","model":"one","apiType":"responses","apiKey":"private-test"}],"activeVoiceProfile":"v","voiceProfiles":[{"id":"v","voice":"v1","apiKey":"sample"}]}""");
@@ -687,6 +713,17 @@ internal static class SettingsCheck
             Check(stale.VoiceRebuild?.Key == plan.Key && stale.StarterLibraryKey == originalKey,
                 "An inapplicable plan must retain its progress and leave the working recording library intact.");
         }
+        changedStyle = stale.Edit();
+        changedStyle["commentaryStyle"] = plan.Style;
+        stale = stale.SaveSettings(path, changedStyle, saveServices: false);
+        Check(stale.ApplicableVoiceRebuild == null && stale.VoiceRebuild?.Key == plan.Key,
+            "A normal save of the earlier style must not restart a paused paid job.");
+        File.WriteAllText(path, originalPlanFile);
+        config = PluginConfiguration.Load(path);
+        var reuseKey = new string('b', 64);
+        var reused = config.SaveSettings(path, config.Edit(), saveServices: false, reuseLibraryKey: reuseKey);
+        Check(reused.ApplicableVoiceRebuild == null && reused.VoiceRebuild?.Key == plan.Key && reused.StarterLibraryKey == reuseKey,
+            "Selecting a complete library must not launch an older paying job for a different library.");
         File.WriteAllText(path, originalPlanFile);
         config = PluginConfiguration.Load(path);
         var root = Path.GetDirectoryName(path);

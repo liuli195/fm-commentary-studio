@@ -464,6 +464,11 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
             ReadSelectedVoice(refreshVoice);
             Record("插件配置读取成功。");
             if (!string.IsNullOrEmpty(updated.UpgradeNotice)) Record(updated.UpgradeNotice);
+            if (updated.RequiresVoiceApproval)
+            {
+                configMessage = "当前音色还未检查录音库或确认费用。请在服务设置点击「保存设置」。";
+                Record(configMessage);
+            }
             if (updated.VoiceRebuild != null && updated.ApplicableVoiceRebuild == null)
             {
                 rebuildStatus = "原重录任务与当前模型、音色或风格不一致，已暂停并保留进度。";
@@ -526,7 +531,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
             PluginConfiguration.DefaultVoiceLibraryCapacityMb) * 1_000_000L);
         var choice = configuration?.SelectedVoice;
         var signature = StarterVoiceSignature(choice);
-        var generate = configuration?.Enabled == true && !RequestedLibraryIsRepairing &&
+        var generate = configuration?.Enabled == true && !configuration.RequiresVoiceApproval && !RequestedLibraryIsRepairing &&
             choice is { Voice.Length: > 0 } && !string.IsNullOrWhiteSpace(choice.ApiKey);
         if (!switchedDrafts && signature == requestedVoiceSignature && choice?.ApiKey == requestedVoiceChoice?.ApiKey &&
             generate == voiceGenerationEnabled &&

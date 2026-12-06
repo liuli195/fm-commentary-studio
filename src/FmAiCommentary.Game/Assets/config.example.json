@@ -19,6 +19,7 @@
   "activeVoiceProfile": "",
   "personalVoices": {},
   "voiceRebuild": null,
+  "voicePreparationApproval": null,
   "textModels": [
     {
       "id": "text-primary",

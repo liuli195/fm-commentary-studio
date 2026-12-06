@@ -72,7 +72,10 @@ internal sealed class PluginConfiguration
     internal string LibraryStyle { get; }
     internal string StarterLibraryKey { get; }
     internal VoiceRebuildPlan VoiceRebuild { get; }
-    internal VoiceRebuildPlan ApplicableVoiceRebuild => VoiceRebuild is { } plan && RebuildMatchesSettings(plan) ? plan : null;
+    internal VoiceRebuildPlan ApplicableVoiceRebuild { get; }
+    internal bool RequiresVoiceApproval => SelectedVoice != null && approvedVoice != VoiceApproval(SelectedVoice);
+    private readonly string approvedVoice;
+    private static string VoiceApproval(ModelChoice voice) => BaseVoiceCache.VoiceKey(voice.VoiceSignature);
 
     private bool RebuildMatchesSettings(VoiceRebuildPlan plan) =>
         plan.Matches(SelectedTextModel, SelectedVoice) &&
@@ -189,6 +192,14 @@ internal sealed class PluginConfiguration
             throw new InvalidDataException($"activeTextModel（{writer.Name}）：{writerError}");
         if (SelectedVoice is { } selectedVoice && ServiceError(selectedVoice, ModelChoices.Voice) is { } voiceError)
             throw new InvalidDataException($"activeVoiceProfile（{selectedVoice.Name}）：{voiceError}");
+        if (root["voicePreparationApproval"] != null)
+        {
+            approvedVoice = Read<string>(root, "voicePreparationApproval");
+            if (approvedVoice.Length != 64 || !approvedVoice.All(Uri.IsHexDigit))
+                throw new InvalidDataException("voicePreparationApproval 的确认记录无效。");
+        }
+        if (VoiceRebuild is { PausedForSettings: false } plan && RebuildMatchesSettings(plan))
+            ApplicableVoiceRebuild = plan;
         if (Read<bool>(search, "enabled", "backgroundSearch.") && SelectedTextModel is { Endpoint.Length: > 0, Model.Length: > 0 } selected)
             BackgroundSearch = new(selected.Model, selected.ApiKey, selected.Endpoint, selected.ApiType, ReasoningEffort);
     }
@@ -354,7 +365,10 @@ internal sealed class PluginConfiguration
                 if (root.ContainsKey(oldKey)) throw new InvalidDataException($"当前版配置不再使用 {oldKey}。");
             if (root["voiceProfiles"] is JsonArray voices && voices.Any(voice => voice is JsonObject row && row.ContainsKey("endpoint")))
                 throw new InvalidDataException("当前版配音配置请使用 libraryOrigin（录音库归属）。");
-            return new PluginConfiguration(root) { savedContents = original };
+            var current = new PluginConfiguration(root) { savedContents = original };
+            if (current.VoiceRebuild is { PausedForSettings: false } && current.ApplicableVoiceRebuild == null)
+                return Save(path, root, original);
+            return current;
         }
         var deriveLibraryKey = old && !root.ContainsKey("starterLibraryKey");
         var hadPersonalVoices = root.ContainsKey(PersonalVoicesKey);
@@ -431,9 +445,11 @@ internal sealed class PluginConfiguration
                 config = new PluginConfiguration(root);
             }
         }
-        config.savedContents = Write(path, root, original);
-        config.UpgradeNotice = string.Join(" ", notices);
-        return config;
+        if (config.Enabled && config.SelectedVoice is { } existingVoice)
+            root["voicePreparationApproval"] = VoiceApproval(existingVoice);
+        var saved = Save(path, root, original);
+        saved.UpgradeNotice = string.Join(" ", notices);
+        return saved;
 
         void KeepIncompleteProfile(string section, string activeKey, ModelChoices kind)
         {
@@ -462,7 +478,7 @@ internal sealed class PluginConfiguration
     }
 
     internal PluginConfiguration SaveSettings(string path, JsonObject draft, bool saveServices, VoiceRebuildPlan rebuild = null,
-        string reuseLibraryKey = null)
+        string reuseLibraryKey = null, bool approveVoicePreparation = false)
     {
         var next = Edit();
         var favoritesChanged = saveServices && draft.ContainsKey(PersonalVoicesKey) &&
@@ -508,6 +524,13 @@ internal sealed class PluginConfiguration
             next["starterLibraryKey"] = reuseLibraryKey;
             if (!saveServices) next["libraryStyle"] = VoiceLibraryReuse.EffectiveStyle(Read<string>(next, "commentaryStyle"));
         }
+        if (saveServices && (approveVoicePreparation || reuseLibraryKey != null))
+        {
+            var selected = new PluginConfiguration(next).SelectedVoice;
+            if (selected != null) next["voicePreparationApproval"] = VoiceApproval(selected);
+        }
+        if (reuseLibraryKey != null && next["voiceRebuild"] is JsonObject pending)
+            pending["PausedForSettings"] = true;
         return Save(path, next, savedContents);
     }
 
@@ -519,12 +542,18 @@ internal sealed class PluginConfiguration
         next["starterLibraryKey"] = completed.Key;
         next["libraryStyle"] = completed.Style;
         next["voiceRebuild"] = null;
+        next["voicePreparationApproval"] = VoiceApproval(SelectedVoice);
         return Save(path, next, savedContents);
     }
 
     private static PluginConfiguration Save(string path, JsonObject root, string expected)
     {
         var updated = new PluginConfiguration(root);
+        if (updated.VoiceRebuild is { PausedForSettings: false } && updated.ApplicableVoiceRebuild == null)
+        {
+            root["voiceRebuild"]["PausedForSettings"] = true;
+            updated = new PluginConfiguration(root);
+        }
         updated.savedContents = Write(path, root, expected);
         return updated;
     }

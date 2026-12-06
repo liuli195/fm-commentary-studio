@@ -440,7 +440,7 @@ public sealed partial class MatchPlaybackProbe
     private void RefreshSettingsSaveButton() =>
         SetSettingsSaveEnabled(voiceSaveCheck == null && (settingsTab == SettingsTab.Style
             ? (settingsStyleEdited || rebuildRequested) && rebuildPlanRead == null
-            : settingsServicesEdited));
+            : settingsServicesEdited || settingsTab == SettingsTab.Services && configuration?.RequiresVoiceApproval == true));
 
     private void SetSettingsSaveEnabled(bool enabled)
     {
@@ -2005,7 +2005,7 @@ public sealed partial class MatchPlaybackProbe
             CommitSettings();
             return;
         }
-        if (!PluginConfiguration.ServiceProfilesChanged(settingsDraft, savedSettingsView))
+        if (!PluginConfiguration.ServiceProfilesChanged(settingsDraft, savedSettingsView) && !configuration.RequiresVoiceApproval)
         {
             CommitSettings();
             return;
@@ -2016,7 +2016,7 @@ public sealed partial class MatchPlaybackProbe
         var pendingVoice = row == null ? null : new ModelChoice(selected, (string)row["name"], row);
         var signature = StarterVoiceSignature(pendingVoice);
         if (pendingVoice == null || pendingVoice.Voice.Length == 0 || string.IsNullOrWhiteSpace(pendingVoice.ApiKey) ||
-            signature == StarterVoiceSignature(configuration.SelectedVoice))
+            signature == StarterVoiceSignature(configuration.SelectedVoice) && !configuration.RequiresVoiceApproval)
         {
             CommitSettings();
             return;
@@ -2121,7 +2121,7 @@ public sealed partial class MatchPlaybackProbe
                 ? VoiceRebuildPlan.Create(VoiceLibraryReuse.EffectiveStyle(checkedStyle), writer, voice, library.Additional,
                     library.Key, library.Repair, switchesVoice: true)
                 : null;
-            CommitSettings(repair: repair);
+            CommitSettings(repair: repair, approveVoicePreparation: true);
         });
     }
 
@@ -2172,15 +2172,17 @@ public sealed partial class MatchPlaybackProbe
     }
 
     [HideFromIl2Cpp]
-    private void CommitSettings(VoiceLibraryMatch reuse = null, VoiceRebuildPlan repair = null)
+    private void CommitSettings(VoiceLibraryMatch reuse = null, VoiceRebuildPlan repair = null, bool approveVoicePreparation = false)
     {
         try
         {
             var saveServices = settingsTab == SettingsTab.Services;
             if (saveServices) settingsFavoriteMessage = null;
             var pendingRebuild = configuration.ApplicableVoiceRebuild;
-            var updated = configuration.SaveSettings(configPath, settingsDraft, saveServices, rebuild: repair, reuseLibraryKey: reuse?.Key);
-            if (saveServices && !PluginConfiguration.ServiceProfilesChanged(settingsDraft, savedSettingsView))
+            var updated = configuration.SaveSettings(configPath, settingsDraft, saveServices, rebuild: repair,
+                reuseLibraryKey: reuse?.Key, approveVoicePreparation: approveVoicePreparation);
+            if (saveServices && updated.RequiresVoiceApproval == configuration.RequiresVoiceApproval &&
+                !PluginConfiguration.ServiceProfilesChanged(settingsDraft, savedSettingsView))
                 configuration = updated;
             else
             {
