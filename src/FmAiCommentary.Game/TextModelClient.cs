@@ -120,6 +120,7 @@ internal sealed class TextModelClient
         var name = model.Split('/')[^1].ToLowerInvariant();
         var deepSeek = name is "deepseek-flash" or "deepseek-v4-pro";
         var openAi = !name.Contains("-chat", StringComparison.Ordinal) &&
+            !(name.StartsWith("gpt-5", StringComparison.Ordinal) && name.Contains("-pro", StringComparison.Ordinal)) &&
             (name.StartsWith("gpt-5", StringComparison.Ordinal) || name.StartsWith("gpt-6", StringComparison.Ordinal) ||
              name == "o3" || name.StartsWith("o3-mini", StringComparison.Ordinal) || name.StartsWith("o4-mini", StringComparison.Ordinal));
         var claude = name.StartsWith("claude-opus-4-5", StringComparison.Ordinal) ||
@@ -129,7 +130,9 @@ internal sealed class TextModelClient
             name.StartsWith("claude-opus-4-8", StringComparison.Ordinal) ||
             name.StartsWith("claude-opus-5", StringComparison.Ordinal) ||
             name.StartsWith("claude-sonnet-5", StringComparison.Ordinal) ||
-            name.StartsWith("claude-haiku-5", StringComparison.Ordinal);
+            name.StartsWith("claude-haiku-5", StringComparison.Ordinal) ||
+            name.StartsWith("claude-fable-5", StringComparison.Ordinal) ||
+            name.StartsWith("claude-mythos-5", StringComparison.Ordinal);
         var effort = configuredEffort.ToLowerInvariant();
         if (format == ModelChoice.Responses && (deepSeek || openAi))
             set("reasoning", new { effort });

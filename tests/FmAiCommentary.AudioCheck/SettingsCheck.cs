@@ -102,6 +102,21 @@ internal static class SettingsCheck
             await probe.TestAsync((JsonObject)PluginConfiguration.EditServices(config)["textModels"][0], config.ReasoningEffort);
             Check(count == 2 && probe.Status == "连接成功", "The F8 connection probe must request the same effort.");
         }
+        using var compatibleHttp = new HttpClient(new TestHttpHandler(async request =>
+        {
+            var body = JsonNode.Parse(await request.Content.ReadAsStringAsync());
+            Check(body["reasoning"] == null, "A model that accepts only a higher effort must keep its compatible request.");
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(
+                """{"status":"completed","output":[{"type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"好"}]}]}""") };
+        }));
+        var unsupported = new ModelChoice("pro", "pro", new JsonObject
+        {
+            ["model"] = "gpt-5.2-pro", ["apiType"] = ModelChoice.Responses, ["endpoint"] = "https://api.openai.com/v1/responses"
+        });
+        var diagnostic = "";
+        var compatibleWriter = new TextModelClient(compatibleHttp, report: line => diagnostic = line);
+        Check(await compatibleWriter.WriteAsync(unsupported, "只答好") == "好" && diagnostic.Contains("未确认支持"),
+            "Unsupported effort must be reported without breaking an existing model.");
     }
 
     private static void CheckPersonalVoiceSaving(string path)
