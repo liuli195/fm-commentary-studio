@@ -42,6 +42,7 @@ public sealed partial class MatchPlaybackProbe
     private JsonObject settingsDraft;
     private bool configFileError;
     private GenericDropdownMenu protocolMenu;
+    private CatalogModel[] lastPublicVoiceCatalog = Array.Empty<CatalogModel>();
     private VisualElement voicePicker;
     private VisualElement voicePickerAnchor;
     private EventCallback<PointerDownEvent> voicePickerOutsideClick;
@@ -735,10 +736,7 @@ public sealed partial class MatchPlaybackProbe
                     var detail = i == 2 ? $"{model.Amount(model.Voice, model.MissingVoice)} 字符" :
                         $"输入 {model.Amount(model.Input, model.MissingInput)} · 输出 {model.Amount(model.Output, model.MissingOutput)} 词元";
                     if (i == 0 && models.Length > 1 && model.Cache.HitRate is decimal rate)
-                    {
-                        var coverage = model.Cache.Measured < model.Cache.Requests ? $"（{model.Cache.Measured:N0}/{model.Cache.Requests:N0} 笔）" : "";
-                        detail += $"\n未命中 {model.Cache.Missed:N0} · 命中 {model.Cache.Read:N0}\n缓存命中率 {rate:0.0%}{coverage}";
-                    }
+                        detail += $"\n未命中 {model.Cache.Missed:N0} · 命中 {model.Cache.Read:N0}\n缓存命中率 {rate:0.0%}";
                     SetUsageNote(AddUsageNote(cells[0], left: true), models.Length == 1 ? name : $"{name}\n{model.Requests:N0} 次 · {detail}");
                 }
                 AddUsageText(cells[1], $"{requests:N0} 次");
@@ -1364,7 +1362,8 @@ public sealed partial class MatchPlaybackProbe
         error.style.fontSize = 13;
         error.style.color = (Color)new Color32(230, 129, 121, 255);
         var draft = settingsDraft;
-        var catalog = new[] { new CatalogModel(null, "正在读取官方音色…", "官方音色") };
+        var catalog = lastPublicVoiceCatalog.Length > 0 ? lastPublicVoiceCatalog :
+            new[] { new CatalogModel(null, "正在读取官方音色…", "官方音色") };
 
         void ReportEdit(string message)
         {
@@ -1504,15 +1503,14 @@ public sealed partial class MatchPlaybackProbe
         search.Focus();
         showModelCatalog = models =>
         {
-            catalog = models.Length > 0 ? models :
+            if (models.Length > 0) lastPublicVoiceCatalog = models;
+            catalog = lastPublicVoiceCatalog.Length > 0 ? lastPublicVoiceCatalog :
                 new[] { new CatalogModel(null, "暂时读不到官方音色，可手动填写编号。", "官方音色") };
             var favorites = draft[PluginConfiguration.PersonalVoicesKey].AsObject();
-            var saved = savedSettingsView[PluginConfiguration.PersonalVoicesKey].AsObject();
             var duplicate = false;
-            foreach (var entry in models)
+            foreach (var entry in lastPublicVoiceCatalog)
             {
-                if ((bool?)favorites[entry.Id]?["favorite"] != true || (bool?)saved[entry.Id]?["favorite"] == true)
-                    continue;
+                if ((bool?)favorites[entry.Id]?["favorite"] != true) continue;
                 PluginConfiguration.RemovePersonalVoice(draft, savedSettingsView, entry.Id);
                 duplicate = true;
             }
@@ -1520,7 +1518,7 @@ public sealed partial class MatchPlaybackProbe
             {
                 error.text = "官方音色已在列表里。";
                 error.style.display = DisplayStyle.Flex;
-                ReportEdit("有未保存的改动。");
+                ReportEdit("官方音色已保留在官方列表。请保存设置。");
             }
             var offset = results.scrollOffset;
             RenderVoiceResults(search.value.Trim());
