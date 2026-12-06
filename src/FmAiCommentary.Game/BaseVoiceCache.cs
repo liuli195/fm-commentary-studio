@@ -496,6 +496,7 @@ internal sealed class BaseVoiceCache
             using var input = File.OpenRead(path + AdaptiveSuffix);
             using var metadata = JsonDocument.Parse(input);
             var root = metadata.RootElement;
+            if (root.ValueKind != JsonValueKind.Object) return Array.Empty<string>();
             var ancestors = root.TryGetProperty("RetiredAdaptiveHistory", out var history)
                 ? history.Deserialize<string[]>() ?? Array.Empty<string>() : Array.Empty<string>();
             return root.TryGetProperty("RetiredAdaptive", out var previous) && previous.ValueKind == JsonValueKind.String
