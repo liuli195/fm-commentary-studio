@@ -114,6 +114,8 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
     private ReadyStarterProfile lastReadyStarters;
     private string starterStyle;
     private bool publishingRepairedLibrary;
+    private string repairedMatchVoiceKey;
+    private readonly HashSet<string> repairedMatchPositions = new(StringComparer.OrdinalIgnoreCase);
     private bool RequestedLibraryIsRepairing => configuration?.VoiceRebuild is { } plan &&
         (plan.SwitchesVoice || plan.Key == starterDrafts?.Key);
     private string requestedVoiceSignature;
@@ -578,7 +580,20 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
             {
                 if (line.Position != null && starterDrafts?.IsStarterPosition(line.Position) == true)
                     starterAudioReady.Add(line.Position);
-                if (!RequestedLibraryIsRepairing && !publishingRepairedLibrary) PublishToMatch(line, recording);
+                if (RequestedLibraryIsRepairing) return;
+                if (!publishingRepairedLibrary)
+                {
+                    PublishToMatch(line, recording);
+                    return;
+                }
+                var key = BaseVoiceCache.VoiceKey(requestedVoiceSignature);
+                var position = line.Position ?? RecordingCatalog.DefaultPosition(line.Scene);
+                missingAudio.Complete(key, position);
+                if (key == voiceLock.ActiveVoiceKey)
+                {
+                    repairedMatchVoiceKey = key;
+                    repairedMatchPositions.Add(position);
+                }
             }) is { } progress)
         {
             var ready = starterAudioReady.Count;
@@ -1129,6 +1144,8 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
             StopPlayback(Time.unscaledTime, "离开本场比赛");
         retainedMatchVoice = null;
         retainedMatchVoiceKey = null;
+        repairedMatchVoiceKey = null;
+        repairedMatchPositions.Clear();
         recentCommentary.Clear();
         repetition.BeginMatch();
         aggregateScore = null;
@@ -2348,6 +2365,8 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
     {
         var voice = voiceLock.ActiveVoiceKey ??
             (requestedVoiceSignature == null ? null : BaseVoiceCache.VoiceKey(requestedVoiceSignature));
+        if (voice == repairedMatchVoiceKey && repairedMatchPositions.Contains(MissingAudio.Position(cue)))
+            return;
         if (missingAudio.Record(voice, cue, fallback, usageLedger.MatchForFixture(ReadFixtureId(out _))))
         {
             var position = MissingAudio.Position(cue);

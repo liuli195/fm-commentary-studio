@@ -347,7 +347,8 @@ internal sealed class PluginConfiguration
             draft[PersonalVoicesKey]?.ToJsonString() != next[PersonalVoicesKey].ToJsonString();
         if (favoritesChanged) next[PersonalVoicesKey] = draft[PersonalVoicesKey] is { } favorites ? Copy(favorites) : null;
         if (!saveServices) next["commentaryStyle"] = Read<string>(draft, "commentaryStyle");
-        if (VoiceRebuild != null && !saveServices && VoiceRebuild.Style != Read<string>(next, "commentaryStyle").Trim())
+        if (VoiceRebuild is { SwitchesVoice: false } && !saveServices &&
+            VoiceRebuild.Style != Read<string>(next, "commentaryStyle").Trim())
             next.Remove("voiceRebuild");
         if (saveServices && (!favoritesChanged || ServiceProfilesChanged(draft, EditServices(this))))
         {

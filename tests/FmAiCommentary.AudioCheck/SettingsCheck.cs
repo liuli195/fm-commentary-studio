@@ -431,6 +431,24 @@ internal static class SettingsCheck
         await VoiceRebuildRun.PrepareAsync(plan, starters, cache, voice, Write, Synthesize, default);
         Check(synthCount == beforeRepair + 1 && writeCount == fixedWriting + 1 && cache.ReadAdaptive(signature).Count == 1,
             "Repairing a damaged supplemental clip must synthesize only that clip and reuse its text.");
+        var rotatedLine = supplement.Line with { Text = "轮换后应当只补这一条。" };
+        var rotatedAudio = await cache.PrepareAdaptiveAudio(rotatedLine, Synthesize, default);
+        var rotation = cache.TryCommitAdaptive(signature, rotatedAudio, supplement.Recording.Name, default,
+            supplement.Recording.SupersededStarter);
+        var rotationPath = Path.Combine(voiceDirectory, rotation.Name);
+        File.WriteAllBytes(rotationPath, new byte[rotatedAudio.Bytes.Length]);
+        cache.SetGeneralCapacity(Directory.EnumerateFiles(Path.Combine(root, "rebuild-audio"), "*.wav", SearchOption.AllDirectories)
+            .Sum(file => new FileInfo(file).Length));
+        var missingRotation = VoiceLibraryReuse.Find(starters, cache, writer, voice, plan.Style, null, null);
+        Check(missingRotation is { Complete: false } && missingRotation.Repair.Single().Line == rotatedLine,
+            "A damaged rotation must be repaired in place, without bringing back the retired take.");
+        beforeRepair = synthCount;
+        await VoiceRebuildRun.PrepareAsync(plan with { Repair = missingRotation.Repair },
+            starters, cache, voice, Write, Synthesize, default);
+        Check(synthCount == beforeRepair + 1 && writeCount == fixedWriting + 1 &&
+            cache.ReadAdaptive(signature).Single().Line == rotatedLine &&
+            VoiceLibraryReuse.Find(starters, cache, writer, voice, plan.Style, null, null) is { Complete: true },
+            "Repair must reuse the corrupt file's capacity, keep retirement history, and make exactly one speech request.");
         Check(VoiceLibraryReuse.Find(starters, cache, writer, voice, "另一种风格。", null, null) == null,
             "Another style must not select this library.");
 

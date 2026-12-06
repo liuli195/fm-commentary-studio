@@ -190,7 +190,7 @@ internal static class VoiceRebuildRun
             if (recorded.Contains(line)) continue;
             var superseded = item.ReplacesStarter ? starterFiles.GetValueOrDefault(line.Position) : null;
             if (cache.RestoreRebuildSupplementIndex(signature, line, superseded)) continue;
-            cache.EnsureAdaptiveCapacity(signature, line.Position, retired: null);
+            cache.EnsureRebuildSupplementCapacity(signature, line);
             var prepared = await cache.PrepareAdaptiveAudio(line, synthesize, token).ConfigureAwait(false);
             while (cache.TryCommitAdaptive(signature, prepared, retired: null, cancellation: token,
                 supersededStarter: superseded, repairInvalid: true) == null)

@@ -149,6 +149,14 @@ internal sealed class BaseVoiceCache
     internal void EnsureAdaptiveCapacity(string signature, string position, string retired) =>
         EnsureGeneralCapacity(FindRetirableAdaptive(signature, position, retired), 46);
 
+    internal void EnsureRebuildSupplementCapacity(string signature, BaseVoiceLine line)
+    {
+        var path = LinePath(VoiceDirectory(signature), line);
+        if (File.Exists(path) && !CanRemoveAdaptive(path))
+            throw new VoiceServiceException(VoiceServiceFailure.Capacity);
+        EnsureGeneralCapacity(path, 46);
+    }
+
     private void EnsureGeneralCapacity(string replacedPath, long bytes)
     {
         var available = Interlocked.Read(ref generalCapacity);
@@ -291,10 +299,10 @@ internal sealed class BaseVoiceCache
             var directory = VoiceDirectory(voiceSignature);
             var path = LinePath(directory, line);
             var oldPath = FindRetirableAdaptive(voiceSignature, line.Position, retired);
-            EnsureGeneralCapacity(oldPath, prepared.Bytes.LongLength);
             var replace = File.Exists(path);
             if (replace && (!repairInvalid || Read(path) != null || !CanRemoveAdaptive(path)))
                 throw new InvalidDataException("通用录音文件已存在。");
+            EnsureGeneralCapacity(replace ? path : oldPath, prepared.Bytes.LongLength);
             Directory.CreateDirectory(directory);
             var index = path + AdaptiveSuffix;
             var previousIndex = replace && File.Exists(index) ? File.ReadAllBytes(index) : null;
@@ -319,6 +327,16 @@ internal sealed class BaseVoiceCache
                         metadata["RetiredAdaptive"] = Path.GetFileName(oldPath);
                         var ancestors = ReadRetiredHistory(oldPath);
                         if (ancestors.Length > 0) metadata["RetiredAdaptiveHistory"] = JsonSerializer.SerializeToNode(ancestors);
+                    }
+                    if (replace)
+                    {
+                        var prior = ReadAdaptiveIndex(VoiceKey(voiceSignature), cancellation)
+                            .FirstOrDefault(entry => entry.Path == path);
+                        if (prior.RetiredAdaptive != null)
+                            metadata["RetiredAdaptive"] = prior.RetiredAdaptive;
+                        var history = ReadRetiredHistory(path);
+                        if (history.Length > 0)
+                            metadata["RetiredAdaptiveHistory"] = JsonSerializer.SerializeToNode(history);
                     }
                     using (var file = new FileStream(pendingIndex, FileMode.CreateNew, FileAccess.Write, FileShare.None))
                     {
@@ -402,8 +420,8 @@ internal sealed class BaseVoiceCache
         prepareGate.Wait();
         try
         {
-            var entries = ReadAdaptiveIndex(key, default).Where(entry => Read(entry.Path) != null).ToArray();
-            var covered = entries.Select(entry => entry.Line).ToHashSet();
+            var entries = ReadAdaptiveIndex(key, default, includeMissing: true);
+            var covered = entries.Where(entry => Read(entry.Path) != null).Select(entry => entry.Line).ToHashSet();
             var replacements = entries.SelectMany(entry => ReadRetiredHistory(entry.Path)
                 .Select(file => (entry.Line.Position, file))).ToHashSet();
             var directory = VoiceDirectory(signature);
@@ -423,18 +441,8 @@ internal sealed class BaseVoiceCache
         try
         {
             var entries = ReadAdaptiveIndex(key, default, includeMissing: true);
-            var retired = new HashSet<(string Position, string File)>();
-            foreach (var entry in entries)
-            {
-                if (entry.RetiredAdaptive == null) continue;
-                if (Read(entry.Path) != null)
-                    retired.Add((entry.Line.Position, entry.RetiredAdaptive));
-                else if (entries.Any(prior => prior.Line.Position == entry.Line.Position &&
-                    Path.GetFileName(prior.Path) == entry.RetiredAdaptive && Read(prior.Path) != null))
-                    retired.Add((entry.Line.Position, Path.GetFileName(entry.Path)));
-                else
-                    retired.Add((entry.Line.Position, entry.RetiredAdaptive));
-            }
+            var retired = entries.SelectMany(entry => ReadRetiredHistory(entry.Path)
+                .Select(file => (entry.Line.Position, file))).ToHashSet();
             return entries.Where(entry => !retired.Contains((entry.Line.Position, Path.GetFileName(entry.Path))))
                 .Select(entry => new RebuildRecording(entry.Line, entry.SupersededStarter != null)).ToArray();
         }
