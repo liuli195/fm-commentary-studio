@@ -80,18 +80,25 @@ internal static class CacheReplaySamples
             var cue = new CommentaryCue(CommentaryScene.Goal, corrected.Code, current.Clock, 0) { Team = "Home", Player = "陈澄" };
             const string original = "裁判判定，陈澄进球无效。";
             var after = await Write(current, teams, nextRoster, (cue, original));
-            var next = await Write(current, nextTeams, nextRoster, (cue, original));
+            tactical.Reset();
+            var nextMatch = new MatchSnapshot(300, 0, 0, MatchMode.Highlights, Array.Empty<MatchSignal>());
+            tactical.Observe(nextMatch);
+            var next = await Write(nextMatch, nextTeams, nextRoster);
             Check(before[0] == after[0] && after[0] == next[0] && before[0].Contains("改判后的旧进球") &&
                 !before[0].Contains("峰林竞技"), $"{format}: rules must survive roster changes, opponents and the history boundary.");
-            Check(before.Skip(2).SkipLast(1).All(part => after.Contains(part)), $"{format}: keep earlier history past 256 records.");
-            Check(after.Skip(2).SkipLast(1).SelectMany(part => part.Split('\n'))
+            var afterHistory = after.Skip(2).SkipLast(1).ToArray();
+            Check(afterHistory.Take(255).SequenceEqual(before.Skip(2).SkipLast(1)),
+                $"{format}: keep earlier history in the same positions past 256 records.");
+            Check(afterHistory.Length == 257 && afterHistory.Take(256).All(part => !part.Contains('\n')) &&
+                afterHistory[^1].Split('\n').Length == 2, $"{format}: retain 256 individual rows and one continuation.");
+            Check(afterHistory.SelectMany(part => part.Split('\n'))
                 .Count(row => row.StartsWith("[\"镜头\",")) == 257, $"{format}: keep all 257 observations.");
             Check(string.Join('\n', after).Contains("\"统计\",2600,1,0,{\"shots\":255}") &&
                 after.Any(part => part.Contains("[\"镜头\",2550,\"EventGoal\",\"Home\",\"陈澄\"]")) &&
                 after.Any(part => part.Contains("EventSubstitution") && part.Contains("周淮")) &&
                 after[^1].Contains("[\"上半场\",3800,0,0,") && after[^1].Contains(original) &&
                 after[^1].Contains("EventGoalDisallowed") && after[^1].Contains(general) && after[^1].Contains(career) &&
-                after[1].Contains("\"球员编号\":3") && next[1].Contains("海湾竞技") && !next[1].Contains("峰林竞技"),
+                after[1].Contains("\"球员编号\":3") && next[1].Contains("海湾竞技") && !next[1].Contains("峰林竞技") && next.Length == 3,
                 $"{format}: keep statistics, substitution, corrected score, real names and both kinds of background.");
 
             async Task<(string Rules, JsonObject Input)> Organize(FixtureDisplayNames names, MatchPlayer[] players)
