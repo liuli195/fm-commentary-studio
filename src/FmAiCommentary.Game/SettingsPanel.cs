@@ -1435,7 +1435,7 @@ public sealed partial class MatchPlaybackProbe
                         row.RegisterCallback<PointerLeaveEvent>((Action<PointerLeaveEvent>)(_ =>
                             row.style.backgroundColor = Color.clear), TrickleDown.NoTrickleDown);
                     }
-                    var titleText = NamedVoice(entry.Id, entry.Name) ?? (favorite ? "个人音色" : "音色名称未记录");
+                    var titleText = favorite ? entry.Id : NamedVoice(entry.Id, entry.Name) ?? entry.Id;
                     var item = AddSettingsButton(row, titleText, () => { CloseProtocolMenu(); choose(entry); });
                     StyleVoicePickerButton(item);
                     AddVoiceIdHint(item, () => entry.Id);
@@ -1791,9 +1791,11 @@ public sealed partial class MatchPlaybackProbe
         var id = ((string)profile["voice"]).Trim();
         if (id.Length == 0) return "";
         var official = lastPublicVoiceCatalog.FirstOrDefault(entry => entry.Id == id);
-        var savedName = (string)settingsDraft[PluginConfiguration.PersonalVoicesKey][id]?["name"];
-        return NamedVoice(id, official?.Name) ?? NamedVoice(id, CatalogDisplayName(profile, "voiceDisplayName")) ??
-            NamedVoice(id, savedName) ?? "音色名称未记录";
+        if (NamedVoice(id, official?.Name) is { } officialName) return officialName;
+        if (id.StartsWith("S_", StringComparison.Ordinal) ||
+            (bool?)settingsDraft[PluginConfiguration.PersonalVoicesKey][id]?["favorite"] == true)
+            return id;
+        return NamedVoice(id, CatalogDisplayName(profile, "voiceDisplayName")) ?? id;
     }
 
     private static string NamedVoice(string id, string name) =>
