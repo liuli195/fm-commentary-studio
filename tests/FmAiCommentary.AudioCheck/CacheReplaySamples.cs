@@ -70,6 +70,7 @@ internal static class CacheReplaySamples
                     .Select(message => message["content"] is JsonArray content ? content[0]["text"].GetValue<string>() : message["content"].GetValue<string>()).ToArray();
             }
 
+            var beforeRosterArrives = await Write(kickoff, teams, Array.Empty<MatchPlayer>());
             var before = await Write(kickoff, teams, roster);
             var substitution = new MatchSignal(256, 3790, "EventSubstitution", team: "Home", playerText: "周淮", playerId: 3);
             var corrected = new MatchSignal(257, 3800, "EventGoalDisallowed", team: "Home", playerText: "陈澄", playerId: 1);
@@ -85,11 +86,15 @@ internal static class CacheReplaySamples
             tactical.Reset();
             var nextMatch = new MatchSnapshot(300, 0, 0, MatchMode.Highlights, Array.Empty<MatchSignal>());
             tactical.Observe(nextMatch);
-            var next = await Write(nextMatch, nextTeams, nextRoster);
+            var next = await Write(nextMatch, nextTeams, correctedRoster);
             Check(before[0] == after[0] && after[0] == next[0] && before[0].Contains("改判后的旧进球") &&
                 !before[0].Contains("峰林竞技"), $"{format}: rules must survive roster changes, opponents and the history boundary.");
             Check(before[1] == after[1] && before[1].Contains("陈澄") && !before[1].Contains("峰林竞技") &&
                 after[^1].Contains("\"球员编号\":3"), $"{format}: stable player identifiers must precede fixture facts and a lineup change belongs in the current scene.");
+            Check(beforeRosterArrives[1].EndsWith("[]") && before[1].Contains("许安") &&
+                next[1].Contains("莫平") && !next[1].Contains("许安") &&
+                next[^1].Split('\n')[1].EndsWith(",null]"),
+                $"{format}: allow the roster to arrive late and reset initial identities for the next match.");
             Check(withRemoval[1] == before[1] &&
                 withRemoval[^1].Contains("\"移除\":[{\"球队\":\"Away\",\"球员编号\":2,\"姓名\":\"许安\"}]") &&
                 withRemoval[^1].Contains("\"补充\":[{\"球队\":\"Away\",\"球员编号\":4,\"姓名\":\"莫平\"}]"),

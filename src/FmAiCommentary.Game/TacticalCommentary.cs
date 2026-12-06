@@ -205,7 +205,8 @@ internal sealed class TacticalCommentary
         var cacheable = TextModelClient.UsesDeepSeekFlashCache(model?.Model, model?.Endpoint, model?.ApiType);
         var prompt = AdaptiveLineWriter.FormatPrompt(style,
             cacheable ? sceneInstructions : sceneInstructions + "\n\n" + evidence + background, delivery, tactical: true);
-        var promptParts = cacheable ? CacheablePrompt(prompt, evidence, background, frame.Clock, promptRoster ??= playerRows, playerRows) : null;
+        if (cacheable && playerRows.Length > 0) promptRoster ??= playerRows;
+        var promptParts = cacheable ? CacheablePrompt(prompt, evidence, background, frame.Clock, promptRoster ?? playerRows, playerRows) : null;
         var output = await writer.WriteAsync(model, prompt, cancellation, explainCancellation: explainCancellation,
             finishSentRequest: finishSentRequest, promptParts: promptParts).ConfigureAwait(false);
         var draft = AdaptiveLineWriter.Parse(CommentaryScene.TacticalAnalysis, "tactics", output, out var canDeferAcrossHighlight, characterLimit);
