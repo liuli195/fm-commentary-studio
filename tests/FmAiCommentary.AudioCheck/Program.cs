@@ -19,9 +19,11 @@ if (args.SequenceEqual(new[] { "--check-cache-prompt-order" }))
     return;
 }
 
-if (args.Length == 1 && args[0] is "--cache-replay-samples" or "--cache-replay-samples-optimized" or "--cache-replay-native-background")
+if (args.Length == 1 && args[0] is "--cache-replay-samples" or "--cache-replay-samples-optimized" or "--cache-replay-native-background" or "--cache-replay-fixture-switch")
 {
-    await CacheReplaySamples.Run(args[0] != "--cache-replay-samples", nativeBackground: args[0] == "--cache-replay-native-background");
+    await CacheReplaySamples.Run(args[0] != "--cache-replay-samples",
+        nativeBackground: args[0] is "--cache-replay-native-background" or "--cache-replay-fixture-switch",
+        fixtureSwitch: args[0] == "--cache-replay-fixture-switch");
     return;
 }
 

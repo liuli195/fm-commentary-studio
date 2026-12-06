@@ -40,6 +40,9 @@ internal sealed class TacticalCommentary
     private TacticalTeamStatistics teamStatistics;
     private TacticalTeamStatistics invalidatedStatistics;
     private int lastObservedClock;
+    private PlayerIdentity[] promptRoster;
+
+    private sealed record PlayerIdentity(string 球队, int 球员编号, string 姓名);
 
     internal void ObserveStatistics(TacticalTeamStatistics statistics)
     {
@@ -94,6 +97,7 @@ internal sealed class TacticalCommentary
         statisticsBySegment.Clear();
         teamStatistics = null;
         invalidatedStatistics = null;
+        promptRoster = null;
         StatisticsRevision = 0;
         lastObservedClock = 0;
     }
@@ -158,7 +162,7 @@ internal sealed class TacticalCommentary
     {
         var characterLimit = maxCharacters ?? PluginConfiguration.DefaultTacticalAnalysisMaxCharacters;
         var previousComments = spoken.ToArray();
-        var playerRows = players.Select(player => new { 球队 = player.Side, 球员编号 = player.Id, 姓名 = player.Name }).ToArray();
+        var playerRows = players.Select(player => new PlayerIdentity(player.Side, player.Id, player.Name)).ToArray();
         var currentStatistics = CurrentStatisticsRevision(frame) > 0;
         var evidence = JsonSerializer.Serialize(new
         {
@@ -201,7 +205,7 @@ internal sealed class TacticalCommentary
         var cacheable = TextModelClient.UsesDeepSeekFlashCache(model?.Model, model?.Endpoint, model?.ApiType);
         var prompt = AdaptiveLineWriter.FormatPrompt(style,
             cacheable ? sceneInstructions : sceneInstructions + "\n\n" + evidence + background, delivery, tactical: true);
-        var promptParts = cacheable ? CacheablePrompt(prompt, evidence, background, frame.Clock) : null;
+        var promptParts = cacheable ? CacheablePrompt(prompt, evidence, background, frame.Clock, promptRoster ??= playerRows, playerRows) : null;
         var output = await writer.WriteAsync(model, prompt, cancellation, explainCancellation: explainCancellation,
             finishSentRequest: finishSentRequest, promptParts: promptParts).ConfigureAwait(false);
         var draft = AdaptiveLineWriter.Parse(CommentaryScene.TacticalAnalysis, "tactics", output, out var canDeferAcrossHighlight, characterLimit);
@@ -214,12 +218,14 @@ internal sealed class TacticalCommentary
             new SpokenLine(text), canDeferAcrossHighlight);
     }
 
-    private static IReadOnlyList<string> CacheablePrompt(string prompt, string evidence, string background, int clock)
+    private static IReadOnlyList<string> CacheablePrompt(string prompt, string evidence, string background, int clock,
+        PlayerIdentity[] initialRoster, PlayerIdentity[] currentRoster)
     {
         var current = JsonNode.Parse(evidence).AsObject();
         var fixedFacts = new JsonObject();
-        foreach (var name in new[] { "现场来源", "比赛日期", "场次编号", "赛季", "赛事编号", "主队", "客队", "赛事", "球员" })
+        foreach (var name in new[] { "现场来源", "比赛日期", "场次编号", "赛季", "赛事编号", "主队", "客队", "赛事" })
             if (current.Remove(name, out var value)) fixedFacts[name] = value;
+        current.Remove("球员");
 
         var observationColumns = new[] { "时间刻", "事件", "球队", "球员" };
         var statisticsColumns = new[] { "采样时间刻", "主队进球", "客队进球", "主队", "客队", "本场球员评分" };
@@ -243,17 +249,24 @@ internal sealed class TacticalCommentary
         if (current.Remove("已观察到的阶段走势", out var trends))
             current["已观察到的阶段走势"] = new JsonArray(trends.AsArray().Select(row => (JsonNode)TakeColumns(row.AsObject(), trendColumns)).ToArray());
         current["当前比赛分钟"] = Math.Max(1, clock / 250 + 1);
+        var removed = initialRoster.Except(currentRoster).ToArray();
+        var added = currentRoster.Except(initialRoster).ToArray();
+        current["名单变化"] = removed.Length == 0 && added.Length == 0 ? null :
+            JsonSerializer.SerializeToNode(new { 移除 = removed, 补充 = added }, readably);
         var columns = JsonSerializer.Serialize(current.Select(field => field.Key), readably);
         var statistics = JsonSerializer.Serialize(statisticsColumns, readably);
         var observationHeader = JsonSerializer.Serialize(observationColumns, readably);
-        var parts = new List<string>(Math.Min(history.Count, IndividuallyCachedHistoryRows) + 4)
+        var parts = new List<string>(Math.Min(history.Count, IndividuallyCachedHistoryRows) + 5)
         {
             prompt + "\n\n最后一条是当前现场。比分和时间以当前现场为准，有确认镜头就从原播报接话。" +
                 "旧镜头只供理解前情，和当前时刻相同的记录可以用于描述眼前动作。改判后的旧进球不能当成有效进球。" +
                 "只记录起脚的射门不补写射门结果。可自然点评并使用有依据的背景。\n" +
+                "固定球员资料只用于辨认身份。当前名单按最新的名单变化先移除、再补充，空值表示沿用固定资料；名单不能证明球员在场，换人以镜头或原播报为准。\n" +
                 "【当前现场列名】" + columns + "\n统计列：" + statistics +
                 "\n确认镜头列：" + JsonSerializer.Serialize(highlightColumns, readably) +
                 "\n阶段走势列：" + JsonSerializer.Serialize(trendColumns, readably),
+            "【固定球员资料】\n" + JsonSerializer.Serialize(initialRoster.OrderBy(player => player.球队 == "Home" ? 0 : 1)
+                .ThenBy(player => player.球员编号), readably),
             "【本场固定资料】\n" + fixedFacts.ToJsonString(readably) +
                 "\n\n【比赛镜头与统计记录】镜头列：" + observationHeader + "\n统计列：" + statistics
         };

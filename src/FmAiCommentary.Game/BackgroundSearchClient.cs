@@ -65,8 +65,8 @@ internal sealed class BackgroundSearchClient
             if (guidance == null) return JsonSerializer.Serialize(data, BackgroundLibrary.Json);
             var input = JsonSerializer.SerializeToNode(data, BackgroundLibrary.Json).AsObject();
             var ordered = new JsonObject();
-            foreach (var field in new[] { "seasonScope", "meetingScope", "teams", "competitions", "saved",
-                "season", "meetings", "players", "existing", "saveDate", "nativeSearch", "allowWeb", "checkedToday" })
+            foreach (var field in new[] { "seasonScope", "meetingScope", "saved", "season", "teams", "competitions",
+                "meetings", "players", "existing", "saveDate", "nativeSearch", "allowWeb", "checkedToday" })
                 if (input.Remove(field, out var value)) ordered[field] = value;
             input.Remove("match", out var match);
             foreach (var field in input.Select(pair => pair.Key).ToArray())

@@ -80,14 +80,22 @@ internal static class CacheReplaySamples
             var cue = new CommentaryCue(CommentaryScene.Goal, corrected.Code, current.Clock, 0) { Team = "Home", Player = "陈澄" };
             const string original = "裁判判定，陈澄进球无效。";
             var after = await Write(current, teams, nextRoster, (cue, original));
+            var correctedRoster = new[] { roster[0], new MatchPlayer(4, "Away", "莫平") };
+            var withRemoval = await Write(current, teams, correctedRoster, (cue, original));
             tactical.Reset();
             var nextMatch = new MatchSnapshot(300, 0, 0, MatchMode.Highlights, Array.Empty<MatchSignal>());
             tactical.Observe(nextMatch);
             var next = await Write(nextMatch, nextTeams, nextRoster);
             Check(before[0] == after[0] && after[0] == next[0] && before[0].Contains("改判后的旧进球") &&
                 !before[0].Contains("峰林竞技"), $"{format}: rules must survive roster changes, opponents and the history boundary.");
-            var afterHistory = after.Skip(2).SkipLast(1).ToArray();
-            Check(afterHistory.Take(255).SequenceEqual(before.Skip(2).SkipLast(1)),
+            Check(before[1] == after[1] && before[1].Contains("陈澄") && !before[1].Contains("峰林竞技") &&
+                after[^1].Contains("\"球员编号\":3"), $"{format}: stable player identifiers must precede fixture facts and a lineup change belongs in the current scene.");
+            Check(withRemoval[1] == before[1] &&
+                withRemoval[^1].Contains("\"移除\":[{\"球队\":\"Away\",\"球员编号\":2,\"姓名\":\"许安\"}]") &&
+                withRemoval[^1].Contains("\"补充\":[{\"球队\":\"Away\",\"球员编号\":4,\"姓名\":\"莫平\"}]"),
+                $"{format}: send both removal and replacement against the initial list.");
+            var afterHistory = after.Skip(3).SkipLast(1).ToArray();
+            Check(afterHistory.Take(255).SequenceEqual(before.Skip(3).SkipLast(1)),
                 $"{format}: keep earlier history in the same positions past 256 records.");
             Check(afterHistory.Length == 257 && afterHistory.Take(256).All(part => !part.Contains('\n')) &&
                 afterHistory[^1].Split('\n').Length == 2, $"{format}: retain 256 individual rows and one continuation.");
@@ -98,7 +106,7 @@ internal static class CacheReplaySamples
                 after.Any(part => part.Contains("EventSubstitution") && part.Contains("周淮")) &&
                 after[^1].Contains("[\"上半场\",3800,0,0,") && after[^1].Contains(original) &&
                 after[^1].Contains("EventGoalDisallowed") && after[^1].Contains(general) && after[^1].Contains(career) &&
-                after[1].Contains("\"球员编号\":3") && next[1].Contains("海湾竞技") && !next[1].Contains("峰林竞技") && next.Length == 3,
+                next[2].Contains("海湾竞技") && !next[2].Contains("峰林竞技") && next.Length == 4,
                 $"{format}: keep statistics, substitution, corrected score, real names and both kinds of background.");
 
             async Task<(string Rules, JsonObject Input)> Organize(FixtureDisplayNames names, MatchPlayer[] players)
@@ -120,6 +128,9 @@ internal static class CacheReplaySamples
             Check(firstBackground.Rules == nextBackground.Rules && firstBackground.Rules.Contains("本场名单中的球员为曾效力") &&
                 !firstBackground.Input["organizingGuidance"].GetValue<string>().Contains("本场名单中的球员为曾效力") &&
                 firstBackground.Input.Last().Key == "match", $"{format}: keep standing guidance ahead of varying match and web facts.");
+            Check(firstBackground.Input.Take(4).Select(field => field.Key).SequenceEqual(new[] { "seasonScope", "meetingScope", "saved", "season" }) &&
+                JsonNode.DeepEquals(firstBackground.Input["saved"], nextBackground.Input["saved"]),
+                $"{format}: keep unchanged archive data before the opponent.");
             var backgroundInput = nextBackground.Input.ToJsonString(Json);
             Check(backgroundInput.Contains("海湾竞技") && backgroundInput.Contains("周淮"), $"{format}: keep opponent and roster.");
             Check(backgroundInput.Contains("东港队"), $"{format}: keep saved history.");
@@ -144,7 +155,7 @@ internal static class CacheReplaySamples
 
     internal static async Task Run(bool optimized,
         IReadOnlyDictionary<(string Kind, string Format, int Index), string> replies = null, bool requireBackgroundPreservation = false,
-        bool nativeBackground = false)
+        bool nativeBackground = false, bool fixtureSwitch = false)
     {
         var roster = Enumerable.Range(1, 22).Select(id => new MatchPlayer(id, id <= 11 ? "Home" : "Away",
             new[] { "陈澄", "许安", "周淮", "季平", "方宁", "林松", "杜卓", "赵青", "陆远", "严嘉", "吴白",
@@ -188,8 +199,17 @@ internal static class CacheReplaySamples
                 (21750, 2, 2, "EventDefaultShot", "Away", 22),
                 (1100, 0, 0, "EventDefaultShot", "Home", 9)
             };
-            for (var i = 0; i < events.Length; i++)
+            var eventOrder = fixtureSwitch ? new[] { 0, 1, 2, 0, 1, 2, 2, 3 } : Enumerable.Range(0, events.Length).ToArray();
+            var switchReplayIndex = new[] { 0, -1, 1, 2, -1, 3, 4, 5 };
+            for (var step = 0; step < eventOrder.Length; step++)
             {
+                var i = eventOrder[step];
+                var replayIndex = fixtureSwitch ? switchReplayIndex[step] : i;
+                var changedOpponent = fixtureSwitch && step >= 3;
+                var changedRoster = fixtureSwitch && step >= 6;
+                if (fixtureSwitch && step == 3) tactical.Reset();
+                var currentTeams = changedOpponent ? new FixtureDisplayNames(teams.Home, "海湾竞技", teams.Competition) : teams;
+                var players = changedRoster ? roster.Take(21).Append(new MatchPlayer(23, "Away", "高越")).ToArray() : roster;
                 var e = events[i];
                 var player = roster[e.Player - 1];
                 var signal = new MatchSignal(i + 1, e.Clock, e.Code, team: e.Side, playerText: player.Name, playerId: player.Id);
@@ -206,16 +226,19 @@ internal static class CacheReplaySamples
                 (CommentaryCue, string)? highlight = i is 0 or 5 or 7 or 14 ? null : (cue, original);
                 if (i == 6)
                     tactical.ObserveTrend(new CommentaryCue(CommentaryScene.RepeatedChances, "sample", e.Clock, 0) { Team = "Home" });
-                if (highlight.HasValue) tactical.MarkFixedSpoken(cue, original);
+                if (highlight.HasValue && (!fixtureSwitch || step != 6)) tactical.MarkFixedSpoken(cue, original);
                 var materials = background with { Selected = background.Selected.Where(text => !text.Contains("陈澄")).Concat(
                     saved.For("2026-11-07", roster).Where(fact => fact.球员编号 == e.Player)
                         .Select(fact => $"{fact.球员}曾为{fact.效力过的球队}在联赛出场{fact.该条历史记录的联赛出场数}次。")) };
-                if (replies != null && !replies.ContainsKey(("写词", format, i))) continue;
-                using var http = Capture("写词", format, i, WriterAnswer, replies);
+                if (changedOpponent)
+                    materials = materials with { Selected = materials.Selected.Select(text => text.StartsWith("峰林竞技")
+                        ? "海湾竞技的青训队曾与海湾公立学校合办训练营。" : text) };
+                if (replayIndex < 0 || replies != null && !replies.ContainsKey(("写词", format, replayIndex))) continue;
+                using var http = Capture("写词", format, replayIndex, WriterAnswer, replies);
                 try
                 {
                     var written = await tactical.WriteAsync(new TextModelClient(http), choice, frame, e.Clock < 11250 ? "上半场" : "下半场",
-                        teams, roster, highlight: highlight, matchDate: "2026-11-07", materials: materials);
+                        currentTeams, players, highlight: highlight, matchDate: changedOpponent ? "2026-11-14" : "2026-11-07", materials: materials);
                     if (replies != null)
                         Console.WriteLine(JsonSerializer.Serialize(new { kind = "写词", format, index = i, usable = written != null, text = written?.Text }, Json));
                 }
