@@ -213,7 +213,7 @@ internal static class BackgroundGapCheck
         stage = 3;
         var noWeb = scope with { FixtureId = 104 };
         organizer.Prepare(noWeb, settings);
-        await BackgroundPreparationCheck.Until(() => log.Count(m => m.Contains("本场背景整理完成")) == 4, "No-search fallback failed to finish.");
+        await BackgroundPreparationCheck.Until(() => log.Any(m => m.Contains("背景整理未取得结果")), "No-search fallback failed to finish.");
         Check(!(await BackgroundPlaybackCheck.Write(organizer, noWeb, 0)).Contains("没有搜索的故事。") &&
             !File.ReadAllText(Path.Combine(directory, "library.json")).Contains("没有搜索的故事。") &&
             !File.ReadAllText(Path.Combine(directory, "library.json")).Contains("无网换对象及日期。"),

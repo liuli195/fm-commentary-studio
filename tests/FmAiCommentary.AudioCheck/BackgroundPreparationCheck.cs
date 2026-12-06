@@ -169,7 +169,7 @@ internal static class BackgroundPreparationCheck
         using var preparing = new MatchBackground(folder, new BackgroundSearchClient(http, ledger.BeginBackgroundSearch), log.Enqueue);
         preparing.Prepare(scope, settings);
         var finishMessage = unfinished != null ? "背景整理失败" :
-            flash && failure && scope.Saved == null ? "背景整理未取得结果" : "本场背景整理完成";
+            !supportsSearch || flash && failure && scope.Saved == null ? "背景整理未取得结果" : "本场背景整理完成";
         await Until(() => log.Any(m => m.Contains(finishMessage)), "The selected model bypassed shared background preparation: " + format);
         if (!await ledger.FlushAsync()) throw new InvalidDataException("Background usage was not saved.");
         var history = await new UsageLedger(Path.Combine(folder, "usage")).ReadMatchesAsync();
@@ -430,7 +430,7 @@ internal static class BackgroundPreparationCheck
         handler.ReleaseSecond.TrySetResult();
         if (replacementFailure != null)
         {
-            var fallback = replacementFailure == HttpStatusCode.NotImplemented ? "背景整理未取得结果" : "背景服务拒绝";
+            var fallback = replacementFailure == HttpStatusCode.ServiceUnavailable ? "背景服务拒绝" : "背景整理未取得结果";
             await Until(() => log.Any(line => line.Contains(fallback)), "The failing model did not finish.");
             background.Prepare(null, after);
             background.Prepare(null, before);
@@ -483,6 +483,9 @@ internal static class BackgroundPreparationCheck
                 Interlocked.Increment(ref ReplacementRequestCount);
                 SecondStarted.TrySetResult();
                 await ReleaseSecond.Task.WaitAsync(token);
+                if (replacementFailure == HttpStatusCode.Accepted)
+                    return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(
+                        """{"choices":[{"finish_reason":"stop","message":{"content":"{\"players\":[],\"teams\":[],\"competitions\":[],\"general\":[\"unknown-id\"],\"byPlayer\":{}}","server_tool_calls":[{"calls":[{"status":"failed","type":"deepseek_web_search","kind":"search"}]}]}}]}""") };
                 if (replacementFailure is { } status) return new HttpResponseMessage(status);
             }
             else ThirdStarted.TrySetResult();
@@ -500,6 +503,7 @@ internal static class BackgroundPreparationCheck
             await CheckSameMatchModelChange(Path.Combine(directory, "mid-match-model-switch"));
             await CheckSameMatchModelChange(Path.Combine(directory, "mid-match-model-switch-recovery"), HttpStatusCode.ServiceUnavailable);
             await CheckSameMatchModelChange(Path.Combine(directory, "mid-match-search-unavailable"), HttpStatusCode.NotImplemented);
+            await CheckSameMatchModelChange(Path.Combine(directory, "mid-match-search-invalid-selection"), HttpStatusCode.Accepted);
             await CheckRejectedSearchRetry(directory);
             foreach (var format in new[] { ModelChoice.ChatCompletions, ModelChoice.Responses, ModelChoice.AnthropicMessages })
             {

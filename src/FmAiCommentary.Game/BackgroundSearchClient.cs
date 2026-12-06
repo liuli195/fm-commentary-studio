@@ -157,7 +157,7 @@ internal sealed class BackgroundSearchClient
                     if (!searchOnly && revision == null && !(mixedDraft && (!search || searched)))
                         throw new InvalidDataException("背景整理回复超过字数。");
                     return new Reply(text, sources, searched,
-                        sources.Length == 0 && (errors > 0 || searchCount > 0), revision);
+                        sources.Length == 0 && (errors > 0 || calls > 0 || searchCount > 0), revision);
                 }, null).ConfigureAwait(false);
         });
 

@@ -265,15 +265,17 @@ internal sealed class MatchBackground : IDisposable
             if (loadOnly) return;
             var updated = previous.WithVersion(scope);
             BackgroundRevision revision = null;
+            var keptPreviousSelection = false;
             var existingCount = 0;
             if (settings != null)
             {
                 var existing = updated.Relevant(scope);
                 existingCount = existing.Length;
                 revision = await client.Organize(scope, existing, settings, utc(), report, stop.Token).ConfigureAwait(false);
-                updated = updated.Apply(scope, revision, utc());
+                updated = updated.Apply(scope, revision, utc(), out keptPreviousSelection);
             }
             else if (ReferenceEquals(updated, previous)) return;
+            var organized = revision != null && (!keptPreviousSelection || revision.SearchDeclined);
             updated.Save(directory, commit =>
             {
                 lock (gate)
@@ -282,7 +284,7 @@ internal sealed class MatchBackground : IDisposable
                     if (disposed || libraryScope?.MatchKey != scope.MatchKey || !scope.SaveStillCurrent)
                         throw new OperationCanceledException();
                     library = commit();
-                    if (revision != null && (!revision.FellBackToPrevious || revision.SearchDeclined))
+                    if (organized)
                     {
                         organizedMatches.Add(library.CanonicalMatchKey(scope));
                         organizedMatches.Add(scope.MatchKey);
@@ -292,7 +294,7 @@ internal sealed class MatchBackground : IDisposable
                 }
             });
             if (revision == null) report("已记录本次确认保存的背景库版本。");
-            else if (revision.FellBackToPrevious && !revision.SearchDeclined) report("本次背景整理未取得结果，沿用已有资料。");
+            else if (!organized) report("本次背景整理未取得结果，沿用已有资料。");
             else report($"本场背景整理完成：原有相关条目 {existingCount}，模型返回通用编号 {revision.General.Length} 个，球员清单 {revision.ByPlayer.Count} 份。");
         }
         catch (OperationCanceledException) { report("背景整理已取消或超时，沿用已有资料。"); }

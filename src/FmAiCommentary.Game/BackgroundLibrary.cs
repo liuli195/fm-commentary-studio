@@ -76,8 +76,6 @@ internal sealed record BackgroundRevision(LibraryChange[] Players, LibraryChange
     [System.Text.Json.Serialization.JsonIgnore]
     internal bool ToolFailed { get; init; }
     internal bool SearchDeclined { get; init; }
-    internal bool FellBackToPrevious => ToolFailed && Players.Length == 0 && Teams.Length == 0 &&
-        Competitions.Length == 0 && General.Length == 0 && ByPlayer.Count == 0;
 }
 internal sealed record BackgroundLibrary(Dictionary<string, LibraryEntry> Entries, Dictionary<string, BackgroundSelection> Matches)
 {
@@ -162,14 +160,19 @@ internal sealed record BackgroundLibrary(Dictionary<string, LibraryEntry> Entrie
         return playerEntries.Select(e => e.ForWriter()).Concat(saved).Concat(relevant.Values.Where(e => e.Kind != "player").Select(e => e.ForWriter()));
     }
 
-    internal BackgroundLibrary Apply(BackgroundScope scope, BackgroundRevision revision, DateTime now)
+    internal BackgroundLibrary Apply(BackgroundScope scope, BackgroundRevision revision, DateTime now, out bool keptPreviousSelection)
     {
+        keptPreviousSelection = false;
         if (revision.Players == null || revision.Teams == null || revision.Competitions == null ||
             revision.General == null || revision.ByPlayer == null)
             throw new InvalidDataException("背景整理回复缺少变更或选材清单。");
         if (!revision.WithinProseBudget(revision.Searched)) throw new InvalidDataException("背景整理正文超过字数。");
-        if (revision.FellBackToPrevious)
+        if (revision.ToolFailed && revision.Players.Length == 0 && revision.Teams.Length == 0 &&
+            revision.Competitions.Length == 0 && revision.General.Length == 0 && revision.ByPlayer.Count == 0)
+        {
+            keptPreviousSelection = true;
             return WithVersion(scope);
+        }
         var entries = new Dictionary<string, LibraryEntry>(Entries);
         var previousEntries = Relevant(scope);
         var known = previousEntries.ToDictionary(e => e.Id, e => e.Id);
@@ -225,7 +228,10 @@ internal sealed record BackgroundLibrary(Dictionary<string, LibraryEntry> Entrie
             .Select(pair => KeyValuePair.Create(pair.Key, Resolve(pair.Value)))
             .Where(pair => !revision.GameOnlyRecovery || pair.Value.Length > 0).ToDictionary(pair => pair.Key, pair => pair.Value);
         if (missingWebEvidence && general.Length == 0 && byPlayer.Values.All(ids => ids.Length == 0))
+        {
+            keptPreviousSelection = true;
             return (this with { Entries = entries }).WithVersion(scope);
+        }
         if (!Matches.TryGetValue(scope.MatchKey, out var previous))
             Matches.TryGetValue(CanonicalMatchKey(scope), out previous);
         if (revision.GameOnlyRecovery && previous != null)
