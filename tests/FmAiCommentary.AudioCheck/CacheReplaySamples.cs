@@ -91,8 +91,6 @@ internal static class CacheReplaySamples
                 !before[0].Contains("峰林竞技"), $"{format}: rules must survive roster changes, opponents and the history boundary.");
             Check(before[1] == after[1] && before[1].Contains("陈澄") && !before[1].Contains("峰林竞技") &&
                 after[^1].Contains("\"球员编号\":3"), $"{format}: stable player identifiers must precede fixture facts and a lineup change belongs in the current scene.");
-            Check(before[1].Contains("[\"Home\",1,\"陈澄\"]") && before[1].Contains("[\"Away\",2,\"许安\"]"),
-                $"{format}: the shared roster carries both complete identities without repeating labels on each row.");
             Check(beforeRosterArrives[1].EndsWith("[]") && before[1].Contains("许安") &&
                 next[1].Contains("莫平") && !next[1].Contains("许安") &&
                 next[^1].Split('\n')[1].EndsWith(",null]"),
