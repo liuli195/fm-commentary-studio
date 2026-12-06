@@ -33,8 +33,8 @@ internal static class SettingsCheck
             File.WriteAllText(path, """{"schemaVersion":3,"reasoningEffort":"LOW","routineCommentaryIntervalSeconds":32}""");
             upgraded = PluginConfiguration.Load(path);
             migrated = JsonNode.Parse(File.ReadAllText(path));
-            Check((string)migrated["reasoningEffort"] == "OFF" && upgraded.RoutineCommentaryIntervalSeconds == 32,
-                "Upgrading a previous LOW setting must switch to OFF without changing another field.");
+            Check((string)migrated["reasoningEffort"] == "LOW" && upgraded.ReasoningEffort == "LOW" && upgraded.RoutineCommentaryIntervalSeconds == 32,
+                "Upgrading must preserve the existing LOW setting and its neighboring value.");
             File.WriteAllText(path, """{"schemaVersion":3,"routineCommentaryIntervalSeconds":33}""");
             upgraded = PluginConfiguration.Load(path);
             migrated = JsonNode.Parse(File.ReadAllText(path));
@@ -44,6 +44,12 @@ internal static class SettingsCheck
             File.WriteAllText(path, migrated.ToJsonString());
             try { PluginConfiguration.Load(path); throw new Exception("A current configuration omitted its reasoning effort."); }
             catch (InvalidDataException) { }
+
+            CheckConfigurationPersistence(path, first);
+            var missingEnabled = first.Edit();
+            missingEnabled.Remove("enabled");
+            File.WriteAllText(path, missingEnabled.ToJsonString());
+            RejectConfiguration(path, "enabled", "A current configuration silently restored a removed switch.");
 
             foreach (var style in new[] { "", "旧的自定义风格。", null })
                 CheckMigration(path, style);
@@ -85,9 +91,11 @@ internal static class SettingsCheck
             (ModelChoice.ChatCompletions, "/chat/completions", """{"choices":[{"message":{"content":"好"},"finish_reason":"stop"}]}"""),
             (ModelChoice.AnthropicMessages, "/anthropic/v1/messages", """{"type":"message","role":"assistant","content":[{"type":"text","text":"好"}],"stop_reason":"end_turn"}""")
         })
+        foreach (var effort in new[] { "OFF", "LOW" })
         {
             File.WriteAllText(path, JsonSerializer.Serialize(new
             {
+                reasoningEffort = effort,
                 activeTextModel = "flash", textModels = new[]
                 { new { id = "flash", endpoint = "https://api.deepseek.com" + endpoint, model = "deepseek-flash", apiType = format, apiKey = "test" } }
             }));
@@ -97,13 +105,15 @@ internal static class SettingsCheck
             {
                 count++;
                 var body = JsonNode.Parse(await request.Content.ReadAsStringAsync());
-                var sent = format switch
+                var sent = (format, effort) switch
                 {
-                    ModelChoice.Responses => (string)body["reasoning"]?["effort"],
+                    (ModelChoice.Responses, _) => (string)body["reasoning"]?["effort"],
+                    (ModelChoice.ChatCompletions, "LOW") => (string)body["reasoning_effort"],
+                    (ModelChoice.AnthropicMessages, "LOW") => (string)body["output_config"]?["effort"],
                     _ => (string)body["thinking"]?["type"]
                 };
-                Check(sent == (format == ModelChoice.Responses ? "none" : "disabled"),
-                    "Configured OFF must travel to the model's real request field.");
+                var expected = effort == "LOW" ? "low" : format == ModelChoice.Responses ? "none" : "disabled";
+                Check(sent == expected, $"Configured {effort} must travel to the model's real request field.");
                 return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(answer) };
             }));
             var client = new TextModelClient(http);
@@ -233,6 +243,18 @@ internal static class SettingsCheck
             new BackgroundSearchSettings(alias.Model, "test", "https://PROXY.example.invalid:443/responses", ModelChoice.Responses),
             DateTime.UtcNow, _ => { }, CancellationToken.None);
         Check(backgroundRequests == 1, "Equivalent gateway addresses must share the compatibility result.");
+        var lowChoice = new ModelChoice(alias.Id, alias.Name, new JsonObject
+        {
+            ["endpoint"] = alias.Endpoint, ["model"] = alias.Model, ["apiType"] = alias.ApiType
+        }, "LOW");
+        using var lowHttp = new HttpClient(new TestHttpHandler(async request =>
+        {
+            var body = JsonNode.Parse(await request.Content.ReadAsStringAsync());
+            Check((string)body["reasoning"]?["effort"] == "low", "A cached rejection of OFF discarded an explicit LOW.");
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(complete) };
+        }));
+        Check(await new TextModelClient(lowHttp).WriteAsync(lowChoice, "同一份指令") == "好",
+            "An explicit LOW must be sent after the same service rejected OFF.");
         using var badRequest = new HttpResponseMessage(HttpStatusCode.BadRequest);
         foreach (var (field, code, message, expected) in new[]
         {
@@ -243,7 +265,7 @@ internal static class SettingsCheck
         })
         {
             using var error = JsonDocument.Parse(JsonSerializer.Serialize(new { error = new { code, message } }));
-            Check(TextModelClient.RejectsReasoningOff(badRequest, error.RootElement, field) == expected,
+            Check(TextModelClient.RejectsReasoningSetting(badRequest, error.RootElement, field) == expected,
                 $"Only a rejection that names the exact sent field should retry: {message}");
         }
 
@@ -282,7 +304,7 @@ internal static class SettingsCheck
     private static void CheckPersonalVoiceSaving(string path)
     {
         File.WriteAllText(path, """
-            {"activeVoiceProfile":"v","voiceProfiles":[{"id":"v","voice":"S_saved","voiceDisplayName":"比赛解说"}]}
+            {"activeVoiceProfile":"v","voiceProfiles":[{"id":"v","voice":"S_saved","apiKey":"test","voiceDisplayName":"比赛解说"}]}
             """);
         var config = PluginConfiguration.Load(path);
         var draft = PluginConfiguration.EditServices(config);
@@ -325,7 +347,7 @@ internal static class SettingsCheck
         Check((bool?)favorites["S_new"]?["favorite"] == false,
             "Removing a saved ID-only favorite must survive a reload.");
 
-        File.WriteAllText(path, "{}");
+        File.WriteAllText(path, """{"schemaVersion":1}""");
         config = PluginConfiguration.Load(path);
         draft = PluginConfiguration.EditServices(config);
         draft["personalVoices"]["S_new"] = new JsonObject { ["name"] = "S_new", ["favorite"] = true };
@@ -333,6 +355,52 @@ internal static class SettingsCheck
         Check(config.SelectedVoice == null && config.SelectedTextModel == null &&
             (bool)PluginConfiguration.EditServices(PluginConfiguration.Load(path))["personalVoices"]["S_new"]["favorite"],
             "Saving favorites must not require or activate unrelated services on first setup.");
+    }
+
+    private static void CheckConfigurationPersistence(string path, PluginConfiguration first)
+    {
+        var old = first.Edit();
+        old["schemaVersion"] = 1;
+        old["libraryStyle"] = "仍可用的旧录音风格";
+        old["starterLibraryKey"] = new string('a', 64);
+        old["textModels"][0]["endpoint"] = "http://localhost/write";
+        old["textModels"][0]["model"] = "existing-writer";
+        old["activeTextModel"] = "text-primary";
+        File.WriteAllText(path, old.ToJsonString());
+        var migrated = PluginConfiguration.Load(path);
+        Check(migrated.LibraryStyle == "仍可用的旧录音风格" && migrated.StarterLibraryKey == new string('a', 64),
+            "Migration replaced an explicit recording library.");
+        var unchanged = File.ReadAllText(path);
+        PluginConfiguration.Load(path);
+        Check(File.ReadAllText(path) == unchanged, "A second load rewrote a migrated configuration.");
+        var missingVersion = migrated.Edit();
+        missingVersion.Remove("schemaVersion");
+        File.WriteAllText(path, missingVersion.ToJsonString());
+        RejectConfiguration(path, "schemaVersion", "Missing current version was mistaken for an old configuration.");
+        var invalid = migrated.Edit();
+        invalid["voiceRebuild"] = "not an object";
+        File.WriteAllText(path, invalid.ToJsonString());
+        RejectConfiguration(path, "voiceRebuild", "An invalid rebuild plan was treated as no plan.");
+        invalid["voiceRebuild"] = null;
+        invalid["textModels"][0]["modelDisplayName"] = 123;
+        File.WriteAllText(path, invalid.ToJsonString());
+        RejectConfiguration(path, "textModels[0].modelDisplayName", "A malformed model display name was ignored.");
+        invalid["textModels"][0]["modelDisplayName"] = null;
+        invalid["textModels"][0]["apiType"] = ModelChoice.AnthropicMessages;
+        File.WriteAllText(path, invalid.ToJsonString());
+        RejectConfiguration(path, "apiKey", "An active messages model was accepted without credentials.");
+    }
+
+    private static void RejectConfiguration(string path, string field, string failure)
+    {
+        var original = File.ReadAllText(path);
+        try { PluginConfiguration.Load(path); }
+        catch (InvalidDataException error)
+        {
+            Check(error.Message.Contains(field) && File.ReadAllText(path) == original, failure);
+            return;
+        }
+        throw new InvalidDataException(failure);
     }
 
     private static void CheckOptionalModelFields(string path)
@@ -399,7 +467,12 @@ internal static class SettingsCheck
         Check(saved.ActiveVoiceProfile == "two" && saved.SelectedTextModel == null, "Switching voices must allow an unconfigured writer.");
         draft = PluginConfiguration.EditServices(saved);
         draft["textModels"][0]["model"] = "缺少地址";
-        try { saved.SaveSettings(path, draft, saveServices: true); throw new Exception("Incomplete edited writer was accepted."); }
+        saved = saved.SaveSettings(path, draft, saveServices: true);
+        Check(saved.SelectedTextModel == null && saved.TextModels[0].Model == "缺少地址",
+            "An incomplete profile may remain a draft while it is explicitly unselected.");
+        draft = PluginConfiguration.EditServices(saved);
+        draft["activeTextModel"] = "text-primary";
+        try { saved.SaveSettings(path, draft, saveServices: true); throw new Exception("Incomplete writer was activated."); }
         catch (InvalidDataException) { }
         draft = PluginConfiguration.EditServices(saved);
         draft["commentaryStyle"] = "窗口中编辑的风格。";
@@ -413,9 +486,17 @@ internal static class SettingsCheck
         external["activeVoiceProfile"] = "";
         File.WriteAllText(path, external.ToJsonString());
         var withoutSelection = PluginConfiguration.Load(path);
-        var suggested = withoutSelection.SaveSettings(path, PluginConfiguration.EditServices(withoutSelection), saveServices: true);
-        Check(suggested.ActiveVoiceProfile == "one" && suggested.SelectedTextModel == null,
-            "Saving the displayed, complete voice should activate it while leaving the empty writer inactive.");
+        var otherDraft = PluginConfiguration.EditServices(withoutSelection);
+        otherDraft["textModels"][0]["endpoint"] = "http://localhost/write";
+        otherDraft["textModels"][0]["model"] = "configured-writer";
+        otherDraft["activeTextModel"] = "text-primary";
+        var suggested = withoutSelection.SaveSettings(path, otherDraft, saveServices: true);
+        Check(suggested.ActiveVoiceProfile == "" && suggested.SelectedTextModel?.Id == "text-primary",
+            "Saving a writer must leave an explicitly unselected voice inactive.");
+        var voiceDraft = PluginConfiguration.EditServices(suggested);
+        voiceDraft["activeVoiceProfile"] = "one";
+        Check(suggested.SaveSettings(path, voiceDraft, saveServices: true).ActiveVoiceProfile == "one",
+            "An explicit selection must activate the complete voice.");
     }
 
     private static void CheckWriterProfileManagement(string path)
@@ -430,7 +511,7 @@ internal static class SettingsCheck
             "Deleting only an unselected writer must be saved.");
         draft = PluginConfiguration.EditServices(config);
         draft["textModels"][0]["name"] = "比赛解说";
-        draft["textModels"].AsArray().Add(JsonNode.Parse("""{"id":"c","name":"另一配置","endpoint":"https://example.invalid/v1/responses","model":"three","apiType":"responses","apiKey":""}"""));
+        draft["textModels"].AsArray().Add(JsonNode.Parse("""{"id":"c","name":"另一配置","endpoint":"https://example.invalid/v1/responses","model":"three","apiType":"responses","apiKey":"","modelDisplayName":null}"""));
         draft["activeTextModel"] = "c";
         config.SaveSettings(path, draft, saveServices: true);
         config = PluginConfiguration.Load(path);
@@ -549,7 +630,7 @@ internal static class SettingsCheck
         var draft = PluginConfiguration.EditServices(config);
         draft["commentaryStyle"] = "第一种风格。";
         config = config.SaveSettings(path, draft, saveServices: false);
-        Check(!config.Edit().ContainsKey("voiceRebuild"), "Saving only the style must not schedule a rebuild.");
+        Check(config.Edit()["voiceRebuild"] == null, "Saving only the style must not schedule a rebuild.");
         draft = PluginConfiguration.EditServices(config);
         draft["commentaryStyle"] = "第二种风格。";
         var plan = VoiceRebuildPlan.Create("第二种风格。", config.SelectedTextModel, config.SelectedVoice,
@@ -557,11 +638,21 @@ internal static class SettingsCheck
         config.SaveSettings(path, draft, saveServices: false, rebuild: plan);
         config = PluginConfiguration.Load(path);
         var savedPlan = config.Edit()["voiceRebuild"]?.Deserialize<VoiceRebuildPlan>();
+        var completedInput = File.ReadAllText(path);
+        File.WriteAllText(path, "{");
+        try { config.FinishVoiceRebuild(path, plan); throw new Exception("A broken settings file was overwritten."); }
+        catch (InvalidDataException)
+        {
+            Check(File.ReadAllText(path) == "{" && config.VoiceRebuild?.Key == plan.Key,
+                "A failed finish must keep the existing job and edited file.");
+        }
+        File.WriteAllText(path, completedInput);
         Check(savedPlan != null && savedPlan.Key == plan.Key && savedPlan.Additional.Length == 1 &&
             config.StarterLibraryKey == originalKey && config.CommentaryStyle == plan.Style,
             "A confirmed rebuild must persist once and leave the old library active until it is ready.");
         var root = Path.GetDirectoryName(path);
         var legacyConfig = config.Edit();
+        legacyConfig["schemaVersion"] = 4;
         var writer = config.SelectedTextModel;
         var voice = config.SelectedVoice;
         legacyConfig["voiceRebuild"] = JsonSerializer.SerializeToNode(plan with

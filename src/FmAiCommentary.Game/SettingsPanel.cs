@@ -1107,7 +1107,8 @@ public sealed partial class MatchPlaybackProbe
     private JsonObject RenderModelChoice(VisualElement parent, string title, string listKey, string activeKey, ModelChoices kind)
     {
         var rows = settingsDraft[listKey].AsArray().Select(item => item.AsObject()).ToArray();
-        var selected = rows.Single(row => row["id"].GetValue<string>() == settingsDraft[activeKey].GetValue<string>());
+        var active = settingsDraft[activeKey].GetValue<string>();
+        var selected = rows.FirstOrDefault(row => row["id"].GetValue<string>() == active) ?? rows[0];
         var titleRow = SettingsBar(parent);
         titleRow.style.justifyContent = Justify.FlexStart;
         titleRow.style.alignItems = Align.FlexStart;
@@ -1131,11 +1132,11 @@ public sealed partial class MatchPlaybackProbe
             product.style.flexShrink = 0;
             product.style.height = product.style.minHeight = 20.15f;
             product.style.marginTop = 5;
-            if (rows.Length > 1)
+            if (rows.Length > 1 || active == "")
             {
                 Button chooser = null;
-                chooser = AddSettingsButton(parent, selected["name"].GetValue<string>() + "  ▾", () =>
-                    OpenSettingsMenu(chooser, rows.Select(row => (ProfileName(rows, row), ReferenceEquals(row, selected), (Action)(() =>
+                chooser = AddSettingsButton(parent, "", () =>
+                    OpenSettingsMenu(chooser, rows.Select(row => (ProfileName(rows, row), (string)row["id"] == active, (Action)(() =>
                     {
                         settingsDraft[activeKey] = row["id"].GetValue<string>();
                         MarkSettingsEdited();
@@ -1143,6 +1144,11 @@ public sealed partial class MatchPlaybackProbe
                         RenderSettings();
                     })))));
                 StyleSettingsField(chooser, chooser);
+                chooser.style.flexDirection = FlexDirection.Row;
+                chooser.style.justifyContent = Justify.SpaceBetween;
+                chooser.style.paddingLeft = chooser.style.paddingRight = 11;
+                AddUsageText(chooser, active == "" ? "未选择" : ProfileName(rows, selected), left: true, fontSize: 15);
+                chooser.Add(SettingsChevron());
             }
         }
         if (kind == ModelChoices.Text)
@@ -1154,7 +1160,7 @@ public sealed partial class MatchPlaybackProbe
             chooser = AddSettingsButton(controls, "", () =>
                 OpenSettingsMenu(chooser, rows.Select(row => (
                     ProfileName(rows, row),
-                    ReferenceEquals(row, selected), (Action)(() =>
+                    (string)row["id"] == active, (Action)(() =>
                     {
                         settingsDraft[activeKey] = row["id"].GetValue<string>();
                         MarkSettingsEdited();
@@ -1172,7 +1178,7 @@ public sealed partial class MatchPlaybackProbe
             chooser.style.marginLeft = chooser.style.marginTop = chooser.style.marginBottom = 0;
             chooser.style.marginRight = 4;
             chooser.style.paddingLeft = chooser.style.paddingRight = 11;
-            var name = AddUsageText(chooser, ProfileName(rows, selected), left: true, fontSize: 15);
+            var name = AddUsageText(chooser, active == "" ? "未选择" : ProfileName(rows, selected), left: true, fontSize: 15);
             name.style.whiteSpace = WhiteSpace.NoWrap;
             name.style.overflow = Overflow.Hidden;
             name.style.textOverflow = TextOverflow.Ellipsis;
@@ -1239,7 +1245,8 @@ public sealed partial class MatchPlaybackProbe
                 var id = Guid.NewGuid().ToString("N");
                 settingsDraft["textModels"].AsArray().Add(new JsonObject
                 {
-                    ["id"] = id, ["name"] = name, ["endpoint"] = "", ["model"] = "", ["apiKey"] = "", ["apiType"] = ModelChoice.Responses
+                    ["id"] = id, ["name"] = name, ["endpoint"] = "", ["model"] = "", ["modelDisplayName"] = null,
+                    ["apiKey"] = "", ["apiType"] = ModelChoice.Responses
                 });
                 settingsDraft["activeTextModel"] = id;
             }
@@ -1607,7 +1614,7 @@ public sealed partial class MatchPlaybackProbe
         void Choose(CatalogModel model)
         {
             row[valueKey] = model.Id;
-            if (model.Name == model.Id || string.IsNullOrWhiteSpace(model.Name)) row.Remove(nameKey);
+            if (model.Name == model.Id || string.IsNullOrWhiteSpace(model.Name)) row[nameKey] = null;
             else row[nameKey] = model.Name;
             input.value = voiceCatalog ? VoiceFieldLabel(row) : model.Name;
             MarkSettingsEdited();
@@ -1784,13 +1791,13 @@ public sealed partial class MatchPlaybackProbe
             var displayValue = key == "voice" ? VoiceFieldLabel(row) : displayKey == null ? null : CatalogDisplayName(row, displayKey);
             if (row[key].GetValue<string>() == input.value || displayValue == input.value) continue;
             row[key] = input.value;
-            if (displayKey != null) row.Remove(displayKey);
+            if (displayKey != null) row[displayKey] = null;
             if ((key is "endpoint" or "apiKey") && row.Parent == settingsDraft["textModels"] &&
                 CatalogDisplayName(row, "modelDisplayName") is { } oldName)
             {
                 var modelBox = settingsInputs.FirstOrDefault(entry => ReferenceEquals(entry.Row, row) && entry.Key == "model").Input;
                 if (modelBox != null && modelBox.value == oldName) modelBox.value = row["model"].GetValue<string>();
-                row.Remove("modelDisplayName");
+                row["modelDisplayName"] = null;
                 CancelModelCatalog();
             }
             MarkSettingsEdited(style: key == "commentaryStyle");

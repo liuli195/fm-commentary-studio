@@ -385,7 +385,7 @@ internal static class TacticalFollowUpCheck
         {
             foreach (var (json, seconds) in new[]
             {
-                ("{}", 1.0),
+                ("""{"schemaVersion":1}""", 1.0),
                 ("""{"highlightFollowUpWindowSeconds":0.75}""", 0.75),
             })
             {

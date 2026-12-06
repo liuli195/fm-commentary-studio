@@ -72,6 +72,8 @@ internal sealed class PluginConfiguration
     internal string StarterLibraryKey { get; }
     internal VoiceRebuildPlan VoiceRebuild { get; }
     private readonly JsonObject document;
+    private string savedContents;
+    private static readonly object WriteGate = new();
     private static readonly JsonObject Defaults = LoadTemplate();
     internal static string DefaultStyle => Read<string>(Defaults, "commentaryStyle");
 
@@ -99,10 +101,15 @@ internal sealed class PluginConfiguration
     private PluginConfiguration(JsonObject root)
     {
         document = root;
+        RequireFields(root, Defaults, "");
+        if (root["backgroundSearch"] is not JsonObject search) throw new InvalidDataException("backgroundSearch 必须是一组设置。");
+        RequireFields(search, Defaults["backgroundSearch"].AsObject(), "backgroundSearch.");
+        CheckRows(root, "textModels");
+        CheckRows(root, "voiceProfiles");
         Enabled = Read<bool>(root, "enabled");
         ReasoningEffort = Read<string>(root, "reasoningEffort");
-        if (ReasoningEffort != DefaultReasoningEffort)
-            throw new InvalidDataException($"reasoningEffort 必须为 {DefaultReasoningEffort}。");
+        if (ReasoningEffort is not ("OFF" or "LOW"))
+            throw new InvalidDataException("reasoningEffort 必须为 OFF（关闭）或 LOW（低）。");
         RoutineCommentaryIntervalSeconds = ReadInterval(root, "routineCommentaryIntervalSeconds");
         StateOfPlayIntervalSeconds = ReadInterval(root, "stateOfPlayIntervalSeconds");
         TacticalAnalysisIntervalSeconds = ReadInterval(root, "tacticalAnalysisIntervalSeconds");
@@ -119,12 +126,15 @@ internal sealed class PluginConfiguration
             throw new InvalidDataException("请填写解说风格。");
         LibraryStyle = Read<string>(root, "libraryStyle");
         StarterLibraryKey = Read<string>(root, "starterLibraryKey");
-        if (root["voiceRebuild"] is JsonObject pending)
+        if (root["voiceRebuild"] != null)
         {
-            VoiceRebuild = pending.Deserialize<VoiceRebuildPlan>();
+            try { VoiceRebuild = root["voiceRebuild"].Deserialize<VoiceRebuildPlan>(); }
+            catch (JsonException error) { throw new InvalidDataException("voiceRebuild 的录音重录记录格式无效。", error); }
             if (VoiceRebuild?.Key is not { Length: 64 } rebuildKey || !rebuildKey.All(Uri.IsHexDigit) ||
-                VoiceRebuild.Additional == null || VoiceRebuild.Additional.Length > 10000 || string.IsNullOrWhiteSpace(VoiceRebuild.Style))
-                throw new InvalidDataException("录音重录记录无效。");
+                string.IsNullOrWhiteSpace(VoiceRebuild.Style) || string.IsNullOrWhiteSpace(VoiceRebuild.Writer) ||
+                string.IsNullOrWhiteSpace(VoiceRebuild.Voice) || !ValidRebuildLines(VoiceRebuild.Additional) ||
+                VoiceRebuild.Repair != null && !ValidRebuildLines(VoiceRebuild.Repair))
+                throw new InvalidDataException("voiceRebuild 的录音重录记录无效。");
         }
         if (StarterLibraryKey.Length > 0 && (StarterLibraryKey.Length != 64 ||
             !StarterLibraryKey.All(Uri.IsHexDigit)))
@@ -175,12 +185,10 @@ internal sealed class PluginConfiguration
                 uri.Scheme is not ("http" or "https") || uri.Host.Length == 0))
                 throw new InvalidDataException("请填写有效的解说模型服务地址。");
         }
-        if (VoiceRebuild is { } pendingPlan)
-        {
-            VoiceRebuild = pendingPlan.UpgradeServiceIdentity(SelectedTextModel, SelectedVoice);
-            if (VoiceRebuild != pendingPlan) root["voiceRebuild"] = JsonSerializer.SerializeToNode(VoiceRebuild);
-        }
-        if (root["backgroundSearch"] is not JsonObject search) throw new InvalidDataException("backgroundSearch 必须是一组设置。");
+        if (SelectedTextModel is { } writer && ServiceError(writer, ModelChoices.Text) is { } writerError)
+            throw new InvalidDataException(writerError);
+        if (SelectedVoice is { } selectedVoice && ServiceError(selectedVoice, ModelChoices.Voice) is { } voiceError)
+            throw new InvalidDataException(voiceError);
         if (Read<bool>(search, "enabled") && SelectedTextModel is { Endpoint.Length: > 0, Model.Length: > 0 } selected)
             BackgroundSearch = new(selected.Model, selected.ApiKey, selected.Endpoint, selected.ApiType, ReasoningEffort);
     }
@@ -188,18 +196,16 @@ internal sealed class PluginConfiguration
     internal static JsonObject EditServices(PluginConfiguration config)
     {
         var draft = config.Edit();
-        foreach (var (listKey, activeKey) in new[] { ("textModels", "activeTextModel"), ("voiceProfiles", "activeVoiceProfile") })
+        foreach (var listKey in new[] { "textModels", "voiceProfiles" })
         {
             var rows = draft[listKey].AsArray();
             if (rows.Count == 0) rows.Add(Copy(Defaults[listKey][0]));
-            if (Read<string>(draft, activeKey).Length == 0)
-                draft[activeKey] = Read<string>(rows[0].AsObject(), "id");
         }
         return draft;
     }
 
     internal JsonObject Edit() => Copy(document).AsObject();
-    private static JsonNode Copy(JsonNode value) => JsonNode.Parse(value.ToJsonString());
+    private static JsonNode Copy(JsonNode value) => value == null ? null : JsonNode.Parse(value.ToJsonString());
 
     internal static bool IsVoiceId(string value) => System.Text.RegularExpressions.Regex.IsMatch(value, @"\A[A-Za-z0-9_-]+\z");
 
@@ -263,30 +269,81 @@ internal sealed class PluginConfiguration
         throw new InvalidDataException($"{key} 的值无效。");
     }
 
+    private static bool ValidRebuildLines(RebuildRecording[] lines) => lines is { Length: <= 10000 } &&
+        lines.All(line => line != null && !string.IsNullOrWhiteSpace(line.Line.Text) && Enum.IsDefined(typeof(CommentaryScene), line.Line.Scene));
+
+    private static void RequireFields(JsonObject root, JsonObject sample, string prefix)
+    {
+        foreach (var field in sample)
+            if (!root.ContainsKey(field.Key))
+                throw new InvalidDataException($"配置缺少 {prefix}{field.Key}。");
+    }
+
+    private static void CheckRows(JsonObject root, string section)
+    {
+        if (root[section] is not JsonArray list) throw new InvalidDataException($"{section} 必须是列表。");
+        for (var index = 0; index < list.Count; index++)
+        {
+            var prefix = $"{section}[{index}].";
+            if (list[index] is not JsonObject row) throw new InvalidDataException($"{section}[{index}] 必须是一组设置。");
+            var sample = Defaults[section][0].AsObject();
+            RequireFields(row, sample, prefix);
+            foreach (var field in sample)
+                if ((field.Value != null || row[field.Key] != null) &&
+                    (row[field.Key] is not JsonValue value || !value.TryGetValue<string>(out _)))
+                    throw new InvalidDataException($"{prefix}{field.Key} 必须是文字。");
+            if (string.IsNullOrWhiteSpace((string)row["name"]))
+                throw new InvalidDataException($"{prefix}name 不能为空。");
+        }
+    }
+
+    private static string ServiceError(ModelChoice choice, ModelChoices kind)
+    {
+        if (kind == ModelChoices.Voice)
+            return choice.Voice.Length == 0 || string.IsNullOrWhiteSpace(choice.ApiKey)
+                ? "voiceProfiles：当前配音配置必须填写 voice（音色编号）和 apiKey（密钥）。" : null;
+        if (choice.Endpoint.Length == 0 || choice.Model.Length == 0)
+            return "textModels：当前解说配置必须填写 endpoint（服务地址）和 model（模型名称）。";
+        return choice.ApiType == ModelChoice.AnthropicMessages && string.IsNullOrWhiteSpace(choice.ApiKey)
+            ? "textModels：消息接口必须填写 apiKey（访问密钥）。" : null;
+    }
+
     internal static PluginConfiguration Load(string path, ReadyStarterProfile ready = null)
     {
-        var exists = File.Exists(path);
-        var root = ReadFile(path);
-        var original = root.ToJsonString();
+        var original = ReadContents(path);
+        if (original == null) return Save(path, Copy(Defaults).AsObject(), null);
+        var root = ReadFile(original);
+        if (!root.ContainsKey("schemaVersion") &&
+            (Defaults.Where(field => field.Key != "schemaVersion").All(field => root.ContainsKey(field.Key)) ||
+             !root.Any(field => Defaults.ContainsKey(field.Key) || field.Key is "matchStreamingBudgetYuan" or "tacticalAnalysisMaxCharacters")))
+            throw new InvalidDataException("无法识别缺少 schemaVersion 的配置，请检查版本号。");
         var version = root.ContainsKey("schemaVersion") ? Read<int>(root, "schemaVersion") : 1;
         var currentVersion = Read<int>(Defaults, "schemaVersion");
         var old = version == 1;
         if (version < 1 || version > currentVersion)
             throw new InvalidDataException("配置文件版本无法识别。");
         if (version == currentVersion)
-            Read<string>(root, "reasoningEffort");
-        if (version < currentVersion && root.ContainsKey("reasoningEffort") && Read<string>(root, "reasoningEffort") == "LOW")
-            root["reasoningEffort"] = Copy(Defaults["reasoningEffort"]);
+        {
+            foreach (var oldKey in new[] { "matchStreamingBudgetYuan", "tacticalAnalysisMaxCharacters", "nameLibraryCapacityMb", "repeatWindowMatches", "averageRepeatsTarget" })
+                if (root.ContainsKey(oldKey)) throw new InvalidDataException($"当前版配置不再使用 {oldKey}。");
+            if (root["voiceProfiles"] is JsonArray voices && voices.Any(voice => voice is JsonObject row && row.ContainsKey("endpoint")))
+                throw new InvalidDataException("当前版配音配置请使用 libraryOrigin（录音库归属）。");
+            return new PluginConfiguration(root) { savedContents = original };
+        }
+        var deriveLibraryKey = old && !root.ContainsKey("starterLibraryKey");
+        var hadPersonalVoices = root.ContainsKey(PersonalVoicesKey);
         root["schemaVersion"] = currentVersion;
         if (old)
         {
             var oldStyle = root["commentaryStyle"] == null ? "" : Read<string>(root, "commentaryStyle").Trim();
-            root["libraryStyle"] = oldStyle;
+            if (!root.ContainsKey("libraryStyle")) root["libraryStyle"] = oldStyle;
             if (oldStyle.Length == 0) root["commentaryStyle"] = DefaultStyle;
         }
         ConvertLegacy(root, "matchStreamingBudgetYuan", "matchStreamingBudgetCharacters",
             amount => decimal.Floor(amount / MatchStreamingBudget.YuanPerCharacter), false);
         ConvertLegacy(root, "tacticalAnalysisMaxCharacters", "tacticalAnalysisMaxBillableCharacters", amount => amount * 2, true);
+        foreach (var retired in new[] { "nameLibraryCapacityMb", "repeatWindowMatches", "averageRepeatsTarget" })
+            root.Remove(retired);
         foreach (var pair in Defaults)
             if (!root.ContainsKey(pair.Key)) root[pair.Key] = Copy(pair.Value);
         if (root["backgroundSearch"] is not JsonObject search)
@@ -312,12 +369,11 @@ internal sealed class PluginConfiguration
                 {
                     if (!row.ContainsKey(field.Key) || old && row[field.Key] == null)
                         row[field.Key] = field.Key == "name" ? JsonValue.Create(id) : Copy(field.Value);
-                    Read<string>(row, field.Key);
                 }
                 if (string.IsNullOrWhiteSpace(Read<string>(row, "name"))) row["name"] = id;
             }
         }
-        if (!root.ContainsKey(PersonalVoicesKey))
+        if (!hadPersonalVoices)
         {
             var names = new JsonObject();
             root[PersonalVoicesKey] = names;
@@ -331,13 +387,22 @@ internal sealed class PluginConfiguration
             }
         }
         var config = new PluginConfiguration(root);
-        if (old && config.SelectedTextModel is { } writer)
+        if (deriveLibraryKey && config.SelectedTextModel is { } writer)
         {
             var folder = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(path)), "starter-drafts");
             root["starterLibraryKey"] = StarterDrafts.ResolveKey(folder, writer, config.TextModels, config.LibraryStyle, ready);
             config = new PluginConfiguration(root);
         }
-        if (!exists || original != root.ToJsonString()) Write(path, root);
+        if (config.VoiceRebuild is { } pending)
+        {
+            var upgraded = pending.UpgradeServiceIdentity(config.SelectedTextModel, config.SelectedVoice);
+            if (upgraded != pending)
+            {
+                root["voiceRebuild"] = JsonSerializer.SerializeToNode(upgraded);
+                config = new PluginConfiguration(root);
+            }
+        }
+        config.savedContents = Write(path, root, original);
         return config;
     }
 
@@ -364,13 +429,10 @@ internal sealed class PluginConfiguration
         if (!saveServices) next["commentaryStyle"] = Read<string>(draft, "commentaryStyle");
         if (VoiceRebuild is { SwitchesVoice: false } && !saveServices &&
             VoiceRebuild.Style != Read<string>(next, "commentaryStyle").Trim())
-            next.Remove("voiceRebuild");
+            next["voiceRebuild"] = null;
         if (saveServices && (!favoritesChanged || ServiceProfilesChanged(draft, EditServices(this))))
         {
             var form = EditServices(this);
-            var firstSetup = ActiveTextModel == "" && ActiveVoiceProfile == "" &&
-                TextModels.All(model => model.Model == "" && model.Endpoint == "") &&
-                VoiceProfiles.All(voice => voice.Voice == "" && voice.ApiKey == "");
             ApplyService("textModels", "activeTextModel", ModelChoices.Text);
             ApplyService("voiceProfiles", "activeVoiceProfile", ModelChoices.Voice);
             RememberVoiceProfileNames(next);
@@ -378,7 +440,7 @@ internal sealed class PluginConfiguration
             {
                 var services = new PluginConfiguration(next);
                 if (!VoiceRebuild.Matches(services.SelectedTextModel, services.SelectedVoice))
-                    next.Remove("voiceRebuild");
+                    next["voiceRebuild"] = null;
             }
 
             void ApplyService(string listKey, string activeKey, ModelChoices kind)
@@ -390,20 +452,13 @@ internal sealed class PluginConfiguration
                 foreach (var row in draft[listKey].AsArray().Select(node => node.AsObject()))
                 {
                     var id = Read<string>(row, "id");
+                    if (id != selected) continue;
                     var changed = !originalRows.TryGetValue(id, out var before) || before.ToJsonString() != row.ToJsonString();
-                    var required = kind == ModelChoices.Text ? ("endpoint", "model") : ("voice", "apiKey");
-                    var complete = !string.IsNullOrWhiteSpace(Read<string>(row, required.Item1)) &&
-                        !string.IsNullOrWhiteSpace(Read<string>(row, required.Item2));
-                    var missingWriterKey = kind == ModelChoices.Text && Read<string>(row, "apiType").Trim() == ModelChoice.AnthropicMessages &&
-                        string.IsNullOrWhiteSpace(Read<string>(row, "apiKey"));
-                    complete &= !missingWriterKey;
-                    if (id == selected && complete && Read<string>(document, activeKey) == "") changedSelection = true;
-                    if (!complete && (changed || id == selected && (changedSelection || firstSetup)))
-                        throw new InvalidDataException(missingWriterKey ? "请填写解说模型的访问密钥。" :
-                            kind == ModelChoices.Text ? "请填写解说模型的服务地址和模型名称。" :
-                            "请填写配音模型的音色编号和配音密钥。");
+                    var choice = new ModelChoice(id, Read<string>(row, "name"), row);
+                    if ((changed || changedSelection) && ServiceError(choice, kind) is { } error)
+                        throw new InvalidDataException(error);
                 }
-                if (!firstSetup && !changedRows && !changedSelection) return;
+                if (!changedRows && !changedSelection) return;
                 next[listKey] = Copy(draft[listKey]);
                 next[activeKey] = selected;
             }
@@ -422,38 +477,60 @@ internal sealed class PluginConfiguration
             next["starterLibraryKey"] = reuseLibraryKey;
             if (!saveServices) next["libraryStyle"] = VoiceLibraryReuse.EffectiveStyle(Read<string>(next, "commentaryStyle"));
         }
-        if (!File.Exists(path) || ReadFile(path).ToJsonString() != document.ToJsonString())
-            throw new InvalidDataException("配置文件已在面板外更改，请重新打开设置后再保存。");
-        return Save(path, next);
+        return Save(path, next, savedContents);
     }
 
     internal PluginConfiguration FinishVoiceRebuild(string path, VoiceRebuildPlan completed)
     {
-        if (VoiceRebuild?.Key != completed.Key || !completed.Matches(SelectedTextModel, SelectedVoice) ||
-            !File.Exists(path) || ReadFile(path).ToJsonString() != document.ToJsonString())
+        if (VoiceRebuild?.Key != completed.Key || !completed.Matches(SelectedTextModel, SelectedVoice))
             throw new InvalidDataException("录音已准备好，配置已变化，暂未切换录音库。");
         var next = Edit();
         next["starterLibraryKey"] = completed.Key;
         next["libraryStyle"] = completed.Style;
-        next.Remove("voiceRebuild");
-        return Save(path, next);
+        next["voiceRebuild"] = null;
+        return Save(path, next, savedContents);
     }
 
-    private static PluginConfiguration Save(string path, JsonObject root)
+    private static PluginConfiguration Save(string path, JsonObject root, string expected)
     {
         var updated = new PluginConfiguration(root);
-        Write(path, root);
+        updated.savedContents = Write(path, root, expected);
         return updated;
     }
 
-    private static void Write(string path, JsonObject root)
+    private static string Write(string path, JsonObject root, string expected)
     {
-        var temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        var staged = path + "." + Guid.NewGuid().ToString("N");
+        var temporary = staged + ".tmp";
+        var previous = staged + ".recovery";
+        var displaced = staged + ".overlap";
+        var contents = root.ToJsonString(Formatting) + Environment.NewLine;
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path)));
-            File.WriteAllText(temporary, root.ToJsonString(Formatting) + Environment.NewLine);
-            File.Move(temporary, path, overwrite: true);
+            File.WriteAllText(temporary, contents);
+            lock (WriteGate)
+            {
+                if (ReadContents(path) != expected) throw SettingsChanged();
+                if (expected == null)
+                {
+                    File.Move(temporary, path);
+                    return contents;
+                }
+                // Retain the exact file displaced at commit, including edits made after the comparison.
+                File.Replace(temporary, path, previous);
+                if (ReadContents(previous) == expected)
+                {
+                    File.Delete(previous);
+                    return contents;
+                }
+                if (ReadContents(path) == contents)
+                {
+                    File.Replace(previous, path, displaced);
+                    if (ReadContents(displaced) == contents) File.Delete(displaced);
+                }
+                throw SettingsChanged(File.Exists(previous) ? previous : File.Exists(displaced) ? displaced : null);
+            }
         }
         finally
         {
@@ -461,19 +538,35 @@ internal sealed class PluginConfiguration
         }
     }
 
+    private static InvalidDataException SettingsChanged(string recovery = null) => new(
+        "配置文件已在面板外更改，请重新打开设置后再保存。" +
+        (recovery == null ? "" : $" 同时写入的版本已保存在 {Path.GetFileName(recovery)}。"));
+
     internal static PluginConfiguration Select(string path, ModelChoices kind, string id)
     {
-        var root = Load(path).Edit();
+        var current = Load(path);
+        var root = current.Edit();
         root[kind == ModelChoices.Text ? "activeTextModel" : "activeVoiceProfile"] = id;
-        return Save(path, root);
+        return Save(path, root, current.savedContents);
     }
 
-    private static JsonObject ReadFile(string path)
+    private static string ReadContents(string path)
     {
-        if (!File.Exists(path))
-            return new JsonObject();
-        return JsonNode.Parse(File.ReadAllText(path)) as JsonObject
-            ?? throw new InvalidDataException("插件配置的最外层必须是一个对象。");
+        try { return File.ReadAllText(path); }
+        catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException) { return null; }
+    }
+
+    private static JsonObject ReadFile(string contents)
+    {
+        try
+        {
+            return JsonNode.Parse(contents) as JsonObject
+                ?? throw new InvalidDataException("插件配置的最外层必须是一个对象。");
+        }
+        catch (JsonException error)
+        {
+            throw new InvalidDataException("插件配置的文件格式不完整，请检查配置文件。", error);
+        }
     }
 
     private static IReadOnlyList<ModelChoice> ReadChoices(JsonNode list, string reasoningEffort = null)

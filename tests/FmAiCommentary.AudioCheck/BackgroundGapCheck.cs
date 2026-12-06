@@ -30,6 +30,7 @@ internal static class BackgroundGapCheck
             File.WriteAllText(config, document.ToJsonString());
             Check(PluginConfiguration.Load(config).MatchBackgroundMaxCharacters == value, "Stored background settings were ignored.");
         }
+        document["schemaVersion"] = 4;
         document.Remove("matchBackgroundMaxCharacters");
         File.WriteAllText(config, document.ToJsonString());
         Check(PluginConfiguration.Load(config).MatchBackgroundMaxCharacters == 500, "Existing configs without the new field must use 500.");

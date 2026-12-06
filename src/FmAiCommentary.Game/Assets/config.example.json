@@ -1,5 +1,5 @@
 {
-  "schemaVersion": 4,
+  "schemaVersion": 5,
   "reasoningEffort": "OFF",
   "enabled": true,
   "routineCommentaryIntervalSeconds": 18,
@@ -17,6 +17,8 @@
   },
   "activeTextModel": "",
   "activeVoiceProfile": "",
+  "personalVoices": {},
+  "voiceRebuild": null,
   "textModels": [
     {
       "id": "text-primary",
@@ -24,6 +26,7 @@
       "apiType": "chat-completions",
       "endpoint": "",
       "model": "",
+      "modelDisplayName": null,
       "apiKey": ""
     }
   ],
@@ -34,6 +37,7 @@
       "provider": "doubao-voice",
       "model": "doubao-seed-tts-3.0",
       "voice": "",
+      "voiceDisplayName": null,
       "apiKey": "",
       "libraryOrigin": ""
     }
