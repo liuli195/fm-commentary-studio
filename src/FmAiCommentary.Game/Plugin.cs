@@ -472,7 +472,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
             if (updated.VoiceRebuild != null && updated.ApplicableVoiceRebuild == null)
             {
                 rebuildStatus = "原重录任务与当前模型、音色或风格不一致，已暂停并保留进度。";
-                configMessage = rebuildStatus;
+                configMessage = string.IsNullOrEmpty(configMessage) ? rebuildStatus : configMessage + " " + rebuildStatus;
                 Record(rebuildStatus);
             }
         }

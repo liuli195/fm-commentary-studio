@@ -652,11 +652,24 @@ internal static class SettingsCheck
     private static void CheckVoicePreparationApproval(string path)
     {
         File.WriteAllText(path, """
-            {"schemaVersion":4,"enabled":true,"activeVoiceProfile":"a","voiceProfiles":[
+            {"schemaVersion":5,"enabled":true,"activeVoiceProfile":"a","voiceProfiles":[
                 {"id":"a","voice":"old-voice","apiKey":"test"},{"id":"b","voice":"other-voice","apiKey":"test"}]}
             """);
-        var config = PluginConfiguration.Load(path);
-        Check(!config.RequiresVoiceApproval, "Migration must not interrupt the existing approved voice.");
+        var library = new string('a', 64);
+        var signature = JsonSerializer.Serialize(new[] { DoubaoSpeechClient.Provider, "", DoubaoSpeechClient.Model, "old-voice" });
+        var ready = new ReadyStarterProfile(library, BaseVoiceCache.VoiceKey(StarterDrafts.VoiceSignature(signature, library)));
+        var config = PluginConfiguration.Load(path, ready);
+        Check(!config.RequiresVoiceApproval && config.SelectedVoice.Id == "a",
+            "Migration must retain the selected voice and any preparation that is already verified.");
+        Check((int)config.Edit()["schemaVersion"] == 6, "The previous format must migrate before requiring the approval field.");
+        var oldPath = Path.Combine(Path.GetDirectoryName(path), "old-unapproved-voice.json");
+        var beforeUpgrade = config.Edit();
+        beforeUpgrade["schemaVersion"] = 4;
+        beforeUpgrade.Remove("voicePreparationApproval");
+        beforeUpgrade["activeVoiceProfile"] = "b";
+        File.WriteAllText(oldPath, beforeUpgrade.ToJsonString());
+        Check(PluginConfiguration.Load(oldPath, ready).RequiresVoiceApproval,
+            "An enabled older file may still select a different voice from the last verified library.");
         var document = config.Edit();
         document["enabled"] = false;
         document["activeVoiceProfile"] = "b";
@@ -672,6 +685,15 @@ internal static class SettingsCheck
             approveVoicePreparation: true);
         Check(!PluginConfiguration.Load(path).RequiresVoiceApproval,
             "Explicit approval for this voice must survive a restart.");
+
+        var initialPath = Path.Combine(Path.GetDirectoryName(path), "first-voice.json");
+        var fresh = PluginConfiguration.Load(initialPath).Edit();
+        fresh["voiceProfiles"][0]["voice"] = "first-voice";
+        fresh["voiceProfiles"][0]["apiKey"] = "test";
+        fresh["activeVoiceProfile"] = "voice-primary";
+        File.WriteAllText(initialPath, fresh.ToJsonString());
+        Check(!PluginConfiguration.Load(initialPath).RequiresVoiceApproval,
+            "First-time manual setup while enabled must still allow initialization.");
     }
 
     private static async Task CheckRebuildConfirmation(string path)

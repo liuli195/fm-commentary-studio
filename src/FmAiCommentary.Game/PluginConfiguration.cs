@@ -195,7 +195,7 @@ internal sealed class PluginConfiguration
         if (root["voicePreparationApproval"] != null)
         {
             approvedVoice = Read<string>(root, "voicePreparationApproval");
-            if (approvedVoice.Length != 64 || !approvedVoice.All(Uri.IsHexDigit))
+            if (approvedVoice.Length != 0 && (approvedVoice.Length != 64 || !approvedVoice.All(Uri.IsHexDigit)))
                 throw new InvalidDataException("voicePreparationApproval 的确认记录无效。");
         }
         if (VoiceRebuild is { PausedForSettings: false } plan && RebuildMatchesSettings(plan))
@@ -366,6 +366,11 @@ internal sealed class PluginConfiguration
             if (root["voiceProfiles"] is JsonArray voices && voices.Any(voice => voice is JsonObject row && row.ContainsKey("endpoint")))
                 throw new InvalidDataException("当前版配音配置请使用 libraryOrigin（录音库归属）。");
             var current = new PluginConfiguration(root) { savedContents = original };
+            if (current.approvedVoice == null && (!current.Enabled || current.SelectedVoice != null))
+            {
+                root["voicePreparationApproval"] = current.Enabled ? VoiceApproval(current.SelectedVoice) : "";
+                return Save(path, root, original);
+            }
             if (current.VoiceRebuild is { PausedForSettings: false } && current.ApplicableVoiceRebuild == null)
                 return Save(path, root, original);
             return current;
@@ -445,8 +450,13 @@ internal sealed class PluginConfiguration
                 config = new PluginConfiguration(root);
             }
         }
-        if (config.Enabled && config.SelectedVoice is { } existingVoice)
-            root["voicePreparationApproval"] = VoiceApproval(existingVoice);
+        if (config.approvedVoice == null && config.SelectedVoice is { } existingVoice)
+        {
+            var readySignature = ready == null ? null : StarterDrafts.VoiceSignature(existingVoice.VoiceSignature, ready.DraftKey);
+            root["voicePreparationApproval"] = readySignature != null && ready.VoiceKey == BaseVoiceCache.VoiceKey(readySignature)
+                ? VoiceApproval(existingVoice) : "";
+        }
+        else if (config.approvedVoice == null && !config.Enabled) root["voicePreparationApproval"] = "";
         var saved = Save(path, root, original);
         saved.UpgradeNotice = string.Join(" ", notices);
         return saved;
