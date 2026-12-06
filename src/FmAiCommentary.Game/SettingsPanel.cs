@@ -385,18 +385,16 @@ public sealed partial class MatchPlaybackProbe
         if (settingsTab != SettingsTab.Usage && settingsDraft != null && !configFileError)
         {
             var save = settingsSaveButton = AddSettingsButton(footer, "保存设置", SaveSettings);
-            SetSettingsSaveEnabled(settingsTab == SettingsTab.Style ? settingsStyleEdited && rebuildPlanRead == null : settingsServicesEdited);
             save.style.width = 90;
             save.style.flexShrink = 0;
             StyleSettingsPrimary(save);
-            save.style.backgroundColor = (Color)new Color32(185, 218, 139, 255);
-            save.style.color = (Color)new Color32(21, 32, 19, 255);
             save.style.marginLeft = 8;
             save.style.marginTop = save.style.marginRight = save.style.marginBottom = 0;
             save.style.paddingLeft = save.style.paddingRight = 14;
             save.style.paddingTop = save.style.paddingBottom = 7;
             save.style.height = save.style.minHeight = 38.5f;
             save.style.unityFontStyleAndWeight = FontStyle.Bold;
+            SetSettingsSaveEnabled(settingsTab == SettingsTab.Style ? settingsStyleEdited && rebuildPlanRead == null : settingsServicesEdited);
         }
     }
 
@@ -404,7 +402,9 @@ public sealed partial class MatchPlaybackProbe
     {
         if (settingsSaveButton == null) return;
         settingsSaveButton.SetEnabled(enabled);
-        settingsSaveButton.style.opacity = enabled ? 1f : 0.62f;
+        settingsSaveButton.style.opacity = 1;
+        settingsSaveButton.style.backgroundColor = enabled ? (Color)new Color32(185, 218, 139, 255) : (Color)new Color32(96, 116, 82, 255);
+        settingsSaveButton.style.color = enabled ? (Color)new Color32(21, 32, 19, 255) : (Color)new Color32(22, 32, 27, 255);
     }
 
     private void RenderUsage()
@@ -771,7 +771,6 @@ public sealed partial class MatchPlaybackProbe
         label.style.minHeight = 0;
         label.style.marginTop = 4;
         label.style.fontSize = 13;
-        label.style.whiteSpace = WhiteSpace.NoWrap;
         label.style.unityTextAlign = TextAnchor.MiddleRight;
         label.style.color = SettingsMuted;
         return label;
@@ -1342,6 +1341,7 @@ public sealed partial class MatchPlaybackProbe
         var draft = settingsDraft;
         var catalog = new[] { new CatalogModel(null, "正在读取官方音色…", "官方音色") };
         var directory = Array.Empty<CatalogVoice>();
+        var catalogFinished = false;
 
         void ReportEdit(string message)
         {
@@ -1439,6 +1439,7 @@ public sealed partial class MatchPlaybackProbe
 
         void AddFavorite()
         {
+            if (!catalogFinished) return;
             var id = paste.value.Trim();
             var entry = catalog.FirstOrDefault(entry => entry.Id == id);
             var message = PluginConfiguration.AddPersonalVoice(draft, id, entry?.Name, entry?.Group == "官方音色");
@@ -1453,6 +1454,7 @@ public sealed partial class MatchPlaybackProbe
         }
 
         var add = AddSecondaryButton(footer, "加入我的音色", 101, AddFavorite);
+        add.SetEnabled(false);
         add.style.marginRight = 0;
         add.style.height = add.style.minHeight = 34;
         add.style.paddingTop = add.style.paddingBottom = 5;
@@ -1481,6 +1483,8 @@ public sealed partial class MatchPlaybackProbe
         search.Focus();
         showModelCatalog = models =>
         {
+            catalogFinished = true;
+            add.SetEnabled(true);
             var currentProject = projectAccountIsCurrent();
             catalog = models.Where(entry => currentProject || entry.Group != "项目音色").ToArray();
             if (!catalog.Any(entry => entry.Group == "官方音色"))

@@ -167,6 +167,11 @@ internal sealed class PluginConfiguration
                 uri.Scheme is not ("http" or "https") || uri.Host.Length == 0))
                 throw new InvalidDataException("请填写有效的解说模型服务地址。");
         }
+        if (VoiceRebuild is { } pendingPlan)
+        {
+            VoiceRebuild = pendingPlan.UpgradeServiceIdentity(SelectedTextModel, SelectedVoice);
+            if (VoiceRebuild != pendingPlan) root["voiceRebuild"] = JsonSerializer.SerializeToNode(VoiceRebuild);
+        }
         if (root["backgroundSearch"] is not JsonObject search) throw new InvalidDataException("backgroundSearch 必须是一组设置。");
         if (Read<bool>(search, "enabled") && SelectedTextModel is { Endpoint.Length: > 0, Model.Length: > 0 } selected)
             BackgroundSearch = new(selected.Model, selected.ApiKey, selected.Endpoint, selected.ApiType);

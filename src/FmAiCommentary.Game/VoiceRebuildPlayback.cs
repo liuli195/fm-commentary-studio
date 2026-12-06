@@ -9,6 +9,7 @@ namespace FmAiCommentary;
 public sealed partial class MatchPlaybackProbe
 {
     private VoiceRebuildPlan runningRebuild;
+    private (string WriterKey, string VoiceKey) runningRebuildCredentials;
     private Task rebuildTask;
     private CancellationTokenSource rebuildStop;
     private string attemptedRebuild;
@@ -23,7 +24,8 @@ public sealed partial class MatchPlaybackProbe
         {
             if (!rebuildTask.IsCompleted)
             {
-                if (configuration?.Enabled != true || plan?.Key != runningRebuild.Key || !runningRebuild.Matches(writer, voice))
+                if (configuration?.Enabled != true || plan?.Key != runningRebuild.Key || !runningRebuild.Matches(writer, voice) ||
+                    runningRebuildCredentials != (writer?.ApiKey, voice?.ApiKey))
                     rebuildStop.Cancel();
                 return;
             }
@@ -31,6 +33,7 @@ public sealed partial class MatchPlaybackProbe
             var completed = runningRebuild;
             rebuildTask = null;
             runningRebuild = null;
+            runningRebuildCredentials = default;
             rebuildStop.Dispose();
             rebuildStop = null;
             if (!finished.IsCompletedSuccessfully)
@@ -83,6 +86,7 @@ public sealed partial class MatchPlaybackProbe
     {
         attemptedRebuild = plan.Key;
         runningRebuild = plan;
+        runningRebuildCredentials = (writer.ApiKey, voice.ApiKey);
         rebuildStop = CancellationTokenSource.CreateLinkedTokenSource(adaptiveStop.Token);
         var token = rebuildStop.Token;
         rebuildTask = Task.Run(() => VoiceRebuildRun.PrepareAsync(plan, starterDirectory, baseVoiceCache, voice,

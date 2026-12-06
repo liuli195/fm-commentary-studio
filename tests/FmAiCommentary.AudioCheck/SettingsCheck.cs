@@ -376,6 +376,18 @@ internal static class SettingsCheck
             config.StarterLibraryKey == originalKey && config.CommentaryStyle == plan.Style,
             "A confirmed rebuild must persist once and leave the old library active until it is ready.");
         var root = Path.GetDirectoryName(path);
+        var legacyConfig = config.Edit();
+        var writer = config.SelectedTextModel;
+        var voice = config.SelectedVoice;
+        legacyConfig["voiceRebuild"] = JsonSerializer.SerializeToNode(plan with
+        {
+            Writer = BaseVoiceCache.VoiceKey(JsonSerializer.Serialize(new[] { writer.Endpoint, writer.Model, writer.ApiType, writer.ApiKey })),
+            Voice = BaseVoiceCache.VoiceKey(JsonSerializer.Serialize(new[] { voice.VoiceSignature, voice.ApiKey })),
+        });
+        File.WriteAllText(path, legacyConfig.ToJsonString());
+        config = PluginConfiguration.Load(path);
+        Check(config.VoiceRebuild.Key == plan.Key && config.VoiceRebuild.Matches(config.SelectedTextModel, config.SelectedVoice),
+            "Earlier rebuild plans must stay resumable and retain the same recording directory.");
         var starters = Path.Combine(root, "rebuild-starters");
         var cache = new BaseVoiceCache(Path.Combine(root, "rebuild-audio"), TimeSpan.Zero);
         var signature = StarterDrafts.VoiceSignature(config.SelectedVoice.VoiceSignature, plan.Key);
