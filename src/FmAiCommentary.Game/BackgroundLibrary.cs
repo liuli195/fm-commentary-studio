@@ -230,7 +230,7 @@ internal sealed record BackgroundLibrary(Dictionary<string, LibraryEntry> Entrie
         if (missingWebEvidence && general.Length == 0 && byPlayer.Values.All(ids => ids.Length == 0))
         {
             keptPreviousSelection = true;
-            return (this with { Entries = entries }).WithVersion(scope);
+            return WithVersion(scope);
         }
         if (!Matches.TryGetValue(scope.MatchKey, out var previous))
             Matches.TryGetValue(CanonicalMatchKey(scope), out previous);

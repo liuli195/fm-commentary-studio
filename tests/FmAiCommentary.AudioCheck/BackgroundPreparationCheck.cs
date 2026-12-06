@@ -485,7 +485,7 @@ internal static class BackgroundPreparationCheck
                 await ReleaseSecond.Task.WaitAsync(token);
                 if (replacementFailure == HttpStatusCode.Accepted)
                     return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(
-                        """{"choices":[{"finish_reason":"stop","message":{"content":"{\"players\":[],\"teams\":[],\"competitions\":[],\"general\":[\"unknown-id\"],\"byPlayer\":{}}","server_tool_calls":[{"calls":[{"status":"failed","type":"deepseek_web_search","kind":"search"}]}]}}]}""") };
+                        """{"choices":[{"finish_reason":"stop","message":{"content":"{\"players\":[],\"teams\":[{\"action\":\"remove\",\"id\":\"old-match\"}],\"competitions\":[],\"general\":[\"unknown-id\"],\"byPlayer\":{}}","server_tool_calls":[{"calls":[{"status":"failed","type":"deepseek_web_search","kind":"search"}]}]}}]}""") };
                 if (replacementFailure is { } status) return new HttpResponseMessage(status);
             }
             else ThirdStarted.TrySetResult();
