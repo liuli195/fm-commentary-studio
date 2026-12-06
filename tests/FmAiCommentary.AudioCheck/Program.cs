@@ -13,9 +13,9 @@ using System.Threading;
 using System.Threading.Tasks;
 using FmAiCommentary;
 
-if (args.Length == 1 && args[0] is "--cache-replay-samples" or "--cache-replay-samples-optimized")
+if (args.Length == 1 && args[0] is "--cache-replay-samples" or "--cache-replay-samples-optimized" or "--cache-replay-native-background")
 {
-    await CacheReplaySamples.Run(args[0] == "--cache-replay-samples-optimized");
+    await CacheReplaySamples.Run(args[0] != "--cache-replay-samples", nativeBackground: args[0] == "--cache-replay-native-background");
     return;
 }
 

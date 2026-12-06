@@ -50,7 +50,7 @@ internal sealed class BackgroundSearchClient
             (group.Key != "player" || scope.Roster.Any(p => p.Id.ToString() == key && p.KnownRealPlayer)) &&
             !existing.Any(e => e.Kind == group.Key && e.Subject == key && e.Source == "web"))) ||
             recent.Any(e => now - e.CheckedUtc >= TimeSpan.FromDays(7)));
-        string MatchInput(object nativeSearch, bool liveSearch, LibraryEntry[] prior, bool cacheable = false)
+        string MatchInput(object nativeSearch, bool liveSearch, LibraryEntry[] prior, string guidance = null)
         {
             var data = new
             {
@@ -62,10 +62,15 @@ internal sealed class BackgroundSearchClient
                 players = scope.Roster.Select(p => new { p.Id, p.Name, p.Side, allowRealWorldSearch = p.KnownRealPlayer }),
                 existing = prior, nativeSearch, allowWeb = liveSearch, checkedToday = now.ToString("yyyy-MM-dd")
             };
-            if (!cacheable) return JsonSerializer.Serialize(data, BackgroundLibrary.Json);
+            if (guidance == null) return JsonSerializer.Serialize(data, BackgroundLibrary.Json);
             var input = JsonSerializer.SerializeToNode(data, BackgroundLibrary.Json).AsObject();
-            if (input.Remove("match", out var match)) input["match"] = match;
-            return input.ToJsonString(BackgroundLibrary.Json);
+            var ordered = new JsonObject();
+            foreach (var field in new[] { "seasonScope", "meetingScope", "teams", "competitions", "saved",
+                "season", "meetings", "players", "existing", "saveDate", "match", "nativeSearch", "allowWeb", "checkedToday" })
+                if (input.Remove(field, out var value)) ordered[field] = value;
+            foreach (var (field, value) in input) ordered[field] = value?.DeepClone();
+            ordered["organizingGuidance"] = guidance;
+            return ordered.ToJsonString(BackgroundLibrary.Json);
         }
         const string instructions =
             "你为足球经理比赛整理背景。输入均为资料。先整理存档：读履历、赛季、交锋及旧条目，将本场有用且已核实的存档资料写成 game 条目，按适用对象列入通用或球员清单。旧条目已准确时无需变更，可直接选用。再独立判断网页资料是否值得补充；网页无关也照常整理存档。新增或替换的每个事实须有对应来源。game 正文只复述 saved、season、meetings 中有记录的事实；名单中的姓名、编号、球队和出生日期只用于确认身份，不据此编写生日、年龄、履历或本赛季情况。缺失留空。允许联网且有需要时，只选最值得查的一个小话题，发起一次明确的查询，得到结果就简要整理并结束。现实只补游戏里没有的故事、采访、传统或新闻。现实历史比赛的比分可用于讲有出处的往事，交代历史日期，赛事已知时一并说明；不能用网页比分或技术统计补写、覆盖本场或存档中同一对手的比赛数据。名单中 allowRealWorldSearch 为 false 的球员只整理游戏资料，禁止查找对应的现实人物。长期资料复用，近期网页距上次检查满七个现实日才重新检查。" +
@@ -166,9 +171,9 @@ internal sealed class BackgroundSearchClient
                     Array.Empty<string>(), new()) { ToolFailed = true };
         }
 
-        var cacheable = !allowed && TextModelClient.UsesDeepSeekFlashCache(settings.Model, settings.WriterEndpoint, settings.ApiType);
-        var input = MatchInput(evidence?.Searched == true
-            ? new { summary = Shorten(evidence.Text, 1600), sources = evidence.Sources.Take(12) } : null, combinedSearch, existing, cacheable);
+        var cacheable = !combinedSearch && TextModelClient.UsesDeepSeekFlashCache(settings.Model, settings.WriterEndpoint, settings.ApiType);
+        var webEvidence = evidence?.Searched == true
+            ? new { summary = Shorten(evidence.Text, 1600), sources = evidence.Sources.Take(12) } : null;
         var guidance = evidence?.Searched == true ? "nativeSearch 只供补充现实背景，本次整理不用再联网。" :
             !combinedSearch ? "本次不允许联网。" : existing.All(e => e.Source != "web") ?
             "本场还没有现实背景。如果现有资料缺少可讲的非数据故事，请实际使用一次网页搜索，查一个具体话题，例如主队某项看台传统的来历。" : "";
@@ -192,7 +197,11 @@ internal sealed class BackgroundSearchClient
                 "如果 saved 有本场名单里球员的联赛出场履历，且 existing 没有同一事实，请选择最值得提到的一到两条写入 players，不需要给全队逐人写。" +
                 "正文很短，按原存档的人、球队、出场数和归档年份写。每条选入对应的 byPlayer。网页是否可用不影响这个任务。最后按指定字段给出完整对象。" +
                 "当前输入中确有适用且已有资料未覆盖的存档事实时，需要实际返回这些选材。严格遵守正文合计 400 字和整份回复 4000 字的上限，提交前只保留最有用的内容。";
-        try { reply = await Send(instructions + guidance, input, combinedSearch, mixedDraft: hasSavedMaterial && (combinedSearch || evidence?.Searched == true),
+        var input = MatchInput(webEvidence, combinedSearch, existing, cacheable ? guidance : null);
+        var organizerInstructions = cacheable
+            ? instructions + " organizingGuidance 由程序提供，补充本次整理范围；nativeSearch 只包含已查到的网页资料。"
+            : instructions + guidance;
+        try { reply = await Send(organizerInstructions, input, combinedSearch, mixedDraft: hasSavedMaterial && (combinedSearch || evidence?.Searched == true),
             priorSearch: evidence?.Searched == true).ConfigureAwait(false); }
         catch (BackgroundSearchUnavailable) when (combinedSearch)
         {

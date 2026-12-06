@@ -34,7 +34,8 @@ internal static class CacheReplaySamples
     }
 
     internal static async Task Run(bool optimized,
-        IReadOnlyDictionary<(string Kind, string Format, int Index), string> replies = null, bool requireBackgroundPreservation = false)
+        IReadOnlyDictionary<(string Kind, string Format, int Index), string> replies = null, bool requireBackgroundPreservation = false,
+        bool nativeBackground = false)
     {
         var roster = Enumerable.Range(1, 22).Select(id => new MatchPlayer(id, id <= 11 ? "Home" : "Away",
             new[] { "陈澄", "许安", "周淮", "季平", "方宁", "林松", "杜卓", "赵青", "陆远", "严嘉", "吴白",
@@ -118,7 +119,8 @@ internal static class CacheReplaySamples
             for (var i = 0; i < 8; i++)
             {
                 var date = $"2026-11-{7 + i:00}";
-                var scope = BackgroundScope.For(teams, date, roster, saved) with
+                var matchRoster = nativeBackground ? roster.Select(player => player with { KnownRealPlayer = true }).ToArray() : roster;
+                var scope = BackgroundScope.For(teams, date, matchRoster, saved) with
                 {
                     Career = "cache-replay", SavedFacts = saved.For(date, roster)
                 };
@@ -128,7 +130,7 @@ internal static class CacheReplaySamples
                             subject == teams.Home ? "老主场的看台由志愿者参与修建。" : "球队青训曾与附近学校合办训练营。",
                         "web", "球迷文化", "https://example.org/history", "球队档案", null, null, null, "long", Now, Now, null))).ToArray();
                 if (replies != null && !replies.ContainsKey(("背景整理", format, i))) continue;
-                using var http = Capture("背景整理", format, i, EmptyRevision, replies);
+                using var http = Capture("背景整理", format, i, EmptyRevision, replies, nativeBackground: nativeBackground);
                 try
                 {
                     var settings = new BackgroundSearchSettings("deepseek-flash", "sample-only", endpoint, format);
@@ -193,11 +195,35 @@ internal static class CacheReplaySamples
     }
 
     private static HttpClient Capture(string kind, string format, int index, string answer,
-        IReadOnlyDictionary<(string Kind, string Format, int Index), string> replies, Action<JsonNode> captureRequest = null) => new(new TestHttpHandler(async request =>
+        IReadOnlyDictionary<(string Kind, string Format, int Index), string> replies, Action<JsonNode> captureRequest = null,
+        bool nativeBackground = false) => new(new TestHttpHandler(async request =>
     {
         if (replies == null)
         {
             var body = JsonNode.Parse(await request.Content.ReadAsStringAsync());
+            if (nativeBackground && body["tools"] != null)
+            {
+                const string url = "https://example.org/native-team-story";
+                var sources = new[] { new { type = "url", url, title = "俱乐部档案" } };
+                var summary = "远湾联合的旧看台由球迷协力修建。";
+                object searchResponse = format switch
+                {
+                    ModelChoice.Responses => new { status = "completed", output = new object[] {
+                        new { type = "web_search_call", status = "completed", action = new { type = "search", sources } },
+                        new { type = "message", status = "completed", role = "assistant",
+                            content = new[] { new { type = "output_text", text = summary } } } } },
+                    ModelChoice.AnthropicMessages => new { type = "message", role = "assistant", stop_reason = "end_turn",
+                        content = new object[] { new { type = "server_tool_use", name = "web_search" },
+                            new { type = "web_search_tool_result", content = new[] { new { type = "web_search_result", url } } },
+                            new { type = "text", text = summary } } },
+                    _ => new { choices = new[] { new { finish_reason = "stop", message = new { content = summary,
+                        server_tool_calls = new[] { new { calls = new[] {
+                            new { type = "deepseek_web_search", kind = "search", status = "completed", sources } } } } } } } }
+                };
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(searchResponse, Json)) };
+            }
+            if (nativeBackground && kind == "背景整理")
+                answer = """{"players":[],"teams":[{"action":"add","id":"w1","subject":"远湾联合","topic":"老看台","text":"远湾联合的旧看台由球迷协力修建。","source":"web","url":"https://example.org/native-team-story","freshness":"long"}],"competitions":[],"general":["w1"],"byPlayer":{}}""";
             if (captureRequest != null) captureRequest(body);
             else Console.WriteLine(JsonSerializer.Serialize(new { kind, format, index, body }, Json));
         }
