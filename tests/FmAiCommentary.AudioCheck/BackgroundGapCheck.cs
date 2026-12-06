@@ -298,7 +298,7 @@ internal static class BackgroundGapCheck
         var previousSelection = await BackgroundPlaybackCheck.Write(fromDisk, reloaded, 21);
         using var failedSearch = new MatchBackground(versionFolder, new BackgroundSearchClient(http), versionLog.Enqueue);
         failedSearch.Prepare(reloaded, settings);
-        await BackgroundPreparationCheck.Until(() => versionLog.Count(m => m.Contains("本场背景整理完成")) == 3,
+        await BackgroundPreparationCheck.Until(() => versionLog.Any(m => m.Contains("背景整理未取得结果")),
             "Reported tool failure did not finish preparation.");
         Check(await BackgroundPlaybackCheck.Write(failedSearch, reloaded, 21) == previousSelection,
             "An empty reply after a tool failure erased the existing curated selection.");

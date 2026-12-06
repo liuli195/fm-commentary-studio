@@ -168,7 +168,9 @@ internal static class BackgroundPreparationCheck
         }));
         using var preparing = new MatchBackground(folder, new BackgroundSearchClient(http, ledger.BeginBackgroundSearch), log.Enqueue);
         preparing.Prepare(scope, settings);
-        await Until(() => log.Any(m => m.Contains(unfinished == null ? "本场背景整理完成" : "背景整理失败")), "The selected model bypassed shared background preparation: " + format);
+        var finishMessage = unfinished != null ? "背景整理失败" :
+            flash && failure && scope.Saved == null ? "背景整理未取得结果" : "本场背景整理完成";
+        await Until(() => log.Any(m => m.Contains(finishMessage)), "The selected model bypassed shared background preparation: " + format);
         if (!await ledger.FlushAsync()) throw new InvalidDataException("Background usage was not saved.");
         var history = await new UsageLedger(Path.Combine(folder, "usage")).ReadMatchesAsync();
         var counted = history.Find(matchId).Models.Single();
@@ -380,27 +382,32 @@ internal static class BackgroundPreparationCheck
             throw new InvalidDataException("The real writer must receive both old web selections and the newly organized game facts.");
     }
 
-    private static async Task CheckSameMatchModelChange(string directory, bool failReplacement = false)
+    private static async Task CheckSameMatchModelChange(string directory, HttpStatusCode? replacementFailure = null)
     {
         var scope = BackgroundScope.For(new FixtureDisplayNames("甲队", "乙队", "杯赛"), "2026-10-10",
             new[] { new MatchPlayer(21, "Home", "球员甲") }, null) with
             {
                 Career = "fixture-switch", FixtureId = 21,
-                Saved = new SavedMatchHistory("2026-10-08", new[] { new SavedLeagueAppearance(21, 31, "测试俱乐部", 8) })
+                Saved = new SavedMatchHistory("2026-10-08", replacementFailure == HttpStatusCode.NotImplemented
+                    ? Array.Empty<SavedLeagueAppearance>() : new[] { new SavedLeagueAppearance(21, 31, "测试俱乐部", 8) })
             };
         var old = new LibraryEntry("old-match", "team", "甲队", "已确认的旧背景。", "web", "队史",
             "https://example.org/history", null, null, null, null, "long", DateTime.UtcNow, DateTime.UtcNow, null);
         new BackgroundLibrary(new() { [old.Id] = old },
             new() { [scope.MatchKey] = new(new[] { old.Id }, new()) }).Save(directory, publish => publish());
         var log = new ConcurrentQueue<string>();
-        var handler = new ModelSwitchHandler(failReplacement);
+        var handler = new ModelSwitchHandler(replacementFailure);
         using var http = new HttpClient(handler);
         using var background = new MatchBackground(directory, new BackgroundSearchClient(http), log.Enqueue);
         var before = new BackgroundSearchSettings("old-model", "", "https://example.invalid/first", ModelChoice.ChatCompletions);
-        var after = before with { Model = "new-model", WriterEndpoint = "https://example.invalid/second" };
+        var after = before with
+        {
+            Model = replacementFailure == HttpStatusCode.NotImplemented ? "deepseek-flash" : "new-model",
+            WriterEndpoint = "https://example.invalid/second"
+        };
         background.Prepare(scope, before);
         await handler.FirstStarted.Task.WaitAsync(TimeSpan.FromSeconds(4));
-        if (failReplacement)
+        if (replacementFailure == HttpStatusCode.ServiceUnavailable)
         {
             background.Prepare(null, before);
             await handler.FirstCanceled.Task.WaitAsync(TimeSpan.FromSeconds(4));
@@ -408,6 +415,9 @@ internal static class BackgroundPreparationCheck
             background.Prepare(null, after);
             background.Prepare(null, before);
             background.Prepare(scope, before);
+            await Task.Delay(50);
+            if (handler.OriginalRequestCount != 1)
+                throw new InvalidDataException("Returning while the original request cancels must not start it a second time.");
         }
         background.Prepare(scope, after);
         await handler.FirstCanceled.Task.WaitAsync(TimeSpan.FromSeconds(4));
@@ -418,9 +428,10 @@ internal static class BackgroundPreparationCheck
         if (!whileWaiting.Contains(old.Text) || whileWaiting.Contains("换模后保留的新背景"))
             throw new InvalidDataException("Writing lost relevant existing background while the replacement request was waiting.");
         handler.ReleaseSecond.TrySetResult();
-        if (failReplacement)
+        if (replacementFailure != null)
         {
-            await Until(() => log.Any(line => line.Contains("背景服务拒绝")), "The failing model did not finish.");
+            var fallback = replacementFailure == HttpStatusCode.NotImplemented ? "背景整理未取得结果" : "背景服务拒绝";
+            await Until(() => log.Any(line => line.Contains(fallback)), "The failing model did not finish.");
             background.Prepare(null, after);
             background.Prepare(null, before);
             background.Prepare(scope, after);
@@ -443,7 +454,7 @@ internal static class BackgroundPreparationCheck
             throw new InvalidDataException("Switching again must not organize a match which has already been published.");
     }
 
-    private sealed class ModelSwitchHandler(bool failReplacement) : HttpMessageHandler
+    private sealed class ModelSwitchHandler(HttpStatusCode? replacementFailure) : HttpMessageHandler
     {
         internal readonly TaskCompletionSource FirstStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal readonly TaskCompletionSource FirstCanceled = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -472,7 +483,7 @@ internal static class BackgroundPreparationCheck
                 Interlocked.Increment(ref ReplacementRequestCount);
                 SecondStarted.TrySetResult();
                 await ReleaseSecond.Task.WaitAsync(token);
-                if (failReplacement) return new HttpResponseMessage(HttpStatusCode.ServiceUnavailable);
+                if (replacementFailure is { } status) return new HttpResponseMessage(status);
             }
             else ThirdStarted.TrySetResult();
             const string body = """{"players":[],"teams":[{"action":"add","id":"fresh","subject":"甲队","topic":"存档新增","text":"换模后保留的新背景。","source":"game"}],"competitions":[],"general":["old-match","fresh"],"byPlayer":{}}""";
@@ -487,7 +498,8 @@ internal static class BackgroundPreparationCheck
         try
         {
             await CheckSameMatchModelChange(Path.Combine(directory, "mid-match-model-switch"));
-            await CheckSameMatchModelChange(Path.Combine(directory, "mid-match-model-switch-recovery"), failReplacement: true);
+            await CheckSameMatchModelChange(Path.Combine(directory, "mid-match-model-switch-recovery"), HttpStatusCode.ServiceUnavailable);
+            await CheckSameMatchModelChange(Path.Combine(directory, "mid-match-search-unavailable"), HttpStatusCode.NotImplemented);
             await CheckRejectedSearchRetry(directory);
             foreach (var format in new[] { ModelChoice.ChatCompletions, ModelChoice.Responses, ModelChoice.AnthropicMessages })
             {

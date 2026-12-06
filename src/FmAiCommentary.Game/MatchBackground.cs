@@ -282,7 +282,7 @@ internal sealed class MatchBackground : IDisposable
                     if (disposed || libraryScope?.MatchKey != scope.MatchKey || !scope.SaveStillCurrent)
                         throw new OperationCanceledException();
                     library = commit();
-                    if (settings != null)
+                    if (revision != null && (!revision.FellBackToPrevious || revision.SearchDeclined))
                     {
                         organizedMatches.Add(library.CanonicalMatchKey(scope));
                         organizedMatches.Add(scope.MatchKey);
@@ -292,6 +292,7 @@ internal sealed class MatchBackground : IDisposable
                 }
             });
             if (revision == null) report("已记录本次确认保存的背景库版本。");
+            else if (revision.FellBackToPrevious && !revision.SearchDeclined) report("本次背景整理未取得结果，沿用已有资料。");
             else report($"本场背景整理完成：原有相关条目 {existingCount}，模型返回通用编号 {revision.General.Length} 个，球员清单 {revision.ByPlayer.Count} 份。");
         }
         catch (OperationCanceledException) { report("背景整理已取消或超时，沿用已有资料。"); }

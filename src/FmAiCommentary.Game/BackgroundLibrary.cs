@@ -75,6 +75,9 @@ internal sealed record BackgroundRevision(LibraryChange[] Players, LibraryChange
     internal bool Searched { get; init; }
     [System.Text.Json.Serialization.JsonIgnore]
     internal bool ToolFailed { get; init; }
+    internal bool SearchDeclined { get; init; }
+    internal bool FellBackToPrevious => ToolFailed && Players.Length == 0 && Teams.Length == 0 &&
+        Competitions.Length == 0 && General.Length == 0 && ByPlayer.Count == 0;
 }
 internal sealed record BackgroundLibrary(Dictionary<string, LibraryEntry> Entries, Dictionary<string, BackgroundSelection> Matches)
 {
@@ -165,8 +168,7 @@ internal sealed record BackgroundLibrary(Dictionary<string, LibraryEntry> Entrie
             revision.General == null || revision.ByPlayer == null)
             throw new InvalidDataException("背景整理回复缺少变更或选材清单。");
         if (!revision.WithinProseBudget(revision.Searched)) throw new InvalidDataException("背景整理正文超过字数。");
-        if (revision.ToolFailed && revision.Players.Length == 0 && revision.Teams.Length == 0 &&
-            revision.Competitions.Length == 0 && revision.General.Length == 0 && revision.ByPlayer.Count == 0)
+        if (revision.FellBackToPrevious)
             return WithVersion(scope);
         var entries = new Dictionary<string, LibraryEntry>(Entries);
         var previousEntries = Relevant(scope);

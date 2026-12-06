@@ -157,7 +157,7 @@ internal sealed class BackgroundSearchClient
                     if (!searchOnly && revision == null && !(mixedDraft && (!search || searched)))
                         throw new InvalidDataException("背景整理回复超过字数。");
                     return new Reply(text, sources, searched,
-                        sources.Length == 0 && (errors > 0 || searchCount > 0 || searchOnly), revision);
+                        sources.Length == 0 && (errors > 0 || searchCount > 0), revision);
                 }, null).ConfigureAwait(false);
         });
 
@@ -192,7 +192,7 @@ internal sealed class BackgroundSearchClient
             catch (BackgroundSearchUnavailable) { report("当前服务拒绝快速模型的内置搜索，沿用游戏或已有资料。"); }
             if (evidence?.Searched != true && !hasSavedMaterial)
                 return new(Array.Empty<LibraryChange>(), Array.Empty<LibraryChange>(), Array.Empty<LibraryChange>(),
-                    Array.Empty<string>(), new()) { ToolFailed = true };
+                    Array.Empty<string>(), new()) { ToolFailed = true, SearchDeclined = evidence is { Failed: false } };
         }
 
         var cacheable = !combinedSearch && TextModelClient.UsesDeepSeekFlashCache(settings.Model, settings.WriterEndpoint, settings.ApiType);
