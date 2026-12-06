@@ -1229,7 +1229,8 @@ public sealed partial class MatchPlaybackProbe
                 {
                     input.value = model.Name;
                     writer["model"] = model.Id;
-                    writer["modelDisplayName"] = model.Name;
+                    if (model.Name == model.Id) writer.Remove("modelDisplayName");
+                    else writer["modelDisplayName"] = model.Name;
                     MarkSettingsEdited();
                     ResetConnection(ModelChoices.Text);
                 }))).ToArray();
