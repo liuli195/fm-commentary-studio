@@ -359,6 +359,16 @@ internal sealed class BaseVoiceCache
     internal IReadOnlyList<(BaseVoiceLine Line, Recording Recording)> ReadAdaptive(string voiceSignature,
         CancellationToken cancellation = default) => ReadAdaptiveByKey(VoiceKey(voiceSignature), cancellation);
 
+    internal BaseVoiceLine[] ReadRebuildSources(string key)
+    {
+        if (key == null) return Array.Empty<BaseVoiceLine>();
+        var entries = ReadAdaptiveIndex(key, default).Where(entry => Read(entry.Path) != null).ToArray();
+        var retired = entries.Where(entry => entry.RetiredAdaptive != null)
+            .Select(entry => (entry.Line.Position, entry.RetiredAdaptive)).ToHashSet();
+        return entries.Where(entry => !retired.Contains((entry.Line.Position, Path.GetFileName(entry.Path))))
+            .Select(entry => entry.Line).ToArray();
+    }
+
     internal string[] ReadAdaptiveStatements(string voiceSignature, string position, CancellationToken cancellation) =>
         ReadAdaptiveIndex(VoiceKey(voiceSignature), cancellation)
             .Where(item => string.Equals(item.Line.Position, position, StringComparison.OrdinalIgnoreCase))

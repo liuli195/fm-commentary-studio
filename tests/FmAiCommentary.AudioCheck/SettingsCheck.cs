@@ -34,6 +34,7 @@ internal static class SettingsCheck
             CheckWriterProfileManagement(path);
             CheckProviderCatalog().GetAwaiter().GetResult();
             CheckVoiceCatalog().GetAwaiter().GetResult();
+            CheckRebuildConfirmation(path);
             CheckWriterKey(path);
             var text = new string('球', 49) + "。";
             var reply = JsonSerializer.Serialize(new { text, direction = "自然", parameters = new { } });
@@ -255,6 +256,27 @@ internal static class SettingsCheck
         try { PluginConfiguration.Load(path); throw new Exception("Conflicting budget fields were accepted."); }
         catch (InvalidDataException) { }
         Check(File.ReadAllText(path) == modified.ToJsonString(), "Invalid settings must remain available for correction.");
+    }
+
+    private static void CheckRebuildConfirmation(string path)
+    {
+        File.WriteAllText(path, """{"activeTextModel":"a","textModels":[{"id":"a","endpoint":"https://example.invalid/v1/responses","model":"one","apiType":"responses","apiKey":"private-test"}],"activeVoiceProfile":"v","voiceProfiles":[{"id":"v","voice":"v1","apiKey":"sample"}]}""");
+        var config = PluginConfiguration.Load(path);
+        var originalKey = config.StarterLibraryKey;
+        var draft = PluginConfiguration.EditServices(config);
+        draft["commentaryStyle"] = "第一种风格。";
+        config = config.SaveSettings(path, draft, saveServices: false);
+        Check(!config.Edit().ContainsKey("voiceRebuild"), "Saving only the style must not schedule a rebuild.");
+        draft = PluginConfiguration.EditServices(config);
+        draft["commentaryStyle"] = "第二种风格。";
+        var plan = VoiceRebuildPlan.Create("第二种风格。", config.SelectedTextModel, config.SelectedVoice,
+            new[] {new BaseVoiceLine(CommentaryScene.Goal, "旧词。", "goal", "自然")});
+        config.SaveSettings(path, draft, saveServices: false, rebuild: plan);
+        config = PluginConfiguration.Load(path);
+        var savedPlan = config.Edit()["voiceRebuild"]?.Deserialize<VoiceRebuildPlan>();
+        Check(savedPlan != null && savedPlan.Key == plan.Key && savedPlan.Additional.Length == 1 &&
+            config.StarterLibraryKey == originalKey && config.CommentaryStyle == plan.Style,
+            "A confirmed rebuild must persist once and leave the old library active until it is ready.");
     }
 
     private static void Check(bool passed, string message)

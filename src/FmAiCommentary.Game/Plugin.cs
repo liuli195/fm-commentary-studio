@@ -409,6 +409,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
             ObserveRepetitionVoice();
             UpdateAdaptiveVoice(now);
             UpdateStarterPreparation(now);
+            UpdateVoiceRebuild();
             UpdateFade(now);
             if (now >= nextPoll)
             {
@@ -2850,6 +2851,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         if (playingClip != null)
             StopPlayback(Time.unscaledTime, "退出插件");
         StopStarterWriting();
+        rebuildStop?.Cancel();
         adaptiveStop.Cancel();
         repeatPlanningStop?.Dispose();
         adaptiveBatchStop?.Dispose();

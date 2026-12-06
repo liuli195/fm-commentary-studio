@@ -1,0 +1,69 @@
+using System;
+using System.IO;
+using System.Threading;
+using System.Threading.Tasks;
+using Il2CppInterop.Runtime.Attributes;
+
+namespace FmAiCommentary;
+
+public sealed partial class MatchPlaybackProbe
+{
+    private VoiceRebuildPlan runningRebuild;
+    private Task rebuildTask;
+    private CancellationTokenSource rebuildStop;
+    private string attemptedRebuild;
+
+    private void UpdateVoiceRebuild()
+    {
+        var plan = configuration?.VoiceRebuild;
+        var writer = configuration?.SelectedTextModel;
+        var voice = configuration?.SelectedVoice;
+        if (rebuildTask != null)
+        {
+            if (!rebuildTask.IsCompleted)
+            {
+                if (configuration?.Enabled != true || plan?.Key != runningRebuild.Key || !runningRebuild.Matches(writer, voice))
+                    rebuildStop.Cancel();
+                return;
+            }
+            var finished = rebuildTask;
+            var completed = runningRebuild;
+            rebuildTask = null;
+            runningRebuild = null;
+            rebuildStop.Dispose();
+            rebuildStop = null;
+            if (!finished.IsCompletedSuccessfully)
+            {
+                var reason = finished.Exception?.GetBaseException();
+                Record($"录音重录已暂停，旧录音仍可播放。{reason?.GetType().Name}");
+                return;
+            }
+            try
+            {
+                var updated = configuration.FinishVoiceRebuild(configPath, completed);
+                ApplyConfiguration(updated);
+                ReadSelectedVoice();
+                Record("重录库已全部准备完成，下一场可采用新录音库。");
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException)
+            {
+                Record("已保留重录结果，配置已变化或无法写入，重新启动后可继续。");
+            }
+            return;
+        }
+        if (configuration?.Enabled != true || plan == null || plan.Key == attemptedRebuild || !plan.Matches(writer, voice)) return;
+        StartVoiceRebuild(plan, writer, voice);
+    }
+
+    [HideFromIl2Cpp]
+    private void StartVoiceRebuild(VoiceRebuildPlan plan, ModelChoice writer, ModelChoice voice)
+    {
+        attemptedRebuild = plan.Key;
+        runningRebuild = plan;
+        rebuildStop = CancellationTokenSource.CreateLinkedTokenSource(adaptiveStop.Token);
+        var token = rebuildStop.Token;
+        rebuildTask = Task.Run(() => VoiceRebuildRun.PrepareAsync(plan, starterDirectory, baseVoiceCache, voice,
+            (tasks, stop) => AdaptiveLineWriter.WriteAsync(adaptiveWriter, writer, tasks, stop, style: plan.Style),
+            (line, stop) => SynthesizeChecked(voice, line, stop, SpeechPurpose.Starter), token), token);
+    }
+}

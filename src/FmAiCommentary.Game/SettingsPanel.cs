@@ -51,6 +51,8 @@ public sealed partial class MatchPlaybackProbe
     private Action<CatalogModel[]> showModelCatalog;
     private Task<bool> voiceSaveCheck;
     private string voiceSaveDraft;
+    private Toggle rebuildVoice;
+    private bool rebuildRequested;
     private VisualElement settingsBody;
     private Label settingsTitle;
     private VisualElement settingsTabs, settingsFooter;
@@ -175,6 +177,7 @@ public sealed partial class MatchPlaybackProbe
         settingsDraft = configuration == null ? null : PluginConfiguration.EditServices(configuration);
         savedSettingsView = configuration == null ? null : PluginConfiguration.EditServices(configuration);
         settingsServicesEdited = settingsStyleEdited = false;
+        rebuildRequested = false;
         usageDays = 30;
         showMatchUsage = false;
         selectedUsageMatch = null;
@@ -235,6 +238,7 @@ public sealed partial class MatchPlaybackProbe
         settingsPanel.Clear();
         settingsFooter = null;
         settingsSaveButton = null;
+        rebuildVoice = null;
         var heading = SettingsBar(settingsPanel);
         heading.style.alignItems = Align.Center;
         heading.style.borderBottomWidth = 1;
@@ -289,7 +293,7 @@ public sealed partial class MatchPlaybackProbe
             if (settingsTab == SettingsTab.Services) RenderServices();
             else if (settingsTab == SettingsTab.Style)
             {
-                AddSettingsInput(settingsBody, settingsDraft, "commentaryStyle", "保存后用于新写的解说词。", multiline: true);
+                AddSettingsInput(settingsBody, settingsDraft, "commentaryStyle", "", multiline: true);
                 var actions = SettingsBar(settingsBody);
                 actions.style.alignItems = Align.Center;
                 actions.style.flexWrap = Wrap.Wrap;
@@ -301,7 +305,12 @@ public sealed partial class MatchPlaybackProbe
                     configMessage = "已恢复默认文字，保存后生效。";
                     RenderSettings();
                 });
-                AddSettingsHint(actions, "已有录音可以继续播放。");
+                rebuildVoice = new Toggle("用新风格重录所有配音") { value = rebuildRequested };
+                rebuildVoice.style.marginTop = 16;
+                rebuildVoice.style.display = settingsStyleEdited ? DisplayStyle.Flex : DisplayStyle.None;
+                rebuildVoice.RegisterCallback<ChangeEvent<bool>>((Action<ChangeEvent<bool>>)(change =>
+                    rebuildRequested = change.newValue), TrickleDown.NoTrickleDown);
+                settingsBody.Add(rebuildVoice);
             }
         }
         RenderSettingsFooter();
@@ -1418,7 +1427,7 @@ public sealed partial class MatchPlaybackProbe
     [HideFromIl2Cpp]
     private TextField AddSettingsInput(VisualElement parent, JsonObject row, string key, string label, bool password = false, bool multiline = false)
     {
-        AddFieldLabel(parent, label);
+        if (label.Length > 0) AddFieldLabel(parent, label);
         var input = new TextField { multiline = multiline, isPasswordField = password, value = row[key].GetValue<string>() };
         if (multiline) input.maxLength = 2000;
         input.style.height = input.style.minHeight = multiline ? 232 : SingleLineInputHeight;
@@ -1498,6 +1507,11 @@ public sealed partial class MatchPlaybackProbe
         else settingsServicesEdited = new[] { "textModels", "activeTextModel", "voiceProfiles", "activeVoiceProfile" }
             .Any(key => settingsDraft[key].ToJsonString() != savedSettingsView[key].ToJsonString());
         settingsSaveButton?.SetEnabled(settingsTab == SettingsTab.Style ? settingsStyleEdited : settingsServicesEdited);
+        if (style && rebuildVoice != null)
+        {
+            rebuildVoice.style.display = settingsStyleEdited ? DisplayStyle.Flex : DisplayStyle.None;
+            if (!settingsStyleEdited) rebuildVoice.value = rebuildRequested = false;
+        }
     }
 
     [HideFromIl2Cpp]
@@ -1616,6 +1630,29 @@ public sealed partial class MatchPlaybackProbe
 
     private void SaveSettings()
     {
+        if (settingsTab == SettingsTab.Style && rebuildRequested && settingsStyleEdited)
+        {
+            if (configuration.VoiceRebuild != null || configuration.SelectedTextModel == null ||
+                configuration.SelectedVoice == null || !configuration.Enabled)
+            {
+                configMessage = configuration.VoiceRebuild != null ? "已有重录任务，请等待它完成。" : "请先保存有效的解说和配音模型。";
+                RenderSettings();
+                return;
+            }
+            var dialog = OpenProfileDialog("重录所有配音");
+            var notice = SettingsLabel("重录所有配音需要一次性消耗大量解说和配音模型的预算。将重做打底语音和当前库中仍可用的补录。", 72);
+            notice.style.whiteSpace = WhiteSpace.Normal;
+            dialog.Add(notice);
+            AddProfileActions(dialog, "确认并保存", () =>
+            {
+                var oldKey = voiceLock.ActiveVoiceKey ??
+                    (requestedVoiceSignature == null ? null : BaseVoiceCache.VoiceKey(requestedVoiceSignature));
+                var plan = VoiceRebuildPlan.Create((string)settingsDraft["commentaryStyle"], configuration.SelectedTextModel,
+                    configuration.SelectedVoice, baseVoiceCache.ReadRebuildSources(oldKey));
+                CommitSettings(plan);
+            });
+            return;
+        }
         if (settingsTab != SettingsTab.Services || !configuration.Enabled)
         {
             CommitSettings();
@@ -1659,25 +1696,32 @@ public sealed partial class MatchPlaybackProbe
         var notice = SettingsLabel("切换音色会重新合成打底语音，可能一次性消耗大量配音预算。本场比赛继续用原音色。", 72);
         notice.style.whiteSpace = WhiteSpace.Normal;
         dialog.Add(notice);
-        AddProfileActions(dialog, "确认并保存", CommitSettings);
+        AddProfileActions(dialog, "确认并保存", () => CommitSettings());
     }
 
-    private void CommitSettings()
+    [HideFromIl2Cpp]
+    private void CommitSettings(VoiceRebuildPlan plan = null)
     {
         try
         {
             var saveServices = settingsTab == SettingsTab.Services;
-            var updated = configuration.SaveSettings(configPath, settingsDraft, saveServices);
+            var updated = configuration.SaveSettings(configPath, settingsDraft, saveServices, plan);
             ApplyConfiguration(updated);
             ReadSelectedVoice();
             savedSettingsView = PluginConfiguration.EditServices(updated);
             if (saveServices)
             {
+                var styleDraft = settingsDraft["commentaryStyle"]?.DeepClone();
                 settingsDraft = PluginConfiguration.EditServices(updated);
+                if (settingsStyleEdited) settingsDraft["commentaryStyle"] = styleDraft;
                 settingsServicesEdited = false;
             }
-            settingsStyleEdited = false;
-            configMessage = "设置已保存。";
+            if (!saveServices)
+            {
+                settingsStyleEdited = false;
+                rebuildRequested = false;
+            }
+            configMessage = plan == null ? "设置已保存。" : "设置已保存，旧录音会播放到新库准备好。";
         }
         catch (Exception error) { configMessage = SettingsError(error); }
         RenderSettings();

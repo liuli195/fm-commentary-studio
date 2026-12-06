@@ -58,6 +58,7 @@ internal sealed class PluginConfiguration
     internal int MatchStreamingBudgetCharacters { get; }
     internal string LibraryStyle { get; }
     internal string StarterLibraryKey { get; }
+    internal VoiceRebuildPlan VoiceRebuild { get; }
     private readonly JsonObject document;
     private static readonly JsonObject Defaults = LoadTemplate();
     internal static string DefaultStyle => Read<string>(Defaults, "commentaryStyle");
@@ -102,6 +103,13 @@ internal sealed class PluginConfiguration
             throw new InvalidDataException("请填写解说风格。");
         LibraryStyle = Read<string>(root, "libraryStyle");
         StarterLibraryKey = Read<string>(root, "starterLibraryKey");
+        if (root["voiceRebuild"] is JsonObject pending)
+        {
+            VoiceRebuild = pending.Deserialize<VoiceRebuildPlan>();
+            if (VoiceRebuild?.Key is not { Length: 64 } rebuildKey || !rebuildKey.All(Uri.IsHexDigit) ||
+                VoiceRebuild.Additional == null || VoiceRebuild.Additional.Length > 10000 || string.IsNullOrWhiteSpace(VoiceRebuild.Style))
+                throw new InvalidDataException("录音重录记录无效。");
+        }
         if (StarterLibraryKey.Length > 0 && (StarterLibraryKey.Length != 64 ||
             !StarterLibraryKey.All(Uri.IsHexDigit)))
             throw new InvalidDataException("starterLibraryKey 不是有效的录音库编号。");
@@ -251,10 +259,17 @@ internal sealed class PluginConfiguration
         root.Remove(oldKey);
     }
 
-    internal PluginConfiguration SaveSettings(string path, JsonObject draft, bool saveServices)
+    internal PluginConfiguration SaveSettings(string path, JsonObject draft, bool saveServices, VoiceRebuildPlan rebuild = null)
     {
         var next = Edit();
-        next["commentaryStyle"] = Read<string>(draft, "commentaryStyle");
+        if (!saveServices) next["commentaryStyle"] = Read<string>(draft, "commentaryStyle");
+        if (rebuild != null)
+        {
+            if (saveServices || VoiceRebuild != null || rebuild.Style != Read<string>(next, "commentaryStyle").Trim() ||
+                !rebuild.Matches(SelectedTextModel, SelectedVoice))
+                throw new InvalidDataException("重录任务或服务配置已改变，请重新打开设置。");
+            next["voiceRebuild"] = JsonSerializer.SerializeToNode(rebuild);
+        }
         if (saveServices)
         {
             var form = EditServices(this);
@@ -293,6 +308,18 @@ internal sealed class PluginConfiguration
         }
         if (!File.Exists(path) || ReadFile(path).ToJsonString() != document.ToJsonString())
             throw new InvalidDataException("配置文件已在面板外更改，请重新打开设置后再保存。");
+        return Save(path, next);
+    }
+
+    internal PluginConfiguration FinishVoiceRebuild(string path, VoiceRebuildPlan completed)
+    {
+        if (VoiceRebuild?.Key != completed.Key || !completed.Matches(SelectedTextModel, SelectedVoice) ||
+            !File.Exists(path) || ReadFile(path).ToJsonString() != document.ToJsonString())
+            throw new InvalidDataException("录音已准备好，配置已变化，暂未切换录音库。");
+        var next = Edit();
+        next["starterLibraryKey"] = completed.Key;
+        next["libraryStyle"] = completed.Style;
+        next.Remove("voiceRebuild");
         return Save(path, next);
     }
 
