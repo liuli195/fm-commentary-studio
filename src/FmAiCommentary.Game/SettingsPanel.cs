@@ -1182,9 +1182,13 @@ public sealed partial class MatchPlaybackProbe
     {
         CloseProtocolMenu();
         var menu = new GenericDropdownMenu();
+        var menuLabels = new HashSet<string>(StringComparer.Ordinal);
         foreach (var (title, selected, choose) in options)
         {
-            menu.AddItem(title.EndsWith("/", StringComparison.Ordinal) ? title + "\u200B" : title, selected, choose);
+            var label = title.EndsWith("/", StringComparison.Ordinal) ? title + "\u200B" : title;
+            for (var index = 2; !menuLabels.Add(label); index++)
+                label = $"{title}（{index}）";
+            menu.AddItem(label, selected, choose);
             var item = menu.contentContainer.ElementAt(menu.contentContainer.childCount - 1);
             item.style.backgroundColor = selected ? new Color(0.15f, 0.21f, 0.17f) : new Color(0.09f, 0.12f, 0.13f);
             StyleProtocolText(item, selected ? SettingsAccent : Color.white);
