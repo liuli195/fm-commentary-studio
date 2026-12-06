@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Net;
@@ -102,6 +103,39 @@ internal static class SettingsCheck
             await probe.TestAsync((JsonObject)PluginConfiguration.EditServices(config)["textModels"][0], config.ReasoningEffort);
             Check(count == 2 && probe.Status == "连接成功", "The F8 connection probe must request the same effort.");
         }
+        const string timedBody = """
+                data: {"type":"response.created","response":{}}
+
+                data: {"type":"response.reasoning_text.delta","delta":"仅用于测试"}
+
+                data: {"type":"response.output_text.delta","delta":"好"}
+
+                data: {"type":"response.completed","response":{"status":"completed","output":[{"type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"好"}]}],"usage":{"input_tokens":500,"output_tokens":19,"output_tokens_details":{"reasoning_tokens":18}}}}
+
+                """;
+        var observed = new List<string>();
+        using (var body = new MemoryStream(System.Text.Encoding.UTF8.GetBytes(timedBody)))
+        {
+            await ResponsesProtocol.ReadOutputAsync(body, "text/event-stream", CancellationToken.None, 10000,
+                (_, final) => observed.Add(final ? "completed" : "created"),
+                () => observed.Add("first event"), () => observed.Add("first text"));
+        }
+        Check(observed.SequenceEqual(new[] { "first event", "created", "first text", "completed" }),
+            "Event timing must run on the first emitted message before any visible text arrives.");
+        using var streamed = new HttpClient(new TestHttpHandler(_ =>
+            Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            { Content = new StringContent(timedBody, System.Text.Encoding.UTF8, "text/event-stream") })));
+        var waiting = "";
+        var timedChoice = new ModelChoice("flash", "flash", new JsonObject
+        {
+            ["model"] = "deepseek-flash", ["apiType"] = ModelChoice.Responses, ["endpoint"] = "https://api.deepseek.com/responses"
+        });
+        var timedWriter = new TextModelClient(streamed, report: line => waiting = line);
+        Check(await timedWriter.WriteAsync(timedChoice, "只答好") == "好" &&
+            waiting.Contains("首条消息") && waiting.Contains("首段正文") &&
+            waiting.Contains("思考词元 18") && !waiting.Contains("未单独记录") && !waiting.Contains("仅用于测试"),
+            "The writer should record separate text timing and reasoning token count without exposing reasoning text.");
+
         using var compatibleHttp = new HttpClient(new TestHttpHandler(async request =>
         {
             var body = JsonNode.Parse(await request.Content.ReadAsStringAsync());
@@ -114,7 +148,7 @@ internal static class SettingsCheck
             ["model"] = "gpt-5.2-pro", ["apiType"] = ModelChoice.Responses, ["endpoint"] = "https://api.openai.com/v1/responses"
         });
         var diagnostic = "";
-        var compatibleWriter = new TextModelClient(compatibleHttp, report: line => diagnostic = line);
+        var compatibleWriter = new TextModelClient(compatibleHttp, report: line => diagnostic += line);
         Check(await compatibleWriter.WriteAsync(unsupported, "只答好") == "好" && diagnostic.Contains("未确认支持"),
             "Unsupported effort must be reported without breaking an existing model.");
     }

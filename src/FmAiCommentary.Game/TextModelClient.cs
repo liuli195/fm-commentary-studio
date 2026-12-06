@@ -111,7 +111,8 @@ internal sealed class TextModelClient
         return await SendWithUsageAsync(http, request, choice.ApiType,
             beginUsage?.Invoke(connectionTest || backgroundWork, choice.Model, connectionTest ? null : matchId), cancellation,
             (response, _) => new TextModelRejection(choice, response.StatusCode),
-            (root, output) => ReadLine(choice.ApiType, root, output, connectionTest), explainCancellation, finishSentRequest).ConfigureAwait(false);
+            (root, output) => ReadLine(choice.ApiType, root, output, connectionTest), explainCancellation, finishSentRequest,
+            formatTiming: choice.ApiType == ModelChoice.Responses ? report : null).ConfigureAwait(false);
     }
 
     internal static void SetReasoning(string model, string format, string configuredEffort,
@@ -204,7 +205,8 @@ internal sealed class TextModelClient
 
     internal static async Task<T> SendWithUsageAsync<T>(HttpClient http, HttpRequestMessage request, string format,
         RecordTextDispatch tracking, CancellationToken cancellation, Func<HttpResponseMessage, JsonElement, Exception> reject,
-        Func<JsonElement, JsonElement[], T> read, Func<string> explainCancellation, Func<bool> finishSentRequest = null)
+        Func<JsonElement, JsonElement[], T> read, Func<string> explainCancellation, Func<bool> finishSentRequest = null,
+        Action<string> formatTiming = null)
     {
         cancellation.ThrowIfCancellationRequested();
         if (tracking != null)
@@ -219,6 +221,7 @@ internal sealed class TextModelClient
         });
         var token = limit.Token;
         cancellation.ThrowIfCancellationRequested();
+        var timing = formatTiming == null ? null : System.Diagnostics.Stopwatch.StartNew();
         var pending = http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token);
         var finish = tracking?.Sent();
         TextReceipt receipt = null;
@@ -228,6 +231,9 @@ internal sealed class TextModelClient
         try
         {
             using var response = await pending.ConfigureAwait(false);
+            var headersAt = timing?.ElapsedMilliseconds;
+            long? firstEventAt = null;
+            long? firstTextAt = null;
             var credential = request.Headers.Authorization?.Parameter ??
                 (request.Headers.TryGetValues("x-api-key", out var keys) ? keys.FirstOrDefault() : null);
             var requestId = SafeIdentifier(response.Headers.TryGetValues("x-request-id", out var ids) ? ids.FirstOrDefault() : null, credential) ??
@@ -251,7 +257,18 @@ internal sealed class TextModelClient
                         receipt = next;
                         if (final)
                             usage = ReadUsage(root, format).FillMissing(usage);
-                    }).ConfigureAwait(false);
+                    }, timing == null ? null : () => firstEventAt = timing.ElapsedMilliseconds,
+                    timing == null ? null : () => firstTextAt = timing.ElapsedMilliseconds).ConfigureAwait(false);
+                if (timing != null)
+                {
+                    var reasoning = reply.Root.ValueKind == JsonValueKind.Object &&
+                        reply.Root.TryGetProperty("usage", out var recordedUsage) &&
+                        recordedUsage.ValueKind == JsonValueKind.Object &&
+                        recordedUsage.TryGetProperty("output_tokens_details", out var outputDetails)
+                        ? UsageCount(outputDetails, "reasoning_tokens") : null;
+                    string Elapsed(long? value) => value.HasValue ? $"{value} 毫秒" : "未单独记录";
+                    formatTiming($"写词响应时序：请求 {tracking?.Id}，响应头 {Elapsed(headersAt)}，首条消息 {Elapsed(firstEventAt)}，首段正文 {Elapsed(firstTextAt)}，完成 {Elapsed(timing.ElapsedMilliseconds)}，思考词元 {reasoning?.ToString() ?? "未知"}。");
+                }
             }
             catch (Exception error) when (rejected.HasValue &&
                 (error is JsonException or HttpRequestException or IOException ||
