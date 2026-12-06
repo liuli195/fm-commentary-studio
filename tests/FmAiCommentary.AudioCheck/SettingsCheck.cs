@@ -418,6 +418,19 @@ internal static class SettingsCheck
         await VoiceRebuildRun.PrepareAsync(plan, starters, cache, voice, Write, Synthesize, default);
         Check(synthCount == beforeRepair + 1 && writeCount == fixedWriting + 1,
             "A missing clip must be repaired with one synthesis and no writing.");
+        var supplement = cache.ReadAdaptive(signature).Single();
+        var supplementFile = Path.Combine(voiceDirectory, supplement.Recording.Name);
+        var supplementIndex = Directory.GetFiles(voiceDirectory, supplement.Recording.Name + "*.json").Single();
+        File.Delete(supplementIndex);
+        Check(VoiceLibraryReuse.Find(starters, cache, writer, voice, plan.Style, null, null) is { Complete: true } &&
+            File.Exists(supplementIndex), "A valid supplement with a lost index must be recognized and restored without synthesizing.");
+        File.WriteAllText(supplementFile, "corrupted sound");
+        var brokenSupplement = VoiceLibraryReuse.Find(starters, cache, writer, voice, plan.Style, null, null);
+        Check(brokenSupplement is { Complete: false }, "A damaged supplemental clip must not count as complete.");
+        beforeRepair = synthCount;
+        await VoiceRebuildRun.PrepareAsync(plan, starters, cache, voice, Write, Synthesize, default);
+        Check(synthCount == beforeRepair + 1 && writeCount == fixedWriting + 1 && cache.ReadAdaptive(signature).Count == 1,
+            "Repairing a damaged supplemental clip must synthesize only that clip and reuse its text.");
         Check(VoiceLibraryReuse.Find(starters, cache, writer, voice, "另一种风格。", null, null) == null,
             "Another style must not select this library.");
 

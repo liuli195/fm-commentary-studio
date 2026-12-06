@@ -2075,10 +2075,14 @@ public sealed partial class MatchPlaybackProbe
             return;
         }
         var dialog = OpenProfileDialog("切换配音音色");
-        AddBudgetNotice(dialog, library == null ? "切换音色会合成基础解说配音，可能一次性消耗大量配音预算。"
+        AddBudgetNotice(dialog, library == null ? "没有可核实的现有录音库。继续会合成基础解说配音，可能一次性消耗大量配音预算。"
             : "会复用已有文稿和录音，只补齐缺少的内容，可能消耗写词或配音预算。");
+        var checkedConfiguration = configuration;
+        var checkedDraft = settingsDraft.ToJsonString();
+        var checkedStyle = starterStyle;
         AddProfileActions(dialog, "确认并保存", () =>
         {
+            if (!ConfirmLibraryCheck(checkedConfiguration, checkedDraft)) return;
             var selected = (string)settingsDraft["activeVoiceProfile"];
             var row = settingsDraft["voiceProfiles"].AsArray().Select(item => item.AsObject())
                 .First(option => (string)option["id"] == selected);
@@ -2088,10 +2092,20 @@ public sealed partial class MatchPlaybackProbe
                 .FirstOrDefault(option => (string)option["id"] == writerId);
             var writer = writerRow == null ? null : new ModelChoice(writerId, (string)writerRow["name"], writerRow);
             var repair = library != null && VoiceRebuildPlan.HasServices(writer, voice)
-                ? VoiceRebuildPlan.Create(VoiceLibraryReuse.EffectiveStyle(starterStyle), writer, voice, library.Additional, library.Key)
+                ? VoiceRebuildPlan.Create(VoiceLibraryReuse.EffectiveStyle(checkedStyle), writer, voice, library.Additional,
+                    library.Key, library.Repair, switchesVoice: true)
                 : null;
             CommitSettings(repair: repair);
         });
+    }
+
+    [HideFromIl2Cpp]
+    private bool ConfirmLibraryCheck(PluginConfiguration checkedConfiguration, string checkedDraft)
+    {
+        if (configuration == checkedConfiguration && settingsDraft.ToJsonString() == checkedDraft) return true;
+        configMessage = "设置或录音库已变化，请重新保存以检查可复用的录音。";
+        RenderSettings();
+        return false;
     }
 
     [HideFromIl2Cpp]
@@ -2104,10 +2118,13 @@ public sealed partial class MatchPlaybackProbe
             return;
         }
         var dialog = OpenProfileDialog("重录所有配音");
-        AddBudgetNotice(dialog, library == null ? "重录所有配音需要一次性消耗大量解说和配音模型的预算。"
+        AddBudgetNotice(dialog, library == null ? "没有可核实的现有录音库。重录所有配音需要一次性消耗大量解说和配音模型的预算。"
             : "会复用已有文稿和录音，只补齐缺少的内容，可能消耗写词或配音预算。");
+        var checkedConfiguration = configuration;
+        var checkedDraft = settingsDraft.ToJsonString();
         AddProfileActions(dialog, "确认并保存", () =>
         {
+            if (!ConfirmLibraryCheck(checkedConfiguration, checkedDraft)) return;
             CloseProfileDialog();
             var oldKey = voiceLock.ActiveVoiceKey ??
                 (requestedVoiceSignature == null ? null : BaseVoiceCache.VoiceKey(requestedVoiceSignature));
@@ -2115,7 +2132,7 @@ public sealed partial class MatchPlaybackProbe
             var current = rebuildPlanConfig = configuration;
             SetSettingsSaveEnabled(false);
             rebuildPlanRead = Task.Run(() => VoiceRebuildPlan.Create(style, current.SelectedTextModel,
-                current.SelectedVoice, library?.Additional ?? baseVoiceCache.ReadRebuildSources(oldKey), library?.Key));
+                current.SelectedVoice, library?.Additional ?? baseVoiceCache.ReadRebuildSources(oldKey), library?.Key, library?.Repair));
             _ = rebuildPlanRead.ContinueWith(task => { _ = task.Exception; }, TaskScheduler.Default);
         });
     }

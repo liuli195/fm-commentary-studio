@@ -54,7 +54,8 @@ internal sealed class StarterDrafts
         starterKey == null ? voice : voice + "\nstarter:" + starterKey;
 
     internal static string LegacyVoiceKey(string voice, string style) =>
-        voice != null && string.IsNullOrEmpty(style) ? BaseVoiceCache.VoiceKey(voice) : null;
+        voice != null && VoiceLibraryReuse.EffectiveStyle(style) == VoiceLibraryReuse.EffectiveStyle(null)
+            ? BaseVoiceCache.VoiceKey(voice) : null;
 
     internal StarterDrafts(string root, string key)
     {

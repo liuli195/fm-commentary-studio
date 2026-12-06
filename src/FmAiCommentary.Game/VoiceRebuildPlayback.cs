@@ -58,7 +58,7 @@ public sealed partial class MatchPlaybackProbe
                 var updated = configuration.FinishVoiceRebuild(configPath, completed);
                 ApplyConfiguration(updated);
                 attemptedRebuild = default;
-                ReadSelectedVoice();
+                ReadSelectedVoice(refresh: true, preserveLockedMatch: true);
                 Record("重录库已全部准备完成，下一场可采用新录音库。");
                 ShowRebuildStatus("重录完成，新录音从下一场开始使用。");
             }
