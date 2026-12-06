@@ -1638,6 +1638,7 @@ public sealed partial class MatchPlaybackProbe
             AddBudgetNotice(dialog, "重录所有配音需要一次性消耗大量解说和配音模型的预算。");
             AddProfileActions(dialog, "确认并保存", () =>
             {
+                CloseProfileDialog();
                 var oldKey = voiceLock.ActiveVoiceKey ??
                     (requestedVoiceSignature == null ? null : BaseVoiceCache.VoiceKey(requestedVoiceSignature));
                 var style = (string)settingsDraft["commentaryStyle"];
