@@ -159,8 +159,8 @@ internal sealed class PluginConfiguration
             throw new InvalidDataException("crossMatchRepeatRatio（重复比例）须大于零且不超过 1。");
         if (CrossMatchRotationGap < 1)
             throw new InvalidDataException("crossMatchRotationGap（换新间隔）至少一场。");
-        TextModels = ReadChoices(root["textModels"], ReasoningEffort);
-        VoiceProfiles = ReadChoices(root["voiceProfiles"]);
+        TextModels = ReadChoices(root, "textModels", ReasoningEffort);
+        VoiceProfiles = ReadChoices(root, "voiceProfiles");
         ActiveTextModel = Read<string>(root, "activeTextModel");
         ActiveVoiceProfile = Read<string>(root, "activeVoiceProfile");
         if (ActiveTextModel != "" && SelectedTextModel == null)
@@ -173,15 +173,18 @@ internal sealed class PluginConfiguration
             throw new InvalidDataException("我的音色设置无效。");
         foreach (var (id, value) in personalVoices)
         {
-            if (!IsVoiceId(id) || value is not JsonObject record || string.IsNullOrWhiteSpace(Read<string>(record, "name")))
-                throw new InvalidDataException("我的音色设置无效。");
-            Read<bool>(record, "favorite");
+            if (!IsVoiceId(id) || value is not JsonObject record)
+                throw new InvalidDataException("personalVoices 有不合法的音色编号或条目。");
+            var prefix = $"personalVoices.{id}.";
+            if (string.IsNullOrWhiteSpace(Read<string>(record, "name", prefix)))
+                throw new InvalidDataException($"{prefix}name 不能为空。");
+            Read<bool>(record, "favorite", prefix);
         }
         if (SelectedTextModel is { } writer && ServiceError(writer, ModelChoices.Text) is { } writerError)
-            throw new InvalidDataException(writerError);
+            throw new InvalidDataException($"activeTextModel（{writer.Name}）：{writerError}");
         if (SelectedVoice is { } selectedVoice && ServiceError(selectedVoice, ModelChoices.Voice) is { } voiceError)
-            throw new InvalidDataException(voiceError);
-        if (Read<bool>(search, "enabled") && SelectedTextModel is { Endpoint.Length: > 0, Model.Length: > 0 } selected)
+            throw new InvalidDataException($"activeVoiceProfile（{selectedVoice.Name}）：{voiceError}");
+        if (Read<bool>(search, "enabled", "backgroundSearch.") && SelectedTextModel is { Endpoint.Length: > 0, Model.Length: > 0 } selected)
             BackgroundSearch = new(selected.Model, selected.ApiKey, selected.Endpoint, selected.ApiType, ReasoningEffort);
     }
 
@@ -254,11 +257,11 @@ internal sealed class PluginConfiguration
         return interval;
     }
 
-    private static T Read<T>(JsonObject root, string key)
+    private static T Read<T>(JsonObject root, string key, string prefix = "")
     {
         if (root[key] is JsonValue value && value.TryGetValue<T>(out var result))
             return result;
-        throw new InvalidDataException($"{key} 的值无效。");
+        throw new InvalidDataException($"{prefix}{key} 的值无效。");
     }
 
     private static bool ValidRebuildLines(RebuildRecording[] lines) => lines is { Length: <= 10000 } &&
@@ -313,22 +316,29 @@ internal sealed class PluginConfiguration
     private static string ServiceError(ModelChoice choice, ModelChoices kind)
     {
         if (kind == ModelChoices.Voice)
-            return choice.Voice.Length == 0 || string.IsNullOrWhiteSpace(choice.ApiKey)
-                ? "voiceProfiles：当前配音配置必须填写 voice（音色编号）和 apiKey（密钥）。" : null;
-        if (choice.Endpoint.Length == 0 || choice.Model.Length == 0)
-            return "textModels：当前解说配置必须填写 endpoint（服务地址）和 model（模型名称）。";
+        {
+            if (choice.Voice.Length == 0) return "请填写 voice（音色编号）。";
+            return string.IsNullOrWhiteSpace(choice.ApiKey) ? "请填写 apiKey（配音密钥）。" : null;
+        }
+        if (choice.Endpoint.Length == 0) return "请填写 endpoint（解说服务地址）。";
+        if (choice.Model.Length == 0) return "请填写 model（解说模型名称）。";
         return choice.ApiType == ModelChoice.AnthropicMessages && string.IsNullOrWhiteSpace(choice.ApiKey)
-            ? "textModels：消息接口必须填写 apiKey（访问密钥）。" : null;
+            ? "消息接口必须填写 apiKey（访问密钥）。" : null;
     }
 
     internal static PluginConfiguration Load(string path, ReadyStarterProfile ready = null)
     {
         var original = ReadContents(path);
-        if (original == null) return Save(path, Copy(Defaults).AsObject(), null);
-        var root = ReadFile(original);
+        if (original == null)
+        {
+            if (File.Exists(path + ".recovery"))
+                throw new InvalidDataException("配置文件缺失。" + RecoveryNotice(path));
+            return Save(path, Copy(Defaults).AsObject(), null);
+        }
+        var root = ReadFile(original, path);
         if (!root.ContainsKey("schemaVersion") &&
-            (root.TryGetPropertyValue("voiceRebuild", out var rebuild) && rebuild == null ||
-             Defaults.Where(field => field.Key != "schemaVersion").All(field => root.ContainsKey(field.Key)) ||
+            (root.Any(field => field.Key is "voiceRebuild" or "reasoningEffort" or "matchStreamingBudgetCharacters" or
+                "libraryStyle" or "starterLibraryKey" or "personalVoices") ||
              !root.Any(field => Defaults.ContainsKey(field.Key) || field.Key is "matchStreamingBudgetYuan" or "tacticalAnalysisMaxCharacters")))
             throw new InvalidDataException("无法识别缺少 schemaVersion 的配置，请检查版本号。");
         var version = root.ContainsKey("schemaVersion") ? Read<int>(root, "schemaVersion") : 1;
@@ -532,7 +542,8 @@ internal sealed class PluginConfiguration
     {
         var staged = path + "." + Guid.NewGuid().ToString("N");
         var temporary = staged + ".tmp";
-        var previous = staged + ".recovery";
+        var backupDraft = staged + ".backup";
+        var previous = path + ".recovery";
         var contents = root.ToJsonString(Formatting) + Environment.NewLine;
         try
         {
@@ -552,27 +563,37 @@ internal sealed class PluginConfiguration
                     if (reader.ReadToEnd() != expected) throw SettingsChanged();
 
                 current.Position = 0;
-                using (var recovery = new FileStream(previous, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                using (var recovery = new FileStream(backupDraft, FileMode.CreateNew, FileAccess.Write, FileShare.None))
                 {
                     current.CopyTo(recovery);
                     recovery.Flush(flushToDisk: true);
                 }
+                if (File.Exists(previous)) File.Move(previous, staged + ".previous-recovery");
+                File.Move(backupDraft, previous);
                 try
                 {
                     ReplaceContents(current, temporary);
                 }
                 catch (IOException)
                 {
-                    ReplaceContents(current, previous);
+                    try
+                    {
+                        ReplaceContents(current, previous);
+                    }
+                    catch (IOException error)
+                    {
+                        throw new InvalidDataException("配置写入失败，自动恢复未完成。" + RecoveryNotice(path), error);
+                    }
                     throw;
                 }
+                File.Delete(previous);
             }
-            File.Delete(previous);
             return contents;
         }
         finally
         {
             if (File.Exists(temporary)) File.Delete(temporary);
+            if (File.Exists(backupDraft)) File.Delete(backupDraft);
         }
     }
 
@@ -602,7 +623,11 @@ internal sealed class PluginConfiguration
         catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException) { return null; }
     }
 
-    private static JsonObject ReadFile(string contents)
+    private static string RecoveryNotice(string path) => File.Exists(path + ".recovery")
+        ? $" 原配置可从 {Path.GetFileName(path)}.recovery 恢复。"
+        : "";
+
+    private static JsonObject ReadFile(string contents, string path)
     {
         try
         {
@@ -611,28 +636,22 @@ internal sealed class PluginConfiguration
         }
         catch (JsonException error)
         {
-            throw new InvalidDataException("插件配置的文件格式不完整，请检查配置文件。", error);
+            throw new InvalidDataException("插件配置的文件格式不完整，请检查配置文件。" + RecoveryNotice(path), error);
         }
     }
 
-    private static IReadOnlyList<ModelChoice> ReadChoices(JsonNode list, string reasoningEffort = null)
+    private static IReadOnlyList<ModelChoice> ReadChoices(JsonObject root, string section, string reasoningEffort = null)
     {
-        if (list == null)
-            return Array.Empty<ModelChoice>();
-        if (list is not JsonArray array)
-            throw new InvalidDataException("模型清单必须是一个列表。");
-
+        var list = root[section].AsArray();
         var choices = new List<ModelChoice>();
         var ids = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var row in array)
+        for (var index = 0; index < list.Count; index++)
         {
-            if (row is not JsonObject options)
-                throw new InvalidDataException("模型条目必须是一个对象。");
-            var id = options["id"]?.GetValue<string>();
+            var options = list[index].AsObject();
+            var id = (string)options["id"];
             if (string.IsNullOrWhiteSpace(id) || !ids.Add(id))
-                throw new InvalidDataException("模型编号不能为空或重复。");
-            var name = options["name"]?.GetValue<string>();
-            choices.Add(new ModelChoice(id, string.IsNullOrWhiteSpace(name) ? id : name, options, reasoningEffort));
+                throw new InvalidDataException($"{section}[{index}].id（配置编号）不能为空或重复。");
+            choices.Add(new ModelChoice(id, (string)options["name"], options, reasoningEffort));
         }
         return choices;
     }

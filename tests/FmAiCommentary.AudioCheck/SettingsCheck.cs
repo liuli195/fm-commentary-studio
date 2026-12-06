@@ -95,6 +95,7 @@ internal static class SettingsCheck
         {
             File.WriteAllText(path, JsonSerializer.Serialize(new
             {
+                schemaVersion = 3,
                 reasoningEffort = effort,
                 activeTextModel = "flash", textModels = new[]
                 { new { id = "flash", endpoint = "https://api.deepseek.com" + endpoint, model = "deepseek-flash", apiType = format, apiKey = "test" } }
@@ -378,6 +379,19 @@ internal static class SettingsCheck
         missingVersion.Remove("enabled");
         File.WriteAllText(path, missingVersion.ToJsonString());
         RejectConfiguration(path, "schemaVersion", "Missing current version was mistaken for an old configuration.");
+        missingVersion.Remove("voiceRebuild");
+        File.WriteAllText(path, missingVersion.ToJsonString());
+        RejectConfiguration(path, "schemaVersion", "Missing both version and job marker was mistaken for an old configuration.");
+        missingVersion["voiceRebuild"] = new JsonObject { ["Style"] = "已有任务" };
+        File.WriteAllText(path, missingVersion.ToJsonString());
+        RejectConfiguration(path, "schemaVersion", "A current configuration with a pending task was mistaken for an old version.");
+        File.WriteAllText(path + ".recovery", unchanged);
+        File.WriteAllText(path, "{");
+        RejectConfiguration(path, "config.json.recovery", "An interrupted write did not identify the intact recovery file.");
+        Check(File.ReadAllText(path + ".recovery") == unchanged, "The recovery contents were changed.");
+        File.Move(path + ".recovery", path, overwrite: true);
+        Check(PluginConfiguration.Load(path).StarterLibraryKey == migrated.StarterLibraryKey,
+            "Restoring the saved configuration must preserve the existing library.");
         var invalid = migrated.Edit();
         invalid["voiceRebuild"] = "not an object";
         File.WriteAllText(path, invalid.ToJsonString());
