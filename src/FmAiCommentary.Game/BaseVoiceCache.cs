@@ -149,6 +149,18 @@ internal sealed class BaseVoiceCache
     internal void EnsureAdaptiveCapacity(string signature, string position, string retired) =>
         EnsureGeneralCapacity(FindRetirableAdaptive(signature, position, retired), 46);
 
+    internal void EnsureRebuildSupplementCapacity(string signature, BaseVoiceLine line)
+    {
+        var path = LinePath(VoiceDirectory(signature), line);
+        if (File.Exists(path))
+        {
+            if (!CanRemoveAdaptive(path))
+                throw new VoiceServiceException(VoiceServiceFailure.Capacity);
+            using var writableAudio = File.Open(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+        }
+        EnsureGeneralCapacity(path, 46);
+    }
+
     private void EnsureGeneralCapacity(string replacedPath, long bytes)
     {
         var available = Interlocked.Read(ref generalCapacity);
@@ -248,19 +260,28 @@ internal sealed class BaseVoiceCache
         ReadDirectory(Path.Combine(root, key), lines, read, cancellation);
 
     internal bool HasPreparedStarters(string voiceSignature, IReadOnlyList<BaseVoiceLine> lines, string legacyKey)
+        => CountReusableStarters(voiceSignature, lines, legacyKey) == StarterDrafts.OrdinaryCount;
+
+    internal int CountReusableStarters(string voiceSignature, IReadOnlyList<BaseVoiceLine> lines, string legacyKey)
+        => ReusableStarterPositions(voiceSignature, lines, legacyKey).Count;
+
+    internal HashSet<string> ReusableStarterPositions(string voiceSignature, IReadOnlyList<BaseVoiceLine> lines, string legacyKey)
     {
         var positions = new HashSet<string>();
         var key = VoiceKey(voiceSignature);
         ReadAvailableByKey(key, lines, (line, _) => positions.Add(line.Position));
         ReadLegacyStarters(key, legacyKey, positions.Contains, (line, _) => positions.Add(line.Position), default);
-        if (positions.Count < StarterDrafts.OrdinaryCount)
+        var missing = StarterDrafts.Positions.Where(slot => !positions.Contains(slot.Position)).Select(slot => slot.Position).ToHashSet();
+        if (missing.Count != 0)
         {
-            var missing = StarterDrafts.Positions.Where(slot => !positions.Contains(slot.Position)).Select(slot => slot.Position).ToHashSet();
             foreach (var item in ReadAdaptiveIndex(key, default))
-                if (missing.Contains(item.Line.Position) && Read(item.Path) != null) missing.Remove(item.Line.Position);
-            return missing.Count == 0;
+                if (missing.Contains(item.Line.Position) && Read(item.Path) != null)
+                {
+                    positions.Add(item.Line.Position);
+                    missing.Remove(item.Line.Position);
+                }
         }
-        return StarterDrafts.Positions.All(slot => positions.Contains(slot.Position));
+        return positions;
     }
 
     internal async Task<PreparedAdaptiveAudio> PrepareAdaptiveAudio(BaseVoiceLine line,
@@ -272,7 +293,7 @@ internal sealed class BaseVoiceCache
     }
 
     internal Recording TryCommitAdaptive(string voiceSignature, PreparedAdaptiveAudio prepared, string retired,
-        CancellationToken cancellation, string supersededStarter = null)
+        CancellationToken cancellation, string supersededStarter = null, bool repairInvalid = false)
     {
         if (!prepareGate.Wait(0, cancellation))
             return null;
@@ -282,11 +303,15 @@ internal sealed class BaseVoiceCache
             var directory = VoiceDirectory(voiceSignature);
             var path = LinePath(directory, line);
             var oldPath = FindRetirableAdaptive(voiceSignature, line.Position, retired);
-            EnsureGeneralCapacity(oldPath, prepared.Bytes.LongLength);
-            if (File.Exists(path))
+            var replace = File.Exists(path);
+            if (replace && (!repairInvalid || Read(path) != null || !CanRemoveAdaptive(path)))
                 throw new InvalidDataException("通用录音文件已存在。");
+            EnsureGeneralCapacity(replace ? path : oldPath, prepared.Bytes.LongLength);
             Directory.CreateDirectory(directory);
             var index = path + AdaptiveSuffix;
+            var prior = repairInvalid ? ReadAdaptiveIndex(VoiceKey(voiceSignature), cancellation, includeMissing: true)
+                .FirstOrDefault(entry => entry.Path == path) : default;
+            var previousIndex = prior.Path != null ? File.ReadAllBytes(index) : null;
             var temporary = path + ".adaptive-" + Environment.ProcessId + "-" + Guid.NewGuid().ToString("N") + ".tmp";
             var indexed = false;
             var installed = false;
@@ -304,7 +329,19 @@ internal sealed class BaseVoiceCache
                     if (supersededStarter != null)
                         metadata["SupersededStarter"] = supersededStarter;
                     if (oldPath != null)
+                    {
                         metadata["RetiredAdaptive"] = Path.GetFileName(oldPath);
+                        var ancestors = ReadRetiredHistory(oldPath);
+                        if (ancestors.Length > 0) metadata["RetiredAdaptiveHistory"] = JsonSerializer.SerializeToNode(ancestors);
+                    }
+                    if (prior.Path != null)
+                    {
+                        if (prior.RetiredAdaptive != null)
+                            metadata["RetiredAdaptive"] = prior.RetiredAdaptive;
+                        var history = ReadRetiredHistory(path);
+                        if (history.Length > 0)
+                            metadata["RetiredAdaptiveHistory"] = JsonSerializer.SerializeToNode(history);
+                    }
                     using (var file = new FileStream(pendingIndex, FileMode.CreateNew, FileAccess.Write, FileShare.None))
                     {
                         JsonSerializer.Serialize(file, metadata);
@@ -315,7 +352,7 @@ internal sealed class BaseVoiceCache
                     indexed = true;
                 }
                 finally { TryDelete(pendingIndex); }
-                File.Move(temporary, path);
+                File.Move(temporary, path, overwrite: replace);
                 installed = true;
                 if (oldPath != null)
                     File.Delete(oldPath);
@@ -325,7 +362,10 @@ internal sealed class BaseVoiceCache
                 if (installed)
                     TryDelete(path);
                 if (indexed)
-                    TryDelete(index);
+                {
+                    if (previousIndex == null) TryDelete(index);
+                    else File.WriteAllBytes(index, previousIndex);
+                }
                 throw;
             }
             finally { TryDelete(temporary); }
@@ -375,6 +415,94 @@ internal sealed class BaseVoiceCache
         {
             prepareGate.Release();
         }
+    }
+
+    internal HashSet<BaseVoiceLine> ReusableRebuildSupplements(string signature, IReadOnlyCollection<BaseVoiceLine> expected)
+    {
+        if (expected.Count == 0) return new HashSet<BaseVoiceLine>();
+        var key = VoiceKey(signature);
+        prepareGate.Wait();
+        try
+        {
+            var entries = RebuildSupplementIndices(key);
+            var covered = entries.Where(entry => Read(entry.Path) != null).Select(entry => entry.Line).ToHashSet();
+            var replacements = entries.SelectMany(entry => ReadRetiredHistory(entry.Path)
+                .Select(file => (entry.Line.Position, file))).ToHashSet();
+            var directory = VoiceDirectory(signature);
+            return expected.Where(line => covered.Contains(line) ||
+                replacements.Contains((line.Position, Path.GetFileName(LinePath(directory, line))))).ToHashSet();
+        }
+        finally
+        {
+            prepareGate.Release();
+        }
+    }
+
+    internal RebuildRecording[] ReadKnownSupplements(string signature)
+    {
+        var key = VoiceKey(signature);
+        prepareGate.Wait();
+        try
+        {
+            var entries = RebuildSupplementIndices(key);
+            var retired = entries.SelectMany(entry => ReadRetiredHistory(entry.Path)
+                .Select(file => (entry.Line.Position, file))).ToHashSet();
+            return entries.Where(entry => !retired.Contains((entry.Line.Position, Path.GetFileName(entry.Path))))
+                .Select(entry => new RebuildRecording(entry.Line, entry.SupersededStarter != null)).ToArray();
+        }
+        finally
+        {
+            prepareGate.Release();
+        }
+    }
+
+    private (BaseVoiceLine Line, string Path, string SupersededStarter, string RetiredAdaptive)[] RebuildSupplementIndices(string key)
+    {
+        var entries = ReadAdaptiveIndex(key, default, includeMissing: true);
+        var playable = entries.Where(entry => Read(entry.Path) != null)
+            .Select(entry => (entry.Line.Position, Path.GetFileName(entry.Path))).ToHashSet();
+        // An interrupted rotation can leave the new index on disk before its audio is installed.
+        return entries.Where(entry => entry.RetiredAdaptive == null ||
+            playable.Contains((entry.Line.Position, Path.GetFileName(entry.Path))) ||
+            !playable.Contains((entry.Line.Position, entry.RetiredAdaptive))).ToArray();
+    }
+
+    internal bool RestoreRebuildSupplementIndex(string signature, BaseVoiceLine line, string superseded)
+    {
+        var directory = VoiceDirectory(signature);
+        var path = LinePath(directory, line);
+        if (!File.Exists(path)) return false;
+        prepareGate.Wait();
+        try
+        {
+            if (Read(path) == null) return false;
+            var index = path + AdaptiveSuffix;
+            if (ReadAdaptiveIndex(VoiceKey(signature), default).Any(entry => entry.Path == path)) return true;
+            var metadata = JsonSerializer.SerializeToNode(line).AsObject();
+            if (superseded != null) metadata["SupersededStarter"] = superseded;
+            StarterDrafts.Write(index, metadata);
+            return true;
+        }
+        finally
+        {
+            prepareGate.Release();
+        }
+    }
+
+    private static string[] ReadRetiredHistory(string path)
+    {
+        try
+        {
+            using var input = File.OpenRead(path + AdaptiveSuffix);
+            using var metadata = JsonDocument.Parse(input);
+            var root = metadata.RootElement;
+            if (root.ValueKind != JsonValueKind.Object) return Array.Empty<string>();
+            var ancestors = root.TryGetProperty("RetiredAdaptiveHistory", out var history)
+                ? history.Deserialize<string[]>() ?? Array.Empty<string>() : Array.Empty<string>();
+            return root.TryGetProperty("RetiredAdaptive", out var previous) && previous.ValueKind == JsonValueKind.String
+                ? ancestors.Append(previous.GetString()).Distinct(StringComparer.Ordinal).ToArray() : ancestors;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException) { return Array.Empty<string>(); }
     }
 
     internal string[] ReadAdaptiveStatements(string voiceSignature, string position, CancellationToken cancellation) =>
@@ -464,7 +592,7 @@ internal sealed class BaseVoiceCache
     }
 
     private IReadOnlyList<(BaseVoiceLine Line, string Path, string SupersededStarter, string RetiredAdaptive)>
-        ReadAdaptiveIndex(string key, CancellationToken cancellation)
+        ReadAdaptiveIndex(string key, CancellationToken cancellation, bool includeMissing = false)
     {
         var directory = Path.Combine(root, key);
         var recordings = new List<(BaseVoiceLine, string, string, string)>();
@@ -492,7 +620,8 @@ internal sealed class BaseVoiceCache
                     !Enum.IsDefined(typeof(CommentaryScene), line.Scene))
                     continue;
                 var path = LinePath(directory, line);
-                if (string.Equals(path + AdaptiveSuffix, index, StringComparison.OrdinalIgnoreCase) && File.Exists(path))
+                if (string.Equals(path + AdaptiveSuffix, index, StringComparison.OrdinalIgnoreCase) &&
+                    (includeMissing || File.Exists(path)))
                 {
                     string ReadString(string name) => metadata.RootElement.TryGetProperty(name, out var stored) &&
                         stored.ValueKind == JsonValueKind.String ? stored.GetString() : null;
@@ -523,6 +652,9 @@ internal sealed class BaseVoiceCache
         var path = LinePath(directory, line);
         return Read(path) is { } audio ? FromFile(path, audio, line.Text) : null;
     }
+
+    internal string RebuildStarterFileName(string signature, BaseVoiceLine line) =>
+        Path.GetFileName(LinePath(VoiceDirectory(signature), line));
 
     internal async Task<string> PrepareRebuildStarter(string signature, BaseVoiceLine line,
         Func<BaseVoiceLine, CancellationToken, Task<byte[]>> synthesize, CancellationToken token)

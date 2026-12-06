@@ -45,6 +45,7 @@ public sealed partial class MatchPlaybackProbe
     private CatalogModel[] lastPublicVoiceCatalog = Array.Empty<CatalogModel>();
     private VisualElement voicePicker;
     private VisualElement voicePickerAnchor;
+    private Label voiceIdHint;
     private EventCallback<PointerDownEvent> voicePickerOutsideClick;
     private Button settingsSaveButton;
     private Label settingsSaveStatus;
@@ -55,8 +56,10 @@ public sealed partial class MatchPlaybackProbe
     private CancellationTokenSource catalogCancellation;
     private Task<CatalogModel[]> modelCatalog;
     private Action<CatalogModel[]> showModelCatalog;
-    private Task<bool> voiceSaveCheck;
+    private Task<VoiceLibraryMatch> voiceSaveCheck;
     private string voiceSaveDraft;
+    private PluginConfiguration voiceSaveConfiguration;
+    private SettingsTab voiceSaveTab;
     private Task<VoiceRebuildPlan> rebuildPlanRead;
     private PluginConfiguration rebuildPlanConfig;
     private Toggle rebuildVoice;
@@ -161,7 +164,8 @@ public sealed partial class MatchPlaybackProbe
         {
             var child = settingsPanel.ElementAt(i);
             if (child.Pointer != settingsScroll.Pointer && (profileDialog == null || child.Pointer != profileDialog.Pointer) &&
-                (voicePicker == null || child.Pointer != voicePicker.Pointer))
+                (voicePicker == null || child.Pointer != voicePicker.Pointer) &&
+                (voiceIdHint == null || child.Pointer != voiceIdHint.Pointer))
                 available -= child.layout.height;
         }
         var contentHeight = settingsBody.layout.height;
@@ -271,7 +275,12 @@ public sealed partial class MatchPlaybackProbe
         foreach (var (tab, title) in new[] { (SettingsTab.Services, "服务设置"), (SettingsTab.Style, "解说风格"), (SettingsTab.Usage, "用量统计") })
         {
             var selected = tab == settingsTab;
-            var button = AddSettingsButton(tabs, title, () => { settingsTab = tab; RenderSettings(); });
+            var button = AddSettingsButton(tabs, title, () =>
+            {
+                if (tab == SettingsTab.Style && settingsTab != tab) rebuildRequested = false;
+                settingsTab = tab;
+                RenderSettings();
+            });
             ClearThemeFrame(button);
             button.style.height = button.style.minHeight = 47;
             button.style.width = 60;
@@ -319,7 +328,7 @@ public sealed partial class MatchPlaybackProbe
                 rebuildVoice.style.marginTop = 26.5f;
                 rebuildVoice.style.height = 22.5f;
                 rebuildVoice.style.color = SettingsText;
-                SetRebuildChoiceEnabled();
+                UpdateRebuildChoice();
                 var checkmark = rebuildVoice.Q<VisualElement>(className: "unity-toggle__checkmark");
                 VisualElement tick = null;
                 if (checkmark != null)
@@ -344,6 +353,7 @@ public sealed partial class MatchPlaybackProbe
                 {
                     rebuildRequested = change.newValue;
                     if (checkmark != null) StyleRebuildCheckmark(checkmark, tick, rebuildRequested);
+                    RefreshSettingsSaveButton();
                 }), TrickleDown.NoTrickleDown);
                 settingsBody.Add(rebuildVoice);
             }
@@ -352,11 +362,12 @@ public sealed partial class MatchPlaybackProbe
         SizeSettingsChrome();
     }
 
-    private void SetRebuildChoiceEnabled()
+    private void UpdateRebuildChoice()
     {
-        rebuildVoice.SetEnabled(settingsStyleEdited);
-        rebuildVoice.style.opacity = settingsStyleEdited ? 1f : 0.65f;
-        if (!settingsStyleEdited) rebuildVoice.value = rebuildRequested = false;
+        var style = ((string)settingsDraft["commentaryStyle"]).Trim();
+        var show = style.Length > 0 && style != PluginConfiguration.DefaultStyle.Trim();
+        rebuildVoice.style.display = show ? DisplayStyle.Flex : DisplayStyle.None;
+        if (!show) rebuildVoice.value = rebuildRequested = false;
     }
 
     [HideFromIl2Cpp]
@@ -422,9 +433,14 @@ public sealed partial class MatchPlaybackProbe
             save.style.paddingTop = save.style.paddingBottom = 7;
             save.style.height = save.style.minHeight = 38.5f;
             save.style.unityFontStyleAndWeight = FontStyle.Bold;
-            SetSettingsSaveEnabled(settingsTab == SettingsTab.Style ? settingsStyleEdited && rebuildPlanRead == null : settingsServicesEdited);
+            RefreshSettingsSaveButton();
         }
     }
+
+    private void RefreshSettingsSaveButton() =>
+        SetSettingsSaveEnabled(voiceSaveCheck == null && (settingsTab == SettingsTab.Style
+            ? (settingsStyleEdited || rebuildRequested) && rebuildPlanRead == null
+            : settingsServicesEdited));
 
     private void SetSettingsSaveEnabled(bool enabled)
     {
@@ -1318,7 +1334,7 @@ public sealed partial class MatchPlaybackProbe
     }
 
     [HideFromIl2Cpp]
-    private void OpenVoicePicker(VisualElement anchor, JsonObject profile, Action<CatalogModel> choose)
+    private void OpenVoicePicker(TextField anchor, JsonObject profile, Action<CatalogModel> choose)
     {
         voicePickerAnchor = anchor;
         voicePicker = new VisualElement { pickingMode = PickingMode.Ignore };
@@ -1332,7 +1348,7 @@ public sealed partial class MatchPlaybackProbe
         popup.style.width = bounds.width;
         var roomBelow = panel.yMax - bounds.yMax - 4;
         var roomAbove = bounds.yMin - panel.yMin - 4;
-        var openBelow = roomBelow >= 297 || roomBelow >= roomAbove;
+        var openBelow = roomBelow >= 313 || roomBelow >= roomAbove;
         if (openBelow) popup.style.top = bounds.yMax - panel.yMin + 4;
         else popup.style.bottom = panel.yMax - bounds.yMin + 4;
         popup.style.paddingLeft = popup.style.paddingRight = popup.style.paddingTop = popup.style.paddingBottom = 4;
@@ -1343,7 +1359,7 @@ public sealed partial class MatchPlaybackProbe
         popup.Add(search);
         var results = new ScrollView();
         results.horizontalScrollerVisibility = results.verticalScrollerVisibility = ScrollerVisibility.Hidden;
-        results.style.maxHeight = Math.Clamp((openBelow ? roomBelow : roomAbove) - 100, 36, 196);
+        results.style.maxHeight = Math.Clamp((openBelow ? roomBelow : roomAbove) - 116, 20, 196);
         popup.Add(results);
         var footer = SettingsBar(popup);
         footer.style.alignItems = Align.Center;
@@ -1374,6 +1390,7 @@ public sealed partial class MatchPlaybackProbe
 
         void RenderVoiceResults(string keyword)
         {
+            HideVoiceIdHint();
             results.Clear();
             var shown = false;
             var publicIds = catalog.Select(entry => entry.Id).ToHashSet(StringComparer.Ordinal);
@@ -1381,9 +1398,6 @@ public sealed partial class MatchPlaybackProbe
                 .Where(entry => (bool)entry.Value["favorite"] && !publicIds.Contains(entry.Key))
                 .Select(entry => (Entry: new CatalogModel(entry.Key, (string)entry.Value["name"]), Favorite: true)).ToArray();
             var official = catalog.Where(entry => entry.Group == "官方音色").Select(entry => (Entry: entry, Favorite: false)).ToArray();
-            var repeatedNames = personal.Concat(official).Where(choice => choice.Entry.Id != null)
-                .GroupBy(choice => choice.Entry.Name, StringComparer.Ordinal).Where(group => group.Count() > 1)
-                .Select(group => group.Key).ToHashSet(StringComparer.Ordinal);
             RenderGroup("我的音色", personal);
             RenderGroup("官方音色", official);
             if (!shown && keyword.Length > 0) MatchDetailText(results, "没有匹配的音色。");
@@ -1421,10 +1435,10 @@ public sealed partial class MatchPlaybackProbe
                         row.RegisterCallback<PointerLeaveEvent>((Action<PointerLeaveEvent>)(_ =>
                             row.style.backgroundColor = Color.clear), TrickleDown.NoTrickleDown);
                     }
-                    var titleText = repeatedNames.Contains(entry.Name) ? $"{entry.Name}（{entry.Id}）" : entry.Name;
+                    var titleText = favorite ? entry.Id : NamedVoice(entry.Id, entry.Name) ?? entry.Id;
                     var item = AddSettingsButton(row, titleText, () => { CloseProtocolMenu(); choose(entry); });
                     StyleVoicePickerButton(item);
-                    item.tooltip = entry.Id;
+                    AddVoiceIdHint(item, () => entry.Id);
                     item.style.unityTextAlign = TextAnchor.MiddleLeft;
                     item.style.flexGrow = 1;
                     item.style.minWidth = 0;
@@ -1471,12 +1485,12 @@ public sealed partial class MatchPlaybackProbe
             search.SetValueWithoutNotify("");
             RenderVoiceResults("");
             results.scrollOffset = Vector2.zero;
-            ReportEdit("已加入「我的音色」，请保存设置。");
+            ReportEdit("已添加到「我的音色」，请保存设置。");
         }
 
-        var add = AddSecondaryButton(footer, "加入我的音色", 101, AddFavorite);
+        var add = AddSecondaryButton(footer, "添加我的音色", 101, AddFavorite);
         add.style.marginRight = 0;
-        add.style.height = add.style.minHeight = 34;
+        add.style.height = add.style.minHeight = SingleLineInputHeight;
         add.style.paddingTop = add.style.paddingBottom = 5;
         add.style.paddingLeft = add.style.paddingRight = 11;
         add.style.fontSize = 13;
@@ -1503,7 +1517,9 @@ public sealed partial class MatchPlaybackProbe
         search.Focus();
         showModelCatalog = models =>
         {
+            var showingVoiceName = anchor.value == VoiceFieldLabel(profile);
             if (models.Length > 0) lastPublicVoiceCatalog = models;
+            if (showingVoiceName) anchor.SetValueWithoutNotify(VoiceFieldLabel(profile));
             catalog = lastPublicVoiceCatalog.Length > 0 ? lastPublicVoiceCatalog :
                 new[] { new CatalogModel(null, "暂时读不到官方音色，可手动填写编号。", "官方音色") };
             var favorites = draft[PluginConfiguration.PersonalVoicesKey].AsObject();
@@ -1531,10 +1547,27 @@ public sealed partial class MatchPlaybackProbe
     {
         var input = new TextField { tooltip = placeholder };
         input.textEdition.placeholder = placeholder;
-        input.style.height = input.style.minHeight = 34;
+        input.style.height = input.style.minHeight = SingleLineInputHeight;
+        input.style.flexShrink = 0;
+        input.style.fontSize = 15;
+        input.style.paddingLeft = input.style.paddingRight = input.style.paddingTop = input.style.paddingBottom = 0;
         input.style.marginLeft = input.style.marginTop = input.style.marginRight = input.style.marginBottom = 0;
-        StyleSettingsField(input, input.textInput);
-        input.textInput.style.paddingLeft = input.textInput.style.paddingRight = 11;
+        var editor = input.textInput;
+        var text = editor.textElement;
+        editor.style.marginLeft = editor.style.marginRight = editor.style.marginTop = editor.style.marginBottom = 0;
+        editor.style.paddingLeft = editor.style.paddingRight = 11;
+        editor.style.paddingTop = editor.style.paddingBottom = 7;
+        text.style.marginLeft = text.style.marginRight = text.style.marginTop = text.style.marginBottom = 0;
+        text.style.paddingLeft = text.style.paddingRight = text.style.paddingTop = text.style.paddingBottom = 0;
+        text.style.fontSize = 15;
+        text.style.minHeight = 23.25f;
+        text.style.unityTextAlign = TextAnchor.MiddleLeft;
+        ClearThemeFrame(input);
+        for (VisualElement layer = text; layer != null && layer.Pointer != editor.Pointer; layer = layer.parent)
+            ClearThemeFrame(layer);
+        StyleSettingsField(input, editor);
+        text.style.color = SettingsText;
+        text.cursorColor = Color.white;
         return input;
     }
 
@@ -1557,15 +1590,26 @@ public sealed partial class MatchPlaybackProbe
         var valueKey = voiceCatalog ? "voice" : "model";
         var nameKey = voiceCatalog ? "voiceDisplayName" : "modelDisplayName";
         var input = AddSettingsInput(holder, row, valueKey, voiceCatalog ? "解说音色" : "模型名称", first: voiceCatalog);
-        input.value = CatalogDisplayName(row, nameKey) ?? input.value;
+        input.value = voiceCatalog ? VoiceFieldLabel(row) : CatalogDisplayName(row, nameKey) ?? input.value;
+        if (voiceCatalog)
+        {
+            AddVoiceIdHint(input, () => (string)row[valueKey]);
+            input.RegisterCallback<FocusOutEvent>((Action<FocusOutEvent>)(change =>
+            {
+                if (change.relatedTarget?.TryCast<VisualElement>() is { } next && input.Contains(next)) return;
+                ReadSettingsInputs();
+                if (PluginConfiguration.IsVoiceId(((string)row[valueKey]).Trim()))
+                    input.SetValueWithoutNotify(VoiceFieldLabel(row));
+            }), TrickleDown.NoTrickleDown);
+        }
         input.textInput.style.paddingRight = 30;
         Button arrow = null;
         void Choose(CatalogModel model)
         {
-            input.value = model.Name;
             row[valueKey] = model.Id;
-            if (model.Name == model.Id) row.Remove(nameKey);
+            if (model.Name == model.Id || string.IsNullOrWhiteSpace(model.Name)) row.Remove(nameKey);
             else row[nameKey] = model.Name;
+            input.value = voiceCatalog ? VoiceFieldLabel(row) : model.Name;
             MarkSettingsEdited();
             ResetConnection(voiceCatalog ? ModelChoices.Voice : ModelChoices.Text);
         }
@@ -1659,6 +1703,7 @@ public sealed partial class MatchPlaybackProbe
 
     private void CloseProtocolMenu(bool giveFocusBack = false)
     {
+        HideVoiceIdHint();
         if (protocolMenu?.contentContainer.panel != null) protocolMenu.Hide(giveFocusBack);
         protocolMenu = null;
         if (voicePicker == null) return;
@@ -1736,8 +1781,8 @@ public sealed partial class MatchPlaybackProbe
         foreach (var (input, row, key) in settingsInputs)
         {
             var displayKey = key == "model" ? "modelDisplayName" : key == "voice" ? "voiceDisplayName" : null;
-            if (row[key].GetValue<string>() == input.value ||
-                displayKey != null && CatalogDisplayName(row, displayKey) == input.value) continue;
+            var displayValue = key == "voice" ? VoiceFieldLabel(row) : displayKey == null ? null : CatalogDisplayName(row, displayKey);
+            if (row[key].GetValue<string>() == input.value || displayValue == input.value) continue;
             row[key] = input.value;
             if (displayKey != null) row.Remove(displayKey);
             if ((key is "endpoint" or "apiKey") && row.Parent == settingsDraft["textModels"] &&
@@ -1757,19 +1802,64 @@ public sealed partial class MatchPlaybackProbe
     private static string CatalogDisplayName(JsonObject row, string key) =>
         row[key] is JsonValue name && name.TryGetValue<string>(out var value) ? value : null;
 
+    [HideFromIl2Cpp]
+    private string VoiceFieldLabel(JsonObject profile)
+    {
+        var id = ((string)profile["voice"]).Trim();
+        if (id.Length == 0) return "";
+        var official = lastPublicVoiceCatalog.FirstOrDefault(entry => entry.Id == id);
+        if (NamedVoice(id, official?.Name) is { } officialName) return officialName;
+        if (id.StartsWith("S_", StringComparison.Ordinal) ||
+            (bool?)settingsDraft[PluginConfiguration.PersonalVoicesKey][id]?["favorite"] == true)
+            return id;
+        return NamedVoice(id, CatalogDisplayName(profile, "voiceDisplayName")) ?? id;
+    }
+
+    private static string NamedVoice(string id, string name) =>
+        !string.IsNullOrWhiteSpace(name) && name.Trim() != id ? name : null;
+
+    [HideFromIl2Cpp]
+    private void AddVoiceIdHint(VisualElement target, Func<string> readId)
+    {
+        target.RegisterCallback<PointerEnterEvent>((Action<PointerEnterEvent>)(_ =>
+        {
+            HideVoiceIdHint();
+            var id = readId().Trim();
+            if (id.Length == 0) return;
+            var hint = voiceIdHint = MatchDetailText(settingsPanel, id);
+            ClearLabelSpacing(hint);
+            hint.pickingMode = PickingMode.Ignore;
+            hint.style.position = Position.Absolute;
+            hint.style.left = target.worldBound.xMin - settingsPanel.worldBound.xMin;
+            hint.style.top = target.worldBound.yMax - settingsPanel.worldBound.yMin;
+            hint.style.backgroundColor = (Color)new Color32(17, 23, 25, 255);
+            hint.style.color = SettingsText;
+            hint.style.paddingLeft = hint.style.paddingRight = 6;
+            hint.style.paddingTop = hint.style.paddingBottom = 3;
+            SettingsOutline(hint, SettingsRule, 3);
+        }), TrickleDown.NoTrickleDown);
+        target.RegisterCallback<PointerLeaveEvent>((Action<PointerLeaveEvent>)(_ => HideVoiceIdHint()), TrickleDown.NoTrickleDown);
+    }
+
+    private void HideVoiceIdHint()
+    {
+        voiceIdHint?.RemoveFromHierarchy();
+        voiceIdHint = null;
+    }
+
     private void MarkSettingsEdited(bool style = false)
     {
         if (style) settingsStyleEdited = (string)settingsDraft["commentaryStyle"] != (string)savedSettingsView["commentaryStyle"];
         else settingsServicesEdited = PluginConfiguration.ServiceProfilesChanged(settingsDraft, savedSettingsView) ||
             settingsDraft[PluginConfiguration.PersonalVoicesKey].ToJsonString() !=
             savedSettingsView[PluginConfiguration.PersonalVoicesKey].ToJsonString();
-        SetSettingsSaveEnabled(settingsTab == SettingsTab.Style ? settingsStyleEdited && rebuildPlanRead == null : settingsServicesEdited);
         if (style && rebuildVoice != null)
         {
-            SetRebuildChoiceEnabled();
+            UpdateRebuildChoice();
             if (settingsTab == SettingsTab.Style && settingsSaveStatus != null)
                 settingsSaveStatus.text = settingsStyleEdited ? "有未保存的改动。" : rebuildStatus;
         }
+        RefreshSettingsSaveButton();
     }
 
     [HideFromIl2Cpp]
@@ -1784,7 +1874,7 @@ public sealed partial class MatchPlaybackProbe
         var test = connectionTests[index];
         connectionButtons[index] = AddSecondaryButton(row, "测试连接", 90, () =>
         {
-            _ = test.TestAsync(draft);
+            _ = test.TestAsync(draft, configuration.ReasoningEffort);
             RefreshConnections();
         });
         connectionLabels[index] = AddSettingsHint(row, "");
@@ -1889,30 +1979,18 @@ public sealed partial class MatchPlaybackProbe
 
     private void SaveSettings()
     {
-        if (settingsTab == SettingsTab.Style && rebuildPlanRead != null) return;
-        if (settingsTab == SettingsTab.Style && rebuildRequested && settingsStyleEdited)
+        if (voiceSaveCheck != null || settingsTab == SettingsTab.Style && rebuildPlanRead != null) return;
+        if (settingsTab == SettingsTab.Style && rebuildRequested)
         {
-            if (runningRebuild != null || !VoiceRebuildPlan.HasServices(configuration.SelectedTextModel, configuration.SelectedVoice) ||
-                !configuration.Enabled)
+            var style = ((string)settingsDraft["commentaryStyle"]).Trim();
+            var alreadyQueued = runningRebuild != null || configuration.VoiceRebuild?.Style == style;
+            if (alreadyQueued)
             {
-                configMessage = runningRebuild != null ? "已有重录任务，请等待它完成。" : "请先保存有效的解说和配音模型。";
+                configMessage = runningRebuild != null ? "已有重录任务，请等待它完成。" : "此风格已有重录任务，重启游戏可继续。";
                 RenderSettings();
                 return;
             }
-            var dialog = OpenProfileDialog("重录所有配音");
-            AddBudgetNotice(dialog, "重录所有配音需要一次性消耗大量解说和配音模型的预算。");
-            AddProfileActions(dialog, "确认并保存", () =>
-            {
-                CloseProfileDialog();
-                var oldKey = voiceLock.ActiveVoiceKey ??
-                    (requestedVoiceSignature == null ? null : BaseVoiceCache.VoiceKey(requestedVoiceSignature));
-                var style = (string)settingsDraft["commentaryStyle"];
-                var current = rebuildPlanConfig = configuration;
-                SetSettingsSaveEnabled(false);
-                rebuildPlanRead = Task.Run(() => VoiceRebuildPlan.Create(style, current.SelectedTextModel,
-                    current.SelectedVoice, baseVoiceCache.ReadRebuildSources(oldKey)));
-                _ = rebuildPlanRead.ContinueWith(task => { _ = task.Exception; }, TaskScheduler.Default);
-            });
+            CheckVoiceLibrary(configuration.SelectedVoice, style);
             return;
         }
         if (settingsTab != SettingsTab.Services || !configuration.Enabled)
@@ -1920,7 +1998,6 @@ public sealed partial class MatchPlaybackProbe
             CommitSettings();
             return;
         }
-        if (voiceSaveCheck != null) return;
         if (!PluginConfiguration.ServiceProfilesChanged(settingsDraft, savedSettingsView))
         {
             CommitSettings();
@@ -1937,11 +2014,25 @@ public sealed partial class MatchPlaybackProbe
             CommitSettings();
             return;
         }
-        var legacy = StarterDrafts.LegacyVoiceKey(pendingVoice.VoiceSignature, starterStyle);
-        var lines = baseVoiceLines;
+        CheckVoiceLibrary(pendingVoice, starterStyle);
+    }
+
+    [HideFromIl2Cpp]
+    private void CheckVoiceLibrary(ModelChoice voice, string style)
+    {
+        var current = starterDrafts == null ? null : new ReadyStarterProfile(starterDrafts.Key, null, starterStyle);
+        var lastReady = lastReadyStarters;
+        var writer = configuration.SelectedTextModel;
+        voiceSaveConfiguration = configuration;
+        voiceSaveTab = settingsTab;
         voiceSaveDraft = settingsDraft.ToJsonString();
-        SetSettingsSaveEnabled(false);
-        voiceSaveCheck = Task.Run(() => baseVoiceCache.HasPreparedStarters(signature, lines, legacy));
+        voiceSaveCheck = Task.Run(() =>
+        {
+            if (current != null) VoiceLibraryReuse.Remember(starterDirectory, current.DraftKey, current.Style);
+            return VoiceLibraryReuse.Find(starterDirectory, baseVoiceCache, writer, voice, style, current, lastReady);
+        });
+        _ = voiceSaveCheck.ContinueWith(task => { _ = task.Exception; }, TaskScheduler.Default);
+        RefreshSettingsSaveButton();
     }
 
     private void UpdateRebuildPlan()
@@ -1979,19 +2070,90 @@ public sealed partial class MatchPlaybackProbe
         if (voiceSaveCheck?.IsCompleted != true) return;
         var completed = voiceSaveCheck;
         voiceSaveCheck = null;
-        var validDraft = settingsTab == SettingsTab.Services && settingsDraft?.ToJsonString() == voiceSaveDraft;
+        var validDraft = settingsTab == voiceSaveTab && configuration == voiceSaveConfiguration &&
+            settingsDraft?.ToJsonString() == voiceSaveDraft && (settingsTab != SettingsTab.Style || rebuildRequested);
         voiceSaveDraft = null;
-        if (completed.IsFaulted) _ = completed.Exception;
-        SetSettingsSaveEnabled(settingsServicesEdited);
+        voiceSaveConfiguration = null;
+        RefreshSettingsSaveButton();
         if (!validDraft) return;
-        if (completed.IsCompletedSuccessfully && completed.Result)
+        if (!completed.IsCompletedSuccessfully)
         {
-            CommitSettings();
+            configMessage = "暂时无法检查已有录音，请重试。";
+            RenderSettings();
+            return;
+        }
+        var library = completed.Result;
+        if (library?.Complete == true)
+        {
+            CommitSettings(library);
+            return;
+        }
+        if (settingsTab == SettingsTab.Style)
+        {
+            ConfirmStyleRebuild(library);
             return;
         }
         var dialog = OpenProfileDialog("切换配音音色");
-        AddBudgetNotice(dialog, "切换音色会重新合成基础解说配音，会一次性消耗大量配音预算。");
-        AddProfileActions(dialog, "确认并保存", () => CommitSettings());
+        AddBudgetNotice(dialog, library == null ? "没有可核实的现有录音库。继续会合成基础解说配音，可能一次性消耗大量配音预算。"
+            : "会复用已有文稿和录音，只补齐缺少的内容，可能消耗写词或配音预算。");
+        var checkedConfiguration = configuration;
+        var checkedDraft = settingsDraft.ToJsonString();
+        var checkedStyle = starterStyle;
+        AddProfileActions(dialog, "确认并保存", () =>
+        {
+            if (!ConfirmLibraryCheck(checkedConfiguration, checkedDraft)) return;
+            var selected = (string)settingsDraft["activeVoiceProfile"];
+            var row = settingsDraft["voiceProfiles"].AsArray().Select(item => item.AsObject())
+                .First(option => (string)option["id"] == selected);
+            var voice = new ModelChoice(selected, (string)row["name"], row);
+            var writerId = (string)settingsDraft["activeTextModel"];
+            var writerRow = settingsDraft["textModels"].AsArray().Select(item => item.AsObject())
+                .FirstOrDefault(option => (string)option["id"] == writerId);
+            var writer = writerRow == null ? null : new ModelChoice(writerId, (string)writerRow["name"], writerRow);
+            var repair = library != null && VoiceRebuildPlan.HasServices(writer, voice)
+                ? VoiceRebuildPlan.Create(VoiceLibraryReuse.EffectiveStyle(checkedStyle), writer, voice, library.Additional,
+                    library.Key, library.Repair, switchesVoice: true)
+                : null;
+            CommitSettings(repair: repair);
+        });
+    }
+
+    [HideFromIl2Cpp]
+    private bool ConfirmLibraryCheck(PluginConfiguration checkedConfiguration, string checkedDraft)
+    {
+        if (configuration == checkedConfiguration && settingsDraft.ToJsonString() == checkedDraft) return true;
+        configMessage = "设置或录音库已变化，请重新保存以检查可复用的录音。";
+        RenderSettings();
+        return false;
+    }
+
+    [HideFromIl2Cpp]
+    private void ConfirmStyleRebuild(VoiceLibraryMatch library)
+    {
+        if (!configuration.Enabled || !VoiceRebuildPlan.HasServices(configuration.SelectedTextModel, configuration.SelectedVoice))
+        {
+            configMessage = "请先保存有效的解说和配音模型。";
+            RenderSettings();
+            return;
+        }
+        var dialog = OpenProfileDialog("重录所有配音");
+        AddBudgetNotice(dialog, library == null ? "没有可核实的现有录音库。重录所有配音需要一次性消耗大量解说和配音模型的预算。"
+            : "会复用已有文稿和录音，只补齐缺少的内容，可能消耗写词或配音预算。");
+        var checkedConfiguration = configuration;
+        var checkedDraft = settingsDraft.ToJsonString();
+        AddProfileActions(dialog, "确认并保存", () =>
+        {
+            if (!ConfirmLibraryCheck(checkedConfiguration, checkedDraft)) return;
+            CloseProfileDialog();
+            var oldKey = voiceLock.ActiveVoiceKey ??
+                (requestedVoiceSignature == null ? null : BaseVoiceCache.VoiceKey(requestedVoiceSignature));
+            var style = (string)settingsDraft["commentaryStyle"];
+            var current = rebuildPlanConfig = configuration;
+            SetSettingsSaveEnabled(false);
+            rebuildPlanRead = Task.Run(() => VoiceRebuildPlan.Create(style, current.SelectedTextModel,
+                current.SelectedVoice, library?.Additional ?? baseVoiceCache.ReadRebuildSources(oldKey), library?.Key, library?.Repair));
+            _ = rebuildPlanRead.ContinueWith(task => { _ = task.Exception; }, TaskScheduler.Default);
+        });
     }
 
     [HideFromIl2Cpp]
@@ -2003,14 +2165,14 @@ public sealed partial class MatchPlaybackProbe
     }
 
     [HideFromIl2Cpp]
-    private void CommitSettings()
+    private void CommitSettings(VoiceLibraryMatch reuse = null, VoiceRebuildPlan repair = null)
     {
         try
         {
             var saveServices = settingsTab == SettingsTab.Services;
             if (saveServices) settingsFavoriteMessage = null;
             var pendingRebuild = configuration.VoiceRebuild;
-            var updated = configuration.SaveSettings(configPath, settingsDraft, saveServices);
+            var updated = configuration.SaveSettings(configPath, settingsDraft, saveServices, rebuild: repair, reuseLibraryKey: reuse?.Key);
             if (saveServices && !PluginConfiguration.ServiceProfilesChanged(settingsDraft, savedSettingsView))
                 configuration = updated;
             else
@@ -2033,6 +2195,8 @@ public sealed partial class MatchPlaybackProbe
             }
             configMessage = pendingRebuild != null && updated.VoiceRebuild == null
                 ? "设置已保存。原重录任务已取消。" : "设置已保存。";
+            if (reuse != null) configMessage = "设置已保存，已复用现有录音。";
+            if (repair != null) configMessage = "设置已保存，将补齐缺少的录音。";
             if (pendingRebuild != null && updated.VoiceRebuild == null) rebuildStatus = "";
         }
         catch (Exception error) { configMessage = SettingsError(error); }

@@ -12,7 +12,7 @@ public sealed partial class MatchPlaybackProbe
     private (string WriterKey, string VoiceKey) runningRebuildCredentials;
     private Task rebuildTask;
     private CancellationTokenSource rebuildStop;
-    private string attemptedRebuild;
+    private (string Key, string Voice) attemptedRebuild;
     private string rebuildStatus = "";
 
     private void UpdateVoiceRebuild()
@@ -57,7 +57,8 @@ public sealed partial class MatchPlaybackProbe
             {
                 var updated = configuration.FinishVoiceRebuild(configPath, completed);
                 ApplyConfiguration(updated);
-                ReadSelectedVoice();
+                attemptedRebuild = default;
+                ReadSelectedVoice(refresh: true, preserveLockedMatch: true);
                 Record("重录库已全部准备完成，下一场可采用新录音库。");
                 ShowRebuildStatus("重录完成，新录音从下一场开始使用。");
             }
@@ -68,7 +69,8 @@ public sealed partial class MatchPlaybackProbe
             }
             return;
         }
-        if (configuration?.Enabled != true || plan == null || plan.Key == attemptedRebuild || !plan.Matches(writer, voice)) return;
+        if (plan == null) attemptedRebuild = default;
+        if (configuration?.Enabled != true || plan == null || (plan.Key, plan.Voice) == attemptedRebuild || !plan.Matches(writer, voice)) return;
         StartVoiceRebuild(plan, writer, voice);
     }
 
@@ -84,7 +86,7 @@ public sealed partial class MatchPlaybackProbe
     [HideFromIl2Cpp]
     private void StartVoiceRebuild(VoiceRebuildPlan plan, ModelChoice writer, ModelChoice voice)
     {
-        attemptedRebuild = plan.Key;
+        attemptedRebuild = (plan.Key, plan.Voice);
         runningRebuild = plan;
         runningRebuildCredentials = (writer.ApiKey, voice.ApiKey);
         rebuildStop = CancellationTokenSource.CreateLinkedTokenSource(adaptiveStop.Token);

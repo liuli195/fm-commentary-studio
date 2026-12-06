@@ -13,15 +13,24 @@ using System.Threading;
 using System.Threading.Tasks;
 using FmAiCommentary;
 
-if (args.Length == 1 && args[0] is "--cache-replay-samples" or "--cache-replay-samples-optimized")
+if (args.SequenceEqual(new[] { "--check-cache-prompt-order" }))
 {
-    await CacheReplaySamples.Run(args[0] == "--cache-replay-samples-optimized");
+    await CacheReplaySamples.CheckPromptOrder();
     return;
 }
 
-if (args.Length == 2 && args[0] is "--check-cache-replay-replies" or "--check-cache-background-preservation")
+if (args.Length == 1 && args[0] is "--cache-replay-samples" or "--cache-replay-samples-optimized" or "--cache-replay-native-background" or "--cache-replay-fixture-switch")
 {
-    await CacheReplaySamples.CheckReplies(args[1], args[0] == "--check-cache-background-preservation");
+    await CacheReplaySamples.Run(args[0] != "--cache-replay-samples",
+        nativeBackground: args[0] is "--cache-replay-native-background" or "--cache-replay-fixture-switch",
+        fixtureSwitch: args[0] == "--cache-replay-fixture-switch");
+    return;
+}
+
+if (args.Length == 2 && args[0] is "--check-cache-replay-replies" or "--check-cache-background-preservation" or "--check-cache-fixture-switch-replies")
+{
+    await CacheReplaySamples.CheckReplies(args[1], args[0] == "--check-cache-background-preservation",
+        fixtureSwitch: args[0] == "--check-cache-fixture-switch-replies");
     return;
 }
 
@@ -3934,6 +3943,7 @@ PlaybackPolicyCheck.Run();
 await TacticalCommentaryCheck.Run(doubaoProfile, completedResponse);
 await TacticalFollowUpCheck.Run(doubaoProfile, completedResponse);
 await BackgroundPreparationCheck.Run(doubaoProfile, completedResponse);
+await CacheReplaySamples.CheckPromptOrder();
 SentenceRepetitionCheck.Run();
 
 

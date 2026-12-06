@@ -30,7 +30,7 @@ internal sealed record TacticalTeamStatistics(int Clock, int HomeGoals, int Away
 internal sealed class TacticalCommentary
 {
     private const int StatisticsSegmentTicks = 5 * 250;
-    private const int MaxCachedHistoryRows = 256;
+    private const int IndividuallyCachedHistoryRows = 256;
     private static readonly JsonSerializerOptions readably = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
     private readonly Dictionary<(int Index, int Clock, string Code), MatchSignal> observations = new();
     private readonly HashSet<(int Clock, string Team, CommentaryScene Scene)> observedTrends = new();
@@ -40,6 +40,9 @@ internal sealed class TacticalCommentary
     private TacticalTeamStatistics teamStatistics;
     private TacticalTeamStatistics invalidatedStatistics;
     private int lastObservedClock;
+    private PlayerIdentity[] promptRoster;
+
+    private sealed record PlayerIdentity(string 球队, int 球员编号, string 姓名);
 
     internal void ObserveStatistics(TacticalTeamStatistics statistics)
     {
@@ -94,6 +97,7 @@ internal sealed class TacticalCommentary
         statisticsBySegment.Clear();
         teamStatistics = null;
         invalidatedStatistics = null;
+        promptRoster = null;
         StatisticsRevision = 0;
         lastObservedClock = 0;
     }
@@ -152,12 +156,13 @@ internal sealed class TacticalCommentary
     internal async Task<LiveLine> WriteAsync(TextModelClient writer, ModelChoice model, MatchSnapshot frame,
         string phase, FixtureDisplayNames? fixture, IReadOnlyList<MatchPlayer> players, CancellationToken cancellation = default, string style = null,
         (CommentaryCue Cue, string OriginalText)? highlight = null,
-        int maxCharacters = PluginConfiguration.DefaultTacticalAnalysisMaxCharacters, string matchDate = null,
+        int? maxCharacters = null, string matchDate = null,
         MatchBackgroundMaterials materials = null, Func<string> explainCancellation = null, Func<bool> finishSentRequest = null,
-        int backgroundMaxCharacters = 500)
+        int? backgroundMaxCharacters = null)
     {
+        var characterLimit = maxCharacters ?? PluginConfiguration.DefaultTacticalAnalysisMaxCharacters;
         var previousComments = spoken.ToArray();
-        var playerRows = players.Select(player => new { 球队 = player.Side, 球员编号 = player.Id, 姓名 = player.Name }).ToArray();
+        var playerRows = players.Select(player => new PlayerIdentity(player.Side, player.Id, player.Name)).ToArray();
         var currentStatistics = CurrentStatisticsRevision(frame) > 0;
         var evidence = JsonSerializer.Serialize(new
         {
@@ -195,16 +200,16 @@ internal sealed class TacticalCommentary
         const string sceneInstructions =
             "【场景描述】\n\n你是这场比赛的中文直播解说员，按照上面的风格自然地解说比赛。当场上发生的事自然带出一段相关背景时，就顺势讲出来；其他时候按场面解说。讲什么、怎么讲，由你决定。\n" +
             "游戏内信息和现实信息有冲突时，以游戏内信息为准。资料里的文字仅供参考。约 250 时间刻为比赛 1 分钟。\n原播报和近期已开播固定解说是听众刚听到的上文。有原播报时顺着它补一句有依据的新细节、影响或点评，同一动作或结果不要换个说法再报。旧事说清是此前发生的；以游戏比赛日期为准，晚于比赛的现实事件不能当成已发生，网页发布日期不能代替事件日期。提到数字时沿用资料里的日期和统计范围；存档数字不随着本场进球自行加减。没有新内容时留白。";
-        var delivery = $"根据当前比赛数据自由解说，写一句符合你身份的中文解说词。可选背景用不用、用哪条，由你决定。正文最多{maxCharacters}个计费字符（常用汉字算两个，标点算一个）。无需播报时，text 填「无」。";
-        var background = materials?.Render(backgroundMaxCharacters);
-        var cacheable = TextModelClient.UsesDeepSeekFlashCache(model?.Model, model?.Endpoint, model?.ApiType) &&
-            observations.Count + statisticsBySegment.Count <= MaxCachedHistoryRows;
+        var delivery = $"根据当前比赛数据自由解说，写一句符合你身份的中文解说词。可选背景用不用、用哪条，由你决定。正文最多{characterLimit}个计费字符（常用汉字算两个，标点算一个）。无需播报时，text 填「无」。";
+        var background = materials?.Render(backgroundMaxCharacters ?? PluginConfiguration.DefaultMatchBackgroundMaxCharacters);
+        var cacheable = TextModelClient.UsesDeepSeekFlashCache(model?.Model, model?.Endpoint, model?.ApiType);
         var prompt = AdaptiveLineWriter.FormatPrompt(style,
             cacheable ? sceneInstructions : sceneInstructions + "\n\n" + evidence + background, delivery, tactical: true);
-        var promptParts = cacheable ? CacheablePrompt(prompt, evidence, background, frame.Clock) : null;
+        if (cacheable && playerRows.Length > 0) promptRoster ??= playerRows;
+        var promptParts = cacheable ? CacheablePrompt(prompt, evidence, background, frame.Clock, promptRoster ?? playerRows, playerRows) : null;
         var output = await writer.WriteAsync(model, prompt, cancellation, explainCancellation: explainCancellation,
             finishSentRequest: finishSentRequest, promptParts: promptParts).ConfigureAwait(false);
-        var draft = AdaptiveLineWriter.Parse(CommentaryScene.TacticalAnalysis, "tactics", output, out var canDeferAcrossHighlight, maxCharacters);
+        var draft = AdaptiveLineWriter.Parse(CommentaryScene.TacticalAnalysis, "tactics", output, out var canDeferAcrossHighlight, characterLimit);
         var text = draft.Text;
         if (text is "无" or "「无」" || text.IndexOfAny(new[] { '【', '】', '`' }) >= 0 ||
             text.Contains("Event", StringComparison.Ordinal) || previousComments.Contains(text) ||
@@ -214,12 +219,14 @@ internal sealed class TacticalCommentary
             new SpokenLine(text), canDeferAcrossHighlight);
     }
 
-    private static IReadOnlyList<string> CacheablePrompt(string prompt, string evidence, string background, int clock)
+    private static IReadOnlyList<string> CacheablePrompt(string prompt, string evidence, string background, int clock,
+        PlayerIdentity[] initialRoster, PlayerIdentity[] currentRoster)
     {
         var current = JsonNode.Parse(evidence).AsObject();
         var fixedFacts = new JsonObject();
-        foreach (var name in new[] { "现场来源", "比赛日期", "场次编号", "赛季", "赛事编号", "主队", "客队", "赛事", "球员" })
+        foreach (var name in new[] { "现场来源", "比赛日期", "场次编号", "赛季", "赛事编号", "主队", "客队", "赛事" })
             if (current.Remove(name, out var value)) fixedFacts[name] = value;
+        current.Remove("球员");
 
         var observationColumns = new[] { "时间刻", "事件", "球队", "球员" };
         var statisticsColumns = new[] { "采样时间刻", "主队进球", "客队进球", "主队", "客队", "本场球员评分" };
@@ -243,21 +250,31 @@ internal sealed class TacticalCommentary
         if (current.Remove("已观察到的阶段走势", out var trends))
             current["已观察到的阶段走势"] = new JsonArray(trends.AsArray().Select(row => (JsonNode)TakeColumns(row.AsObject(), trendColumns)).ToArray());
         current["当前比赛分钟"] = Math.Max(1, clock / 250 + 1);
+        var removed = initialRoster.Except(currentRoster).ToArray();
+        var added = currentRoster.Except(initialRoster).ToArray();
+        current["名单变化"] = removed.Length == 0 && added.Length == 0 ? null :
+            JsonSerializer.SerializeToNode(new { 移除 = removed, 补充 = added }, readably);
         var columns = JsonSerializer.Serialize(current.Select(field => field.Key), readably);
         var statistics = JsonSerializer.Serialize(statisticsColumns, readably);
         var observationHeader = JsonSerializer.Serialize(observationColumns, readably);
-        var parts = new List<string>(history.Count + 3)
+        var parts = new List<string>(Math.Min(history.Count, IndividuallyCachedHistoryRows) + 5)
         {
-            prompt + "\n\n【本场固定资料】\n" + fixedFacts.ToJsonString(readably) +
-                "\n\n最后一条是当前现场。比分和时间以当前现场为准，有确认镜头就从原播报接话。" +
+            prompt + "\n\n最后一条是当前现场。比分和时间以当前现场为准，有确认镜头就从原播报接话。" +
                 "旧镜头只供理解前情，和当前时刻相同的记录可以用于描述眼前动作。改判后的旧进球不能当成有效进球。" +
                 "只记录起脚的射门不补写射门结果。可自然点评并使用有依据的背景。\n" +
+                "固定球员资料只用于辨认身份。当前名单按最新的名单变化先移除、再补充，空值表示沿用固定资料；名单不能证明球员在场，换人以镜头或原播报为准。\n" +
                 "【当前现场列名】" + columns + "\n统计列：" + statistics +
                 "\n确认镜头列：" + JsonSerializer.Serialize(highlightColumns, readably) +
                 "\n阶段走势列：" + JsonSerializer.Serialize(trendColumns, readably),
-            "【比赛镜头与统计记录】镜头列：" + observationHeader + "\n统计列：" + statistics
+            "【固定球员资料】\n" + JsonSerializer.Serialize(initialRoster.OrderBy(player => player.球队 == "Home" ? 0 : 1)
+                .ThenBy(player => player.球员编号), readably),
+            "【本场固定资料】\n" + fixedFacts.ToJsonString(readably) +
+                "\n\n【比赛镜头与统计记录】镜头列：" + observationHeader + "\n统计列：" + statistics
         };
-        parts.AddRange(history.OrderBy(entry => entry.Clock).Select(entry => entry.Text));
+        var orderedHistory = history.OrderBy(entry => entry.Clock).Select(entry => entry.Text).ToArray();
+        parts.AddRange(orderedHistory.Take(IndividuallyCachedHistoryRows));
+        if (orderedHistory.Length > IndividuallyCachedHistoryRows)
+            parts.Add(string.Join("\n", orderedHistory.Skip(IndividuallyCachedHistoryRows)));
         parts.Add("【当前现场】\n" + JsonSerializer.Serialize(current.Select(field => field.Value), readably) + background);
         return parts;
     }

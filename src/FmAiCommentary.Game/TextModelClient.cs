@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -7,6 +8,7 @@ using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -50,11 +52,13 @@ internal sealed class TextModelClient
 
     private readonly HttpClient http;
     private readonly Func<bool, string, Guid?, RecordTextDispatch> beginUsage;
+    private readonly Action<string> report;
 
-    internal TextModelClient(HttpClient http, Func<bool, string, Guid?, RecordTextDispatch> beginUsage = null)
+    internal TextModelClient(HttpClient http, Func<bool, string, Guid?, RecordTextDispatch> beginUsage = null, Action<string> report = null)
     {
         this.http = http;
         this.beginUsage = beginUsage;
+        this.report = report;
     }
 
     internal static bool UsesDeepSeekFlashCache(string model, string address, string format)
@@ -81,9 +85,7 @@ internal sealed class TextModelClient
             !Uri.TryCreate(choice.Endpoint, UriKind.Absolute, out var endpoint) ||
             endpoint.Scheme is not ("https" or "http"))
             throw new InvalidDataException("请在配置中填好写词地址和模型名。");
-        using var request = new HttpRequestMessage(HttpMethod.Post, endpoint);
         var anthropic = choice.ApiType == ModelChoice.AnthropicMessages;
-        Authorize(request, choice.ApiType, choice.ApiKey);
         const int testOutputLimit = 256;
         var messages = promptParts ?? new[] { prompt };
         var payload = new Dictionary<string, object> { ["model"] = choice.Model };
@@ -104,11 +106,124 @@ internal sealed class TextModelClient
             default:
                 throw new InvalidDataException("请在模型配置中选择支持的接口类型。");
         }
-        request.Content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json");
-        return await SendWithUsageAsync(http, request, choice.ApiType,
-            beginUsage?.Invoke(connectionTest || backgroundWork, choice.Model, connectionTest ? null : matchId), cancellation,
-            (response, _) => new TextModelRejection(choice, response.StatusCode),
-            (root, output) => ReadLine(choice.ApiType, root, output, connectionTest), explainCancellation, finishSentRequest).ConfigureAwait(false);
+        var explicitMatch = connectionTest || backgroundWork || matchId.HasValue;
+        var usageMatch = connectionTest ? null : matchId;
+        return await WithReasoningFallback(endpoint.AbsoluteUri, choice.Model, choice.ApiType, report, async apply =>
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Post, endpoint);
+            Authorize(request, choice.ApiType, choice.ApiKey);
+            var body = new Dictionary<string, object>(payload);
+            var offField = apply ? SetReasoning(choice.Model, choice.ApiType, choice.ReasoningEffort, (name, value) => body[name] = value, report) : null;
+            request.Content = new StringContent(JsonSerializer.Serialize(body), Encoding.UTF8, "application/json");
+            var tracking = beginUsage?.Invoke(explicitMatch, choice.Model, usageMatch);
+            if (!explicitMatch && tracking != null)
+            {
+                usageMatch = tracking.MatchId;
+                explicitMatch = true;
+            }
+            return await SendWithUsageAsync(http, request, choice.ApiType, tracking, cancellation,
+                (response, root) => RejectsReasoningOff(response, root, offField)
+                    ? new ReasoningOffRejected() : new TextModelRejection(choice, response.StatusCode),
+                (root, output) => ReadLine(choice.ApiType, root, output, connectionTest), explainCancellation, finishSentRequest,
+                formatTiming: choice.ApiType == ModelChoice.Responses ? report : null).ConfigureAwait(false);
+        }).ConfigureAwait(false);
+    }
+
+    internal sealed class ReasoningOffRejected : InvalidOperationException { }
+
+    private static readonly ConcurrentDictionary<(string Endpoint, string Model, string Format), byte> reasoningOffRejected = new();
+
+    internal static async Task<T> WithReasoningFallback<T>(string endpoint, string model, string format, Action<string> report, Func<bool, Task<T>> send)
+    {
+        var key = (Uri.TryCreate(endpoint, UriKind.Absolute, out var address) ? address.AbsoluteUri : endpoint, model, format);
+        var apply = !reasoningOffRejected.ContainsKey(key);
+        try { return await send(apply).ConfigureAwait(false); }
+        catch (ReasoningOffRejected) when (apply)
+        {
+            reasoningOffRejected.TryAdd(key, 0);
+            report?.Invoke($"模型 {model} 拒绝关闭思考，改用接口兼容设置。");
+            return await send(false).ConfigureAwait(false);
+        }
+    }
+
+    internal static bool RejectsReasoningOff(HttpResponseMessage response, JsonElement root, string offField)
+    {
+        if (offField == null || (int)response.StatusCode is not (400 or 422) || root.ValueKind != JsonValueKind.Object ||
+            !root.TryGetProperty("error", out var error) || error.ValueKind != JsonValueKind.Object)
+            return false;
+        var parameter = ResponsesProtocol.StringAt(error, "param")?.ToLowerInvariant();
+        var code = ResponsesProtocol.StringAt(error, "code")?.ToLowerInvariant();
+        var message = ResponsesProtocol.StringAt(error, "message")?.ToLowerInvariant() ?? "";
+        var subfield = offField == "reasoning" ? ".effort" : offField == "thinking" ? ".type" : "";
+        var named = parameter == offField || parameter == offField + subfield;
+        var rejected = code is "unsupported_parameter" or "unsupported_value" or "unknown_parameter" or "invalid_value" ||
+            message.Contains("not supported") || message.Contains("does not support") || message.Contains("unsupported") ||
+            message.Contains("not allowed") || message.Contains("cannot be disabled") ||
+            message.Contains("can't be disabled") || message.Contains("extra inputs are not permitted");
+        if (named) return rejected || message.Contains("must be");
+        if (!string.IsNullOrEmpty(parameter)) return false;
+        if (!rejected && !message.Contains("must be")) return false;
+        var control = offField switch
+        {
+            "reasoning" => @"reasoning(?:\.effort| effort)?\b",
+            "thinking" => @"thinking(?:\.type(?:\.disabled)?)?\b",
+            _ => @"reasoning(?:_| )effort\b"
+        };
+        const string quote = "[`'\"]?";
+        const string fieldEnd = @"(?=['""\x60]?(?:[.:?!,;](?![a-z0-9_-])|\s|$))";
+        return Regex.IsMatch(message, $@"(?:(?:unsupported|unknown|unrecognized) parameter(?:\s*:\s*|\s+)|does not support\s+(?:the\s+)?){quote}{control}{fieldEnd}") ||
+            Regex.IsMatch(message, $@"(?:^|[.:]\s+){quote}{control}{quote}\s+(?:is not supported|is not allowed|must be|cannot be disabled|can't be disabled)");
+    }
+
+    internal static string SetReasoning(string model, string format, string configuredEffort,
+        Action<string, object> set, Action<string> report = null)
+    {
+        var name = model.Split('/')[^1].ToLowerInvariant();
+        if (configuredEffort != "OFF") return null;
+        bool InFamily(string family) => name == family || name.StartsWith(family + "-", StringComparison.Ordinal);
+        var deepSeek = name is "deepseek-flash" or "deepseek-v4-pro" or "deepseek-v4-flash" or "deepseek-v4-flash-vision-exp";
+        if (format == ModelChoice.AnthropicMessages)
+        {
+            if (InFamily("claude-opus-5-5") || InFamily("claude-fable-5") || InFamily("claude-mythos-5"))
+            {
+                set("thinking", new { type = "adaptive" });
+                set("output_config", new { effort = "low" });
+                report?.Invoke($"模型 {model} 必须思考，沿用低思考强度。");
+                return null;
+            }
+            if (InFamily("claude-sonnet-5-5"))
+            {
+                set("thinking", new { type = "between_tools" });
+                report?.Invoke($"模型 {model} 仅能关闭答复前的思考，保留工具调用之间的思考。");
+                return "thinking";
+            }
+            set("thinking", new { type = "disabled" });
+            return "thinking";
+        }
+        if (format is not (ModelChoice.Responses or ModelChoice.ChatCompletions)) return null;
+        if (InFamily("gpt-4") || name.StartsWith("gpt-4.", StringComparison.Ordinal) ||
+            name.StartsWith("gpt-4o", StringComparison.Ordinal) ||
+            name.StartsWith("gpt-", StringComparison.Ordinal) && name.Contains("-chat", StringComparison.Ordinal) ||
+            name.StartsWith("gpt-5", StringComparison.Ordinal) && name.Contains("-pro", StringComparison.Ordinal) ||
+            InFamily("gemini-2.5-pro") || name.StartsWith("gemini-3", StringComparison.Ordinal) || name.StartsWith("gemini-4", StringComparison.Ordinal))
+        {
+            report?.Invoke($"模型 {model} 在当前接口未确认支持思考强度，沿用兼容请求。");
+            return null;
+        }
+        if (deepSeek && format == ModelChoice.ChatCompletions)
+        {
+            set("thinking", new { type = "disabled" });
+            return "thinking";
+        }
+        var requiresThinking = InFamily("gpt-6-astra") || InFamily("gpt-6.1-sol") ||
+            InFamily("gpt-6.2-astra") || InFamily("gpt-6.2-sol") ||
+            InFamily("gpt-5-codex") || InFamily("gpt-5.1-codex") || InFamily("gpt-5.2-codex") || InFamily("gpt-5.3-codex") ||
+            InFamily("gpt-5") || InFamily("o3") || InFamily("o4-mini");
+        var effort = requiresThinking ? "low" : "none";
+        if (requiresThinking) report?.Invoke($"模型 {model} 必须思考，沿用低思考强度。");
+        if (format == ModelChoice.Responses) set("reasoning", new { effort });
+        else set("reasoning_effort", effort);
+        return requiresThinking ? null : format == ModelChoice.Responses ? "reasoning" : "reasoning_effort";
     }
 
     internal static void Authorize(HttpRequestMessage request, string format, string key)
@@ -167,7 +282,8 @@ internal sealed class TextModelClient
 
     internal static async Task<T> SendWithUsageAsync<T>(HttpClient http, HttpRequestMessage request, string format,
         RecordTextDispatch tracking, CancellationToken cancellation, Func<HttpResponseMessage, JsonElement, Exception> reject,
-        Func<JsonElement, JsonElement[], T> read, Func<string> explainCancellation, Func<bool> finishSentRequest = null)
+        Func<JsonElement, JsonElement[], T> read, Func<string> explainCancellation, Func<bool> finishSentRequest = null,
+        Action<string> formatTiming = null)
     {
         cancellation.ThrowIfCancellationRequested();
         if (tracking != null)
@@ -182,6 +298,7 @@ internal sealed class TextModelClient
         });
         var token = limit.Token;
         cancellation.ThrowIfCancellationRequested();
+        var timing = formatTiming == null ? null : System.Diagnostics.Stopwatch.StartNew();
         var pending = http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token);
         var finish = tracking?.Sent();
         TextReceipt receipt = null;
@@ -191,6 +308,9 @@ internal sealed class TextModelClient
         try
         {
             using var response = await pending.ConfigureAwait(false);
+            var headersAt = timing?.ElapsedMilliseconds;
+            long? firstEventAt = null;
+            long? firstTextAt = null;
             var credential = request.Headers.Authorization?.Parameter ??
                 (request.Headers.TryGetValues("x-api-key", out var keys) ? keys.FirstOrDefault() : null);
             var requestId = SafeIdentifier(response.Headers.TryGetValues("x-request-id", out var ids) ? ids.FirstOrDefault() : null, credential) ??
@@ -214,7 +334,18 @@ internal sealed class TextModelClient
                         receipt = next;
                         if (final)
                             usage = ReadUsage(root, format).FillMissing(usage);
-                    }).ConfigureAwait(false);
+                    }, timing == null ? null : () => firstEventAt = timing.ElapsedMilliseconds,
+                    timing == null ? null : () => firstTextAt = timing.ElapsedMilliseconds).ConfigureAwait(false);
+                if (timing != null)
+                {
+                    var reasoning = reply.Root.ValueKind == JsonValueKind.Object &&
+                        reply.Root.TryGetProperty("usage", out var recordedUsage) &&
+                        recordedUsage.ValueKind == JsonValueKind.Object &&
+                        recordedUsage.TryGetProperty("output_tokens_details", out var outputDetails)
+                        ? UsageCount(outputDetails, "reasoning_tokens") : null;
+                    string Elapsed(long? value) => value.HasValue ? $"{value} 毫秒" : "未单独记录";
+                    formatTiming($"写词响应时序：请求 {tracking?.Id}，响应头 {Elapsed(headersAt)}，首条消息 {Elapsed(firstEventAt)}，首段正文 {Elapsed(firstTextAt)}，完成 {Elapsed(timing.ElapsedMilliseconds)}，思考词元 {reasoning?.ToString() ?? "未知"}。");
+                }
             }
             catch (Exception error) when (rejected.HasValue &&
                 (error is JsonException or HttpRequestException or IOException ||

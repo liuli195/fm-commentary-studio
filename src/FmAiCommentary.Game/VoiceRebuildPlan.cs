@@ -10,10 +10,13 @@ namespace FmAiCommentary;
 
 internal sealed record RebuildRecording(BaseVoiceLine Line, bool ReplacesStarter);
 
-internal sealed record VoiceRebuildPlan(string Key, string Style, string Writer, string Voice, RebuildRecording[] Additional)
+internal sealed record VoiceRebuildPlan(string Key, string Style, string Writer, string Voice, RebuildRecording[] Additional,
+    RebuildRecording[] Repair = null, bool SwitchesVoice = false)
 {
-    internal static VoiceRebuildPlan Create(string style, ModelChoice writer, ModelChoice voice, RebuildRecording[] additional) =>
-        new(BaseVoiceCache.VoiceKey(Guid.NewGuid().ToString("N")), style.Trim(), WriterIdentity(writer), VoiceIdentity(voice), additional);
+    internal static VoiceRebuildPlan Create(string style, ModelChoice writer, ModelChoice voice, RebuildRecording[] additional,
+        string existingKey = null, RebuildRecording[] repair = null, bool switchesVoice = false) =>
+        new(existingKey ?? BaseVoiceCache.VoiceKey(Guid.NewGuid().ToString("N")), style.Trim(), WriterIdentity(writer),
+            VoiceIdentity(voice), additional, repair, switchesVoice);
 
     internal bool Matches(ModelChoice writer, ModelChoice voice) =>
         HasServices(writer, voice) && Writer == WriterIdentity(writer) && Voice == VoiceIdentity(voice);
@@ -38,26 +41,126 @@ internal sealed record VoiceRebuildPlan(string Key, string Style, string Writer,
     private static string VoiceIdentity(ModelChoice voice) => BaseVoiceCache.VoiceKey(voice.VoiceSignature);
 }
 
+internal sealed record VoiceLibraryMatch(string Key, RebuildRecording[] Additional, RebuildRecording[] Repair, bool Complete);
+
+internal static class VoiceLibraryReuse
+{
+    private const string Metadata = "recording-library.json";
+    private const string AdditionalDrafts = "rebuild-additional.json";
+    private sealed record Library(string Style, RebuildRecording[] Additional);
+
+    internal static string EffectiveStyle(string style) =>
+        string.IsNullOrWhiteSpace(style) ? PluginConfiguration.DefaultStyle.Trim() : style.Trim();
+
+    internal static void Remember(string root, string key, string style, RebuildRecording[] additional = null)
+    {
+        if (!ValidKey(key)) return;
+        var path = Path.Combine(root, key, Metadata);
+        if (File.Exists(path)) return;
+        StarterDrafts.Write(path, new Library(EffectiveStyle(style), additional));
+    }
+
+    internal static VoiceLibraryMatch Find(string root, BaseVoiceCache cache, ModelChoice writer, ModelChoice voice,
+        string style, ReadyStarterProfile current, ReadyStarterProfile lastReady)
+    {
+        if (string.IsNullOrWhiteSpace(voice?.Voice)) return null;
+        var effectiveStyle = EffectiveStyle(style);
+        var candidates = new HashSet<string>(StringComparer.Ordinal);
+        if (current != null && EffectiveStyle(current.Style) == effectiveStyle) candidates.Add(current.DraftKey);
+        if (lastReady?.Style != null && EffectiveStyle(lastReady.Style) == effectiveStyle) candidates.Add(lastReady.DraftKey);
+        if (writer != null)
+        {
+            candidates.Add(StarterDrafts.ProfileKey(writer, effectiveStyle));
+            if (effectiveStyle == EffectiveStyle(null)) candidates.Add(StarterDrafts.ProfileKey(writer, ""));
+        }
+        if (Directory.Exists(root))
+            foreach (var dir in Directory.GetDirectories(root).OrderBy(path => path, StringComparer.Ordinal))
+            {
+                var key = Path.GetFileName(dir);
+                if (ValidKey(key) && ReadLibrary(dir)?.Style == effectiveStyle) candidates.Add(key);
+            }
+        VoiceLibraryMatch partial = null;
+        var partialScore = -1;
+        foreach (var key in candidates.Where(ValidKey))
+        {
+            var directory = Path.Combine(root, key);
+            if (!Directory.Exists(directory)) continue;
+            var metadata = ReadLibrary(directory);
+            if (metadata != null && metadata.Style != effectiveStyle) continue;
+            var drafts = new StarterDrafts(root, key);
+            var signature = StarterDrafts.VoiceSignature(voice.VoiceSignature, key);
+            var legacy = StarterDrafts.LegacyVoiceKey(voice.VoiceSignature, effectiveStyle);
+            var knownSupplements = cache.ReadKnownSupplements(signature);
+            var generatedPath = Path.Combine(directory, AdditionalDrafts);
+            var generated = File.Exists(generatedPath) ? Read<BaseVoiceLine[]>(generatedPath) : Array.Empty<BaseVoiceLine>();
+            if (generated == null) continue;
+            var additional = metadata?.Additional ?? generated.Select(line =>
+                new RebuildRecording(line, knownSupplements.Any(item => item.Line == line && item.ReplacesStarter))).ToArray();
+            if (generated.Length > additional.Length) continue;
+            var expected = generated.Concat(knownSupplements.Select(item => item.Line)).Distinct().ToArray();
+            var indexed = cache.ReusableRebuildSupplements(signature, expected);
+            for (var i = 0; i < generated.Length; i++)
+            {
+                var line = generated[i];
+                if (indexed.Contains(line)) continue;
+                var starter = additional[i].ReplacesStarter ? drafts.Ordinary.FirstOrDefault(item => item.Position == line.Position) : default;
+                cache.RestoreRebuildSupplementIndex(signature, line,
+                    starter == default ? null : cache.RebuildStarterFileName(signature, starter));
+            }
+            var reusable = cache.ReusableRebuildSupplements(signature, expected);
+            var repair = knownSupplements.Where(item => !reusable.Contains(item.Line) && !generated.Contains(item.Line)).ToArray();
+            var missingSupplements = expected.Length - reusable.Count;
+            var complete = generated.Length == additional.Length &&
+                missingSupplements == 0 && cache.HasPreparedStarters(signature, drafts.Ordinary, legacy);
+            if (complete) return new VoiceLibraryMatch(key, additional, repair, true);
+            // Prefer intact audio over a draft-only library for the same style.
+            var available = cache.CountReusableStarters(signature, drafts.Ordinary, legacy);
+            if (drafts.Words == 0 && available == 0 && generated.Length == 0 && metadata == null) continue;
+            var score = available * 2 + generated.Length - missingSupplements + drafts.Words;
+            if (score > partialScore)
+            {
+                partialScore = score;
+                partial = new VoiceLibraryMatch(key, additional, repair, false);
+            }
+        }
+        return partial;
+    }
+
+    private static Library ReadLibrary(string dir) => Read<Library>(Path.Combine(dir, Metadata));
+    private static bool ValidKey(string key) => key?.Length == 64 && key.All(Uri.IsHexDigit);
+
+    private static T Read<T>(string path) where T : class
+    {
+        try { return File.Exists(path) ? JsonSerializer.Deserialize<T>(File.ReadAllBytes(path)) : null; }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException) { return null; }
+    }
+}
+
 internal static class VoiceRebuildRun
 {
     internal static async Task PrepareAsync(VoiceRebuildPlan plan, string starterDirectory, BaseVoiceCache cache,
         ModelChoice voice, Func<AdaptiveWritingTask[], CancellationToken, Task<BaseVoiceLine[][]>> write,
         Func<BaseVoiceLine, CancellationToken, Task<byte[]>> synthesize, CancellationToken token)
     {
+        VoiceLibraryReuse.Remember(starterDirectory, plan.Key, plan.Style, plan.Additional);
         var drafts = new StarterDrafts(starterDirectory, plan.Key);
-        while (drafts.Next() is { Length: > 0 } tasks)
+        var signature = StarterDrafts.VoiceSignature(voice.VoiceSignature, plan.Key);
+        var legacy = StarterDrafts.LegacyVoiceKey(voice.VoiceSignature, plan.Style);
+        var reusable = cache.ReusableStarterPositions(signature, drafts.Ordinary, legacy);
+        while (drafts.Next(recorded: reusable) is { Length: > 0 } tasks)
         {
             token.ThrowIfCancellationRequested();
             if (drafts.Publish(tasks, await write(tasks, token).ConfigureAwait(false)) == 0)
                 throw new InvalidDataException("没有收到可用的打底文稿。");
         }
-        var signature = StarterDrafts.VoiceSignature(voice.VoiceSignature, plan.Key);
         var starters = drafts.Ordinary;
         var starterFiles = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var line in starters)
         {
             token.ThrowIfCancellationRequested();
-            starterFiles.Add(line.Position, await cache.PrepareRebuildStarter(signature, line, synthesize, token).ConfigureAwait(false));
+            if (!reusable.Contains(line.Position))
+                await cache.PrepareRebuildStarter(signature, line, synthesize, token).ConfigureAwait(false);
+            starterFiles.Add(line.Position, cache.RebuildStarterFileName(signature, line));
         }
 
         var file = Path.Combine(starterDirectory, plan.Key, "rebuild-additional.json");
@@ -78,15 +181,19 @@ internal static class VoiceRebuildRun
             additional.Add(output[0][0]);
             StarterDrafts.Write(file, additional);
         }
-        var recorded = cache.ReadAdaptive(signature, token).Select(item => item.Line).ToHashSet();
-        for (int i = 0; i < additional.Count; i++)
+        var supplements = additional.Select((line, i) => new RebuildRecording(line, plan.Additional[i].ReplacesStarter))
+            .Concat(plan.Repair ?? Array.Empty<RebuildRecording>()).DistinctBy(item => item.Line).ToArray();
+        var recorded = cache.ReusableRebuildSupplements(signature, supplements.Select(item => item.Line).ToArray());
+        foreach (var item in supplements)
         {
-            var line = additional[i];
+            var line = item.Line;
             if (recorded.Contains(line)) continue;
-            cache.EnsureAdaptiveCapacity(signature, line.Position, retired: null);
+            var superseded = item.ReplacesStarter ? starterFiles.GetValueOrDefault(line.Position) : null;
+            if (cache.RestoreRebuildSupplementIndex(signature, line, superseded)) continue;
+            cache.EnsureRebuildSupplementCapacity(signature, line);
             var prepared = await cache.PrepareAdaptiveAudio(line, synthesize, token).ConfigureAwait(false);
-            var superseded = plan.Additional[i].ReplacesStarter ? starterFiles.GetValueOrDefault(line.Position) : null;
-            while (cache.TryCommitAdaptive(signature, prepared, retired: null, cancellation: token, supersededStarter: superseded) == null)
+            while (cache.TryCommitAdaptive(signature, prepared, retired: null, cancellation: token,
+                supersededStarter: superseded, repairInvalid: true) == null)
                 await Task.Delay(75, token).ConfigureAwait(false);
             recorded.Add(line);
         }

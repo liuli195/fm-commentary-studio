@@ -18,7 +18,8 @@ internal static class ResponsesProtocol
         messages.Select(text => new { role = "user", content = new[] { new { type = "input_text", text } } }).ToArray();
 
     internal static async Task<(JsonElement Response, JsonElement[] Items)> ReadOutputAsync(Stream body, string mediaType,
-        CancellationToken token, long maxBytes, Action<JsonElement, bool> observeResponse)
+        CancellationToken token, long maxBytes, Action<JsonElement, bool> observeResponse,
+        Action observeFirstEvent = null, Action observeFirstText = null)
     {
         using var lines = new StreamReader(new LimitedResponse(body, maxBytes, token));
         string text;
@@ -52,6 +53,17 @@ internal static class ResponsesProtocol
                     using var doc = JsonDocument.Parse(payload);
                     var frame = doc.RootElement;
                     var eventType = StringAt(frame, "type");
+                    if (observeFirstEvent != null && !string.IsNullOrEmpty(eventType))
+                    {
+                        observeFirstEvent();
+                        observeFirstEvent = null;
+                    }
+                    if (observeFirstText != null && eventType == "response.output_text.delta" &&
+                        !string.IsNullOrWhiteSpace(StringAt(frame, "delta")))
+                    {
+                        observeFirstText();
+                        observeFirstText = null;
+                    }
                     if (frame.ValueKind == JsonValueKind.Object && frame.TryGetProperty("response", out var observed) &&
                         observed.ValueKind == JsonValueKind.Object)
                         observeResponse(observed, eventType is "response.completed" or "response.failed" or "response.incomplete");

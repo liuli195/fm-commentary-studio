@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Net;
@@ -23,6 +24,27 @@ internal static class SettingsCheck
                 first.MatchStreamingBudgetCharacters == 1000 && stored["backgroundSearch"]["enabled"].GetValue<bool>(),
                 "First launch must write complete settings, both limits, search and an editable style.");
 
+            Check((string)stored["reasoningEffort"] == "OFF", "First launch must write OFF in the actual configuration.");
+            File.WriteAllText(path, """{"schemaVersion":2,"routineCommentaryIntervalSeconds":31}""");
+            var upgraded = PluginConfiguration.Load(path);
+            var migrated = JsonNode.Parse(File.ReadAllText(path));
+            Check((string)migrated["reasoningEffort"] == "OFF" && upgraded.RoutineCommentaryIntervalSeconds == 31,
+                "Upgrading must write OFF and preserve existing settings.");
+            File.WriteAllText(path, """{"schemaVersion":3,"reasoningEffort":"LOW","routineCommentaryIntervalSeconds":32}""");
+            upgraded = PluginConfiguration.Load(path);
+            migrated = JsonNode.Parse(File.ReadAllText(path));
+            Check((string)migrated["reasoningEffort"] == "OFF" && upgraded.RoutineCommentaryIntervalSeconds == 32,
+                "Upgrading a previous LOW setting must switch to OFF without changing another field.");
+            File.WriteAllText(path, """{"schemaVersion":3,"routineCommentaryIntervalSeconds":33}""");
+            upgraded = PluginConfiguration.Load(path);
+            migrated = JsonNode.Parse(File.ReadAllText(path));
+            Check((string)migrated["reasoningEffort"] == "OFF" && upgraded.RoutineCommentaryIntervalSeconds == 33,
+                "An older configuration that omitted reasoning must receive the new default.");
+            migrated.AsObject().Remove("reasoningEffort");
+            File.WriteAllText(path, migrated.ToJsonString());
+            try { PluginConfiguration.Load(path); throw new Exception("A current configuration omitted its reasoning effort."); }
+            catch (InvalidDataException) { }
+
             foreach (var style in new[] { "", "旧的自定义风格。", null })
                 CheckMigration(path, style);
             File.WriteAllText(path, """{"voiceProfiles":[{"id":"bad","voice":"two words","apiKey":"secret-example"}]}""");
@@ -37,6 +59,7 @@ internal static class SettingsCheck
             CheckVoiceCatalog().GetAwaiter().GetResult();
             CheckRebuildConfirmation(path).GetAwaiter().GetResult();
             CheckWriterKey(path);
+            CheckReasoningRequests(path).GetAwaiter().GetResult();
             var text = new string('球', 49) + "。";
             var reply = JsonSerializer.Serialize(new { text, direction = "自然", parameters = new { } });
             Check(DoubaoSpeechClient.EstimateBillableCharacters(text) == 99 &&
@@ -51,6 +74,209 @@ internal static class SettingsCheck
             Console.WriteLine("Settings: first launch, old libraries, editing, read-only recovery and billable text passed.");
         }
         finally { temp.Delete(true); }
+    }
+
+    private static async Task CheckReasoningRequests(string path)
+    {
+        foreach (var (format, endpoint, answer) in new[]
+        {
+            (ModelChoice.Responses, "/responses",
+                """{"status":"completed","output":[{"type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"好"}]}]}"""),
+            (ModelChoice.ChatCompletions, "/chat/completions", """{"choices":[{"message":{"content":"好"},"finish_reason":"stop"}]}"""),
+            (ModelChoice.AnthropicMessages, "/anthropic/v1/messages", """{"type":"message","role":"assistant","content":[{"type":"text","text":"好"}],"stop_reason":"end_turn"}""")
+        })
+        {
+            File.WriteAllText(path, JsonSerializer.Serialize(new
+            {
+                activeTextModel = "flash", textModels = new[]
+                { new { id = "flash", endpoint = "https://api.deepseek.com" + endpoint, model = "deepseek-flash", apiType = format, apiKey = "test" } }
+            }));
+            var config = PluginConfiguration.Load(path);
+            var count = 0;
+            using var http = new HttpClient(new TestHttpHandler(async request =>
+            {
+                count++;
+                var body = JsonNode.Parse(await request.Content.ReadAsStringAsync());
+                var sent = format switch
+                {
+                    ModelChoice.Responses => (string)body["reasoning"]?["effort"],
+                    _ => (string)body["thinking"]?["type"]
+                };
+                Check(sent == (format == ModelChoice.Responses ? "none" : "disabled"),
+                    "Configured OFF must travel to the model's real request field.");
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(answer) };
+            }));
+            var client = new TextModelClient(http);
+            Check(await client.WriteAsync(config.SelectedTextModel, "只答好") == "好", "The writer must still parse the reply.");
+            var probe = new ModelConnectionTest(ModelChoices.Text, client, null);
+            await probe.TestAsync((JsonObject)PluginConfiguration.EditServices(config)["textModels"][0], config.ReasoningEffort);
+            Check(count == 2 && probe.Status == "连接成功", "The F8 connection probe must request the same effort.");
+        }
+        foreach (var (model, format, field, level) in new[]
+        {
+            ("gpt-6.1-terra", ModelChoice.Responses, "reasoning", "none"),
+            ("openai/gpt-5.5", ModelChoice.ChatCompletions, "reasoning_effort", "none"),
+            ("gpt-6.1-sol", ModelChoice.Responses, "reasoning", "low"),
+            ("gpt-6.2-sol", ModelChoice.Responses, "reasoning", "low"),
+            ("claude-opus-4-8", ModelChoice.AnthropicMessages, "thinking", "disabled"),
+            ("claude-haiku-5-5", ModelChoice.AnthropicMessages, "thinking", "disabled"),
+            ("claude-opus-5-5", ModelChoice.AnthropicMessages, "thinking", "adaptive"),
+            ("claude-sonnet-5-5", ModelChoice.AnthropicMessages, "thinking", "between_tools")
+        })
+        {
+            var payload = new JsonObject();
+            TextModelClient.SetReasoning(model, format, PluginConfiguration.DefaultReasoningEffort,
+                (key, value) => payload[key] = JsonSerializer.SerializeToNode(value));
+            var sent = field is "thinking" ? (string)payload[field]?["type"] :
+                field is "reasoning" ? (string)payload[field]?["effort"] : (string)payload[field];
+            Check(sent == level, $"{model}: use the provider's accepted OFF or fallback value.");
+        }
+        const string timedBody = """
+                data: {"type":"response.created","response":{}}
+
+                data: {"type":"response.reasoning_text.delta","delta":"仅用于测试"}
+
+                data: {"type":"response.output_text.delta","delta":"好"}
+
+                data: {"type":"response.completed","response":{"status":"completed","output":[{"type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"好"}]}],"usage":{"input_tokens":500,"output_tokens":19,"output_tokens_details":{"reasoning_tokens":18}}}}
+
+                """;
+        var observed = new List<string>();
+        using (var body = new MemoryStream(System.Text.Encoding.UTF8.GetBytes(timedBody)))
+        {
+            await ResponsesProtocol.ReadOutputAsync(body, "text/event-stream", CancellationToken.None, 10000,
+                (_, final) => observed.Add(final ? "completed" : "created"),
+                () => observed.Add("first event"), () => observed.Add("first text"));
+        }
+        Check(observed.SequenceEqual(new[] { "first event", "created", "first text", "completed" }),
+            "Event timing must run on the first emitted message before any visible text arrives.");
+        using var streamed = new HttpClient(new TestHttpHandler(_ =>
+            Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            { Content = new StringContent(timedBody, System.Text.Encoding.UTF8, "text/event-stream") })));
+        var waiting = "";
+        var timedChoice = new ModelChoice("flash", "flash", new JsonObject
+        {
+            ["model"] = "deepseek-flash", ["apiType"] = ModelChoice.Responses, ["endpoint"] = "https://api.deepseek.com/responses"
+        });
+        var timedWriter = new TextModelClient(streamed, report: line => waiting = line);
+        Check(await timedWriter.WriteAsync(timedChoice, "只答好") == "好" &&
+            waiting.Contains("首条消息") && waiting.Contains("首段正文") &&
+            waiting.Contains("思考词元 18") && !waiting.Contains("未单独记录") && !waiting.Contains("仅用于测试"),
+            "The writer should record separate text timing and reasoning token count without exposing reasoning text.");
+
+        using var compatibleHttp = new HttpClient(new TestHttpHandler(async request =>
+        {
+            var body = JsonNode.Parse(await request.Content.ReadAsStringAsync());
+            Check(body["reasoning"] == null, "A model that accepts only a higher effort must keep its compatible request.");
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(
+                """{"status":"completed","output":[{"type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"好"}]}]}""") };
+        }));
+        var unsupported = new ModelChoice("pro", "pro", new JsonObject
+        {
+            ["model"] = "gpt-5.2-pro", ["apiType"] = ModelChoice.Responses, ["endpoint"] = "https://api.openai.com/v1/responses"
+        });
+        var diagnostic = "";
+        var compatibleWriter = new TextModelClient(compatibleHttp, report: line => diagnostic += line);
+        Check(await compatibleWriter.WriteAsync(unsupported, "只答好") == "好" && diagnostic.Contains("未确认支持"),
+            "Unsupported effort must be reported without breaking an existing model.");
+
+        const string complete = """{"status":"completed","output":[{"type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"好"}]}]}""";
+        var attempts = new List<JsonObject>();
+        var initialMatch = Guid.NewGuid();
+        var nextMatch = Guid.NewGuid();
+        var activeMatch = initialMatch;
+        var billedMatches = new List<Guid?>();
+        using var fallbackHttp = new HttpClient(new TestHttpHandler(async request =>
+        {
+            var body = JsonNode.Parse(await request.Content.ReadAsStringAsync()).AsObject();
+            attempts.Add(body);
+            if (body["reasoning"] != null)
+            {
+                activeMatch = nextMatch;
+                return new HttpResponseMessage(HttpStatusCode.BadRequest) { Content = new StringContent(
+                    """{"error":{"code":"unsupported_parameter","message":"Unsupported parameter 'reasoning'."}}""") };
+            }
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(complete) };
+        }));
+        var alias = new ModelChoice("alias", "alias", new JsonObject
+        {
+            ["model"] = "proxied-test-alias", ["apiType"] = ModelChoice.Responses, ["endpoint"] = "https://proxy.example.invalid/responses"
+        });
+        var fallbackWriter = new TextModelClient(fallbackHttp, (explicitMatch, _, matchId) =>
+        {
+            var owner = explicitMatch ? matchId : activeMatch;
+            billedMatches.Add(owner);
+            return new RecordTextDispatch(Guid.NewGuid(), () => (_, _, _, _, _) => { }, _ => { }, owner);
+        });
+        Check(await fallbackWriter.WriteAsync(alias, "同一份指令") == "好" &&
+            await fallbackWriter.WriteAsync(alias, "下一次指令") == "好" && attempts.Count == 3 &&
+            (string)attempts[0]["reasoning"]?["effort"] == "none" && attempts[1]["reasoning"] == null && attempts[2]["reasoning"] == null,
+            "An explicit refusal to turn off thinking must retry once and remember the compatible path.");
+        attempts[0].Remove("reasoning");
+        Check(JsonNode.DeepEquals(attempts[0], attempts[1]), "The compatibility retry must preserve the complete request apart from thinking.");
+        Check(billedMatches.SequenceEqual(new Guid?[] { initialMatch, initialMatch, nextMatch }),
+            "A retry must belong to the same match even if the game advances.");
+
+        var backgroundRequests = 0;
+        using var compatibleBackground = new HttpClient(new TestHttpHandler(async request =>
+        {
+            backgroundRequests++;
+            var body = JsonNode.Parse(await request.Content.ReadAsStringAsync());
+            Check(body["reasoning"] == null, "Background preparation must reuse the writer's compatibility result.");
+            var result = """{"players":[],"teams":[],"competitions":[],"general":[],"byPlayer":{}}""";
+            var envelope = new { status = "completed", output = new[] { new { type = "message", role = "assistant", status = "completed",
+                content = new[] { new { type = "output_text", text = result } } } } };
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(envelope)) };
+        }));
+        await new BackgroundSearchClient(compatibleBackground).Organize(
+            BackgroundScope.For(null, "2026-12-06", Array.Empty<MatchPlayer>(), null), Array.Empty<LibraryEntry>(),
+            new BackgroundSearchSettings(alias.Model, "test", "https://PROXY.example.invalid:443/responses", ModelChoice.Responses),
+            DateTime.UtcNow, _ => { }, CancellationToken.None);
+        Check(backgroundRequests == 1, "Equivalent gateway addresses must share the compatibility result.");
+        using var badRequest = new HttpResponseMessage(HttpStatusCode.BadRequest);
+        foreach (var (field, code, message, expected) in new[]
+        {
+            ("thinking", "unknown_parameter", "Unknown parameter: 'thinking'.", true),
+            ("thinking", "unsupported_parameter", "Unsupported parameter 'thinking'.", true),
+            ("thinking", "unsupported_parameter", "Unsupported parameter: 'thinking-tool'.", false),
+            ("reasoning", "unsupported_value", "Unsupported value: 'none' is not supported.", false)
+        })
+        {
+            using var error = JsonDocument.Parse(JsonSerializer.Serialize(new { error = new { code, message } }));
+            Check(TextModelClient.RejectsReasoningOff(badRequest, error.RootElement, field) == expected,
+                $"Only a rejection that names the exact sent field should retry: {message}");
+        }
+
+        foreach (var (status, parameter, message) in new[]
+        {
+            (HttpStatusCode.BadRequest, "input", "Unsupported parameter reasoning.effort none."),
+            (HttpStatusCode.TooManyRequests, "reasoning.effort", "Unsupported parameter reasoning.effort none."),
+            (HttpStatusCode.BadRequest, (string)null, "Unsupported parameter: tools. Supported parameters include reasoning_effort (none, low)."),
+            (HttpStatusCode.BadRequest, (string)null, "Unsupported parameter: thinking_tool."),
+            (HttpStatusCode.BadRequest, "thinking", "Unsupported parameter: thinking.")
+        })
+        {
+            var rejectedCount = 0;
+            using var rejectedHttp = new HttpClient(new TestHttpHandler(_ =>
+            {
+                rejectedCount++;
+                return Task.FromResult(new HttpResponseMessage(status) { Content = new StringContent(
+                    JsonSerializer.Serialize(new { error = new { param = parameter, code = "unsupported_parameter", message } })) });
+            }));
+            var other = new ModelChoice("other", "other", new JsonObject
+            {
+                ["model"] = "another-test-model", ["apiType"] = ModelChoice.Responses, ["endpoint"] = "https://other.example.invalid/responses"
+            });
+            try
+            {
+                await new TextModelClient(rejectedHttp).WriteAsync(other, "只答好");
+                throw new Exception("An unrelated rejection was unexpectedly accepted.");
+            }
+            catch (TextModelRejection error)
+            {
+                Check(error.StatusCode == status && rejectedCount == 1, "An unrelated failure must not trigger a second request.");
+            }
+        }
     }
 
     private static void CheckPersonalVoiceSaving(string path)
@@ -404,6 +630,63 @@ internal static class SettingsCheck
             "A full voice library must keep old recordings active and must not send another paid synthesis request.");
         config = config.FinishVoiceRebuild(path, plan);
         Check(config.StarterLibraryKey == plan.Key && config.VoiceRebuild == null, "Only the finished rebuild should replace the old library.");
+        var reopenedLibrary = VoiceLibraryReuse.Find(starters, cache, writer, voice, plan.Style, current: null, lastReady: null);
+        Check(reopenedLibrary is { Complete: true } && reopenedLibrary.Key == plan.Key,
+            "A previously completed style and voice must be discoverable after reopening without the active library pointer.");
+        var missingLine = new StarterDrafts(starters, plan.Key).Ordinary.First(line => line.Position != "goal");
+        var voiceDirectory = Path.Combine(root, "rebuild-audio", BaseVoiceCache.VoiceKey(signature));
+        var missingFile = Path.Combine(voiceDirectory, cache.PrepareRebuildStarter(signature, missingLine,
+            (_, _) => throw new Exception("An existing clip was requested again."), default).GetAwaiter().GetResult());
+        File.Delete(missingFile);
+        var partial = VoiceLibraryReuse.Find(starters, cache, writer, voice, plan.Style, current: null, lastReady: null);
+        Check(partial is { Complete: false } && partial.Key == plan.Key, "A partial library must retain its original key.");
+        var beforeRepair = synthCount;
+        await VoiceRebuildRun.PrepareAsync(plan, starters, cache, voice, Write, Synthesize, default);
+        Check(synthCount == beforeRepair + 1 && writeCount == fixedWriting + 1,
+            "A missing clip must be repaired with one synthesis and no writing.");
+        var supplement = cache.ReadAdaptive(signature).Single();
+        var supplementFile = Path.Combine(voiceDirectory, supplement.Recording.Name);
+        var supplementIndex = Directory.GetFiles(voiceDirectory, supplement.Recording.Name + "*.json").Single();
+        File.Delete(supplementIndex);
+        Check(VoiceLibraryReuse.Find(starters, cache, writer, voice, plan.Style, null, null) is { Complete: true } &&
+            File.Exists(supplementIndex), "A valid supplement with a lost index must be recognized and restored without synthesizing.");
+        File.WriteAllText(supplementFile, "corrupted sound");
+        var brokenSupplement = VoiceLibraryReuse.Find(starters, cache, writer, voice, plan.Style, null, null);
+        Check(brokenSupplement is { Complete: false }, "A damaged supplemental clip must not count as complete.");
+        beforeRepair = synthCount;
+        await VoiceRebuildRun.PrepareAsync(plan, starters, cache, voice, Write, Synthesize, default);
+        Check(synthCount == beforeRepair + 1 && writeCount == fixedWriting + 1 && cache.ReadAdaptive(signature).Count == 1,
+            "Repairing a damaged supplemental clip must synthesize only that clip and reuse its text.");
+        var rotatedLine = supplement.Line with { Text = "轮换后应当只补这一条。" };
+        var rotatedAudio = await cache.PrepareAdaptiveAudio(rotatedLine, Synthesize, default);
+        var rotation = cache.TryCommitAdaptive(signature, rotatedAudio, supplement.Recording.Name, default,
+            supplement.Recording.SupersededStarter);
+        var rotationPath = Path.Combine(voiceDirectory, rotation.Name);
+        File.WriteAllBytes(rotationPath, new byte[rotatedAudio.Bytes.Length]);
+        cache.SetGeneralCapacity(Directory.EnumerateFiles(Path.Combine(root, "rebuild-audio"), "*.wav", SearchOption.AllDirectories)
+            .Sum(file => new FileInfo(file).Length));
+        var missingRotation = VoiceLibraryReuse.Find(starters, cache, writer, voice, plan.Style, null, null);
+        Check(missingRotation is { Complete: false } && missingRotation.Repair.Single().Line == rotatedLine,
+            "A damaged rotation must be repaired in place, without bringing back the retired take.");
+        beforeRepair = synthCount;
+        await VoiceRebuildRun.PrepareAsync(plan with { Repair = missingRotation.Repair },
+            starters, cache, voice, Write, Synthesize, default);
+        Check(synthCount == beforeRepair + 1 && writeCount == fixedWriting + 1 &&
+            cache.ReadAdaptive(signature).Single().Line == rotatedLine &&
+            VoiceLibraryReuse.Find(starters, cache, writer, voice, plan.Style, null, null) is { Complete: true },
+            "Repair must reuse the corrupt file's capacity, keep retirement history, and make exactly one speech request.");
+        File.Delete(rotationPath);
+        var absentRotation = VoiceLibraryReuse.Find(starters, cache, writer, voice, plan.Style, null, null);
+        Check(absentRotation is { Complete: false } && absentRotation.Repair.Single().Line == rotatedLine,
+            "A missing rotation WAV with its index still present must keep the same repair target.");
+        beforeRepair = synthCount;
+        await VoiceRebuildRun.PrepareAsync(plan with { Repair = absentRotation.Repair },
+            starters, cache, voice, Write, Synthesize, default);
+        Check(synthCount == beforeRepair + 1 && writeCount == fixedWriting + 1 &&
+            VoiceLibraryReuse.Find(starters, cache, writer, voice, plan.Style, null, null) is { Complete: true },
+            "Repair of a wholly missing WAV must retain the retirement history on subsequent lookups.");
+        Check(VoiceLibraryReuse.Find(starters, cache, writer, voice, "另一种风格。", null, null) == null,
+            "Another style must not select this library.");
 
         draft = PluginConfiguration.EditServices(config);
         draft["commentaryStyle"] = "第三种风格。";

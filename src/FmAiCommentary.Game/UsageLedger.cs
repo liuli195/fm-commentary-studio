@@ -92,7 +92,7 @@ internal sealed record MatchUsageHistory(MatchUsage[] Matches, string Warning, b
 internal delegate void RecordTextCompletion(int? input, int? output, string reason = null, int? cacheRead = null, int? cacheWrite = null);
 internal sealed record TextReceipt(int Status, string RequestId, string ResponseId = null, bool? Stored = null,
     int? Input = null, int? Output = null, int? CacheRead = null, int? CacheWrite = null);
-internal sealed record RecordTextDispatch(Guid Id, Func<RecordTextCompletion> Sent, Action<TextReceipt> Receipt);
+internal sealed record RecordTextDispatch(Guid Id, Func<RecordTextCompletion> Sent, Action<TextReceipt> Receipt, Guid? MatchId = null);
 
 // Append dispatch and completion in the dispatch day's journal. Only the serial worker touches disk.
 internal sealed class UsageLedger
@@ -312,7 +312,7 @@ internal sealed class UsageLedger
             reportTextUsage?.Invoke($"{logLabel}：请求 {entry.Id}，收到服务回包，状态 {receipt.Status}" +
                 (receipt.RequestId == null ? "" : $"，服务请求号 {receipt.RequestId}") +
                 (receipt.ResponseId == null ? "" : $"，服务结果号 {receipt.ResponseId}") + "。");
-        });
+        }, entry.Match);
     }
 
     internal Action BeginSpeech(SpeechRequestUsage usage)

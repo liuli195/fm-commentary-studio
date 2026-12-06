@@ -22,10 +22,12 @@ internal sealed class ModelChoice
     internal string Provider { get; }
     internal string Voice { get; }
     internal string VoiceDisplayName { get; }
+    internal string ReasoningEffort { get; }
 
-    internal ModelChoice(string id, string name, JsonObject options)
+    internal ModelChoice(string id, string name, JsonObject options, string reasoningEffort = null)
     {
         Id = id;
+        ReasoningEffort = reasoningEffort ?? PluginConfiguration.DefaultReasoningEffort;
         ApiType = options["apiType"]?.GetValue<string>()?.Trim() ?? ChatCompletions;
         Name = name;
         Endpoint = options["endpoint"]?.GetValue<string>()?.Trim() ?? "";
@@ -46,12 +48,16 @@ internal sealed class ModelChoice
 
 internal sealed class PluginConfiguration
 {
-    internal const int DefaultVoiceLibraryCapacityMb = 256;
-    internal const double DefaultRoutineInterval = 18;
-    internal const double DefaultStateOfPlayInterval = 25;
-    internal const double DefaultTacticalAnalysisInterval = 25;
-    internal const double DefaultHighlightFollowUpWindow = 1;
-    internal const int DefaultTacticalAnalysisMaxCharacters = 100;
+    internal static int DefaultVoiceLibraryCapacityMb => Read<int>(Defaults, "voiceLibraryCapacityMb");
+    internal static double DefaultRoutineInterval => ReadInterval(Defaults, "routineCommentaryIntervalSeconds");
+    internal static double DefaultStateOfPlayInterval => ReadInterval(Defaults, "stateOfPlayIntervalSeconds");
+    internal static double DefaultTacticalAnalysisInterval => ReadInterval(Defaults, "tacticalAnalysisIntervalSeconds");
+    internal static double DefaultHighlightFollowUpWindow => ReadInterval(Defaults, "highlightFollowUpWindowSeconds");
+    internal static int DefaultTacticalAnalysisMaxCharacters => Read<int>(Defaults, "tacticalAnalysisMaxBillableCharacters");
+    internal static int DefaultCrossMatchWindow => Read<int>(Defaults, "crossMatchWindow");
+    internal static int DefaultMatchBackgroundMaxCharacters => Read<int>(Defaults, "matchBackgroundMaxCharacters");
+    internal static string DefaultReasoningEffort => Read<string>(Defaults, "reasoningEffort");
+    internal string ReasoningEffort { get; }
     internal double RoutineCommentaryIntervalSeconds { get; }
     internal double StateOfPlayIntervalSeconds { get; }
     internal double TacticalAnalysisIntervalSeconds { get; }
@@ -94,6 +100,9 @@ internal sealed class PluginConfiguration
     {
         document = root;
         Enabled = Read<bool>(root, "enabled");
+        ReasoningEffort = Read<string>(root, "reasoningEffort");
+        if (ReasoningEffort != DefaultReasoningEffort)
+            throw new InvalidDataException($"reasoningEffort 必须为 {DefaultReasoningEffort}。");
         RoutineCommentaryIntervalSeconds = ReadInterval(root, "routineCommentaryIntervalSeconds");
         StateOfPlayIntervalSeconds = ReadInterval(root, "stateOfPlayIntervalSeconds");
         TacticalAnalysisIntervalSeconds = ReadInterval(root, "tacticalAnalysisIntervalSeconds");
@@ -135,7 +144,7 @@ internal sealed class PluginConfiguration
         if (CrossMatchWindow < 2 || !double.IsFinite(CrossMatchRepeatRatio) ||
             CrossMatchRepeatRatio <= 0 || CrossMatchRepeatRatio > 1 || CrossMatchRotationGap < 1)
             throw new InvalidDataException("跨场观察至少两场，重复比例须大于零且不超过 1，换新间隔至少一场。");
-        TextModels = ReadChoices(root["textModels"]);
+        TextModels = ReadChoices(root["textModels"], ReasoningEffort);
         VoiceProfiles = ReadChoices(root["voiceProfiles"]);
         ActiveTextModel = Read<string>(root, "activeTextModel");
         ActiveVoiceProfile = Read<string>(root, "activeVoiceProfile");
@@ -173,7 +182,7 @@ internal sealed class PluginConfiguration
         }
         if (root["backgroundSearch"] is not JsonObject search) throw new InvalidDataException("backgroundSearch 必须是一组设置。");
         if (Read<bool>(search, "enabled") && SelectedTextModel is { Endpoint.Length: > 0, Model.Length: > 0 } selected)
-            BackgroundSearch = new(selected.Model, selected.ApiKey, selected.Endpoint, selected.ApiType);
+            BackgroundSearch = new(selected.Model, selected.ApiKey, selected.Endpoint, selected.ApiType, ReasoningEffort);
     }
 
     internal static JsonObject EditServices(PluginConfiguration config)
@@ -259,15 +268,21 @@ internal sealed class PluginConfiguration
         var exists = File.Exists(path);
         var root = ReadFile(path);
         var original = root.ToJsonString();
-        var old = !root.ContainsKey("schemaVersion") || Read<int>(root, "schemaVersion") == 1;
-        if (!old && Read<int>(root, "schemaVersion") != 2)
+        var version = root.ContainsKey("schemaVersion") ? Read<int>(root, "schemaVersion") : 1;
+        var currentVersion = Read<int>(Defaults, "schemaVersion");
+        var old = version == 1;
+        if (version < 1 || version > currentVersion)
             throw new InvalidDataException("配置文件版本无法识别。");
+        if (version == currentVersion)
+            Read<string>(root, "reasoningEffort");
+        if (version < currentVersion && root.ContainsKey("reasoningEffort") && Read<string>(root, "reasoningEffort") == "LOW")
+            root["reasoningEffort"] = Copy(Defaults["reasoningEffort"]);
+        root["schemaVersion"] = currentVersion;
         if (old)
         {
             var oldStyle = root["commentaryStyle"] == null ? "" : Read<string>(root, "commentaryStyle").Trim();
             root["libraryStyle"] = oldStyle;
             if (oldStyle.Length == 0) root["commentaryStyle"] = DefaultStyle;
-            root["schemaVersion"] = 2;
         }
         ConvertLegacy(root, "matchStreamingBudgetYuan", "matchStreamingBudgetCharacters",
             amount => decimal.Floor(amount / MatchStreamingBudget.YuanPerCharacter), false);
@@ -276,7 +291,7 @@ internal sealed class PluginConfiguration
             if (!root.ContainsKey(pair.Key)) root[pair.Key] = Copy(pair.Value);
         if (root["backgroundSearch"] is not JsonObject search)
             throw new InvalidDataException("backgroundSearch 必须是一组设置。");
-        if (!search.ContainsKey("enabled")) search["enabled"] = true;
+        if (!search.ContainsKey("enabled")) search["enabled"] = Copy(Defaults["backgroundSearch"]["enabled"]);
         Read<bool>(search, "enabled");
         foreach (var name in new[] { "textModels", "voiceProfiles" })
         {
@@ -339,22 +354,17 @@ internal sealed class PluginConfiguration
         root.Remove(oldKey);
     }
 
-    internal PluginConfiguration SaveSettings(string path, JsonObject draft, bool saveServices, VoiceRebuildPlan rebuild = null)
+    internal PluginConfiguration SaveSettings(string path, JsonObject draft, bool saveServices, VoiceRebuildPlan rebuild = null,
+        string reuseLibraryKey = null)
     {
         var next = Edit();
         var favoritesChanged = saveServices && draft.ContainsKey(PersonalVoicesKey) &&
             draft[PersonalVoicesKey]?.ToJsonString() != next[PersonalVoicesKey].ToJsonString();
         if (favoritesChanged) next[PersonalVoicesKey] = draft[PersonalVoicesKey] is { } favorites ? Copy(favorites) : null;
         if (!saveServices) next["commentaryStyle"] = Read<string>(draft, "commentaryStyle");
-        if (VoiceRebuild != null && !saveServices && VoiceRebuild.Style != Read<string>(next, "commentaryStyle").Trim())
+        if (VoiceRebuild is { SwitchesVoice: false } && !saveServices &&
+            VoiceRebuild.Style != Read<string>(next, "commentaryStyle").Trim())
             next.Remove("voiceRebuild");
-        if (rebuild != null)
-        {
-            if (saveServices || rebuild.Style != Read<string>(next, "commentaryStyle").Trim() ||
-                !rebuild.Matches(SelectedTextModel, SelectedVoice))
-                throw new InvalidDataException("重录任务或服务配置已改变，请重新打开设置。");
-            next["voiceRebuild"] = JsonSerializer.SerializeToNode(rebuild);
-        }
         if (saveServices && (!favoritesChanged || ServiceProfilesChanged(draft, EditServices(this))))
         {
             var form = EditServices(this);
@@ -397,6 +407,20 @@ internal sealed class PluginConfiguration
                 next[listKey] = Copy(draft[listKey]);
                 next[activeKey] = selected;
             }
+        }
+        if (rebuild != null)
+        {
+            var target = new PluginConfiguration(next);
+            var requestedStyle = saveServices ? LibraryStyle : target.CommentaryStyle;
+            if (rebuild.Style != VoiceLibraryReuse.EffectiveStyle(requestedStyle) ||
+                !rebuild.Matches(target.SelectedTextModel, target.SelectedVoice))
+                throw new InvalidDataException("重录任务或服务配置已改变，请重新打开设置。");
+            next["voiceRebuild"] = JsonSerializer.SerializeToNode(rebuild);
+        }
+        if (reuseLibraryKey != null)
+        {
+            next["starterLibraryKey"] = reuseLibraryKey;
+            if (!saveServices) next["libraryStyle"] = VoiceLibraryReuse.EffectiveStyle(Read<string>(next, "commentaryStyle"));
         }
         if (!File.Exists(path) || ReadFile(path).ToJsonString() != document.ToJsonString())
             throw new InvalidDataException("配置文件已在面板外更改，请重新打开设置后再保存。");
@@ -452,7 +476,7 @@ internal sealed class PluginConfiguration
             ?? throw new InvalidDataException("插件配置的最外层必须是一个对象。");
     }
 
-    private static IReadOnlyList<ModelChoice> ReadChoices(JsonNode list)
+    private static IReadOnlyList<ModelChoice> ReadChoices(JsonNode list, string reasoningEffort = null)
     {
         if (list == null)
             return Array.Empty<ModelChoice>();
@@ -469,7 +493,7 @@ internal sealed class PluginConfiguration
             if (string.IsNullOrWhiteSpace(id) || !ids.Add(id))
                 throw new InvalidDataException("模型编号不能为空或重复。");
             var name = options["name"]?.GetValue<string>();
-            choices.Add(new ModelChoice(id, string.IsNullOrWhiteSpace(name) ? id : name, options));
+            choices.Add(new ModelChoice(id, string.IsNullOrWhiteSpace(name) ? id : name, options, reasoningEffort));
         }
         return choices;
     }

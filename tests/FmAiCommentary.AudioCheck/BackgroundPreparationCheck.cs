@@ -145,7 +145,7 @@ internal static class BackgroundPreparationCheck
                     new { type = "web_search_call", status = failure ? "failed" : "completed", action = new { type = "search", sources } },
                     new { type = "message", status = "completed", role = "assistant", content = new[] { new { type = "output_text", text = result } } } } },
                 ModelChoice.ChatCompletions => new { choices = new[] { new { finish_reason = !isFlashSearch && unfinished != null ? unfinished : "stop", message = new { role = "assistant",
-                    content = result, server_tool_calls = supportsSearch ? new object[] { new { calls = new[] { new { type = "deepseek_web_search", kind = "search",
+                    content = result, server_tool_calls = supportsSearch ? new object[] { new { calls = new[] { new { type = "deepseek_web_search", kind = "deep_search", action = new { type = "search" },
                         status = failure ? "failed" : "completed", sources } } } } : Array.Empty<object>() } } } },
                 _ => new { type = "message", role = "assistant", stop_reason = !isFlashSearch && unfinished != null ? unfinished : "end_turn", usage = new { server_tool_use = new { tool_search = 3, web_search_requests = 2 } }, content = new object[] {
                     new { type = "server_tool_use", name = "web_search" },
@@ -324,6 +324,62 @@ internal static class BackgroundPreparationCheck
             throw new InvalidDataException("A rejected background search should retry offline exactly once.");
     }
 
+    private static async Task CheckPartialNativeFailure(string directory, string format, bool existingSelection)
+    {
+        var folder = Path.Combine(directory, $"native-partial-{format}-{existingSelection}");
+        var now = DateTime.UtcNow;
+        var players = new[] { new MatchPlayer(21, "Home", "已确认球员") { KnownRealPlayer = true } };
+        var saved = new SavedMatchHistory("2026-10-08", new[] { new SavedLeagueAppearance(21, 31, "旧俱乐部", 8) });
+        var scope = BackgroundScope.For(new FixtureDisplayNames("甲队", "乙队", "杯赛"), "2026-10-10", players, saved)
+            with { Career = "native-partial", FixtureId = 10, SavedFacts = saved.For("2026-10-10", players) };
+        var web = new LibraryEntry("prior-team", "team", "甲队", "已有网页球队故事。", "web", "队史",
+            "https://example.org/club", null, null, null, null, "long", now, now, null);
+        var player = web with { Id = "prior-player", Subject = "21", Kind = "player", Text = "已有网页球员故事。" };
+        new BackgroundLibrary(new[] { web, player }.ToDictionary(entry => entry.Id),
+            existingSelection ? new() { [scope.MatchKey] = new(new[] { web.Id }, new() { [21] = new[] { player.Id } }) } : new())
+            .Save(folder, publish => publish());
+        var attempts = 0;
+        using var http = new HttpClient(new TestHttpHandler(async request =>
+        {
+            attempts++;
+            var input = JsonNode.Parse(await request.Content.ReadAsStringAsync());
+            if (attempts == 1)
+            {
+                if (input["tools"] == null) throw new InvalidDataException("The missing opposing data must trigger native search.");
+                return new HttpResponseMessage(HttpStatusCode.BadRequest)
+                    { Content = new StringContent("""{"error":{"code":"unsupported_tool"}}""") };
+            }
+            var effort = format switch
+            {
+                ModelChoice.Responses => (string)input["reasoning"]?["effort"],
+                _ => (string)input["thinking"]?["type"]
+            };
+            if (input["tools"] != null || effort != (format == ModelChoice.Responses ? "none" : "disabled") ||
+                !input.ToJsonString().Contains("organizingGuidance"))
+                throw new InvalidDataException("The organizer must take the cached offline route with OFF when native search fails.");
+            const string result = """{"players":[{"action":"remove","id":"prior-player"},{"action":"add","id":"new-player","subject":"21","topic":"履历","text":"过去曾为旧俱乐部出场8次。","source":"game"}],"teams":[{"action":"remove","id":"prior-team"},{"action":"add","id":"new-team","subject":"甲队","topic":"旧资料","text":"有一条新的存档通用背景。","source":"game"}],"competitions":[],"general":["new-team"],"byPlayer":{"21":["new-player"]}}""";
+            object reply = format switch
+            {
+                ModelChoice.Responses => new { status = "completed", output = new[] { new { type = "message", status = "completed", role = "assistant",
+                    content = new[] { new { type = "output_text", text = result } } } } },
+                ModelChoice.AnthropicMessages => new { type = "message", role = "assistant", stop_reason = "end_turn",
+                    content = new[] { new { type = "text", text = result } } },
+                _ => new { choices = new[] { new { finish_reason = "stop", message = new { content = result } } } }
+            };
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(reply)) };
+        }));
+        var suffix = format == ModelChoice.Responses ? "responses" :
+            format == ModelChoice.AnthropicMessages ? "anthropic/v1/messages" : "chat/completions";
+        var log = new ConcurrentQueue<string>();
+        using var background = new MatchBackground(folder, new BackgroundSearchClient(http), log.Enqueue);
+        background.Prepare(scope, new("deepseek-flash", "test", "https://api.deepseek.com/" + suffix, format));
+        await Until(() => log.Any(l => l.Contains("本场背景整理完成") || l.Contains("背景整理失败")), "Native-failure background did not complete.");
+        var text = await BackgroundPlaybackCheck.Write(background, scope, 21, 400, name: "已确认球员");
+        if (attempts != 2 || !text.Contains(web.Text) || !text.Contains(player.Text) || !text.Contains("有一条新的存档通用背景。") ||
+            !text.Contains("过去曾为旧俱乐部出场8次。"))
+            throw new InvalidDataException("The real writer must receive both old web selections and the newly organized game facts.");
+    }
+
     internal static async Task Run(ModelChoice voice, string speechResponse)
     {
         var directory = Path.Combine(Path.GetTempPath(), "fm-background-" + Guid.NewGuid().ToString("N"));
@@ -334,6 +390,8 @@ internal static class BackgroundPreparationCheck
             {
                 await CheckSharedFlashLibrary(directory, format, "deepseek-flash");
                 await CheckSharedFlashLibrary(directory, format, "deepseek-flash", failure: true);
+                await CheckPartialNativeFailure(directory, format, existingSelection: true);
+                await CheckPartialNativeFailure(directory, format, existingSelection: false);
             }
             foreach (var format in new[] { ModelChoice.ChatCompletions, ModelChoice.Responses, ModelChoice.AnthropicMessages })
                 await CheckSharedFlashLibrary(directory, format, "deepseek-v4-pro");

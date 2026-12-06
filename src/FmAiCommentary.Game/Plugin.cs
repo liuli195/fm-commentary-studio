@@ -113,6 +113,11 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
     private string starterMessage;
     private ReadyStarterProfile lastReadyStarters;
     private string starterStyle;
+    private bool publishingRepairedLibrary;
+    private string repairedMatchVoiceKey;
+    private readonly HashSet<string> repairedMatchPositions = new(StringComparer.OrdinalIgnoreCase);
+    private bool RequestedLibraryIsRepairing => configuration?.VoiceRebuild is { } plan &&
+        (plan.SwitchesVoice || plan.Key == starterDrafts?.Key);
     private string requestedVoiceSignature;
     private ModelChoice requestedVoiceChoice;
     private ModelChoice retainedMatchVoice;
@@ -247,7 +252,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         }, usageLedger.BeginSpeech);
         background = new MatchBackground(Path.Combine(directory, "background"),
             new BackgroundSearchClient(speechHttp, usageLedger.BeginBackgroundSearch), Record);
-        adaptiveWriter = new TextModelClient(speechHttp, usageLedger.BeginText);
+        adaptiveWriter = new TextModelClient(speechHttp, usageLedger.BeginText, Record);
         voiceLock = new MatchVoiceLock(recordings, baseVoiceCache.RememberLastVoice);
         readingPreviousVoice = Task.Run(ReadPreviousStarters);
         commentary = new MatchCommentary(
@@ -502,18 +507,19 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
     }
 
     [HideFromIl2Cpp]
-    private void ReadSelectedVoice(bool refresh = false)
+    private void ReadSelectedVoice(bool refresh = false, bool preserveLockedMatch = false)
     {
-        var switchedDrafts = SelectStarterProfile();
+        var switchedDrafts = SelectStarterProfile(refresh);
         ResetAdaptiveConfiguration();
         if (refresh)
             StopStarterWriting();
-        repetition.CrossMatchWindow = configuration?.CrossMatchWindow ?? 6;
+        repetition.CrossMatchWindow = configuration?.CrossMatchWindow ?? PluginConfiguration.DefaultCrossMatchWindow;
         baseVoiceCache.SetGeneralCapacity((configuration?.VoiceLibraryCapacityMb ??
             PluginConfiguration.DefaultVoiceLibraryCapacityMb) * 1_000_000L);
         var choice = configuration?.SelectedVoice;
         var signature = StarterVoiceSignature(choice);
-        var generate = configuration?.Enabled == true && choice is { Voice.Length: > 0 } && !string.IsNullOrWhiteSpace(choice.ApiKey);
+        var generate = configuration?.Enabled == true && !RequestedLibraryIsRepairing &&
+            choice is { Voice.Length: > 0 } && !string.IsNullOrWhiteSpace(choice.ApiKey);
         if (!switchedDrafts && signature == requestedVoiceSignature && choice?.ApiKey == requestedVoiceChoice?.ApiKey &&
             generate == voiceGenerationEnabled &&
             (readingVoice != null || !refresh && voiceMessage != null))
@@ -536,6 +542,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         starterVoiceRetry.Reset();
         starterReadyRetry.Reset();
         readingVoice?.Dispose();
+        publishingRepairedLibrary = preserveLockedMatch;
         if (signature == null)
         {
             readingVoice = null;
@@ -573,7 +580,21 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
             {
                 if (line.Position != null && starterDrafts?.IsStarterPosition(line.Position) == true)
                     starterAudioReady.Add(line.Position);
-                PublishToMatch(line, recording);
+                if (RequestedLibraryIsRepairing) return;
+                var key = BaseVoiceCache.VoiceKey(requestedVoiceSignature);
+                var position = line.Position ?? RecordingCatalog.DefaultPosition(line.Scene);
+                if (!publishingRepairedLibrary)
+                {
+                    if (key != repairedMatchVoiceKey || !repairedMatchPositions.Contains(position))
+                        PublishToMatch(line, recording);
+                    return;
+                }
+                missingAudio.Complete(key, position);
+                if (key == voiceLock.ActiveVoiceKey)
+                {
+                    repairedMatchVoiceKey = key;
+                    repairedMatchPositions.Add(position);
+                }
             }) is { } progress)
         {
             var ready = starterAudioReady.Count;
@@ -586,7 +607,8 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
                 starterVoicePaused = true;
             else if (progress.Failure == null && starterAudioInFlight != null && starterAudioReady.Contains(starterAudioInFlight))
                 starterVoiceRetry.Reset();
-            voiceLock.Offer(requestedVoiceSignature, requestedVoiceLibrary, complete: StarterProfileReady);
+            if (!RequestedLibraryIsRepairing)
+                voiceLock.Offer(requestedVoiceSignature, requestedVoiceLibrary, complete: StarterProfileReady);
             voiceMessage = progress.Failure switch
             {
                 VoiceServiceFailure.InvalidCredentials => "配音密钥无效，请检查配置。",
@@ -641,7 +663,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
             readyVoiceKey: lastReadyStarters?.VoiceKey, legacyVoiceKey: lastReadyStarters?.LegacyVoiceKey);
 
     [HideFromIl2Cpp]
-    private bool SelectStarterProfile()
+    private bool SelectStarterProfile(bool refresh)
     {
         var writer = configuration?.SelectedTextModel;
         var style = configuration?.LibraryStyle;
@@ -650,7 +672,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
                 starterDrafts != null && starterStyle == style ? starterDrafts.Key :
                 StarterDrafts.ResolveKey(starterDirectory, writer, configuration.TextModels, style, lastReadyStarters);
         starterStyle = style;
-        if (key == starterDrafts?.Key)
+        if (key == starterDrafts?.Key && !refresh)
         {
             if (key == null)
                 starterMessage = "请配置写词模型，首次准备将自动开始。";
@@ -715,6 +737,11 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
     {
         if (starterDrafts == null)
             return;
+        if (configuration?.VoiceRebuild != null)
+        {
+            if (!RequestedLibraryIsRepairing) RememberReadyStarterProfile(now);
+            return;
+        }
         RememberReadyStarterProfile(now);
         var current = starterDrafts;
         if (starterWriting?.IsCompleted == true)
@@ -1118,6 +1145,8 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
             StopPlayback(Time.unscaledTime, "离开本场比赛");
         retainedMatchVoice = null;
         retainedMatchVoiceKey = null;
+        repairedMatchVoiceKey = null;
+        repairedMatchPositions.Clear();
         recentCommentary.Clear();
         repetition.BeginMatch();
         aggregateScore = null;
@@ -1416,7 +1445,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
             PlaybackRepetition pending = null;
             resumeHistory = voice != null && unreadVoiceHistories.Remove(voice, out pending);
             repetition = pending ?? new PlaybackRepetition();
-            repetition.CrossMatchWindow = configuration?.CrossMatchWindow ?? 6;
+            repetition.CrossMatchWindow = configuration?.CrossMatchWindow ?? PluginConfiguration.DefaultCrossMatchWindow;
             sentenceAliasCatalog = null;
         }
         pendingHistoryVoice = voice;
@@ -2337,6 +2366,8 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
     {
         var voice = voiceLock.ActiveVoiceKey ??
             (requestedVoiceSignature == null ? null : BaseVoiceCache.VoiceKey(requestedVoiceSignature));
+        if (voice == repairedMatchVoiceKey && repairedMatchPositions.Contains(MissingAudio.Position(cue)))
+            return;
         if (missingAudio.Record(voice, cue, fallback, usageLedger.MatchForFixture(ReadFixtureId(out _))))
         {
             var position = MissingAudio.Position(cue);
