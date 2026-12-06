@@ -266,8 +266,9 @@ internal sealed class TacticalCommentary
                 "【当前现场列名】" + columns + "\n统计列：" + statistics +
                 "\n确认镜头列：" + JsonSerializer.Serialize(highlightColumns, readably) +
                 "\n阶段走势列：" + JsonSerializer.Serialize(trendColumns, readably),
-            "【固定球员资料】\n" + JsonSerializer.Serialize(initialRoster.OrderBy(player => player.球队 == "Home" ? 0 : 1)
-                .ThenBy(player => player.球员编号), readably),
+            "【固定球员资料】列：球队、球员编号、姓名\n" + JsonSerializer.Serialize(
+                initialRoster.OrderBy(player => player.球队 == "Home" ? 0 : 1).ThenBy(player => player.球员编号)
+                    .Select(player => new object[] { player.球队, player.球员编号, player.姓名 }), readably),
             "【本场固定资料】\n" + fixedFacts.ToJsonString(readably) +
                 "\n\n【比赛镜头与统计记录】镜头列：" + observationHeader + "\n统计列：" + statistics
         };

@@ -91,6 +91,8 @@ internal static class CacheReplaySamples
                 !before[0].Contains("峰林竞技"), $"{format}: rules must survive roster changes, opponents and the history boundary.");
             Check(before[1] == after[1] && before[1].Contains("陈澄") && !before[1].Contains("峰林竞技") &&
                 after[^1].Contains("\"球员编号\":3"), $"{format}: stable player identifiers must precede fixture facts and a lineup change belongs in the current scene.");
+            Check(before[1].Contains("[\"Home\",1,\"陈澄\"]") && before[1].Contains("[\"Away\",2,\"许安\"]"),
+                $"{format}: the shared roster carries both complete identities without repeating labels on each row.");
             Check(beforeRosterArrives[1].EndsWith("[]") && before[1].Contains("许安") &&
                 next[1].Contains("莫平") && !next[1].Contains("许安") &&
                 next[^1].Split('\n')[1].EndsWith(",null]"),
@@ -133,8 +135,9 @@ internal static class CacheReplaySamples
             Check(firstBackground.Rules == nextBackground.Rules && firstBackground.Rules.Contains("本场名单中的球员为曾效力") &&
                 !firstBackground.Input["organizingGuidance"].GetValue<string>().Contains("本场名单中的球员为曾效力") &&
                 firstBackground.Input.Last().Key == "match", $"{format}: keep standing guidance ahead of varying match and web facts.");
-            Check(firstBackground.Input.Take(4).Select(field => field.Key).SequenceEqual(new[] { "seasonScope", "meetingScope", "saved", "season" }) &&
-                JsonNode.DeepEquals(firstBackground.Input["saved"], nextBackground.Input["saved"]),
+            Check(firstBackground.Input.Take(4).Select(field => field.Key).SequenceEqual(new[] { "seasonScope", "meetingScope", "homeSaved", "sharedExisting" }) &&
+                JsonNode.DeepEquals(firstBackground.Input["homeSaved"], nextBackground.Input["homeSaved"]) &&
+                nextBackground.Input["homeSaved"].AsArray().Any(row => row["球员"].GetValue<string>() == "周淮"),
                 $"{format}: keep unchanged archive data before the opponent.");
             var backgroundInput = nextBackground.Input.ToJsonString(Json);
             Check(backgroundInput.Contains("海湾竞技") && backgroundInput.Contains("周淮"), $"{format}: keep opponent and roster.");
@@ -166,9 +169,14 @@ internal static class CacheReplaySamples
             new[] { "陈澄", "许安", "周淮", "季平", "方宁", "林松", "杜卓", "赵青", "陆远", "严嘉", "吴白",
                 "孔宜", "秦旭", "姜恒", "孟行", "邵明", "白凡", "段含", "金扬", "莫东", "顾南", "唐哲" }[id - 1])).ToArray();
         var teams = new FixtureDisplayNames("远湾联合", "峰林竞技", "滨海挑战杯");
-        var saved = new SavedMatchHistory("2026-11-03", roster.Select(p =>
+        var nextTeams = new FixtureDisplayNames(teams.Home, "海湾竞技", teams.Competition);
+        var nextRoster = roster.Take(11).Concat(new[] { "齐云", "柯东", "梁川", "冯远", "郑石", "徐望",
+            "黎青", "苏涛", "钟林", "高晨", "贺远" }.Select((name, i) => new MatchPlayer(112 + i, "Away", name))).ToArray();
+        var updatedRoster = nextRoster.Take(21).Append(new MatchPlayer(123, "Away", "高越")).ToArray();
+        var recordedPlayers = roster.Concat(updatedRoster.Skip(11)).Append(nextRoster[^1]).ToArray();
+        var saved = new SavedMatchHistory("2026-11-03", recordedPlayers.Select(p =>
             new SavedLeagueAppearance(p.Id, p.Id <= 11 ? 71 : 72, p.Id <= 11 ? "东港队" : "临海队", p.Id + 4, 2025)).ToArray(),
-            roster.Select(p => new SavedPersonIdentity(p.Id, p.Name, "2000-01-02")).ToArray());
+            recordedPlayers.Select(p => new SavedPersonIdentity(p.Id, p.Name, "2000-01-02")).ToArray());
         var background = new MatchBackgroundMaterials(saved.For("2026-11-07", roster), Array.Empty<BackgroundFact>())
         {
             Selected = new[] { "远湾联合在上赛季联赛收官时换了主教练。", "陈澄曾为东港队在联赛出场5次。",
@@ -213,10 +221,10 @@ internal static class CacheReplaySamples
                 var changedOpponent = fixtureSwitch && step >= 3;
                 var changedRoster = fixtureSwitch && step >= 6;
                 if (fixtureSwitch && step == 3) tactical.Reset();
-                var currentTeams = changedOpponent ? new FixtureDisplayNames(teams.Home, "海湾竞技", teams.Competition) : teams;
-                var players = changedRoster ? roster.Take(21).Append(new MatchPlayer(23, "Away", "高越")).ToArray() : roster;
+                var currentTeams = changedOpponent ? nextTeams : teams;
+                var players = changedRoster ? updatedRoster : changedOpponent ? nextRoster : roster;
                 var e = events[i];
-                var player = roster[e.Player - 1];
+                var player = players[e.Player - 1];
                 var signal = new MatchSignal(i + 1, e.Clock, e.Code, team: e.Side, playerText: player.Name, playerId: player.Id);
                 var frame = new MatchSnapshot(e.Clock, e.HomeGoals, e.AwayGoals, MatchMode.Highlights, new[] { signal },
                     competition: teams.Competition);
@@ -233,7 +241,7 @@ internal static class CacheReplaySamples
                     tactical.ObserveTrend(new CommentaryCue(CommentaryScene.RepeatedChances, "sample", e.Clock, 0) { Team = "Home" });
                 if (highlight.HasValue && (!fixtureSwitch || step != 6)) tactical.MarkFixedSpoken(cue, original);
                 var materials = background with { Selected = background.Selected.Where(text => !text.Contains("陈澄")).Concat(
-                    saved.For("2026-11-07", roster).Where(fact => fact.球员编号 == e.Player)
+                    saved.For("2026-11-07", players).Where(fact => fact.球员编号 == player.Id)
                         .Select(fact => $"{fact.球员}曾为{fact.效力过的球队}在联赛出场{fact.该条历史记录的联赛出场数}次。")) };
                 if (changedOpponent)
                     materials = materials with { Selected = materials.Selected.Select(text => text.StartsWith("峰林竞技")
@@ -256,15 +264,18 @@ internal static class CacheReplaySamples
             for (var i = 0; i < 8; i++)
             {
                 var date = $"2026-11-{7 + i:00}";
-                var matchRoster = nativeBackground ? roster.Select(player => player with { KnownRealPlayer = true }).ToArray() : roster;
-                var scope = BackgroundScope.For(teams, date, matchRoster, saved) with
+                var backgroundTeams = fixtureSwitch && i >= 2 ? nextTeams : teams;
+                var backgroundRoster = !fixtureSwitch || i < 2 ? roster : i < 4 ? nextRoster : updatedRoster;
+                var matchRoster = nativeBackground ? backgroundRoster.Select(player => player with { KnownRealPlayer = true }).ToArray() : backgroundRoster;
+                var scope = BackgroundScope.For(backgroundTeams, date, matchRoster, saved) with
                 {
-                    Career = "cache-replay", SavedFacts = saved.For(date, roster)
+                    Career = "cache-replay", SavedFacts = saved.For(date, matchRoster)
                 };
                 var existing = BackgroundLibrary.Objects(scope).Where(group => group.Key != "player")
                     .SelectMany(group => group.Value.Select(subject => new LibraryEntry(
                         group.Key + "/" + subject, group.Key, subject, group.Key == "competition" ? "首届杯赛仅邀请滨海城镇球队。" :
-                            subject == teams.Home ? "老主场的看台由志愿者参与修建。" : "球队青训曾与附近学校合办训练营。",
+                            subject == teams.Home ? "老主场的看台由志愿者参与修建。" : subject == nextTeams.Away
+                            ? "海湾竞技的青训队曾与海湾公立学校合办训练营。" : "球队青训曾与附近学校合办训练营。",
                         "web", "球迷文化", "https://example.org/history", "球队档案", null, null, null, "long", Now, Now, null))).ToArray();
                 if (replies != null && !replies.ContainsKey(("背景整理", format, i))) continue;
                 using var http = Capture("背景整理", format, i, EmptyRevision, replies, nativeBackground: nativeBackground);

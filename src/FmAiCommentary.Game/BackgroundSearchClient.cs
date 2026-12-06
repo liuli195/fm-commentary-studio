@@ -64,8 +64,24 @@ internal sealed class BackgroundSearchClient
             };
             if (guidance == null) return JsonSerializer.Serialize(data, BackgroundLibrary.Json);
             var input = JsonSerializer.SerializeToNode(data, BackgroundLibrary.Json).AsObject();
+            JsonArray TakeRows(string field, Func<JsonNode, bool> include)
+            {
+                var rows = input[field].AsArray();
+                var result = new JsonArray();
+                foreach (var row in rows.Where(include).ToArray())
+                {
+                    rows.Remove(row);
+                    result.Add(row);
+                }
+                return result;
+            }
+            var home = scope.Team("Home");
+            var homeSubject = home == null ? null : BackgroundLibrary.Subject(home);
+            input["homeSaved"] = TakeRows("saved", row => row["本场球队位置"]?.GetValue<string>() == "Home");
+            input["sharedExisting"] = TakeRows("existing", row => row["kind"]?.GetValue<string>() == "competition" ||
+                homeSubject != null && row["kind"]?.GetValue<string>() == "team" && row["subject"]?.GetValue<string>() == homeSubject);
             var ordered = new JsonObject();
-            foreach (var field in new[] { "seasonScope", "meetingScope", "saved", "season", "teams", "competitions",
+            foreach (var field in new[] { "seasonScope", "meetingScope", "homeSaved", "sharedExisting", "saved", "season", "teams", "competitions",
                 "meetings", "players", "existing", "saveDate", "nativeSearch", "allowWeb", "checkedToday" })
                 if (input.Remove(field, out var value)) ordered[field] = value;
             input.Remove("match", out var match);
@@ -201,7 +217,8 @@ internal sealed class BackgroundSearchClient
                 "当前输入中确有适用且已有资料未覆盖的存档事实时，需要实际返回这些选材。严格遵守正文合计 400 字和整份回复 4000 字的上限，提交前只保留最有用的内容。";
         var input = MatchInput(webEvidence, combinedSearch, existing, cacheable ? guidance : null);
         var organizerInstructions = cacheable
-            ? instructions + " organizingGuidance 由程序提供，补充本次整理范围；nativeSearch 只包含已查到的网页资料。" + archiveGuidance
+            ? "下文的 saved 包含 homeSaved；existing 包含 sharedExisting，原条目编号照用。" +
+                instructions + " organizingGuidance 由程序提供，补充本次整理范围；nativeSearch 只包含已查到的网页资料。" + archiveGuidance
             : instructions + guidance;
         try { reply = await Send(organizerInstructions, input, combinedSearch, mixedDraft: hasSavedMaterial && (combinedSearch || evidence?.Searched == true),
             priorSearch: evidence?.Searched == true).ConfigureAwait(false); }
