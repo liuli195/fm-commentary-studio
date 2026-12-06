@@ -41,6 +41,8 @@ public sealed partial class MatchPlaybackProbe
     private JsonObject settingsDraft;
     private bool configFileError;
     private GenericDropdownMenu protocolMenu;
+    private Button settingsSaveButton;
+    private bool settingsServicesEdited, settingsStyleEdited;
     private VisualElement profileDialog;
     private CancellationTokenSource catalogCancellation;
     private Task<CatalogModel[]> modelCatalog;
@@ -51,7 +53,6 @@ public sealed partial class MatchPlaybackProbe
     private ScrollView settingsScroll;
     private float settingsScrollHeight;
     private bool narrowPanel;
-    private bool mediumPanel;
     private bool compactMatchList;
     private const int SingleLineInputHeight = 44;
     private static readonly Color SettingsRule = new(0.19f, 0.24f, 0.25f);
@@ -114,23 +115,21 @@ public sealed partial class MatchPlaybackProbe
     {
         var hostBounds = settingsHost.rootVisualElement.worldBound;
         var hostWidth = hostBounds.width;
-        var width = Math.Clamp(hostWidth - (hostWidth <= 700 ? 22 : 56), 0, 990);
-        var top = Math.Min(hostBounds.height * 0.10f, hostWidth <= 700 ? 63 : 86);
-        var maxHeight = Math.Max(0, hostBounds.height - top - 16);
-        settingsPanel.style.top = top;
+        var narrow = hostWidth <= 650;
+        var inset = narrow ? 16f : 24f;
+        var width = Math.Clamp(hostWidth - inset * 2, 0, 908);
+        var maxHeight = Math.Max(0, hostBounds.height - inset * 2);
+        settingsPanel.style.top = inset;
         settingsPanel.style.maxHeight = maxHeight;
         settingsPanel.style.left = (hostWidth - width) / 2;
         settingsPanel.style.width = width;
-        var narrow = hostWidth <= 620;
-        var medium = hostWidth <= 780;
         var narrowChanged = narrowPanel != narrow;
         var matchWidthChanged = compactMatchList != (hostWidth <= 760);
         compactMatchList = hostWidth <= 760;
-        if (narrowChanged || mediumPanel != medium)
+        if (narrowChanged)
         {
             narrowPanel = narrow;
-            mediumPanel = medium;
-            if (panelOpen && (narrowChanged || settingsTab == SettingsTab.Services))
+            if (panelOpen)
             {
                 if (settingsTab == SettingsTab.Usage && showMatchUsage)
                 {
@@ -140,7 +139,6 @@ public sealed partial class MatchPlaybackProbe
                 }
                 else RenderSettings();
             }
-            else if (panelOpen) SizeSettingsChrome();
         }
         if (panelOpen && matchWidthChanged && !narrowChanged && settingsTab == SettingsTab.Usage && showMatchUsage)
             SizeMatchColumns();
@@ -150,7 +148,8 @@ public sealed partial class MatchPlaybackProbe
         for (var i = 0; i < settingsPanel.childCount; i++)
         {
             var child = settingsPanel.ElementAt(i);
-            if (child.Pointer != settingsScroll.Pointer) available -= child.layout.height;
+            if (child.Pointer != settingsScroll.Pointer && (profileDialog == null || child.Pointer != profileDialog.Pointer))
+                available -= child.layout.height;
         }
         var contentHeight = settingsBody.layout.height;
         if (!float.IsFinite(available) || !float.IsFinite(contentHeight) || contentHeight <= 0) return;
@@ -168,6 +167,7 @@ public sealed partial class MatchPlaybackProbe
         if (settingsHost == null) return false;
         LoadSettingsFont();
         settingsDraft = configuration == null ? null : PluginConfiguration.EditServices(configuration);
+        settingsServicesEdited = settingsStyleEdited = false;
         usageDays = 30;
         showMatchUsage = false;
         selectedUsageMatch = null;
@@ -178,13 +178,13 @@ public sealed partial class MatchPlaybackProbe
         settingsPanel = new VisualElement();
         settingsPanel.style.position = Position.Absolute;
         SizeSettingsPanel();
-        settingsPanel.style.backgroundColor = new Color(0.095f, 0.12f, 0.13f);
+        settingsPanel.style.backgroundColor = (Color)new Color32(24, 33, 35, 255);
         settingsPanel.style.borderLeftWidth = settingsPanel.style.borderRightWidth =
             settingsPanel.style.borderTopWidth = settingsPanel.style.borderBottomWidth = 1;
         settingsPanel.style.borderLeftColor = settingsPanel.style.borderRightColor =
             settingsPanel.style.borderTopColor = settingsPanel.style.borderBottomColor = SettingsRule;
         settingsPanel.style.borderTopLeftRadius = settingsPanel.style.borderTopRightRadius =
-            settingsPanel.style.borderBottomLeftRadius = settingsPanel.style.borderBottomRightRadius = 14;
+            settingsPanel.style.borderBottomLeftRadius = settingsPanel.style.borderBottomRightRadius = 12;
         settingsPanel.style.overflow = Overflow.Hidden;
         if (settingsFontDefinition is not null) settingsPanel.style.unityFontDefinition = settingsFontDefinition;
         settingsHost.rootVisualElement.Add(settingsPanel);
@@ -223,6 +223,7 @@ public sealed partial class MatchPlaybackProbe
         Array.Clear(connectionButtons, 0, connectionButtons.Length);
         settingsPanel.Clear();
         settingsFooter = null;
+        settingsSaveButton = null;
         var heading = SettingsBar(settingsPanel);
         heading.style.alignItems = Align.Center;
         heading.style.borderBottomWidth = 1;
@@ -248,12 +249,11 @@ public sealed partial class MatchPlaybackProbe
             var selected = tab == settingsTab;
             var button = AddSettingsButton(tabs, title, () => { settingsTab = tab; RenderSettings(); });
             ClearThemeFrame(button);
-            button.style.height = button.style.minHeight = 53.25f;
+            button.style.height = button.style.minHeight = 47;
             button.style.width = 60;
             button.style.flexShrink = 0;
             button.style.unityTextAlign = TextAnchor.MiddleCenter;
-            button.style.paddingTop = 13;
-            button.style.paddingBottom = 15;
+            button.style.paddingTop = button.style.paddingBottom = 11;
             button.style.paddingLeft = button.style.paddingRight = 0;
             button.style.marginTop = button.style.marginLeft = button.style.marginBottom = 0;
             button.style.unityFontStyleAndWeight = FontStyle.Bold;
@@ -286,6 +286,7 @@ public sealed partial class MatchPlaybackProbe
                 AddSecondaryButton(actions, "恢复默认风格", 116, () =>
                 {
                     settingsDraft["commentaryStyle"] = PluginConfiguration.DefaultStyle;
+                    MarkSettingsEdited(style: true);
                     configMessage = "已恢复默认文字，保存后生效。";
                     RenderSettings();
                 });
@@ -298,22 +299,23 @@ public sealed partial class MatchPlaybackProbe
 
     private void SizeSettingsChrome()
     {
-        var inset = narrowPanel ? 18 : mediumPanel ? 24 : 40;
+        var inset = narrowPanel ? 16 : 24;
         var heading = settingsTitle.parent;
         heading.style.paddingLeft = heading.style.paddingRight = inset;
-        heading.style.paddingTop = narrowPanel ? 18 : 28;
-        heading.style.paddingBottom = narrowPanel ? 14 : 20;
-        settingsTitle.style.fontSize = narrowPanel ? 24 : 31;
-        settingsTitle.style.height = narrowPanel ? 37 : 48;
+        heading.style.paddingTop = heading.style.paddingBottom = inset;
+        settingsTitle.style.fontSize = narrowPanel ? 21 : 28;
+        settingsTitle.style.height = narrowPanel ? 32 : 42;
         settingsTitle.style.unityTextAlign = TextAnchor.MiddleLeft;
         settingsTabs.style.paddingLeft = settingsTabs.style.paddingRight = inset;
         for (var i = 0; i < settingsTabs.childCount; i++)
-            settingsTabs.ElementAt(i).style.marginRight = i == settingsTabs.childCount - 1 ? 0 : narrowPanel ? 18 : mediumPanel ? 23 : 32;
+            settingsTabs.ElementAt(i).style.marginRight = i == settingsTabs.childCount - 1 ? 0 : narrowPanel ? 16 : 20;
         settingsBody.style.paddingLeft = settingsBody.style.paddingRight = inset;
-        settingsBody.style.paddingTop = narrowPanel ? 24 : 38;
-        settingsBody.style.paddingBottom = narrowPanel ? 26 : 40;
-        settingsBody.style.minHeight = 315;
-        if (settingsFooter != null) settingsFooter.style.paddingLeft = settingsFooter.style.paddingRight = inset;
+        settingsBody.style.paddingTop = settingsBody.style.paddingBottom = inset;
+        if (settingsFooter != null)
+        {
+            settingsFooter.style.paddingLeft = settingsFooter.style.paddingRight = inset;
+            settingsFooter.style.paddingTop = settingsFooter.style.paddingBottom = inset;
+        }
     }
 
     private void RenderSettingsFooter()
@@ -333,7 +335,8 @@ public sealed partial class MatchPlaybackProbe
         if (settingsTab == SettingsTab.Services) AddSecondaryButton(footer, "导出日志", 96, OpenDiagnosticExport);
         if (settingsTab != SettingsTab.Usage && settingsDraft != null && !configFileError)
         {
-            var save = AddSettingsButton(footer, "保存设置", SaveSettings);
+            var save = settingsSaveButton = AddSettingsButton(footer, "保存设置", SaveSettings);
+            save.SetEnabled(settingsTab == SettingsTab.Style ? settingsStyleEdited : settingsServicesEdited);
             save.style.width = 96;
             save.style.flexShrink = 0;
             StyleSettingsPrimary(save);
@@ -906,35 +909,26 @@ public sealed partial class MatchPlaybackProbe
         serviceColumns.style.flexDirection = narrowPanel ? FlexDirection.Column : FlexDirection.Row;
         settingsBody.Add(serviceColumns);
         var writingSection = SettingsColumn(serviceColumns);
-        var voiceSlot = SettingsColumn(serviceColumns);
-        writingSection.style.paddingBottom = voiceSlot.style.paddingBottom = 0;
-        var voiceSection = new VisualElement();
-        voiceSlot.Add(voiceSection);
+        var divider = new VisualElement();
+        divider.style.flexShrink = 0;
+        divider.style.backgroundColor = SettingsRule;
+        serviceColumns.Add(divider);
+        var voiceSection = SettingsColumn(serviceColumns);
+        writingSection.style.paddingBottom = voiceSection.style.paddingBottom = 0;
         if (narrowPanel)
         {
-            voiceSlot.style.marginTop = 25;
-            voiceSection.style.borderTopWidth = 1;
-            voiceSection.style.borderTopColor = SettingsRule;
-            voiceSection.style.paddingTop = 22;
+            divider.style.height = 1;
+            divider.style.marginTop = divider.style.marginBottom = 15.5f;
         }
         else
         {
-            var gap = mediumPanel ? 22 : 40;
-            voiceSlot.style.marginLeft = gap;
-            voiceSection.style.borderLeftWidth = 1;
-            voiceSection.style.borderLeftColor = SettingsRule;
-            voiceSection.style.paddingLeft = gap;
-            voiceSection.style.flexGrow = 1;
+            divider.style.width = 1;
+            divider.style.marginLeft = divider.style.marginRight = 15.5f;
         }
         var writer = RenderModelChoice(writingSection, "解说模型", "textModels", "activeTextModel", ModelChoices.Text);
         AddSettingsInput(writingSection, writer, "endpoint", "服务地址");
-        var pair = SettingsBar(writingSection);
-        var modelField = SettingsColumn(pair);
-        var formatField = SettingsColumn(pair);
-        modelField.style.flexBasis = formatField.style.flexBasis = 0;
-        modelField.style.marginRight = 16;
-        modelField.style.paddingBottom = formatField.style.paddingBottom = 0;
-        AddModelCatalogField(modelField, writer);
+        AddModelCatalogField(writingSection, writer);
+        var formatField = writingSection;
         var formats = new[] { (ModelChoice.Responses, "OpenAI（响应接口）"), (ModelChoice.ChatCompletions, "OpenAI（聊天接口）"),
             (ModelChoice.AnthropicMessages, "Anthropic（消息接口）") };
         var format = writer["apiType"].GetValue<string>().Trim();
@@ -943,32 +937,20 @@ public sealed partial class MatchPlaybackProbe
         Button formatButton = null;
         formatButton = AddSettingsButton(formatField, "", () =>
         {
-            CloseProtocolMenu();
-            var menu = new GenericDropdownMenu();
-            foreach (var (key, title) in formats)
+            CancelModelCatalog();
+            OpenSettingsMenu(formatButton, formats.Select(item =>
             {
+                var (key, title) = item;
                 var selected = key == writer["apiType"].GetValue<string>().Trim();
-                menu.AddItem(title, selected, (Action)(() =>
+                return (title, selected, (Action)(() =>
                 {
                     if (key == writer["apiType"].GetValue<string>().Trim()) return;
                     writer["apiType"] = key;
                     formatLabel.text = title;
+                    MarkSettingsEdited();
                     ResetConnection(ModelChoices.Text);
                 }));
-                var item = menu.contentContainer.ElementAt(menu.contentContainer.childCount - 1);
-                item.style.backgroundColor = selected ? new Color(0.15f, 0.21f, 0.17f) : new Color(0.09f, 0.12f, 0.13f);
-                StyleProtocolText(item, selected ? SettingsAccent : Color.white);
-            }
-            var scroll = menu.m_ScrollView;
-            scroll.horizontalScrollerVisibility = scroll.verticalScrollerVisibility = ScrollerVisibility.Hidden;
-            foreach (var part in new VisualElement[] { menu.m_OuterContainer, scroll, scroll.m_ContentAndVerticalScrollContainer,
-                scroll.contentViewport, scroll.contentContainer })
-                ClearThemeFrame(part);
-            menu.m_OuterContainer.style.backgroundColor = new Color(0.09f, 0.12f, 0.13f);
-            SettingsOutline(menu.m_OuterContainer, SettingsRule, 6);
-            menu.contentContainer.style.backgroundColor = menu.m_OuterContainer.style.backgroundColor;
-            protocolMenu = menu;
-            menu.DropDown(formatButton.worldBound, formatButton, true);
+            }));
         });
         StyleSettingsField(formatButton, formatButton);
         formatButton.style.flexDirection = FlexDirection.Row;
@@ -1031,6 +1013,19 @@ public sealed partial class MatchPlaybackProbe
             ClearLabelSpacing(product);
             product.style.height = product.style.minHeight = 20.15f;
             product.style.marginTop = 8;
+            if (rows.Length > 1)
+            {
+                Button chooser = null;
+                chooser = AddSettingsButton(parent, selected["name"].GetValue<string>() + "  ▾", () =>
+                    OpenSettingsMenu(chooser, rows.Select(row => (row["name"].GetValue<string>(), ReferenceEquals(row, selected), (Action)(() =>
+                    {
+                        settingsDraft[activeKey] = row["id"].GetValue<string>();
+                        MarkSettingsEdited();
+                        ResetConnection(kind);
+                        RenderSettings();
+                    })))));
+                StyleSettingsField(chooser, chooser);
+            }
         }
         if (kind == ModelChoices.Text)
         {
@@ -1046,6 +1041,7 @@ public sealed partial class MatchPlaybackProbe
                     ReferenceEquals(row, selected), (Action)(() =>
                     {
                         settingsDraft[activeKey] = row["id"].GetValue<string>();
+                        MarkSettingsEdited();
                         ResetConnection(kind);
                         RenderSettings();
                     })))));
@@ -1055,12 +1051,32 @@ public sealed partial class MatchPlaybackProbe
             chooser.style.minWidth = 0;
             chooser.style.height = SingleLineInputHeight;
             chooser.style.unityTextAlign = TextAnchor.MiddleLeft;
-            AddSettingsButton(controls, "＋ 新增", () => EditWriterProfile("新增配置", rows, null));
-            AddSettingsButton(controls, "改名", () => EditWriterProfile("修改配置名", rows, selected));
-            var delete = AddSettingsButton(controls, "删除", () => DeleteWriterProfile(rows, selected));
-            delete.SetEnabled(rows.Length > 1);
+            AddProfileLink(controls, "＋ 新增", () => EditWriterProfile("新增配置", rows, null), SettingsAccent);
+            AddProfileLink(controls, "改名", () => EditWriterProfile("修改配置名", rows, selected), Color.white);
+            var replacement = rows.FirstOrDefault(row => !ReferenceEquals(row, selected) && WriterProfileComplete(row));
+            var delete = AddProfileLink(controls, "删除", () => DeleteWriterProfile(selected, replacement), Color.white);
+            delete.SetEnabled(replacement != null);
         }
         return selected;
+    }
+
+    [HideFromIl2Cpp]
+    private Button AddProfileLink(VisualElement parent, string title, Action action, Color color)
+    {
+        var button = AddSettingsButton(parent, title, action);
+        ClearThemeFrame(button);
+        button.style.backgroundColor = Color.clear;
+        button.style.color = color;
+        button.style.fontSize = 13;
+        return button;
+    }
+
+    [HideFromIl2Cpp]
+    private static bool WriterProfileComplete(JsonObject row)
+    {
+        var model = new ModelChoice("", "", row);
+        return model.Model.Length > 0 && model.Endpoint.Length > 0 &&
+            (model.ApiType != ModelChoice.AnthropicMessages || model.ApiKey.Length > 0);
     }
 
     [HideFromIl2Cpp]
@@ -1092,6 +1108,7 @@ public sealed partial class MatchPlaybackProbe
                 settingsDraft["activeTextModel"] = id;
             }
             else selected["name"] = name;
+            MarkSettingsEdited();
             ResetConnection(ModelChoices.Text);
             RenderSettings();
         });
@@ -1099,14 +1116,15 @@ public sealed partial class MatchPlaybackProbe
     }
 
     [HideFromIl2Cpp]
-    private void DeleteWriterProfile(JsonObject[] rows, JsonObject selected)
+    private void DeleteWriterProfile(JsonObject selected, JsonObject replacement)
     {
         var content = OpenProfileDialog("删除配置");
         content.Add(SettingsLabel($"删除「{selected["name"]}」？保存前仍可换选其他配置。", 42));
         AddProfileActions(content, "删除配置", () =>
         {
             settingsDraft["textModels"].AsArray().Remove(selected);
-            settingsDraft["activeTextModel"] = rows.First(row => !ReferenceEquals(row, selected))["id"].GetValue<string>();
+            settingsDraft["activeTextModel"] = replacement["id"].GetValue<string>();
+            MarkSettingsEdited();
             ResetConnection(ModelChoices.Text);
             RenderSettings();
         });
@@ -1116,6 +1134,7 @@ public sealed partial class MatchPlaybackProbe
     private VisualElement OpenProfileDialog(string title)
     {
         CloseProtocolMenu();
+        CancelModelCatalog();
         CloseProfileDialog();
         profileDialog = new VisualElement();
         profileDialog.style.position = Position.Absolute;
@@ -1179,9 +1198,10 @@ public sealed partial class MatchPlaybackProbe
         var holder = new VisualElement();
         parent.Add(holder);
         var input = AddSettingsInput(holder, writer, "model", "模型名称");
+        input.value = (string)writer["modelDisplayName"] ?? input.value;
         input.textInput.style.paddingRight = 30;
         Button arrow = null;
-        arrow = AddSettingsButton(holder, "▾", () =>
+        void RequestCatalog()
         {
             CloseProtocolMenu();
             CancelModelCatalog();
@@ -1192,16 +1212,20 @@ public sealed partial class MatchPlaybackProbe
             showModelCatalog = models =>
             {
                 if (arrow.panel == null || endpoint != writer["endpoint"].GetValue<string>() || key != writer["apiKey"].GetValue<string>()) return;
-                var options = models.Select(model => (model.Name, model.Id == input.value, (Action)(() =>
+                var options = models.Select(model => (models.Count(other => other.Name == model.Name) == 1 ? model.Name : $"{model.Name}（{model.Id}）",
+                    model.Id == writer["model"].GetValue<string>(), (Action)(() =>
                 {
-                    input.value = model.Id;
+                    input.value = model.Name;
                     writer["model"] = model.Id;
+                    writer["modelDisplayName"] = model.Name;
+                    MarkSettingsEdited();
                     ResetConnection(ModelChoices.Text);
                 }))).ToArray();
                 OpenSettingsMenu(input, options.Length == 0
                     ? new[] { ("服务没有返回模型列表，请手动填写。", false, (Action)(() => input.Focus())) } : options);
             };
-        });
+        }
+        arrow = AddSettingsButton(holder, "▾", RequestCatalog);
         ClearThemeFrame(arrow);
         arrow.style.position = Position.Absolute;
         arrow.style.top = 29;
@@ -1211,6 +1235,12 @@ public sealed partial class MatchPlaybackProbe
         arrow.style.marginRight = arrow.style.marginTop = 0;
         arrow.style.backgroundColor = Color.clear;
         arrow.tooltip = "从服务获取模型列表";
+        input.RegisterCallback<PointerDownEvent>((Action<PointerDownEvent>)(e =>
+        {
+            if (e.button != 0 || modelCatalog != null || protocolMenu != null) return;
+            ReadSettingsInputs();
+            RequestCatalog();
+        }), TrickleDown.NoTrickleDown);
     }
 
     private void UpdateModelCatalog()
@@ -1302,10 +1332,20 @@ public sealed partial class MatchPlaybackProbe
     {
         foreach (var (input, row, key) in settingsInputs)
         {
-            if (row[key].GetValue<string>() == input.value) continue;
+            if (row[key].GetValue<string>() == input.value ||
+                key == "model" && (string)row["modelDisplayName"] == input.value) continue;
             row[key] = input.value;
+            if (key == "model") row.Remove("modelDisplayName");
+            MarkSettingsEdited(style: key == "commentaryStyle");
             if (key != "commentaryStyle") ResetConnection(ReferenceEquals(row.Parent, settingsDraft["voiceProfiles"]) ? ModelChoices.Voice : ModelChoices.Text);
         }
+    }
+
+    private void MarkSettingsEdited(bool style = false)
+    {
+        if (style) settingsStyleEdited = true;
+        else settingsServicesEdited = true;
+        settingsSaveButton?.SetEnabled(settingsTab == SettingsTab.Style ? settingsStyleEdited : settingsServicesEdited);
     }
 
     [HideFromIl2Cpp]
@@ -1430,7 +1470,12 @@ public sealed partial class MatchPlaybackProbe
             var updated = configuration.SaveSettings(configPath, settingsDraft, saveServices);
             ApplyConfiguration(updated);
             ReadSelectedVoice();
-            if (saveServices) settingsDraft = PluginConfiguration.EditServices(updated);
+            if (saveServices)
+            {
+                settingsDraft = PluginConfiguration.EditServices(updated);
+                settingsServicesEdited = false;
+            }
+            settingsStyleEdited = false;
             configMessage = "设置已保存。";
         }
         catch (Exception error) { configMessage = SettingsError(error); }
