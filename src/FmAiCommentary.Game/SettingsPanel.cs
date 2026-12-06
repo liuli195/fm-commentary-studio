@@ -553,7 +553,7 @@ public sealed partial class MatchPlaybackProbe
             {
                 var (total, unknown) = rows[row];
                 var missing = usageMissingNotes[row];
-                SetUsageNote(missing, readable && unknown > 0 ? $"{unknown:N0} 次请求未记录用量" : "");
+                SetUsageNote(missing, readable && unknown > 0 ? $"{unknown:N0} 次未记录" : "");
                 missing.tooltip = readable && unknown > 0 && row != 2 ? totals.MissingTextNote() : null;
                 missing.pickingMode = string.IsNullOrEmpty(missing.tooltip) ? PickingMode.Ignore : PickingMode.Position;
                 var unit = row == 2 ? "字符" : "词元";
@@ -752,7 +752,7 @@ public sealed partial class MatchPlaybackProbe
                     var detail = i == 2 ? $"{model.Amount(model.Voice, model.MissingVoice)} 字符" :
                         $"输入 {model.Amount(model.Input, model.MissingInput)} · 输出 {model.Amount(model.Output, model.MissingOutput)} 词元";
                     if (i == 0 && models.Length > 1 && model.Cache.HitRate is decimal rate)
-                        detail += $"\n未命中 {model.Cache.Missed:N0} · 命中 {model.Cache.Read:N0}\n缓存命中率 {rate:0.0%}";
+                        detail += $"\n未命中 {model.Cache.Missed:N0} · 命中 {model.Cache.Read:N0}\n{rate:0.0%}";
                     SetUsageNote(AddUsageNote(cells[0], left: true), models.Length == 1 ? name : $"{name}\n{model.Requests:N0} 次 · {detail}");
                 }
                 AddUsageText(cells[1], $"{requests:N0} 次");
@@ -780,7 +780,7 @@ public sealed partial class MatchPlaybackProbe
             if (missing > 0)
             {
                 var note = AddUsageNote(cells[4]);
-                SetUsageNote(note, $"{missing:N0} 次请求未记录用量");
+                SetUsageNote(note, $"{missing:N0} 次未记录");
                 if (i != 2 && missingTextReason.Length > 0)
                 {
                     note.tooltip = missingTextReason;
@@ -824,7 +824,7 @@ public sealed partial class MatchPlaybackProbe
     [HideFromIl2Cpp]
     private static void SetCacheRate(Label label, CacheUsage cache)
     {
-        SetUsageNote(label, cache.HitRate is decimal rate ? $"缓存命中率 {rate:0.0%}" : "");
+        SetUsageNote(label, cache.HitRate is decimal rate ? $"{rate:0.0%}" : "");
         label.pickingMode = PickingMode.Ignore;
     }
 
