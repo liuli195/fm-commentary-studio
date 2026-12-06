@@ -457,11 +457,13 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
     {
         try
         {
-            ApplyConfiguration(PluginConfiguration.Load(configPath, lastReadyStarters));
+            var updated = PluginConfiguration.Load(configPath, lastReadyStarters);
+            ApplyConfiguration(updated);
             configFileError = false;
-            configMessage = "";
+            configMessage = updated.UpgradeNotice ?? "";
             ReadSelectedVoice(refreshVoice);
             Record("插件配置读取成功。");
+            if (!string.IsNullOrEmpty(updated.UpgradeNotice)) Record(updated.UpgradeNotice);
         }
         catch (Exception error)
         {

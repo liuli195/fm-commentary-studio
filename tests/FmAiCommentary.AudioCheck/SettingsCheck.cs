@@ -375,6 +375,7 @@ internal static class SettingsCheck
         Check(File.ReadAllText(path) == unchanged, "A second load rewrote a migrated configuration.");
         var missingVersion = migrated.Edit();
         missingVersion.Remove("schemaVersion");
+        missingVersion.Remove("enabled");
         File.WriteAllText(path, missingVersion.ToJsonString());
         RejectConfiguration(path, "schemaVersion", "Missing current version was mistaken for an old configuration.");
         var invalid = migrated.Edit();
@@ -389,6 +390,13 @@ internal static class SettingsCheck
         invalid["textModels"][0]["apiType"] = ModelChoice.AnthropicMessages;
         File.WriteAllText(path, invalid.ToJsonString());
         RejectConfiguration(path, "apiKey", "An active messages model was accepted without credentials.");
+        invalid["schemaVersion"] = 4;
+        invalid["nameLibraryCapacityMb"] = 200;
+        File.WriteAllText(path, invalid.ToJsonString());
+        var recoverable = PluginConfiguration.Load(path);
+        Check(recoverable.ActiveTextModel == "" && recoverable.TextModels[0].Model == "existing-writer" &&
+            recoverable.UpgradeNotice.Contains("apiKey") && recoverable.UpgradeNotice.Contains("nameLibraryCapacityMb"),
+            "Migration must preserve incomplete profiles as repairable drafts and explain retired fields.");
     }
 
     private static void RejectConfiguration(string path, string field, string failure)

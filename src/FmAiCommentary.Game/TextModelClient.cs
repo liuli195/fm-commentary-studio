@@ -113,7 +113,7 @@ internal sealed class TextModelClient
             using var request = new HttpRequestMessage(HttpMethod.Post, endpoint);
             Authorize(request, choice.ApiType, choice.ApiKey);
             var body = new Dictionary<string, object>(payload);
-            var offField = apply ? SetReasoning(choice.Model, choice.ApiType, choice.ReasoningEffort, (name, value) => body[name] = value, report) : null;
+            var reasoningField = apply ? SetReasoning(choice.Model, choice.ApiType, choice.ReasoningEffort, (name, value) => body[name] = value, report) : null;
             request.Content = new StringContent(JsonSerializer.Serialize(body), Encoding.UTF8, "application/json");
             var tracking = beginUsage?.Invoke(explicitMatch, choice.Model, usageMatch);
             if (!explicitMatch && tracking != null)
@@ -122,7 +122,7 @@ internal sealed class TextModelClient
                 explicitMatch = true;
             }
             return await SendWithUsageAsync(http, request, choice.ApiType, tracking, cancellation,
-                (response, root) => RejectsReasoningSetting(response, root, offField, offField == "output_config" && body.ContainsKey("thinking"))
+                (response, root) => RejectsReasoningSetting(response, root, reasoningField, reasoningField == "output_config" && body.ContainsKey("thinking"))
                     ? new ReasoningSettingRejected() : new TextModelRejection(choice, response.StatusCode),
                 (root, output) => ReadLine(choice.ApiType, root, output, connectionTest), explainCancellation, finishSentRequest,
                 formatTiming: choice.ApiType == ModelChoice.Responses ? report : null).ConfigureAwait(false);
@@ -141,22 +141,22 @@ internal sealed class TextModelClient
         catch (ReasoningSettingRejected) when (apply)
         {
             reasoningRejected.TryAdd(key, 0);
-            report?.Invoke($"模型 {model} 拒绝当前思考设置，改用接口兼容设置。");
+            report?.Invoke($"模型 {model} 拒绝当前思考设置，重试时省略思考字段，使用服务默认值。");
             return await send(false).ConfigureAwait(false);
         }
     }
 
-    internal static bool RejectsReasoningSetting(HttpResponseMessage response, JsonElement root, string offField, bool adaptiveThinkingSent = false)
+    internal static bool RejectsReasoningSetting(HttpResponseMessage response, JsonElement root, string reasoningField, bool adaptiveThinkingSent = false)
     {
         if (adaptiveThinkingSent && RejectsReasoningSetting(response, root, "thinking")) return true;
-        if (offField == null || (int)response.StatusCode is not (400 or 422) || root.ValueKind != JsonValueKind.Object ||
+        if (reasoningField == null || (int)response.StatusCode is not (400 or 422) || root.ValueKind != JsonValueKind.Object ||
             !root.TryGetProperty("error", out var error) || error.ValueKind != JsonValueKind.Object)
             return false;
         var parameter = ResponsesProtocol.StringAt(error, "param")?.ToLowerInvariant();
         var code = ResponsesProtocol.StringAt(error, "code")?.ToLowerInvariant();
         var message = ResponsesProtocol.StringAt(error, "message")?.ToLowerInvariant() ?? "";
-        var subfield = offField is "reasoning" or "output_config" ? ".effort" : offField == "thinking" ? ".type" : "";
-        var named = parameter == offField || parameter == offField + subfield;
+        var subfield = reasoningField is "reasoning" or "output_config" ? ".effort" : reasoningField == "thinking" ? ".type" : "";
+        var named = parameter == reasoningField || parameter == reasoningField + subfield;
         var rejected = code is "unsupported_parameter" or "unsupported_value" or "unknown_parameter" or "invalid_value" ||
             message.Contains("not supported") || message.Contains("does not support") || message.Contains("unsupported") ||
             message.Contains("not allowed") || message.Contains("unknown parameter") ||
@@ -165,7 +165,7 @@ internal sealed class TextModelClient
         if (named) return rejected || message.Contains("must be");
         if (!string.IsNullOrEmpty(parameter)) return false;
         if (!rejected && !message.Contains("must be")) return false;
-        var control = offField switch
+        var control = reasoningField switch
         {
             "reasoning" => @"reasoning(?:\.effort| effort)?\b",
             "output_config" => @"output_config(?:\.effort)?\b",
@@ -217,7 +217,7 @@ internal sealed class TextModelClient
             name.StartsWith("gpt-5", StringComparison.Ordinal) && name.Contains("-pro", StringComparison.Ordinal) ||
             InFamily("gemini-2.5-pro") || name.StartsWith("gemini-3", StringComparison.Ordinal) || name.StartsWith("gemini-4", StringComparison.Ordinal))
         {
-            report?.Invoke($"模型 {model} 在当前接口未确认支持思考强度，沿用兼容请求。");
+            report?.Invoke($"模型 {model} 在当前接口未确认支持思考强度，使用服务默认值。");
             return null;
         }
         if (!low && deepSeek && format == ModelChoice.ChatCompletions)

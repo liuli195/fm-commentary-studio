@@ -58,6 +58,7 @@ internal sealed class PluginConfiguration
     internal static int DefaultMatchBackgroundMaxCharacters => Read<int>(Defaults, "matchBackgroundMaxCharacters");
     internal static string DefaultReasoningEffort => Read<string>(Defaults, "reasoningEffort");
     internal string ReasoningEffort { get; }
+    internal string UpgradeNotice { get; private set; }
     internal double RoutineCommentaryIntervalSeconds { get; }
     internal double StateOfPlayIntervalSeconds { get; }
     internal double TacticalAnalysisIntervalSeconds { get; }
@@ -73,7 +74,6 @@ internal sealed class PluginConfiguration
     internal VoiceRebuildPlan VoiceRebuild { get; }
     private readonly JsonObject document;
     private string savedContents;
-    private static readonly object WriteGate = new();
     private static readonly JsonObject Defaults = LoadTemplate();
     internal static string DefaultStyle => Read<string>(Defaults, "commentaryStyle");
 
@@ -116,14 +116,16 @@ internal sealed class PluginConfiguration
         HighlightFollowUpWindowSeconds = ReadInterval(root, "highlightFollowUpWindowSeconds");
         TacticalAnalysisMaxCharacters = Read<int>(root, "tacticalAnalysisMaxBillableCharacters");
         MatchBackgroundMaxCharacters = Read<int>(root, "matchBackgroundMaxCharacters");
-        if (MatchBackgroundMaxCharacters < 0) throw new InvalidDataException("背景字数不能小于零。");
+        if (MatchBackgroundMaxCharacters < 0) throw new InvalidDataException("matchBackgroundMaxCharacters（背景字数）不能小于零。");
         MatchStreamingBudgetCharacters = Read<int>(root, "matchStreamingBudgetCharacters");
-        if (TacticalAnalysisMaxCharacters < 0 || MatchStreamingBudgetCharacters < 0)
-            throw new InvalidDataException("单句和单场计费字符上限不能小于零。");
+        if (TacticalAnalysisMaxCharacters < 0)
+            throw new InvalidDataException("tacticalAnalysisMaxBillableCharacters（单句计费字符上限）不能小于零。");
+        if (MatchStreamingBudgetCharacters < 0)
+            throw new InvalidDataException("matchStreamingBudgetCharacters（单场计费字符上限）不能小于零。");
         CaptureLiveSpeech = Read<bool>(root, "captureLiveSpeech");
         CommentaryStyle = Read<string>(root, "commentaryStyle").Trim();
         if (CommentaryStyle.Length == 0)
-            throw new InvalidDataException("请填写解说风格。");
+            throw new InvalidDataException("请填写 commentaryStyle（解说风格）。");
         LibraryStyle = Read<string>(root, "libraryStyle");
         StarterLibraryKey = Read<string>(root, "starterLibraryKey");
         if (root["voiceRebuild"] != null)
@@ -140,7 +142,7 @@ internal sealed class PluginConfiguration
             !StarterLibraryKey.All(Uri.IsHexDigit)))
             throw new InvalidDataException("starterLibraryKey 不是有效的录音库编号。");
         if (CommentaryStyle.Length > 2000)
-            throw new InvalidDataException("解说风格最多 2000 个字符。");
+            throw new InvalidDataException("commentaryStyle（解说风格）最多 2000 个字符。");
         VoiceLibraryCapacityMb = Read<int>(root, "voiceLibraryCapacityMb");
         SentencePlaysPerMatch = Read<int>(root, "sentencePlaysPerMatch");
         CrossMatchWindow = Read<int>(root, "crossMatchWindow");
@@ -148,27 +150,25 @@ internal sealed class PluginConfiguration
         CrossMatchRotationGap = Read<int>(root, "crossMatchRotationGap");
         VoiceTranscriptEndpoint = Read<string>(root, "voiceTranscriptEndpoint").Trim();
         if (VoiceLibraryCapacityMb <= 0)
-            throw new InvalidDataException("通用语音库容量必须大于零。");
+            throw new InvalidDataException("voiceLibraryCapacityMb（通用语音库容量）必须大于零。");
         if (SentencePlaysPerMatch < 1)
-            throw new InvalidDataException("同一句每场最多播出的次数必须至少为一。");
-        if (CrossMatchWindow < 2 || !double.IsFinite(CrossMatchRepeatRatio) ||
-            CrossMatchRepeatRatio <= 0 || CrossMatchRepeatRatio > 1 || CrossMatchRotationGap < 1)
-            throw new InvalidDataException("跨场观察至少两场，重复比例须大于零且不超过 1，换新间隔至少一场。");
+            throw new InvalidDataException("sentencePlaysPerMatch（同一句每场最多播放次数）必须至少为一。");
+        if (CrossMatchWindow < 2)
+            throw new InvalidDataException("crossMatchWindow（跨场观察）至少两场。");
+        if (!double.IsFinite(CrossMatchRepeatRatio) || CrossMatchRepeatRatio <= 0 || CrossMatchRepeatRatio > 1)
+            throw new InvalidDataException("crossMatchRepeatRatio（重复比例）须大于零且不超过 1。");
+        if (CrossMatchRotationGap < 1)
+            throw new InvalidDataException("crossMatchRotationGap（换新间隔）至少一场。");
         TextModels = ReadChoices(root["textModels"], ReasoningEffort);
         VoiceProfiles = ReadChoices(root["voiceProfiles"]);
         ActiveTextModel = Read<string>(root, "activeTextModel");
         ActiveVoiceProfile = Read<string>(root, "activeVoiceProfile");
-        if (ActiveTextModel != "" && SelectedTextModel == null || ActiveVoiceProfile != "" && SelectedVoice == null)
-            throw new InvalidDataException("当前选择的模型编号不在清单中。");
+        if (ActiveTextModel != "" && SelectedTextModel == null)
+            throw new InvalidDataException("activeTextModel（当前解说模型）的编号不在清单中。");
+        if (ActiveVoiceProfile != "" && SelectedVoice == null)
+            throw new InvalidDataException("activeVoiceProfile（当前配音配置）的编号不在清单中。");
         if (VoiceTranscriptEndpoint != "" && !VoiceTranscriptClient.IsLocalEndpoint(VoiceTranscriptEndpoint))
             throw new InvalidDataException("voiceTranscriptEndpoint 必须指向本机。");
-        foreach (var row in TextModels.Concat(VoiceProfiles))
-            if (row.ApiKey.Any(char.IsControl))
-                throw new InvalidDataException("模型密钥不能包含换行或控制字符。");
-        foreach (var voice in VoiceProfiles)
-            if (voice.Provider != DoubaoSpeechClient.Provider || voice.Model != DoubaoSpeechClient.Model ||
-                voice.Voice != "" && !IsVoiceId(voice.Voice))
-                throw new InvalidDataException("请检查豆包配音模型和音色编号。");
         if (root[PersonalVoicesKey] is not JsonObject personalVoices)
             throw new InvalidDataException("我的音色设置无效。");
         foreach (var (id, value) in personalVoices)
@@ -176,14 +176,6 @@ internal sealed class PluginConfiguration
             if (!IsVoiceId(id) || value is not JsonObject record || string.IsNullOrWhiteSpace(Read<string>(record, "name")))
                 throw new InvalidDataException("我的音色设置无效。");
             Read<bool>(record, "favorite");
-        }
-        foreach (var model in TextModels)
-        {
-            if (model.ApiType is not (ModelChoice.ChatCompletions or ModelChoice.Responses or ModelChoice.AnthropicMessages))
-                throw new InvalidDataException("解说模型的接口类型无效。");
-            if (model.Endpoint != "" && (!Uri.TryCreate(model.Endpoint, UriKind.Absolute, out var uri) ||
-                uri.Scheme is not ("http" or "https") || uri.Host.Length == 0))
-                throw new InvalidDataException("请填写有效的解说模型服务地址。");
         }
         if (SelectedTextModel is { } writer && ServiceError(writer, ModelChoices.Text) is { } writerError)
             throw new InvalidDataException(writerError);
@@ -294,6 +286,27 @@ internal sealed class PluginConfiguration
                     throw new InvalidDataException($"{prefix}{field.Key} 必须是文字。");
             if (string.IsNullOrWhiteSpace((string)row["name"]))
                 throw new InvalidDataException($"{prefix}name 不能为空。");
+            if (((string)row["apiKey"]).Any(char.IsControl))
+                throw new InvalidDataException($"{prefix}apiKey 不能包含换行或控制字符。");
+            if (section == "textModels")
+            {
+                if (((string)row["apiType"]).Trim() is not (ModelChoice.ChatCompletions or ModelChoice.Responses or ModelChoice.AnthropicMessages))
+                    throw new InvalidDataException($"{prefix}apiType 的接口类型无效。");
+                var endpoint = ((string)row["endpoint"]).Trim();
+                if (endpoint != "" && (!Uri.TryCreate(endpoint, UriKind.Absolute, out var uri) ||
+                    uri.Scheme is not ("http" or "https") || uri.Host.Length == 0))
+                    throw new InvalidDataException($"{prefix}endpoint 不是有效的服务地址。");
+            }
+            else
+            {
+                if (((string)row["provider"]).Trim() != DoubaoSpeechClient.Provider)
+                    throw new InvalidDataException($"{prefix}provider 必须是已支持的豆包配音服务。");
+                if (((string)row["model"]).Trim() != DoubaoSpeechClient.Model)
+                    throw new InvalidDataException($"{prefix}model 必须是已支持的配音模型。");
+                var voice = ((string)row["voice"]).Trim();
+                if (voice.Length != 0 && !IsVoiceId(voice))
+                    throw new InvalidDataException($"{prefix}voice 的音色编号无效。");
+            }
         }
     }
 
@@ -314,7 +327,8 @@ internal sealed class PluginConfiguration
         if (original == null) return Save(path, Copy(Defaults).AsObject(), null);
         var root = ReadFile(original);
         if (!root.ContainsKey("schemaVersion") &&
-            (Defaults.Where(field => field.Key != "schemaVersion").All(field => root.ContainsKey(field.Key)) ||
+            (root.TryGetPropertyValue("voiceRebuild", out var rebuild) && rebuild == null ||
+             Defaults.Where(field => field.Key != "schemaVersion").All(field => root.ContainsKey(field.Key)) ||
              !root.Any(field => Defaults.ContainsKey(field.Key) || field.Key is "matchStreamingBudgetYuan" or "tacticalAnalysisMaxCharacters")))
             throw new InvalidDataException("无法识别缺少 schemaVersion 的配置，请检查版本号。");
         var version = root.ContainsKey("schemaVersion") ? Read<int>(root, "schemaVersion") : 1;
@@ -342,8 +356,9 @@ internal sealed class PluginConfiguration
         ConvertLegacy(root, "matchStreamingBudgetYuan", "matchStreamingBudgetCharacters",
             amount => decimal.Floor(amount / MatchStreamingBudget.YuanPerCharacter), false);
         ConvertLegacy(root, "tacticalAnalysisMaxCharacters", "tacticalAnalysisMaxBillableCharacters", amount => amount * 2, true);
+        var notices = new List<string>();
         foreach (var retired in new[] { "nameLibraryCapacityMb", "repeatWindowMatches", "averageRepeatsTarget" })
-            root.Remove(retired);
+            if (root.Remove(retired)) notices.Add($"已移除停用字段 {retired}。");
         foreach (var pair in Defaults)
             if (!root.ContainsKey(pair.Key)) root[pair.Key] = Copy(pair.Value);
         if (root["backgroundSearch"] is not JsonObject search)
@@ -386,6 +401,8 @@ internal sealed class PluginConfiguration
                 names[id]["favorite"] = true;
             }
         }
+        KeepIncompleteProfile("textModels", "activeTextModel", ModelChoices.Text);
+        KeepIncompleteProfile("voiceProfiles", "activeVoiceProfile", ModelChoices.Voice);
         var config = new PluginConfiguration(root);
         if (deriveLibraryKey && config.SelectedTextModel is { } writer)
         {
@@ -403,7 +420,20 @@ internal sealed class PluginConfiguration
             }
         }
         config.savedContents = Write(path, root, original);
+        config.UpgradeNotice = string.Join(" ", notices);
         return config;
+
+        void KeepIncompleteProfile(string section, string activeKey, ModelChoices kind)
+        {
+            var selected = Read<string>(root, activeKey);
+            if (selected.Length == 0) return;
+            var row = root[section].AsArray().OfType<JsonObject>()
+                .FirstOrDefault(item => (string)item["id"] == selected);
+            if (row == null || ServiceError(new ModelChoice(selected, Read<string>(row, "name"), row), kind) is not { } error)
+                return;
+            root[activeKey] = "";
+            notices.Add($"{error} 已保留该配置，补齐后可重新选择。");
+        }
     }
 
     private static void ConvertLegacy(JsonObject root, string oldKey, string key, Func<decimal, decimal> convert, bool integer)
@@ -503,34 +533,42 @@ internal sealed class PluginConfiguration
         var staged = path + "." + Guid.NewGuid().ToString("N");
         var temporary = staged + ".tmp";
         var previous = staged + ".recovery";
-        var displaced = staged + ".overlap";
         var contents = root.ToJsonString(Formatting) + Environment.NewLine;
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path)));
             File.WriteAllText(temporary, contents);
-            lock (WriteGate)
+            if (expected == null)
             {
-                if (ReadContents(path) != expected) throw SettingsChanged();
-                if (expected == null)
-                {
-                    File.Move(temporary, path);
-                    return contents;
-                }
-                // Retain the exact file displaced at commit, including edits made after the comparison.
-                File.Replace(temporary, path, previous);
-                if (ReadContents(previous) == expected)
-                {
-                    File.Delete(previous);
-                    return contents;
-                }
-                if (ReadContents(path) == contents)
-                {
-                    File.Replace(previous, path, displaced);
-                    if (ReadContents(displaced) == contents) File.Delete(displaced);
-                }
-                throw SettingsChanged(File.Exists(previous) ? previous : File.Exists(displaced) ? displaced : null);
+                File.Move(temporary, path);
+                return contents;
             }
+
+            // Keep the same exclusively opened file through comparison and writing.
+            // On Windows this also bars an editor from replacing the file during the write.
+            using (var current = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            {
+                using (var reader = new StreamReader(current, leaveOpen: true))
+                    if (reader.ReadToEnd() != expected) throw SettingsChanged();
+
+                current.Position = 0;
+                using (var recovery = new FileStream(previous, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                {
+                    current.CopyTo(recovery);
+                    recovery.Flush(flushToDisk: true);
+                }
+                try
+                {
+                    ReplaceContents(current, temporary);
+                }
+                catch (IOException)
+                {
+                    ReplaceContents(current, previous);
+                    throw;
+                }
+            }
+            File.Delete(previous);
+            return contents;
         }
         finally
         {
@@ -538,9 +576,17 @@ internal sealed class PluginConfiguration
         }
     }
 
-    private static InvalidDataException SettingsChanged(string recovery = null) => new(
-        "配置文件已在面板外更改，请重新打开设置后再保存。" +
-        (recovery == null ? "" : $" 同时写入的版本已保存在 {Path.GetFileName(recovery)}。"));
+    private static void ReplaceContents(FileStream target, string source)
+    {
+        using var input = File.OpenRead(source);
+        target.Position = 0;
+        input.CopyTo(target);
+        target.SetLength(target.Position);
+        target.Flush(flushToDisk: true);
+    }
+
+    private static InvalidDataException SettingsChanged() =>
+        new("配置文件已在面板外更改，请重新打开设置后再保存。");
 
     internal static PluginConfiguration Select(string path, ModelChoices kind, string id)
     {
