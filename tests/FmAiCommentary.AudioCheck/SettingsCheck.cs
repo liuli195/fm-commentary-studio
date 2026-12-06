@@ -92,6 +92,43 @@ internal static class SettingsCheck
         Check((string)favorites["S_saved"]["name"] == "比赛解说" && (string)favorites["S_provider"]["name"] == "供应商音色",
             "Adding a favorite should use a saved name first and then a known provider name.");
 
+        config = PluginConfiguration.Load(path);
+        draft = PluginConfiguration.EditServices(config);
+        PluginConfiguration.RemovePersonalVoice(draft, PluginConfiguration.EditServices(config), "S_new");
+        config = config.SaveSettings(path, draft, saveServices: true);
+        favorites = PluginConfiguration.EditServices(config)["personalVoices"].AsObject();
+        Check((bool?)favorites["S_new"]?["favorite"] == false,
+            "Removing a saved ID-only favorite must still remember the removal when the project later returns that ID.");
+
+        draft = PluginConfiguration.EditServices(config);
+        var saved = PluginConfiguration.EditServices(config);
+        PluginConfiguration.AddPersonalVoice(draft, "S_late", null);
+        PluginConfiguration.AddPersonalVoice(draft, "official_late", null);
+        var directory = new[]
+        {
+            new CatalogVoice("S_late", "同名解说", true),
+            new CatalogVoice("S_saved", "服务商改名", true),
+            new CatalogVoice("S_project", "同名解说", true),
+            new CatalogVoice("S_new", "已移除的音色", true),
+            new CatalogVoice("S_provider", "供应商音色", false),
+            new CatalogVoice("official_late", "官方新音色", false)
+        };
+        var corrected = PluginConfiguration.ApplyVoiceCatalog(draft, saved, directory);
+        var personal = PluginConfiguration.PersonalVoiceChoices(draft, directory).ToArray();
+        Check(corrected && draft["personalVoices"]["official_late"] == null &&
+            (bool)draft["personalVoices"]["S_provider"]["favorite"] &&
+            personal.Count(row => row.Voice.Id == "S_late" && row.Voice.Name == "同名解说" && row.Favorite) == 1 &&
+            personal.Count(row => row.Voice.Id == "S_project" && row.Voice.Name == "同名解说" && !row.Favorite) == 1 &&
+            personal.Count(row => row.Voice.Id == "S_saved" && row.Voice.Name == "比赛解说" && row.Favorite) == 1 &&
+            personal.All(row => row.Voice.Id is not ("S_new" or "S_provider" or "official_late")) &&
+            draft["personalVoices"]["S_project"] == null &&
+            PluginConfiguration.EditServices(PluginConfiguration.Load(path))["personalVoices"]["S_late"] == null,
+            "Late project names may update a staged favorite, but only current project rows are shown and official IDs stay official.");
+        config.SaveSettings(path, draft, saveServices: true);
+        favorites = PluginConfiguration.EditServices(PluginConfiguration.Load(path))["personalVoices"].AsObject();
+        Check((string)favorites["S_late"]?["name"] == "同名解说" && (bool?)favorites["S_new"]?["favorite"] == false,
+            "Only an explicit save should persist the late name and it should leave removed voices hidden.");
+
         File.WriteAllText(path, "{}");
         config = PluginConfiguration.Load(path);
         draft = PluginConfiguration.EditServices(config);
@@ -368,6 +405,14 @@ internal static class SettingsCheck
         }
         catch (VoiceServiceException error) when (error.Failure == VoiceServiceFailure.NoBalance) { }
         Check(PluginConfiguration.Load(path).StarterLibraryKey == originalKey, "A failed rebuild must keep the old library active.");
+        draft = PluginConfiguration.EditServices(config);
+        draft["textModels"][0]["apiKey"] = "replacement-writing-key";
+        draft["voiceProfiles"][0]["apiKey"] = "replacement-voice-key";
+        config.SaveSettings(path, draft, saveServices: true);
+        config = PluginConfiguration.Load(path);
+        Check(config.VoiceRebuild?.Key == plan.Key && config.StarterLibraryKey == originalKey,
+            "Updating both service keys after a balance error must preserve the accepted job and the active library.");
+        plan = config.VoiceRebuild;
         var fixedWriting = writeCount;
         await VoiceRebuildRun.PrepareAsync(plan, starters, cache, config.SelectedVoice, Write, Synthesize, default);
         Check(writeCount == fixedWriting + 1 && synthCount == StarterDrafts.OrdinaryCount + 2 &&
@@ -394,10 +439,10 @@ internal static class SettingsCheck
         var next = VoiceRebuildPlan.Create("第三种风格。", config.SelectedTextModel, config.SelectedVoice, Array.Empty<RebuildRecording>());
         config = config.SaveSettings(path, draft, saveServices: false, rebuild: next);
         draft = PluginConfiguration.EditServices(config);
-        ((JsonObject)draft["textModels"].AsArray().Single())["apiKey"] = "replacement-key";
+        draft["textModels"][0]["model"] = "replacement-model";
         config = config.SaveSettings(path, draft, saveServices: true);
         Check(config.VoiceRebuild == null && config.StarterLibraryKey == plan.Key,
-            "Rotating credentials must invalidate the accepted job without removing the old library.");
+            "Changing the writing model must invalidate the accepted job without removing the old library.");
     }
 
     private static void Check(bool passed, string message)

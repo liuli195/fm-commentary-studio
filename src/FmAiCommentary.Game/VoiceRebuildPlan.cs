@@ -24,10 +24,9 @@ internal sealed record VoiceRebuildPlan(string Key, string Style, string Writer,
         voice is { Voice.Length: > 0 } && !string.IsNullOrWhiteSpace(voice.ApiKey);
 
     private static string WriterIdentity(ModelChoice writer) => BaseVoiceCache.VoiceKey(
-        JsonSerializer.Serialize(new[] { writer.Endpoint, writer.Model, writer.ApiType, writer.ApiKey }));
+        JsonSerializer.Serialize(new[] { writer.Endpoint, writer.Model, writer.ApiType }));
 
-    private static string VoiceIdentity(ModelChoice voice) => BaseVoiceCache.VoiceKey(
-        JsonSerializer.Serialize(new[] { voice.VoiceSignature, voice.ApiKey }));
+    private static string VoiceIdentity(ModelChoice voice) => BaseVoiceCache.VoiceKey(voice.VoiceSignature);
 }
 
 internal static class VoiceRebuildRun
