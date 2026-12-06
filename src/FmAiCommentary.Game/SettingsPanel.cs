@@ -315,27 +315,54 @@ public sealed partial class MatchPlaybackProbe
                 });
                 rebuildVoice = new Toggle { text = "用新风格重录所有配音", value = rebuildRequested };
                 rebuildVoice.style.marginLeft = rebuildVoice.style.marginRight = rebuildVoice.style.marginBottom = 0;
-                rebuildVoice.style.marginTop = 16;
+                rebuildVoice.style.marginTop = 26.5f;
+                rebuildVoice.style.height = 22.5f;
                 rebuildVoice.style.color = SettingsText;
-                rebuildVoice.style.display = settingsStyleEdited ? DisplayStyle.Flex : DisplayStyle.None;
+                SetRebuildChoiceEnabled();
                 var checkmark = rebuildVoice.Q<VisualElement>(className: "unity-toggle__checkmark");
+                VisualElement tick = null;
                 if (checkmark != null)
                 {
                     checkmark.style.width = checkmark.style.height = 13;
                     checkmark.style.marginRight = 8;
-                    checkmark.style.unityBackgroundImageTintColor = rebuildRequested ? SettingsAccent : SettingsMuted;
+                    checkmark.style.backgroundImage = StyleKeyword.None;
+                    SettingsOutline(checkmark, SettingsFieldLine, 3);
+                    checkmark.style.alignItems = Align.Center;
+                    checkmark.style.justifyContent = Justify.Center;
+                    tick = new VisualElement { pickingMode = PickingMode.Ignore };
+                    tick.style.width = 8;
+                    tick.style.height = 5;
+                    tick.style.marginBottom = 2;
+                    tick.style.borderLeftWidth = tick.style.borderBottomWidth = 2;
+                    tick.style.borderLeftColor = tick.style.borderBottomColor = (Color)new Color32(21, 32, 19, 255);
+                    tick.style.rotate = new Rotate(Angle.Degrees(-45f));
+                    checkmark.Add(tick);
+                    StyleRebuildCheckmark(checkmark, tick, rebuildRequested);
                 }
                 rebuildVoice.RegisterCallback<ChangeEvent<bool>>((Action<ChangeEvent<bool>>)(change =>
                 {
                     rebuildRequested = change.newValue;
-                    if (checkmark != null)
-                        checkmark.style.unityBackgroundImageTintColor = rebuildRequested ? SettingsAccent : SettingsMuted;
+                    if (checkmark != null) StyleRebuildCheckmark(checkmark, tick, rebuildRequested);
                 }), TrickleDown.NoTrickleDown);
                 settingsBody.Add(rebuildVoice);
             }
         }
         RenderSettingsFooter();
         SizeSettingsChrome();
+    }
+
+    private void SetRebuildChoiceEnabled()
+    {
+        rebuildVoice.SetEnabled(settingsStyleEdited);
+        rebuildVoice.style.opacity = settingsStyleEdited ? 1f : 0.65f;
+        if (!settingsStyleEdited) rebuildVoice.value = rebuildRequested = false;
+    }
+
+    [HideFromIl2Cpp]
+    private static void StyleRebuildCheckmark(VisualElement checkmark, VisualElement tick, bool checkedValue)
+    {
+        checkmark.style.backgroundColor = checkedValue ? SettingsAccent : (Color)new Color32(17, 23, 25, 255);
+        tick.style.display = checkedValue ? DisplayStyle.Flex : DisplayStyle.None;
     }
 
     private void SizeSettingsChrome()
@@ -784,9 +811,7 @@ public sealed partial class MatchPlaybackProbe
     private static void SetCacheRate(Label label, CacheUsage cache)
     {
         SetUsageNote(label, cache.HitRate is decimal rate ? $"缓存命中率 {rate:0.0%}" : "");
-        label.tooltip = cache.HitRate.HasValue && cache.Measured < cache.Requests
-            ? $"有缓存用量的请求 {cache.Measured:N0}/{cache.Requests:N0} 笔" : null;
-        label.pickingMode = label.tooltip == null ? PickingMode.Ignore : PickingMode.Position;
+        label.pickingMode = PickingMode.Ignore;
     }
 
     private sealed class UsageNumber
@@ -1295,7 +1320,7 @@ public sealed partial class MatchPlaybackProbe
     }
 
     [HideFromIl2Cpp]
-    private void OpenVoicePicker(VisualElement anchor, JsonObject profile, Action<CatalogModel> choose, Func<bool> projectAccountIsCurrent)
+    private void OpenVoicePicker(VisualElement anchor, JsonObject profile, Action<CatalogModel> choose)
     {
         voicePickerAnchor = anchor;
         voicePicker = new VisualElement { pickingMode = PickingMode.Ignore };
@@ -1340,8 +1365,6 @@ public sealed partial class MatchPlaybackProbe
         error.style.color = (Color)new Color32(230, 129, 121, 255);
         var draft = settingsDraft;
         var catalog = new[] { new CatalogModel(null, "正在读取官方音色…", "官方音色") };
-        var directory = Array.Empty<CatalogVoice>();
-        var catalogFinished = false;
 
         void ReportEdit(string message)
         {
@@ -1354,8 +1377,10 @@ public sealed partial class MatchPlaybackProbe
         {
             results.Clear();
             var shown = false;
-            var personal = PluginConfiguration.PersonalVoiceChoices(draft, directory)
-                .Select(choice => (Entry: new CatalogModel(choice.Voice.Id, choice.Voice.Name), choice.Favorite)).ToArray();
+            var publicIds = catalog.Select(entry => entry.Id).ToHashSet(StringComparer.Ordinal);
+            var personal = draft[PluginConfiguration.PersonalVoicesKey].AsObject()
+                .Where(entry => (bool)entry.Value["favorite"] && !publicIds.Contains(entry.Key))
+                .Select(entry => (Entry: new CatalogModel(entry.Key, (string)entry.Value["name"]), Favorite: true)).ToArray();
             var official = catalog.Where(entry => entry.Group == "官方音色").Select(entry => (Entry: entry, Favorite: false)).ToArray();
             var repeatedNames = personal.Concat(official).Where(choice => choice.Entry.Id != null)
                 .GroupBy(choice => choice.Entry.Name, StringComparer.Ordinal).Where(group => group.Count() > 1)
@@ -1412,8 +1437,7 @@ public sealed partial class MatchPlaybackProbe
 
                     var remove = AddSettingsButton(row, "−", () =>
                     {
-                        PluginConfiguration.RemovePersonalVoice(draft, savedSettingsView, entry.Id,
-                            directory.Any(voice => voice.Personal && voice.Id == entry.Id));
+                        PluginConfiguration.RemovePersonalVoice(draft, savedSettingsView, entry.Id);
                         var offset = results.scrollOffset;
                         RenderVoiceResults(search.value.Trim());
                         results.scrollOffset = offset;
@@ -1439,10 +1463,8 @@ public sealed partial class MatchPlaybackProbe
 
         void AddFavorite()
         {
-            if (!catalogFinished) return;
             var id = paste.value.Trim();
-            var entry = catalog.FirstOrDefault(entry => entry.Id == id);
-            var message = PluginConfiguration.AddPersonalVoice(draft, id, entry?.Name, entry?.Group == "官方音色");
+            var message = PluginConfiguration.AddPersonalVoice(draft, id, catalog.Any(entry => entry.Id == id));
             error.text = message;
             error.style.display = message.Length == 0 ? DisplayStyle.None : DisplayStyle.Flex;
             if (message.Length != 0) { paste.Focus(); return; }
@@ -1454,7 +1476,6 @@ public sealed partial class MatchPlaybackProbe
         }
 
         var add = AddSecondaryButton(footer, "加入我的音色", 101, AddFavorite);
-        add.SetEnabled(false);
         add.style.marginRight = 0;
         add.style.height = add.style.minHeight = 34;
         add.style.paddingTop = add.style.paddingBottom = 5;
@@ -1483,23 +1504,24 @@ public sealed partial class MatchPlaybackProbe
         search.Focus();
         showModelCatalog = models =>
         {
-            catalogFinished = true;
-            add.SetEnabled(true);
-            var currentProject = projectAccountIsCurrent();
-            catalog = models.Where(entry => currentProject || entry.Group != "项目音色").ToArray();
-            if (!catalog.Any(entry => entry.Group == "官方音色"))
-                catalog = catalog.Append(new CatalogModel(null, "暂时读不到官方音色，可手动填写编号。", "官方音色")).ToArray();
-            foreach (var diagnostic in catalog.Where(entry => entry.Group == "项目音色" && entry.Id == null))
-                Record(diagnostic.Name);
-            directory = catalog.Where(entry => entry.Id != null && PluginConfiguration.IsVoiceId(entry.Id))
-                .Select(entry => new CatalogVoice(entry.Id, entry.Name, entry.Group == "项目音色")).ToArray();
-            if (PluginConfiguration.ApplyVoiceCatalog(draft, savedSettingsView, directory))
+            catalog = models.Length > 0 ? models :
+                new[] { new CatalogModel(null, "暂时读不到官方音色，可手动填写编号。", "官方音色") };
+            var favorites = draft[PluginConfiguration.PersonalVoicesKey].AsObject();
+            var saved = savedSettingsView[PluginConfiguration.PersonalVoicesKey].AsObject();
+            var duplicate = false;
+            foreach (var entry in models)
+            {
+                if ((bool?)favorites[entry.Id]?["favorite"] != true || (bool?)saved[entry.Id]?["favorite"] == true)
+                    continue;
+                PluginConfiguration.RemovePersonalVoice(draft, savedSettingsView, entry.Id);
+                duplicate = true;
+            }
+            if (duplicate)
             {
                 error.text = "官方音色已在列表里。";
                 error.style.display = DisplayStyle.Flex;
                 ReportEdit("有未保存的改动。");
             }
-            else MarkSettingsEdited();
             var offset = results.scrollOffset;
             RenderVoiceResults(search.value.Trim());
             results.scrollOffset = offset;
@@ -1558,9 +1580,8 @@ public sealed partial class MatchPlaybackProbe
             catalogCancellation = new CancellationTokenSource(TimeSpan.FromSeconds(voiceCatalog ? 22 : 10));
             if (voiceCatalog)
             {
-                var account = VoiceCatalogAccount();
-                modelCatalog = ReadVoiceChoices(account, catalogCancellation.Token);
-                OpenVoicePicker(input, row, Choose, () => account == VoiceCatalogAccount() && key == (string)row["apiKey"]);
+                modelCatalog = ReadVoiceChoices(catalogCancellation.Token);
+                OpenVoicePicker(input, row, Choose);
                 return;
             }
             modelCatalog = ModelCatalogClient.ReadAsync(speechHttp, endpoint, key, catalogCancellation.Token);
@@ -1613,27 +1634,9 @@ public sealed partial class MatchPlaybackProbe
         }), TrickleDown.NoTrickleDown);
     }
 
-    private static (string Project, string Access, string Secret) VoiceCatalogAccount() =>
-        (Environment.GetEnvironmentVariable("FM_DOUBAO_PROJECT")?.Trim(),
-            Environment.GetEnvironmentVariable("VOLCENGINE_ACCESS_KEY"),
-            Environment.GetEnvironmentVariable("VOLCENGINE_SECRET_KEY"));
-
-    private async Task<CatalogModel[]> ReadVoiceChoices((string Project, string Access, string Secret) account, CancellationToken token)
-    {
-        var (voices, personalStatus) = await VoiceCatalogClient.ReadAsync(speechHttp,
-            string.IsNullOrEmpty(account.Project) ? "default" : account.Project, account.Access, account.Secret, token).ConfigureAwait(false);
-        IEnumerable<CatalogModel> options = voices.Select(voice => new CatalogModel(voice.Id, voice.Name, voice.Personal ? "项目音色" : "官方音色"));
-        if (!voices.Any(voice => voice.Personal))
-            options = options.Prepend(new(null, personalStatus switch
-            {
-                PersonalVoiceCatalogStatus.MissingCredentials => "缺少火山引擎项目访问密钥，可粘贴编号收藏。",
-                PersonalVoiceCatalogStatus.Unavailable => "项目音色查询失败，可粘贴编号收藏。",
-                _ => "该项目没有可选的个人音色。"
-            }, "项目音色"));
-        if (!voices.Any(voice => !voice.Personal))
-            options = options.Append(new(null, "暂时读不到官方音色，可手动填写编号。", "官方音色"));
-        return options.ToArray();
-    }
+    private async Task<CatalogModel[]> ReadVoiceChoices(CancellationToken token) =>
+        (await VoiceCatalogClient.ReadAsync(speechHttp, token).ConfigureAwait(false))
+        .Select(voice => new CatalogModel(voice.Id, voice.Name, "官方音色")).ToArray();
 
     private void UpdateModelCatalog()
     {
@@ -1765,8 +1768,9 @@ public sealed partial class MatchPlaybackProbe
         SetSettingsSaveEnabled(settingsTab == SettingsTab.Style ? settingsStyleEdited && rebuildPlanRead == null : settingsServicesEdited);
         if (style && rebuildVoice != null)
         {
-            rebuildVoice.style.display = settingsStyleEdited ? DisplayStyle.Flex : DisplayStyle.None;
-            if (!settingsStyleEdited) rebuildVoice.value = rebuildRequested = false;
+            SetRebuildChoiceEnabled();
+            if (settingsTab == SettingsTab.Style && settingsSaveStatus != null)
+                settingsSaveStatus.text = settingsStyleEdited ? "有未保存的改动。" : rebuildStatus;
         }
     }
 

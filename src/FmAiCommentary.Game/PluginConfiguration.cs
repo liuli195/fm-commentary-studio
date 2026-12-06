@@ -157,7 +157,6 @@ internal sealed class PluginConfiguration
             if (!IsVoiceId(id) || value is not JsonObject record || string.IsNullOrWhiteSpace(Read<string>(record, "name")))
                 throw new InvalidDataException("我的音色设置无效。");
             Read<bool>(record, "favorite");
-            if (record.ContainsKey("removed")) Read<bool>(record, "removed");
         }
         foreach (var model in TextModels)
         {
@@ -199,7 +198,7 @@ internal sealed class PluginConfiguration
         new[] { "textModels", "activeTextModel", "voiceProfiles", "activeVoiceProfile" }
             .Any(key => draft[key].ToJsonString() != saved[key].ToJsonString());
 
-    internal static string AddPersonalVoice(JsonObject draft, string pastedId, string catalogName, bool official = false)
+    internal static string AddPersonalVoice(JsonObject draft, string pastedId, bool official = false)
     {
         var id = pastedId.Trim();
         if (!IsVoiceId(id)) return "请粘贴有效的音色编号。";
@@ -208,58 +207,20 @@ internal sealed class PluginConfiguration
         var knownName = (string)names[id]?["name"];
         if (knownName == id) knownName = null;
         names.Remove(id);
-        names[id] = new JsonObject { ["name"] = knownName ?? (string.IsNullOrWhiteSpace(catalogName) ? id : catalogName.Trim()), ["favorite"] = true };
+        names[id] = new JsonObject { ["name"] = knownName ?? id, ["favorite"] = true };
         return "";
     }
 
-    internal static void RemovePersonalVoice(JsonObject draft, JsonObject saved, string id, bool listedByProject = false)
+    internal static void RemovePersonalVoice(JsonObject draft, JsonObject saved, string id)
     {
         var names = draft[PersonalVoicesKey].AsObject();
         var previous = saved[PersonalVoicesKey][id];
-        if ((bool?)previous?["favorite"] == true || listedByProject)
-        {
+        if ((bool?)previous?["favorite"] == true)
             names[id]["favorite"] = false;
-            names[id]["removed"] = true;
-        }
         else if ((bool?)previous?["favorite"] == false)
             names[id] = Copy(previous);
         else
             names.Remove(id);
-    }
-
-    internal static bool ApplyVoiceCatalog(JsonObject draft, JsonObject saved, IEnumerable<CatalogVoice> catalog)
-    {
-        var names = draft[PersonalVoicesKey].AsObject();
-        var corrected = false;
-        foreach (var voice in catalog)
-        {
-            if (names[voice.Id] is not JsonObject favorite || (bool)favorite["favorite"] == false) continue;
-            if (!voice.Personal)
-            {
-                if ((bool?)saved[PersonalVoicesKey][voice.Id]?["favorite"] == true) continue;
-                RemovePersonalVoice(draft, saved, voice.Id);
-                corrected = true;
-            }
-            else if ((string)favorite["name"] == voice.Id && !string.IsNullOrWhiteSpace(voice.Name))
-                favorite["name"] = voice.Name.Trim();
-        }
-        return corrected;
-    }
-
-    internal static IEnumerable<(CatalogVoice Voice, bool Favorite)> PersonalVoiceChoices(
-        JsonObject draft, IReadOnlyList<CatalogVoice> catalog)
-    {
-        var names = draft[PersonalVoicesKey].AsObject();
-        var official = catalog.Where(voice => !voice.Personal).Select(voice => voice.Id).ToHashSet(StringComparer.Ordinal);
-        foreach (var (id, record) in names)
-            if ((bool)record["favorite"] && !official.Contains(id))
-                yield return (new CatalogVoice(id, (string)record["name"], true), true);
-        foreach (var voice in catalog.Where(voice => voice.Personal).DistinctBy(voice => voice.Id))
-        {
-            var record = names[voice.Id];
-            if (!official.Contains(voice.Id) && (record == null || (bool)record["favorite"] == false && (bool?)record["removed"] == false))
-                yield return (voice, false);
-        }
     }
 
     private static void RememberVoiceProfileNames(JsonObject root)
@@ -272,7 +233,7 @@ internal sealed class PluginConfiguration
                 continue;
             var id = profile.Voice;
             if (names[id] == null)
-                names[id] = new JsonObject { ["name"] = profile.VoiceDisplayName, ["favorite"] = false, ["removed"] = false };
+                names[id] = new JsonObject { ["name"] = profile.VoiceDisplayName, ["favorite"] = false };
             else if ((string)names[id]["name"] == id)
                 names[id]["name"] = profile.VoiceDisplayName;
         }

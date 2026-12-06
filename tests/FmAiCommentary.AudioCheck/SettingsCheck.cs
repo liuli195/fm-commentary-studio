@@ -65,11 +65,11 @@ internal static class SettingsCheck
             "An already configured cloned voice should migrate into My Voices under its saved name.");
         var favorites = draft["personalVoices"].AsObject();
         PluginConfiguration.RemovePersonalVoice(draft, PluginConfiguration.EditServices(config), "S_saved");
-        PluginConfiguration.AddPersonalVoice(draft, " S_new ", null);
-        PluginConfiguration.AddPersonalVoice(draft, "two words", null);
-        PluginConfiguration.AddPersonalVoice(draft, "S_new", "错误的重复名称");
-        PluginConfiguration.AddPersonalVoice(draft, "official_sample", "官方音色", official: true);
-        PluginConfiguration.AddPersonalVoice(draft, "S_undo", "临时加入的音色");
+        PluginConfiguration.AddPersonalVoice(draft, " S_new ");
+        PluginConfiguration.AddPersonalVoice(draft, "two words");
+        PluginConfiguration.AddPersonalVoice(draft, "S_new");
+        PluginConfiguration.AddPersonalVoice(draft, "official_sample", official: true);
+        PluginConfiguration.AddPersonalVoice(draft, "S_undo");
         PluginConfiguration.RemovePersonalVoice(draft, PluginConfiguration.EditServices(config), "S_undo");
         Check(favorites.Count == 2 && (string)favorites["S_new"]?["name"] == "S_new",
             "Adding voices should trim IDs, reject invalid or duplicate IDs, and let a new favorite be undone before saving.");
@@ -85,49 +85,19 @@ internal static class SettingsCheck
             "Save must keep the chosen voice, save the new favorite, and remember a removed voice's name without reviving it.");
 
         draft = PluginConfiguration.EditServices(config);
-        PluginConfiguration.AddPersonalVoice(draft, "S_saved", "供应商名称");
-        PluginConfiguration.AddPersonalVoice(draft, "S_provider", "供应商音色");
-        config.SaveSettings(path, draft, saveServices: true);
-        favorites = PluginConfiguration.EditServices(PluginConfiguration.Load(path))["personalVoices"].AsObject();
-        Check((string)favorites["S_saved"]["name"] == "比赛解说" && (string)favorites["S_provider"]["name"] == "供应商音色",
-            "Adding a favorite should use a saved name first and then a known provider name.");
+        PluginConfiguration.AddPersonalVoice(draft, "S_saved");
+        PluginConfiguration.AddPersonalVoice(draft, "S_unknown");
+        config = config.SaveSettings(path, draft, saveServices: true);
+        favorites = PluginConfiguration.EditServices(config)["personalVoices"].AsObject();
+        Check((string)favorites["S_saved"]["name"] == "比赛解说" && (string)favorites["S_unknown"]["name"] == "S_unknown",
+            "A favorite must use a previously saved name or its pasted ID without a project lookup.");
 
-        config = PluginConfiguration.Load(path);
         draft = PluginConfiguration.EditServices(config);
         PluginConfiguration.RemovePersonalVoice(draft, PluginConfiguration.EditServices(config), "S_new");
         config = config.SaveSettings(path, draft, saveServices: true);
         favorites = PluginConfiguration.EditServices(config)["personalVoices"].AsObject();
         Check((bool?)favorites["S_new"]?["favorite"] == false,
-            "Removing a saved ID-only favorite must still remember the removal when the project later returns that ID.");
-
-        draft = PluginConfiguration.EditServices(config);
-        var saved = PluginConfiguration.EditServices(config);
-        PluginConfiguration.AddPersonalVoice(draft, "S_late", null);
-        PluginConfiguration.AddPersonalVoice(draft, "official_late", null);
-        var directory = new[]
-        {
-            new CatalogVoice("S_late", "同名解说", true),
-            new CatalogVoice("S_saved", "服务商改名", true),
-            new CatalogVoice("S_project", "同名解说", true),
-            new CatalogVoice("S_new", "已移除的音色", true),
-            new CatalogVoice("S_provider", "供应商音色", false),
-            new CatalogVoice("official_late", "官方新音色", false)
-        };
-        var corrected = PluginConfiguration.ApplyVoiceCatalog(draft, saved, directory);
-        var personal = PluginConfiguration.PersonalVoiceChoices(draft, directory).ToArray();
-        Check(corrected && draft["personalVoices"]["official_late"] == null &&
-            (bool)draft["personalVoices"]["S_provider"]["favorite"] &&
-            personal.Count(row => row.Voice.Id == "S_late" && row.Voice.Name == "同名解说" && row.Favorite) == 1 &&
-            personal.Count(row => row.Voice.Id == "S_project" && row.Voice.Name == "同名解说" && !row.Favorite) == 1 &&
-            personal.Count(row => row.Voice.Id == "S_saved" && row.Voice.Name == "比赛解说" && row.Favorite) == 1 &&
-            personal.All(row => row.Voice.Id is not ("S_new" or "S_provider" or "official_late")) &&
-            draft["personalVoices"]["S_project"] == null &&
-            PluginConfiguration.EditServices(PluginConfiguration.Load(path))["personalVoices"]["S_late"] == null,
-            "Late project names may update a staged favorite, but only current project rows are shown and official IDs stay official.");
-        config.SaveSettings(path, draft, saveServices: true);
-        favorites = PluginConfiguration.EditServices(PluginConfiguration.Load(path))["personalVoices"].AsObject();
-        Check((string)favorites["S_late"]?["name"] == "同名解说" && (bool?)favorites["S_new"]?["favorite"] == false,
-            "Only an explicit save should persist the late name and it should leave removed voices hidden.");
+            "Removing a saved ID-only favorite must survive a reload.");
 
         File.WriteAllText(path, "{}");
         config = PluginConfiguration.Load(path);
@@ -267,37 +237,26 @@ internal static class SettingsCheck
 
     private static async Task CheckVoiceCatalog()
     {
-        using var http = new HttpClient(new TestHttpHandler(async request =>
+        var requests = 0;
+        using var http = new HttpClient(new TestHttpHandler(request =>
         {
-            if (request.RequestUri.Host == "docs.volcengine.com")
-                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("""
-                    <table><tr><th>场景</th><th>音色名称</th><th>voice_type</th></tr>
-                    <tr><td>场景&#8203;</td><td>音色名称&#8203;</td><td>voice_type&#8203;</td></tr>
-                    <tr><td>通用</td><td><span>官方音色&#8203;</span></td><td>sample_public_voice&#8203;</td></tr></table>
-                    """) };
-            Check(request.RequestUri.Host == "open.volcengineapi.com" &&
-                request.Headers.TryGetValues("Authorization", out var authorization) && authorization.Single().Contains("Credential=test-access/"),
-                "The project list requires permission signed for the official host.");
-            using var body = JsonDocument.Parse(await request.Content.ReadAsStringAsync());
-            var project = body.RootElement.GetProperty("ProjectName").GetString();
-            if (project == "denied-project")
-                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(
-                    """{"ResponseMetadata":{"Error":{"Code":"AccessDenied","Message":"Denied"}}}""") };
-            Check(project == "test-project", "The selected project must be queried.");
-            var state = body.RootElement.GetProperty("State").GetString();
-            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(state == "Success"
-                ? """{"Result":{"Statuses":[{"SpeakerID":"S_test","Alias":"个人解说","State":"Success"},{"SpeakerID":"S_training","Alias":"训练中","State":"Training"},{"SpeakerID":"S_old","Alias":"旧版","ModelTypeDetails":[{"ModelType":1}]}],"TotalCount":3}}"""
-                : """{"Result":null}""") };
+            requests++;
+            Check(request.Method == HttpMethod.Get && request.RequestUri.Host == "docs.volcengine.com" &&
+                !request.Headers.Contains("Authorization"), "The voice list must use only the public catalog.");
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("""
+                <table><tr><th>场景</th><th>音色名称</th><th>voice_type</th></tr>
+                <tr><td>场景&#8203;</td><td>音色名称&#8203;</td><td>voice_type&#8203;</td></tr>
+                <tr><td>通用</td><td><span>官方音色&#8203;</span></td><td>sample_public_voice&#8203;</td></tr>
+                <tr><td>通用</td><td>同一个编号</td><td>sample_public_voice</td></tr></table>
+                """) });
         }));
-        var (result, status) = await VoiceCatalogClient.ReadAsync(http, "test-project", "test-access", "test-secret", CancellationToken.None);
-        Check(status == PersonalVoiceCatalogStatus.Ready && result.Length == 2 && result[0] == new CatalogVoice("S_test", "个人解说", true) &&
-            result[1] == new CatalogVoice("sample_public_voice", "官方音色", false), "The selectable list must include personal voices first and official voices.");
-        var (publicOnly, missing) = await VoiceCatalogClient.ReadAsync(http, "test-project", null, null, CancellationToken.None);
-        Check(missing == PersonalVoiceCatalogStatus.MissingCredentials && publicOnly.SequenceEqual(result.Skip(1)),
-            "Missing project credentials must preserve the public catalog.");
-        var (deniedVoices, denied) = await VoiceCatalogClient.ReadAsync(http, "denied-project", "test-access", "test-secret", CancellationToken.None);
-        Check(denied == PersonalVoiceCatalogStatus.Unavailable && deniedVoices.SequenceEqual(publicOnly),
-            "An error inside a successful HTTP response must not appear to be an empty project.");
+        var result = await VoiceCatalogClient.ReadAsync(http, CancellationToken.None);
+        Check(requests == 1 && result.SequenceEqual(new[] { new CatalogVoice("sample_public_voice", "官方音色") }),
+            "The public directory must load without account permissions and retain official IDs once.");
+        using var denied = new HttpClient(new TestHttpHandler(_ =>
+            Task.FromResult(new HttpResponseMessage(HttpStatusCode.Forbidden))));
+        Check((await VoiceCatalogClient.ReadAsync(denied, CancellationToken.None)).Length == 0,
+            "An unavailable public directory must leave local favorites usable.");
     }
 
     private static void CheckMigration(string path, string oldStyle)
