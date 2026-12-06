@@ -67,6 +67,7 @@ internal sealed record BackgroundRevision(LibraryChange[] Players, LibraryChange
     }
     [System.Text.Json.Serialization.JsonIgnore]
     internal bool GameOnlyRecovery { get; init; }
+    internal bool PreservePreviousWebSelection { get; init; }
     [System.Text.Json.Serialization.JsonIgnore]
     internal bool PreserveGeneralForPlayerSupplement { get; init; }
     public string[] Checked { get; init; }
@@ -182,6 +183,8 @@ internal sealed record BackgroundLibrary(Dictionary<string, LibraryEntry> Entrie
             if (row.Action == "add" ? known.ContainsKey(row.Id) || existing != null :
                 row.Action is not ("replace" or "remove") || !known.ContainsKey(row.Id) || existing?.Kind != kind)
                 throw new InvalidDataException("背景变更引用了无效编号。");
+            if (row.Action != "add" && revision.PreservePreviousWebSelection && existing?.Source == "web")
+                continue;
             if (row.Action == "remove")
             {
                 entries.Remove(row.Id);
@@ -230,6 +233,17 @@ internal sealed record BackgroundLibrary(Dictionary<string, LibraryEntry> Entrie
             foreach (var pair in previous.Players.Where(p => objects["player"].Contains(p.Key.ToString())))
             {
                 var retained = byPlayer.TryGetValue(pair.Key, out var selected) ? KeepSelected(selected, pair.Value) : Resolve(pair.Value);
+                if (retained.Length > 0) byPlayer[pair.Key] = retained;
+            }
+        }
+        if (revision.PreservePreviousWebSelection && previous != null)
+        {
+            string[] KeepWeb(string[] selected, string[] earlier) => selected.Concat(
+                Resolve(earlier).Where(id => entries[id].Source == "web")).Distinct().ToArray();
+            general = KeepWeb(general, previous.General);
+            foreach (var pair in previous.Players.Where(p => objects["player"].Contains(p.Key.ToString())))
+            {
+                var retained = KeepWeb(byPlayer.GetValueOrDefault(pair.Key) ?? Array.Empty<string>(), pair.Value);
                 if (retained.Length > 0) byPlayer[pair.Key] = retained;
             }
         }
