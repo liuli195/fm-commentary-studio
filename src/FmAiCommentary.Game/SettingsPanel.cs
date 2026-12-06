@@ -48,6 +48,8 @@ public sealed partial class MatchPlaybackProbe
     private CancellationTokenSource catalogCancellation;
     private Task<CatalogModel[]> modelCatalog;
     private Action<CatalogModel[]> showModelCatalog;
+    private Task<bool> voiceSaveCheck;
+    private string voiceSaveDraft;
     private VisualElement settingsBody;
     private Label settingsTitle;
     private VisualElement settingsTabs, settingsFooter;
@@ -107,6 +109,7 @@ public sealed partial class MatchPlaybackProbe
         }
         ReadSettingsInputs();
         UpdateModelCatalog();
+        UpdateVoiceSaveCheck();
         RefreshConnections();
         if (settingsTab == SettingsTab.Usage) RefreshUsage();
         SizeSettingsPanel();
@@ -199,6 +202,8 @@ public sealed partial class MatchPlaybackProbe
         CloseProtocolMenu();
         CloseProfileDialog();
         CancelModelCatalog();
+        voiceSaveCheck = null;
+        voiceSaveDraft = null;
         RemoveDiagnosticOverlay();
         if (settingsPanel != null && !settingsPanel.WasCollected && settingsPanel.parent != null)
             settingsPanel.RemoveFromHierarchy();
@@ -220,6 +225,8 @@ public sealed partial class MatchPlaybackProbe
         CloseProtocolMenu();
         CloseProfileDialog();
         CancelModelCatalog();
+        voiceSaveCheck = null;
+        voiceSaveDraft = null;
         settingsInputs.Clear();
         Array.Clear(connectionLabels, 0, connectionLabels.Length);
         Array.Clear(connectionButtons, 0, connectionButtons.Length);
@@ -984,7 +991,7 @@ public sealed partial class MatchPlaybackProbe
         AddSettingsInput(writingSection, writer, "apiKey", "访问密钥（如需）", password: true);
         AddConnectionRow(writingSection, ModelChoices.Text, writer);
         var voice = RenderModelChoice(voiceSection, "配音模型", "voiceProfiles", "activeVoiceProfile", ModelChoices.Voice);
-        AddSettingsInput(voiceSection, voice, "voice", "音色编号");
+        AddCatalogField(voiceSection, voice, voiceCatalog: true);
         AddSettingsInput(voiceSection, voice, "apiKey", "配音密钥", password: true);
         AddConnectionRow(voiceSection, ModelChoices.Voice, voice);
     }
@@ -1011,7 +1018,7 @@ public sealed partial class MatchPlaybackProbe
         if (kind == ModelChoices.Voice)
         {
             heading.style.marginRight = 12;
-            var product = AddSettingsHint(titleRow, "豆包语音合成模型 3.0");
+            var product = AddSettingsHint(titleRow, "Doubao-Seed-TTS 3.0");
             ClearLabelSpacing(product);
             product.style.height = product.style.minHeight = 20.15f;
             product.style.marginTop = 8;
@@ -1178,18 +1185,21 @@ public sealed partial class MatchPlaybackProbe
     }
 
     [HideFromIl2Cpp]
-    private void OpenSettingsMenu(VisualElement anchor, IEnumerable<(string Title, bool Selected, Action Choose)> options)
+    private void OpenSettingsMenu(VisualElement anchor, IEnumerable<(string Title, bool Selected, Action Choose)> options, bool searchable = false)
     {
         CloseProtocolMenu();
         var menu = new GenericDropdownMenu();
         var menuLabels = new HashSet<string>(StringComparer.Ordinal);
+        var searchableItems = new List<(VisualElement Item, string Title, bool Heading)>();
         foreach (var (title, selected, choose) in options)
         {
             var label = title.EndsWith("/", StringComparison.Ordinal) ? title + "\u200B" : title;
             for (var index = 2; !menuLabels.Add(label); index++)
                 label = $"{title}（{index}）";
-            menu.AddItem(label, selected, choose);
+            if (choose == null) menu.AddDisabledItem(label, false);
+            else menu.AddItem(label, selected, choose);
             var item = menu.contentContainer.ElementAt(menu.contentContainer.childCount - 1);
+            if (searchable) searchableItems.Add((item, title, choose == null));
             item.style.backgroundColor = selected ? new Color(0.15f, 0.21f, 0.17f) : new Color(0.09f, 0.12f, 0.13f);
             StyleProtocolText(item, selected ? SettingsAccent : Color.white);
         }
@@ -1200,42 +1210,81 @@ public sealed partial class MatchPlaybackProbe
         menu.m_OuterContainer.style.backgroundColor = new Color(0.09f, 0.12f, 0.13f);
         SettingsOutline(menu.m_OuterContainer, SettingsRule, 6);
         menu.contentContainer.style.backgroundColor = menu.m_OuterContainer.style.backgroundColor;
+        if (searchable)
+        {
+            var search = new TextField { tooltip = "搜索音色名称或编号" };
+            search.style.height = 34;
+            search.style.marginBottom = 4;
+            search.style.marginLeft = search.style.marginRight = 4;
+            StyleSettingsField(search, search.textInput);
+            search.RegisterCallback<ChangeEvent<string>>((Action<ChangeEvent<string>>)(change =>
+            {
+                var keyword = change.newValue.Trim();
+                var groupHasMatch = false;
+                for (var i = searchableItems.Count - 1; i >= 0; i--)
+                {
+                    var (item, title, heading) = searchableItems[i];
+                    var visible = heading ? groupHasMatch : title.Contains(keyword, StringComparison.OrdinalIgnoreCase);
+                    if (heading) groupHasMatch = false;
+                    else groupHasMatch |= visible;
+                    item.style.display = visible ? DisplayStyle.Flex : DisplayStyle.None;
+                }
+            }), TrickleDown.NoTrickleDown);
+            menu.m_OuterContainer.Insert(0, search);
+        }
         protocolMenu = menu;
         menu.DropDown(anchor.worldBound, anchor, true);
     }
 
     [HideFromIl2Cpp]
-    private void AddModelCatalogField(VisualElement parent, JsonObject writer)
+    private void AddModelCatalogField(VisualElement parent, JsonObject writer) => AddCatalogField(parent, writer, voiceCatalog: false);
+
+    [HideFromIl2Cpp]
+    private void AddCatalogField(VisualElement parent, JsonObject row, bool voiceCatalog)
     {
         var holder = new VisualElement();
         parent.Add(holder);
-        var input = AddSettingsInput(holder, writer, "model", "模型名称");
-        input.value = CatalogDisplayName(writer) ?? input.value;
+        var valueKey = voiceCatalog ? "voice" : "model";
+        var nameKey = voiceCatalog ? "voiceDisplayName" : "modelDisplayName";
+        var input = AddSettingsInput(holder, row, valueKey, voiceCatalog ? "解说音色" : "模型名称");
+        input.value = CatalogDisplayName(row, nameKey) ?? input.value;
         input.textInput.style.paddingRight = 30;
         Button arrow = null;
         void RequestCatalog()
         {
             CloseProtocolMenu();
             CancelModelCatalog();
-            var endpoint = writer["endpoint"].GetValue<string>();
-            var key = writer["apiKey"].GetValue<string>();
-            catalogCancellation = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-            modelCatalog = ModelCatalogClient.ReadAsync(speechHttp, endpoint, key, catalogCancellation.Token);
+            var endpoint = row["endpoint"].GetValue<string>();
+            var key = row["apiKey"].GetValue<string>();
+            catalogCancellation = new CancellationTokenSource(TimeSpan.FromSeconds(voiceCatalog ? 22 : 10));
+            modelCatalog = voiceCatalog ? ReadVoiceChoices(catalogCancellation.Token) :
+                ModelCatalogClient.ReadAsync(speechHttp, endpoint, key, catalogCancellation.Token);
             showModelCatalog = models =>
             {
-                if (arrow.panel == null || endpoint != writer["endpoint"].GetValue<string>() || key != writer["apiKey"].GetValue<string>()) return;
-                var options = models.Select(model => (models.Count(other => other.Name == model.Name) == 1 ? model.Name : $"{model.Name}（{model.Id}）",
-                    model.Id == writer["model"].GetValue<string>(), (Action)(() =>
+                if (arrow.panel == null || endpoint != row["endpoint"].GetValue<string>() || key != row["apiKey"].GetValue<string>()) return;
+                var options = new List<(string Title, bool Selected, Action Choose)>();
+                string group = null;
+                foreach (var model in models)
                 {
-                    input.value = model.Name;
-                    writer["model"] = model.Id;
-                    if (model.Name == model.Id) writer.Remove("modelDisplayName");
-                    else writer["modelDisplayName"] = model.Name;
-                    MarkSettingsEdited();
-                    ResetConnection(ModelChoices.Text);
-                }))).ToArray();
-                OpenSettingsMenu(input, options.Length == 0
-                    ? new[] { ("服务没有返回模型列表，请手动填写。", false, (Action)(() => input.Focus())) } : options);
+                    if (model.Group != group)
+                    {
+                        group = model.Group;
+                        options.Add((group, false, null));
+                    }
+                    var title = voiceCatalog || models.Count(other => other.Name == model.Name) > 1 ? $"{model.Name}（{model.Id}）" : model.Name;
+                    options.Add((title, model.Id == row[valueKey].GetValue<string>(), () =>
+                    {
+                        input.value = model.Name;
+                        row[valueKey] = model.Id;
+                        if (model.Name == model.Id) row.Remove(nameKey);
+                        else row[nameKey] = model.Name;
+                        MarkSettingsEdited();
+                        ResetConnection(voiceCatalog ? ModelChoices.Voice : ModelChoices.Text);
+                    }));
+                }
+                if (options.Count == 0)
+                    options.Add((voiceCatalog ? "暂时读不到音色列表，请手动填写编号。" : "服务没有返回模型列表，请手动填写。", false, () => input.Focus()));
+                OpenSettingsMenu(input, options, searchable: voiceCatalog && models.Length > 0);
             };
         }
         arrow = AddSettingsButton(holder, "▾", RequestCatalog);
@@ -1247,13 +1296,22 @@ public sealed partial class MatchPlaybackProbe
         arrow.style.height = 40;
         arrow.style.marginRight = arrow.style.marginTop = 0;
         arrow.style.backgroundColor = Color.clear;
-        arrow.tooltip = "从服务获取模型列表";
+        arrow.tooltip = voiceCatalog ? "选择解说音色" : "从服务获取模型列表";
         input.RegisterCallback<PointerDownEvent>((Action<PointerDownEvent>)(e =>
         {
             if (e.button != 0 || modelCatalog != null || protocolMenu != null) return;
             ReadSettingsInputs();
             RequestCatalog();
         }), TrickleDown.NoTrickleDown);
+    }
+
+    private async Task<CatalogModel[]> ReadVoiceChoices(CancellationToken token)
+    {
+        var project = Environment.GetEnvironmentVariable("FM_DOUBAO_PROJECT") ?? "default";
+        var access = Environment.GetEnvironmentVariable("VOLCENGINE_ACCESS_KEY");
+        var secret = Environment.GetEnvironmentVariable("VOLCENGINE_SECRET_KEY");
+        var voices = await VoiceCatalogClient.ReadAsync(speechHttp, project, access, secret, token).ConfigureAwait(false);
+        return voices.Select(voice => new CatalogModel(voice.Id, voice.Name, voice.Personal ? "我的音色" : "官方音色")).ToArray();
     }
 
     private void UpdateModelCatalog()
@@ -1345,12 +1403,13 @@ public sealed partial class MatchPlaybackProbe
     {
         foreach (var (input, row, key) in settingsInputs)
         {
+            var displayKey = key == "model" ? "modelDisplayName" : key == "voice" ? "voiceDisplayName" : null;
             if (row[key].GetValue<string>() == input.value ||
-                key == "model" && CatalogDisplayName(row) == input.value) continue;
+                displayKey != null && CatalogDisplayName(row, displayKey) == input.value) continue;
             row[key] = input.value;
-            if (key == "model") row.Remove("modelDisplayName");
+            if (displayKey != null) row.Remove(displayKey);
             if ((key is "endpoint" or "apiKey") && row.Parent == settingsDraft["textModels"] &&
-                CatalogDisplayName(row) is { } oldName)
+                CatalogDisplayName(row, "modelDisplayName") is { } oldName)
             {
                 var modelBox = settingsInputs.FirstOrDefault(entry => ReferenceEquals(entry.Row, row) && entry.Key == "model").Input;
                 if (modelBox != null && modelBox.value == oldName) modelBox.value = row["model"].GetValue<string>();
@@ -1363,8 +1422,8 @@ public sealed partial class MatchPlaybackProbe
     }
 
     [HideFromIl2Cpp]
-    private static string CatalogDisplayName(JsonObject row) =>
-        row["modelDisplayName"] is JsonValue name && name.TryGetValue<string>(out var value) ? value : null;
+    private static string CatalogDisplayName(JsonObject row, string key) =>
+        row[key] is JsonValue name && name.TryGetValue<string>(out var value) ? value : null;
 
     private void MarkSettingsEdited(bool style = false)
     {
@@ -1489,6 +1548,56 @@ public sealed partial class MatchPlaybackProbe
     }
 
     private void SaveSettings()
+    {
+        if (settingsTab != SettingsTab.Services || !configuration.Enabled)
+        {
+            CommitSettings();
+            return;
+        }
+        if (voiceSaveCheck != null) return;
+        var selected = settingsDraft["activeVoiceProfile"].GetValue<string>();
+        var row = settingsDraft["voiceProfiles"].AsArray().Select(option => option.AsObject())
+            .FirstOrDefault(option => (string)option["id"] == selected);
+        var pendingVoice = row == null ? null : new ModelChoice(selected, (string)row["name"], row);
+        var signature = StarterVoiceSignature(pendingVoice);
+        if (pendingVoice == null || pendingVoice.Voice.Length == 0 || string.IsNullOrWhiteSpace(pendingVoice.ApiKey) ||
+            signature == StarterVoiceSignature(configuration.SelectedVoice))
+        {
+            CommitSettings();
+            return;
+        }
+        var key = BaseVoiceCache.VoiceKey(signature);
+        var legacy = StarterDrafts.LegacyVoiceKey(pendingVoice.VoiceSignature, starterStyle);
+        var lines = baseVoiceLines;
+        voiceSaveDraft = settingsDraft.ToJsonString();
+        settingsSaveButton?.SetEnabled(false);
+        voiceSaveCheck = Task.Run(() =>
+            baseVoiceCache.ReadLastVoice(lines, includeLegacy: true, readyVoiceKey: key, legacyVoiceKey: legacy)?.StarterComplete == true);
+    }
+
+    private void UpdateVoiceSaveCheck()
+    {
+        if (voiceSaveCheck?.IsCompleted != true) return;
+        var completed = voiceSaveCheck;
+        voiceSaveCheck = null;
+        var validDraft = settingsTab == SettingsTab.Services && settingsDraft?.ToJsonString() == voiceSaveDraft;
+        voiceSaveDraft = null;
+        if (completed.IsFaulted) _ = completed.Exception;
+        settingsSaveButton?.SetEnabled(settingsServicesEdited);
+        if (!validDraft) return;
+        if (completed.IsCompletedSuccessfully && completed.Result)
+        {
+            CommitSettings();
+            return;
+        }
+        var dialog = OpenProfileDialog("切换配音音色");
+        var notice = SettingsLabel("切换音色会重新合成打底语音，可能一次性消耗大量配音预算。本场比赛继续用原音色。", 72);
+        notice.style.whiteSpace = WhiteSpace.Normal;
+        dialog.Add(notice);
+        AddProfileActions(dialog, "确认并保存", CommitSettings);
+    }
+
+    private void CommitSettings()
     {
         try
         {

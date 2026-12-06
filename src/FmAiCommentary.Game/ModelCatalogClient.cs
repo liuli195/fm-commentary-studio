@@ -9,7 +9,7 @@ using System.Threading.Tasks;
 
 namespace FmAiCommentary;
 
-internal sealed record CatalogModel(string Id, string Name);
+internal sealed record CatalogModel(string Id, string Name, string Group = null);
 
 internal static class ModelCatalogClient
 {

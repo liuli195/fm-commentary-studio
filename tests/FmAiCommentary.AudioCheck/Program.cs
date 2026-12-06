@@ -43,6 +43,16 @@ if (args.SequenceEqual(new[] { "--check-model-connections" }))
     return;
 }
 
+if (args.SequenceEqual(new[] { "--check-public-voice-catalog" }))
+{
+    using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(15) };
+    var voices = await VoiceCatalogClient.ReadAsync(http, null, null, null, CancellationToken.None);
+    if (!voices.Any(voice => voice.Id == "multi_male_taocheng_v3_uranus_bigtts" && !voice.Personal))
+        throw new InvalidDataException("The official catalog did not include the known 3.0 public voice.");
+    Console.WriteLine($"豆包官方 3.0 音色目录检查通过，共 {voices.Length} 项。");
+    return;
+}
+
 if (args.SequenceEqual(new[] { "--check-settings" }))
 {
     SettingsCheck.Run();

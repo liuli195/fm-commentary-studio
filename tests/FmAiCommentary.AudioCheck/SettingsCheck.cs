@@ -33,6 +33,7 @@ internal static class SettingsCheck
             CheckIndependentSaving(path);
             CheckWriterProfileManagement(path);
             CheckProviderCatalog().GetAwaiter().GetResult();
+            CheckVoiceCatalog().GetAwaiter().GetResult();
             CheckWriterKey(path);
             var text = new string('球', 49) + "。";
             var reply = JsonSerializer.Serialize(new { text, direction = "自然", parameters = new { } });
@@ -174,6 +175,30 @@ internal static class SettingsCheck
         using var denied = new HttpClient(new TestHttpHandler(_ => Task.FromResult(new HttpResponseMessage(HttpStatusCode.Forbidden))));
         Check((await ModelCatalogClient.ReadAsync(denied, "https://proxy.example.invalid/v1/responses", "", CancellationToken.None)).Length == 0,
             "A failed model list must allow the manual entry path.");
+    }
+
+    private static async Task CheckVoiceCatalog()
+    {
+        using var http = new HttpClient(new TestHttpHandler(async request =>
+        {
+            if (request.RequestUri.Host == "docs.volcengine.com")
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("""
+                    <table><tr><th>场景</th><th>音色名称</th><th>voice_type</th></tr>
+                    <tr><td>通用</td><td><span>官方音色&#8203;</span></td><td>sample_public_voice&#8203;</td></tr></table>
+                    """) };
+            Check(request.RequestUri.Host == "open.volcengineapi.com" &&
+                request.Headers.TryGetValues("Authorization", out var authorization) && authorization.Single().Contains("Credential=test-access/"),
+                "The project list requires permission signed for the official host.");
+            using var body = JsonDocument.Parse(await request.Content.ReadAsStringAsync());
+            Check(body.RootElement.GetProperty("ProjectName").GetString() == "test-project", "The selected project must be queried.");
+            var state = body.RootElement.GetProperty("State").GetString();
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(state == "Success"
+                ? """{"Result":{"Statuses":[{"SpeakerID":"S_test","Alias":"个人解说","ModelTypeDetails":[{"ModelType":5}]}],"TotalCount":1}}"""
+                : """{"Result":{"Statuses":null,"TotalCount":0}}""") };
+        }));
+        var result = await VoiceCatalogClient.ReadAsync(http, "test-project", "test-access", "test-secret", CancellationToken.None);
+        Check(result.Length == 2 && result[0] == new CatalogVoice("S_test", "个人解说", true) &&
+            result[1] == new CatalogVoice("sample_public_voice", "官方音色", false), "The selectable list must include personal voices first and official voices.");
     }
 
     private static void CheckMigration(string path, string oldStyle)
