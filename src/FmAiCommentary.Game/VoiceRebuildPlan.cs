@@ -16,7 +16,12 @@ internal sealed record VoiceRebuildPlan(string Key, string Style, string Writer,
         new(BaseVoiceCache.VoiceKey(Guid.NewGuid().ToString("N")), style.Trim(), WriterIdentity(writer), VoiceIdentity(voice), additional);
 
     internal bool Matches(ModelChoice writer, ModelChoice voice) =>
-        writer != null && voice != null && Writer == WriterIdentity(writer) && Voice == VoiceIdentity(voice);
+        HasServices(writer, voice) && Writer == WriterIdentity(writer) && Voice == VoiceIdentity(voice);
+
+    internal static bool HasServices(ModelChoice writer, ModelChoice voice) =>
+        writer is { Endpoint.Length: > 0, Model.Length: > 0 } &&
+        (writer.ApiType != ModelChoice.AnthropicMessages || !string.IsNullOrWhiteSpace(writer.ApiKey)) &&
+        voice is { Voice.Length: > 0 } && !string.IsNullOrWhiteSpace(voice.ApiKey);
 
     private static string WriterIdentity(ModelChoice writer) => BaseVoiceCache.VoiceKey(
         JsonSerializer.Serialize(new[] { writer.Endpoint, writer.Model, writer.ApiType, writer.ApiKey }));

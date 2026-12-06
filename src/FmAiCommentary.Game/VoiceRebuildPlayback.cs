@@ -12,6 +12,7 @@ public sealed partial class MatchPlaybackProbe
     private Task rebuildTask;
     private CancellationTokenSource rebuildStop;
     private string attemptedRebuild;
+    private string rebuildStatus = "";
 
     private void UpdateVoiceRebuild()
     {
@@ -70,6 +71,7 @@ public sealed partial class MatchPlaybackProbe
 
     private void ShowRebuildStatus(string message)
     {
+        rebuildStatus = message;
         if (!panelOpen || settingsTab != SettingsTab.Style || profileDialog != null) return;
         ReadSettingsInputs();
         configMessage = message;

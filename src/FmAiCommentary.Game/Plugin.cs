@@ -395,6 +395,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
                     RecordGameVersion();
                 var wasOpen = panelOpen;
                 UpdateSettingsPanel();
+                UpdateRebuildPlan();
                 if (!wasOpen && panelOpen)
                     Record("解说设置面板打开成功。");
             }

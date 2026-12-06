@@ -362,11 +362,19 @@ internal sealed class BaseVoiceCache
     internal RebuildRecording[] ReadRebuildSources(string key)
     {
         if (key == null) return Array.Empty<RebuildRecording>();
-        var entries = ReadAdaptiveIndex(key, default).Where(entry => Read(entry.Path) != null).ToArray();
-        var retired = entries.Where(entry => entry.RetiredAdaptive != null)
-            .Select(entry => (entry.Line.Position, entry.RetiredAdaptive)).ToHashSet();
-        return entries.Where(entry => !retired.Contains((entry.Line.Position, Path.GetFileName(entry.Path))))
-            .Select(entry => new RebuildRecording(entry.Line, entry.SupersededStarter != null)).ToArray();
+        prepareGate.Wait();
+        try
+        {
+            var entries = ReadAdaptiveIndex(key, default).Where(entry => Read(entry.Path) != null).ToArray();
+            var retired = entries.Where(entry => entry.RetiredAdaptive != null)
+                .Select(entry => (entry.Line.Position, entry.RetiredAdaptive)).ToHashSet();
+            return entries.Where(entry => !retired.Contains((entry.Line.Position, Path.GetFileName(entry.Path))))
+                .Select(entry => new RebuildRecording(entry.Line, entry.SupersededStarter != null)).ToArray();
+        }
+        finally
+        {
+            prepareGate.Release();
+        }
     }
 
     internal string[] ReadAdaptiveStatements(string voiceSignature, string position, CancellationToken cancellation) =>

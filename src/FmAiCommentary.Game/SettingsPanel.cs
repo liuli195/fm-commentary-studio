@@ -33,7 +33,7 @@ public sealed partial class MatchPlaybackProbe
     private Task<MatchUsageHistory> matchRead;
     private MatchUsageHistory matchHistory;
     private ScrollView matchList;
-    private VisualElement matchDetails;
+    private VisualElement matchDetails, matchDivider;
     private Button selectedMatchButton;
     private int visibleMatches;
 
@@ -115,7 +115,6 @@ public sealed partial class MatchPlaybackProbe
         ReadSettingsInputs();
         UpdateModelCatalog();
         UpdateVoiceSaveCheck();
-        UpdateRebuildPlan();
         RefreshConnections();
         if (settingsTab == SettingsTab.Usage) RefreshUsage();
         SizeSettingsPanel();
@@ -208,8 +207,6 @@ public sealed partial class MatchPlaybackProbe
         CancelModelCatalog();
         voiceSaveCheck = null;
         voiceSaveDraft = null;
-        rebuildPlanRead = null;
-        rebuildPlanConfig = null;
         RemoveDiagnosticOverlay();
         if (settingsPanel != null && !settingsPanel.WasCollected && settingsPanel.parent != null)
             settingsPanel.RemoveFromHierarchy();
@@ -348,7 +345,8 @@ public sealed partial class MatchPlaybackProbe
         footer.style.borderTopColor = SettingsRule;
         footer.style.paddingTop = footer.style.paddingBottom = 16;
         footer.style.minHeight = 68;
-        var settingsSaveStatus = SettingsLabel(configMessage, 36);
+        var message = settingsTab == SettingsTab.Style && string.IsNullOrEmpty(configMessage) ? rebuildStatus : configMessage;
+        var settingsSaveStatus = SettingsLabel(message, 36);
         settingsSaveStatus.style.whiteSpace = WhiteSpace.Normal;
         settingsSaveStatus.style.flexGrow = 1;
         settingsSaveStatus.style.minWidth = 0;
@@ -357,7 +355,7 @@ public sealed partial class MatchPlaybackProbe
         if (settingsTab != SettingsTab.Usage && settingsDraft != null && !configFileError)
         {
             var save = settingsSaveButton = AddSettingsButton(footer, "保存设置", SaveSettings);
-            save.SetEnabled(settingsTab == SettingsTab.Style ? settingsStyleEdited : settingsServicesEdited);
+            save.SetEnabled(settingsTab == SettingsTab.Style ? settingsStyleEdited && rebuildPlanRead == null : settingsServicesEdited);
             save.style.width = 96;
             save.style.flexShrink = 0;
             StyleSettingsPrimary(save);
@@ -519,6 +517,10 @@ public sealed partial class MatchPlaybackProbe
         slider.dragElement.style.width = slider.dragElement.style.minWidth = 7;
         SettingsOutline(slider.dragElement, Color.clear, 3);
         columns.Add(matchList);
+        matchDivider = new VisualElement();
+        matchDivider.style.backgroundColor = SettingsRule;
+        matchDivider.style.flexShrink = 0;
+        columns.Add(matchDivider);
         matchDetails = SettingsColumn(columns);
         matchDetails.style.paddingBottom = 0;
         SizeMatchColumns();
@@ -539,15 +541,11 @@ public sealed partial class MatchPlaybackProbe
         matchList.style.maxHeight = narrowPanel ? 180 : 460;
         matchList.style.width = narrowPanel ? new StyleLength(StyleKeyword.Auto) : new StyleLength(Length.Percent(26));
         matchList.style.minWidth = narrowPanel ? 0 : 176;
-        matchList.style.paddingRight = narrowPanel ? 0 : 16;
-        matchList.style.paddingBottom = narrowPanel ? 16 : 0;
-        matchList.style.borderBottomWidth = narrowPanel ? 1 : 0;
-        matchList.style.borderBottomColor = SettingsRule;
-        matchList.style.borderRightWidth = narrowPanel ? 0 : 1;
-        matchList.style.borderRightColor = SettingsRule;
+        matchDivider.style.width = narrowPanel ? new StyleLength(StyleKeyword.Auto) : new StyleLength(1);
+        matchDivider.style.height = narrowPanel ? new StyleLength(1) : new StyleLength(StyleKeyword.Auto);
+        matchDivider.style.marginTop = matchDivider.style.marginBottom = narrowPanel ? 15.5f : 0;
+        matchDivider.style.marginLeft = matchDivider.style.marginRight = narrowPanel ? 0 : 15.5f;
         matchDetails.style.flexBasis = narrowPanel ? new StyleLength(StyleKeyword.Auto) : new StyleLength(0f);
-        matchDetails.style.marginTop = narrowPanel ? 16 : 0;
-        matchDetails.style.marginLeft = narrowPanel ? 0 : 16;
     }
 
     private void RefreshMatchUsage()
@@ -668,6 +666,11 @@ public sealed partial class MatchPlaybackProbe
                     var name = UsageModelName(model.Model);
                     var detail = i == 2 ? $"{model.Amount(model.Voice, model.MissingVoice)} 字符" :
                         $"输入 {model.Amount(model.Input, model.MissingInput)} · 输出 {model.Amount(model.Output, model.MissingOutput)} 词元";
+                    if (i == 0 && models.Length > 1 && model.Cache.HitRate is decimal rate)
+                    {
+                        var coverage = model.Cache.Measured < model.Cache.Requests ? $"（{model.Cache.Measured:N0}/{model.Cache.Requests:N0} 笔）" : "";
+                        detail += $"\n未命中 {model.Cache.Missed:N0} · 命中 {model.Cache.Read:N0}\n缓存命中率 {rate:0.0%}{coverage}";
+                    }
                     SetUsageNote(AddUsageNote(cells[0], left: true), models.Length == 1 ? name : $"{name}\n{model.Requests:N0} 次 · {detail}");
                 }
                 AddUsageText(cells[1], $"{requests:N0} 次");
@@ -1627,8 +1630,8 @@ public sealed partial class MatchPlaybackProbe
         if (settingsTab == SettingsTab.Style && rebuildPlanRead != null) return;
         if (settingsTab == SettingsTab.Style && rebuildRequested && settingsStyleEdited)
         {
-            if (runningRebuild != null || configuration.SelectedTextModel == null ||
-                configuration.SelectedVoice == null || !configuration.Enabled)
+            if (runningRebuild != null || !VoiceRebuildPlan.HasServices(configuration.SelectedTextModel, configuration.SelectedVoice) ||
+                !configuration.Enabled)
             {
                 configMessage = runningRebuild != null ? "已有重录任务，请等待它完成。" : "请先保存有效的解说和配音模型。";
                 RenderSettings();
@@ -1681,15 +1684,27 @@ public sealed partial class MatchPlaybackProbe
         var savedConfig = rebuildPlanConfig;
         rebuildPlanRead = null;
         rebuildPlanConfig = null;
-        if (settingsTab != SettingsTab.Style || !rebuildRequested) return;
-        if (completed.IsCompletedSuccessfully && ReferenceEquals(savedConfig, configuration) &&
-            completed.Result.Style == ((string)settingsDraft["commentaryStyle"]).Trim())
+        try
         {
-            CommitSettings(completed.Result);
-            return;
+            if (!completed.IsCompletedSuccessfully)
+                throw new InvalidDataException("暂时无法读取原录音库，请稍后重新确认。");
+            var plan = completed.Result;
+            var approvedDraft = new JsonObject { ["commentaryStyle"] = plan.Style };
+            var updated = savedConfig.SaveSettings(configPath, approvedDraft, saveServices: false, rebuild: plan);
+            ApplyConfiguration(updated);
+            ReadSelectedVoice();
+            if (panelOpen)
+            {
+                savedSettingsView = PluginConfiguration.EditServices(updated);
+                settingsStyleEdited = (string)settingsDraft["commentaryStyle"] != updated.CommentaryStyle;
+                rebuildRequested = false;
+            }
+            configMessage = "设置已保存，旧录音会播放到新库准备好。";
+            rebuildStatus = configMessage;
+            Record("已保存确认的重录任务。");
         }
-        configMessage = completed.IsFaulted ? "暂时无法读取原录音库，请稍后重新确认。" : "重录设置已变更，请重新确认。";
-        RenderSettings();
+        catch (Exception error) { configMessage = SettingsError(error); }
+        if (panelOpen && settingsTab == SettingsTab.Style) RenderSettings();
     }
 
     private void UpdateVoiceSaveCheck()
@@ -1721,13 +1736,13 @@ public sealed partial class MatchPlaybackProbe
     }
 
     [HideFromIl2Cpp]
-    private void CommitSettings(VoiceRebuildPlan plan = null)
+    private void CommitSettings()
     {
         try
         {
             var saveServices = settingsTab == SettingsTab.Services;
             var pendingRebuild = configuration.VoiceRebuild;
-            var updated = configuration.SaveSettings(configPath, settingsDraft, saveServices, plan);
+            var updated = configuration.SaveSettings(configPath, settingsDraft, saveServices);
             ApplyConfiguration(updated);
             ReadSelectedVoice();
             savedSettingsView = PluginConfiguration.EditServices(updated);
@@ -1743,8 +1758,9 @@ public sealed partial class MatchPlaybackProbe
                 settingsStyleEdited = false;
                 rebuildRequested = false;
             }
-            configMessage = plan != null ? "设置已保存，旧录音会播放到新库准备好。" :
-                pendingRebuild != null && updated.VoiceRebuild == null ? "设置已保存。原重录任务已取消。" : "设置已保存。";
+            configMessage = pendingRebuild != null && updated.VoiceRebuild == null
+                ? "设置已保存。原重录任务已取消。" : "设置已保存。";
+            if (pendingRebuild != null && updated.VoiceRebuild == null) rebuildStatus = "";
         }
         catch (Exception error) { configMessage = SettingsError(error); }
         RenderSettings();

@@ -315,6 +315,16 @@ internal static class SettingsCheck
         await VoiceRebuildRun.PrepareAsync(plan, starters, cache, config.SelectedVoice, Write, Synthesize, default);
         Check(writeCount == fixedWriting + 1 && synthCount == StarterDrafts.OrdinaryCount + 2,
             "Reopening a prepared rebuild must not make additional calls.");
+        var fullCache = new BaseVoiceCache(Path.Combine(root, "rebuild-full"), TimeSpan.Zero);
+        fullCache.SetGeneralCapacity(0);
+        try
+        {
+            await VoiceRebuildRun.PrepareAsync(plan, starters, fullCache, config.SelectedVoice, Write, Synthesize, default);
+            throw new Exception("A rebuild with no space was allowed to finish.");
+        }
+        catch (VoiceServiceException error) when (error.Failure == VoiceServiceFailure.Capacity) { }
+        Check(synthCount == StarterDrafts.OrdinaryCount + 2 && PluginConfiguration.Load(path).StarterLibraryKey == originalKey,
+            "A full voice library must keep old recordings active and must not send another paid synthesis request.");
         config = config.FinishVoiceRebuild(path, plan);
         Check(config.StarterLibraryKey == plan.Key && config.VoiceRebuild == null, "Only the finished rebuild should replace the old library.");
 
