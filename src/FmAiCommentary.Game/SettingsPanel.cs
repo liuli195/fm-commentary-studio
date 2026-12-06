@@ -1206,7 +1206,7 @@ public sealed partial class MatchPlaybackProbe
         var holder = new VisualElement();
         parent.Add(holder);
         var input = AddSettingsInput(holder, writer, "model", "模型名称");
-        input.value = (string)writer["modelDisplayName"] ?? input.value;
+        input.value = CatalogDisplayName(writer) ?? input.value;
         input.textInput.style.paddingRight = 30;
         Button arrow = null;
         void RequestCatalog()
@@ -1341,13 +1341,25 @@ public sealed partial class MatchPlaybackProbe
         foreach (var (input, row, key) in settingsInputs)
         {
             if (row[key].GetValue<string>() == input.value ||
-                key == "model" && (string)row["modelDisplayName"] == input.value) continue;
+                key == "model" && CatalogDisplayName(row) == input.value) continue;
             row[key] = input.value;
             if (key == "model") row.Remove("modelDisplayName");
+            if ((key is "endpoint" or "apiKey") && row.Parent == settingsDraft["textModels"] &&
+                CatalogDisplayName(row) is { } oldName)
+            {
+                var modelBox = settingsInputs.FirstOrDefault(entry => ReferenceEquals(entry.Row, row) && entry.Key == "model").Input;
+                if (modelBox != null && modelBox.value == oldName) modelBox.value = row["model"].GetValue<string>();
+                row.Remove("modelDisplayName");
+                CancelModelCatalog();
+            }
             MarkSettingsEdited(style: key == "commentaryStyle");
             if (key != "commentaryStyle") ResetConnection(ReferenceEquals(row.Parent, settingsDraft["voiceProfiles"]) ? ModelChoices.Voice : ModelChoices.Text);
         }
     }
+
+    [HideFromIl2Cpp]
+    private static string CatalogDisplayName(JsonObject row) =>
+        row["modelDisplayName"] is JsonValue name && name.TryGetValue<string>(out var value) ? value : null;
 
     private void MarkSettingsEdited(bool style = false)
     {
