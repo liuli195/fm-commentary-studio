@@ -24,12 +24,17 @@ internal static class SettingsCheck
                 first.MatchStreamingBudgetCharacters == 1000 && stored["backgroundSearch"]["enabled"].GetValue<bool>(),
                 "First launch must write complete settings, both limits, search and an editable style.");
 
-            Check((string)stored["reasoningEffort"] == "LOW", "First launch must write LOW in the actual configuration.");
+            Check((string)stored["reasoningEffort"] == "OFF", "First launch must write OFF in the actual configuration.");
             File.WriteAllText(path, """{"schemaVersion":2,"routineCommentaryIntervalSeconds":31}""");
             var upgraded = PluginConfiguration.Load(path);
             var migrated = JsonNode.Parse(File.ReadAllText(path));
-            Check((string)migrated["reasoningEffort"] == "LOW" && upgraded.RoutineCommentaryIntervalSeconds == 31,
-                "Upgrading must write LOW and preserve existing settings.");
+            Check((string)migrated["reasoningEffort"] == "OFF" && upgraded.RoutineCommentaryIntervalSeconds == 31,
+                "Upgrading must write OFF and preserve existing settings.");
+            File.WriteAllText(path, """{"schemaVersion":3,"reasoningEffort":"LOW","routineCommentaryIntervalSeconds":32}""");
+            upgraded = PluginConfiguration.Load(path);
+            migrated = JsonNode.Parse(File.ReadAllText(path));
+            Check((string)migrated["reasoningEffort"] == "OFF" && upgraded.RoutineCommentaryIntervalSeconds == 32,
+                "Upgrading a previous LOW setting must switch to OFF without changing another field.");
             migrated.AsObject().Remove("reasoningEffort");
             File.WriteAllText(path, migrated.ToJsonString());
             try { PluginConfiguration.Load(path); throw new Exception("A current configuration omitted its reasoning effort."); }
@@ -90,11 +95,10 @@ internal static class SettingsCheck
                 var sent = format switch
                 {
                     ModelChoice.Responses => (string)body["reasoning"]?["effort"],
-                    ModelChoice.AnthropicMessages => (string)body["output_config"]?["effort"],
-                    _ => (string)body["reasoning_effort"]
+                    _ => (string)body["thinking"]?["type"]
                 };
-                Check(sent == "low" && (string)body["thinking"]?["type"] != "disabled",
-                    "Configured LOW must travel to the model's real request field.");
+                Check(sent == (format == ModelChoice.Responses ? "none" : "disabled"),
+                    "Configured OFF must travel to the model's real request field.");
                 return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(answer) };
             }));
             var client = new TextModelClient(http);
@@ -102,6 +106,25 @@ internal static class SettingsCheck
             var probe = new ModelConnectionTest(ModelChoices.Text, client, null);
             await probe.TestAsync((JsonObject)PluginConfiguration.EditServices(config)["textModels"][0], config.ReasoningEffort);
             Check(count == 2 && probe.Status == "连接成功", "The F8 connection probe must request the same effort.");
+        }
+        foreach (var (model, format, field, level) in new[]
+        {
+            ("gpt-6.1-terra", ModelChoice.Responses, "reasoning", "none"),
+            ("openai/gpt-5.5", ModelChoice.ChatCompletions, "reasoning_effort", "none"),
+            ("gpt-6.1-sol", ModelChoice.Responses, "reasoning", "low"),
+            ("gpt-6.2-sol", ModelChoice.Responses, "reasoning", "low"),
+            ("claude-opus-4-8", ModelChoice.AnthropicMessages, "thinking", "disabled"),
+            ("claude-haiku-5-5", ModelChoice.AnthropicMessages, "thinking", "disabled"),
+            ("claude-opus-5-5", ModelChoice.AnthropicMessages, "thinking", "adaptive"),
+            ("claude-sonnet-5-5", ModelChoice.AnthropicMessages, "thinking", "between_tools")
+        })
+        {
+            var payload = new JsonObject();
+            TextModelClient.SetReasoning(model, format, PluginConfiguration.DefaultReasoningEffort,
+                (key, value) => payload[key] = JsonSerializer.SerializeToNode(value));
+            var sent = field is "thinking" ? (string)payload[field]?["type"] :
+                field is "reasoning" ? (string)payload[field]?["effort"] : (string)payload[field];
+            Check(sent == level, $"{model}: use the provider's accepted OFF or fallback value.");
         }
         const string timedBody = """
                 data: {"type":"response.created","response":{}}
@@ -151,6 +174,53 @@ internal static class SettingsCheck
         var compatibleWriter = new TextModelClient(compatibleHttp, report: line => diagnostic += line);
         Check(await compatibleWriter.WriteAsync(unsupported, "只答好") == "好" && diagnostic.Contains("未确认支持"),
             "Unsupported effort must be reported without breaking an existing model.");
+
+        const string complete = """{"status":"completed","output":[{"type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"好"}]}]}""";
+        var attempts = new List<JsonObject>();
+        using var fallbackHttp = new HttpClient(new TestHttpHandler(async request =>
+        {
+            var body = JsonNode.Parse(await request.Content.ReadAsStringAsync()).AsObject();
+            attempts.Add(body);
+            if (body["reasoning"] != null)
+                return new HttpResponseMessage(HttpStatusCode.BadRequest) { Content = new StringContent(
+                    """{"error":{"param":"reasoning.effort","message":"This model does not support reasoning effort none."}}""") };
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(complete) };
+        }));
+        var alias = new ModelChoice("alias", "alias", new JsonObject
+        {
+            ["model"] = "proxied-test-alias", ["apiType"] = ModelChoice.Responses, ["endpoint"] = "https://proxy.example.invalid/responses"
+        });
+        var fallbackWriter = new TextModelClient(fallbackHttp);
+        Check(await fallbackWriter.WriteAsync(alias, "同一份指令") == "好" &&
+            await fallbackWriter.WriteAsync(alias, "下一次指令") == "好" && attempts.Count == 3 &&
+            (string)attempts[0]["reasoning"]?["effort"] == "none" && attempts[1]["reasoning"] == null && attempts[2]["reasoning"] == null,
+            "An explicit refusal to turn off thinking must retry once and remember the compatible path.");
+        attempts[0].Remove("reasoning");
+        Check(JsonNode.DeepEquals(attempts[0], attempts[1]), "The compatibility retry must preserve the complete request apart from thinking.");
+
+        foreach (var (status, parameter) in new[] { (HttpStatusCode.BadRequest, "input"), (HttpStatusCode.TooManyRequests, "reasoning.effort") })
+        {
+            var rejectedCount = 0;
+            using var rejectedHttp = new HttpClient(new TestHttpHandler(_ =>
+            {
+                rejectedCount++;
+                return Task.FromResult(new HttpResponseMessage(status) { Content = new StringContent(
+                    JsonSerializer.Serialize(new { error = new { param = parameter, message = "Unsupported parameter reasoning.effort none." } })) });
+            }));
+            var other = new ModelChoice("other", "other", new JsonObject
+            {
+                ["model"] = "another-test-model", ["apiType"] = ModelChoice.Responses, ["endpoint"] = "https://other.example.invalid/responses"
+            });
+            try
+            {
+                await new TextModelClient(rejectedHttp).WriteAsync(other, "只答好");
+                throw new Exception("An unrelated rejection was unexpectedly accepted.");
+            }
+            catch (TextModelRejection error)
+            {
+                Check(error.StatusCode == status && rejectedCount == 1, "An unrelated failure must not trigger a second request.");
+            }
+        }
     }
 
     private static void CheckPersonalVoiceSaving(string path)

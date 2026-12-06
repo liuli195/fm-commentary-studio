@@ -98,7 +98,8 @@ internal static class ModelConnectionCheck
             if (field != null)
                 Check((int?)body[field] is >= 16 and <= 256, $"连接测试需使用服务的输出上限 {format} {field}");
             else
-                Check(body.Count == 2, "自填聊天服务只接收通用请求字段");
+                Check(body.Count == 3 && (string)body["reasoning_effort"] == "none",
+                    "自填聊天服务使用通用请求字段并尝试关闭思考");
         }
     }
 

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -83,9 +84,7 @@ internal sealed class TextModelClient
             !Uri.TryCreate(choice.Endpoint, UriKind.Absolute, out var endpoint) ||
             endpoint.Scheme is not ("https" or "http"))
             throw new InvalidDataException("请在配置中填好写词地址和模型名。");
-        using var request = new HttpRequestMessage(HttpMethod.Post, endpoint);
         var anthropic = choice.ApiType == ModelChoice.AnthropicMessages;
-        Authorize(request, choice.ApiType, choice.ApiKey);
         const int testOutputLimit = 256;
         var messages = promptParts ?? new[] { prompt };
         var payload = new Dictionary<string, object> { ["model"] = choice.Model };
@@ -106,47 +105,109 @@ internal sealed class TextModelClient
             default:
                 throw new InvalidDataException("请在模型配置中选择支持的接口类型。");
         }
-        SetReasoning(choice.Model, choice.ApiType, choice.ReasoningEffort, (name, value) => payload[name] = value, report);
-        request.Content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json");
-        return await SendWithUsageAsync(http, request, choice.ApiType,
-            beginUsage?.Invoke(connectionTest || backgroundWork, choice.Model, connectionTest ? null : matchId), cancellation,
-            (response, _) => new TextModelRejection(choice, response.StatusCode),
-            (root, output) => ReadLine(choice.ApiType, root, output, connectionTest), explainCancellation, finishSentRequest,
-            formatTiming: choice.ApiType == ModelChoice.Responses ? report : null).ConfigureAwait(false);
+        return await WithReasoningFallback(endpoint.AbsoluteUri, choice.Model, choice.ApiType, report, async apply =>
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Post, endpoint);
+            Authorize(request, choice.ApiType, choice.ApiKey);
+            var body = new Dictionary<string, object>(payload);
+            var off = apply && SetReasoning(choice.Model, choice.ApiType, choice.ReasoningEffort, (name, value) => body[name] = value, report);
+            request.Content = new StringContent(JsonSerializer.Serialize(body), Encoding.UTF8, "application/json");
+            return await SendWithUsageAsync(http, request, choice.ApiType,
+                beginUsage?.Invoke(connectionTest || backgroundWork, choice.Model, connectionTest ? null : matchId), cancellation,
+                (response, root) => off && RejectsReasoningOff(response, root)
+                    ? new ReasoningOffRejected() : new TextModelRejection(choice, response.StatusCode),
+                (root, output) => ReadLine(choice.ApiType, root, output, connectionTest), explainCancellation, finishSentRequest,
+                formatTiming: choice.ApiType == ModelChoice.Responses ? report : null).ConfigureAwait(false);
+        }).ConfigureAwait(false);
     }
 
-    internal static void SetReasoning(string model, string format, string configuredEffort,
+    internal sealed class ReasoningOffRejected : InvalidOperationException { }
+
+    private static readonly ConcurrentDictionary<(string Endpoint, string Model, string Format), byte> reasoningOffRejected = new();
+
+    internal static async Task<T> WithReasoningFallback<T>(string endpoint, string model, string format, Action<string> report, Func<bool, Task<T>> send)
+    {
+        var key = (endpoint, model, format);
+        var apply = !reasoningOffRejected.ContainsKey(key);
+        try { return await send(apply).ConfigureAwait(false); }
+        catch (ReasoningOffRejected) when (apply)
+        {
+            reasoningOffRejected.TryAdd(key, 0);
+            report?.Invoke($"模型 {model} 拒绝关闭思考，改用接口兼容设置。");
+            return await send(false).ConfigureAwait(false);
+        }
+    }
+
+    internal static bool RejectsReasoningOff(HttpResponseMessage response, JsonElement root)
+    {
+        if ((int)response.StatusCode is not (400 or 422) || root.ValueKind != JsonValueKind.Object ||
+            !root.TryGetProperty("error", out var error) || error.ValueKind != JsonValueKind.Object)
+            return false;
+        var parameter = ResponsesProtocol.StringAt(error, "param")?.ToLowerInvariant();
+        var code = ResponsesProtocol.StringAt(error, "code")?.ToLowerInvariant();
+        var message = ResponsesProtocol.StringAt(error, "message")?.ToLowerInvariant() ?? "";
+        var named = parameter is "reasoning" or "reasoning.effort" or "reasoning_effort" or "thinking" or "thinking.type";
+        var rejected = code is "unsupported_parameter" or "unsupported_value" or "unknown_parameter" or "invalid_value" ||
+            message.Contains("not supported") || message.Contains("does not support") || message.Contains("unsupported") ||
+            message.Contains("not allowed") || message.Contains("cannot be disabled") ||
+            message.Contains("can't be disabled") || message.Contains("extra inputs are not permitted");
+        if (named) return rejected || message.Contains("must be");
+        if (!string.IsNullOrEmpty(parameter)) return false;
+        var mentionsControl = message.Contains("reasoning.effort") || message.Contains("reasoning_effort") ||
+            message.Contains("thinking.type") || message.Contains("thinking");
+        return rejected && mentionsControl && (message.Contains("none") || message.Contains("disabled") ||
+            code == "unsupported_parameter" || message.Contains("unsupported parameter"));
+    }
+
+    internal static bool SetReasoning(string model, string format, string configuredEffort,
         Action<string, object> set, Action<string> report = null)
     {
         var name = model.Split('/')[^1].ToLowerInvariant();
-        var deepSeek = name is "deepseek-flash" or "deepseek-v4-pro";
-        var openAi = !name.Contains("-chat", StringComparison.Ordinal) &&
-            !(name.StartsWith("gpt-5", StringComparison.Ordinal) && name.Contains("-pro", StringComparison.Ordinal)) &&
-            (name.StartsWith("gpt-5", StringComparison.Ordinal) || name.StartsWith("gpt-6", StringComparison.Ordinal) ||
-             name == "o3" || name.StartsWith("o3-mini", StringComparison.Ordinal) || name.StartsWith("o4-mini", StringComparison.Ordinal));
-        var claude = name.StartsWith("claude-opus-4-5", StringComparison.Ordinal) ||
-            name.StartsWith("claude-opus-4-6", StringComparison.Ordinal) ||
-            name.StartsWith("claude-sonnet-4-6", StringComparison.Ordinal) ||
-            name.StartsWith("claude-opus-4-7", StringComparison.Ordinal) ||
-            name.StartsWith("claude-opus-4-8", StringComparison.Ordinal) ||
-            name.StartsWith("claude-opus-5", StringComparison.Ordinal) ||
-            name.StartsWith("claude-sonnet-5", StringComparison.Ordinal) ||
-            name.StartsWith("claude-haiku-5", StringComparison.Ordinal) ||
-            name.StartsWith("claude-fable-5", StringComparison.Ordinal) ||
-            name.StartsWith("claude-mythos-5", StringComparison.Ordinal);
-        var effort = configuredEffort.ToLowerInvariant();
-        if (format == ModelChoice.Responses && (deepSeek || openAi))
-            set("reasoning", new { effort });
-        else if (format == ModelChoice.ChatCompletions && (deepSeek || openAi))
-            set("reasoning_effort", effort);
-        else if (format == ModelChoice.AnthropicMessages && (deepSeek || claude))
+        if (configuredEffort != "OFF") return false;
+        bool InFamily(string family) => name == family || name.StartsWith(family + "-", StringComparison.Ordinal);
+        var deepSeek = name is "deepseek-flash" or "deepseek-v4-pro" or "deepseek-v4-flash" or "deepseek-v4-flash-vision-exp";
+        if (format == ModelChoice.AnthropicMessages)
         {
-            set("output_config", new { effort });
-            if (claude && !name.StartsWith("claude-opus-4-5", StringComparison.Ordinal))
+            if (InFamily("claude-opus-5-5") || InFamily("claude-fable-5") || InFamily("claude-mythos-5"))
+            {
                 set("thinking", new { type = "adaptive" });
+                set("output_config", new { effort = "low" });
+                report?.Invoke($"模型 {model} 必须思考，沿用低思考强度。");
+                return false;
+            }
+            if (InFamily("claude-sonnet-5-5"))
+            {
+                set("thinking", new { type = "between_tools" });
+                report?.Invoke($"模型 {model} 仅能关闭答复前的思考，保留工具调用之间的思考。");
+                return true;
+            }
+            set("thinking", new { type = "disabled" });
+            return true;
         }
-        else
+        if (format is not (ModelChoice.Responses or ModelChoice.ChatCompletions)) return false;
+        if (InFamily("gpt-4") || name.StartsWith("gpt-4.", StringComparison.Ordinal) ||
+            name.StartsWith("gpt-4o", StringComparison.Ordinal) ||
+            name.StartsWith("gpt-", StringComparison.Ordinal) && name.Contains("-chat", StringComparison.Ordinal) ||
+            name.StartsWith("gpt-5", StringComparison.Ordinal) && name.Contains("-pro", StringComparison.Ordinal) ||
+            InFamily("gemini-2.5-pro") || name.StartsWith("gemini-3", StringComparison.Ordinal) || name.StartsWith("gemini-4", StringComparison.Ordinal))
+        {
             report?.Invoke($"模型 {model} 在当前接口未确认支持思考强度，沿用兼容请求。");
+            return false;
+        }
+        if (deepSeek && format == ModelChoice.ChatCompletions)
+        {
+            set("thinking", new { type = "disabled" });
+            return true;
+        }
+        var requiresThinking = InFamily("gpt-6-astra") || InFamily("gpt-6.1-sol") ||
+            InFamily("gpt-6.2-astra") || InFamily("gpt-6.2-sol") ||
+            InFamily("gpt-5-codex") || InFamily("gpt-5.1-codex") || InFamily("gpt-5.2-codex") || InFamily("gpt-5.3-codex") ||
+            InFamily("gpt-5") || InFamily("o3") || InFamily("o4-mini");
+        var effort = requiresThinking ? "low" : "none";
+        if (requiresThinking) report?.Invoke($"模型 {model} 必须思考，沿用低思考强度。");
+        if (format == ModelChoice.Responses) set("reasoning", new { effort });
+        else set("reasoning_effort", effort);
+        return !requiresThinking;
     }
 
     internal static void Authorize(HttpRequestMessage request, string format, string key)

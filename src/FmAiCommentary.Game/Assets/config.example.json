@@ -1,6 +1,6 @@
 {
-  "schemaVersion": 3,
-  "reasoningEffort": "LOW",
+  "schemaVersion": 4,
+  "reasoningEffort": "OFF",
   "enabled": true,
   "routineCommentaryIntervalSeconds": 18,
   "stateOfPlayIntervalSeconds": 25,

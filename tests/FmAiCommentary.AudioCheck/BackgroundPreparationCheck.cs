@@ -352,11 +352,11 @@ internal static class BackgroundPreparationCheck
             var effort = format switch
             {
                 ModelChoice.Responses => (string)input["reasoning"]?["effort"],
-                ModelChoice.AnthropicMessages => (string)input["output_config"]?["effort"],
-                _ => (string)input["reasoning_effort"]
+                _ => (string)input["thinking"]?["type"]
             };
-            if (input["tools"] != null || effort != "low" || !input.ToJsonString().Contains("organizingGuidance"))
-                throw new InvalidDataException("The organizer must take the cached offline route with LOW when native search fails.");
+            if (input["tools"] != null || effort != (format == ModelChoice.Responses ? "none" : "disabled") ||
+                !input.ToJsonString().Contains("organizingGuidance"))
+                throw new InvalidDataException("The organizer must take the cached offline route with OFF when native search fails.");
             const string result = """{"players":[{"action":"remove","id":"prior-player"},{"action":"add","id":"new-player","subject":"21","topic":"履历","text":"过去曾为旧俱乐部出场8次。","source":"game"}],"teams":[{"action":"remove","id":"prior-team"},{"action":"add","id":"new-team","subject":"甲队","topic":"旧资料","text":"有一条新的存档通用背景。","source":"game"}],"competitions":[],"general":["new-team"],"byPlayer":{"21":["new-player"]}}""";
             object reply = format switch
             {

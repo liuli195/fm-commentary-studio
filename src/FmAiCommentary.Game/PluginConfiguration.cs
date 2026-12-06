@@ -102,7 +102,7 @@ internal sealed class PluginConfiguration
         Enabled = Read<bool>(root, "enabled");
         ReasoningEffort = Read<string>(root, "reasoningEffort");
         if (ReasoningEffort != DefaultReasoningEffort)
-            throw new InvalidDataException("reasoningEffort 必须为 LOW。");
+            throw new InvalidDataException($"reasoningEffort 必须为 {DefaultReasoningEffort}。");
         RoutineCommentaryIntervalSeconds = ReadInterval(root, "routineCommentaryIntervalSeconds");
         StateOfPlayIntervalSeconds = ReadInterval(root, "stateOfPlayIntervalSeconds");
         TacticalAnalysisIntervalSeconds = ReadInterval(root, "tacticalAnalysisIntervalSeconds");
@@ -275,6 +275,8 @@ internal sealed class PluginConfiguration
             throw new InvalidDataException("配置文件版本无法识别。");
         if (version == currentVersion)
             Read<string>(root, "reasoningEffort");
+        if (version == 3 && Read<string>(root, "reasoningEffort") == "LOW")
+            root["reasoningEffort"] = Copy(Defaults["reasoningEffort"]);
         root["schemaVersion"] = currentVersion;
         if (old)
         {
