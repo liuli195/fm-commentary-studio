@@ -145,7 +145,7 @@ internal static class BackgroundPreparationCheck
                     new { type = "web_search_call", status = failure ? "failed" : "completed", action = new { type = "search", sources } },
                     new { type = "message", status = "completed", role = "assistant", content = new[] { new { type = "output_text", text = result } } } } },
                 ModelChoice.ChatCompletions => new { choices = new[] { new { finish_reason = !isFlashSearch && unfinished != null ? unfinished : "stop", message = new { role = "assistant",
-                    content = result, server_tool_calls = supportsSearch ? new object[] { new { calls = new[] { new { type = "deepseek_web_search", kind = "search",
+                    content = result, server_tool_calls = supportsSearch ? new object[] { new { calls = new[] { new { type = "deepseek_web_search", kind = "deep_search", action = new { type = "search" },
                         status = failure ? "failed" : "completed", sources } } } } : Array.Empty<object>() } } } },
                 _ => new { type = "message", role = "assistant", stop_reason = !isFlashSearch && unfinished != null ? unfinished : "end_turn", usage = new { server_tool_use = new { tool_search = 3, web_search_requests = 2 } }, content = new object[] {
                     new { type = "server_tool_use", name = "web_search" },

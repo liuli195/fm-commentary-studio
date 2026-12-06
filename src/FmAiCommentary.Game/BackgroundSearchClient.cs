@@ -95,7 +95,7 @@ internal sealed class BackgroundSearchClient
                     {
                         ModelChoice.Responses => items.Count(x => StringAt(x, "type") == "web_search_call" &&
                             x.TryGetProperty("action", out var act) && StringAt(act, "type") == "search"),
-                        ModelChoice.ChatCompletions => messageCalls.Count(x => StringAt(x, "status") == "completed"),
+                        ModelChoice.ChatCompletions => messageCalls.Count(x => StringAt(x, "status") == "completed" && IsFlashSearchAction(x)),
                         _ => Math.Max(results.Length, blocks.Count(x => StringAt(x, "type") == "server_tool_use" &&
                             StringAt(x, "name") is "web_search" or "deepseek_web_search"))
                     };
@@ -331,7 +331,8 @@ internal sealed class BackgroundSearchClient
                 .SelectMany(x => OptionalArray(x, "content")).Where(x => StringAt(x, "type") == "web_search_result"),
             ModelChoice.ChatCompletions => OptionalArray(root, "choices").Take(1).Where(x => x.TryGetProperty("message", out _))
                 .SelectMany(x => FlashChatCalls(x.GetProperty("message"))).Where(x => StringAt(x, "status") == "completed")
-                .SelectMany(x => OptionalArray(x, "sources")),
+                .SelectMany(x => x.TryGetProperty("page", out var page) && page.ValueKind == JsonValueKind.Object
+                    ? new[] { page }.Concat(OptionalArray(x, "sources")) : OptionalArray(x, "sources")),
             _ => (items ?? Array.Empty<JsonElement>()).Where(x => StringAt(x, "type") == "web_search_call" &&
                 StringAt(x, "status") == "completed" && x.TryGetProperty("action", out _))
                 .SelectMany(x => StringAt(x.GetProperty("action"), "type") == "open_page" ? new[] { x.GetProperty("action") }.AsEnumerable() :
@@ -355,7 +356,13 @@ internal sealed class BackgroundSearchClient
 
     private static IEnumerable<JsonElement> FlashChatCalls(JsonElement message) =>
         OptionalArray(message, "server_tool_calls").SelectMany(step => OptionalArray(step, "calls"))
-            .Where(call => StringAt(call, "type") == "deepseek_web_search" && StringAt(call, "kind") == "search");
+            .Where(call => StringAt(call, "type") == "deepseek_web_search" &&
+                (IsFlashSearchAction(call) || StringAt(call, "kind") == "deep_search" &&
+                 call.TryGetProperty("action", out var action) && StringAt(action, "type") == "open_page"));
+
+    private static bool IsFlashSearchAction(JsonElement call) =>
+        StringAt(call, "kind") == "search" || StringAt(call, "kind") == "deep_search" &&
+        call.TryGetProperty("action", out var action) && StringAt(action, "type") == "search";
 
     private static IEnumerable<JsonElement> OptionalArray(JsonElement root, string name) =>
         root.ValueKind == JsonValueKind.Object && root.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.Array
