@@ -104,12 +104,13 @@ internal sealed class BackgroundSearchClient
             using var request = new HttpRequestMessage(HttpMethod.Post, settings.WriterEndpoint);
             TextModelClient.Authorize(request, settings.ApiType, settings.Key);
             var body = BuildRequest(settings, system, input, search);
-            var off = apply && TextModelClient.SetReasoning(settings.Model, settings.ApiType, settings.ReasoningEffort ?? PluginConfiguration.DefaultReasoningEffort,
-                (name, value) => body[name] = JsonSerializer.SerializeToNode(value), report);
+            var offField = apply ? TextModelClient.SetReasoning(settings.Model, settings.ApiType,
+                settings.ReasoningEffort ?? PluginConfiguration.DefaultReasoningEffort,
+                (name, value) => body[name] = JsonSerializer.SerializeToNode(value), report) : null;
             request.Content = new StringContent(body.ToJsonString(), Encoding.UTF8, "application/json");
             return await TextModelClient.SendWithUsageAsync(http, request, settings.ApiType,
                 beginUsage?.Invoke(true, settings.Model, scope.UsageMatchId), token,
-                (response, root) => off && TextModelClient.RejectsReasoningOff(response, root)
+                (response, root) => TextModelClient.RejectsReasoningOff(response, root, offField)
                     ? new TextModelClient.ReasoningOffRejected() : RejectSearch(response, root),
                 (root, output) =>
                 {

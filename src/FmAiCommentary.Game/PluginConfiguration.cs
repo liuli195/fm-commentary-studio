@@ -275,7 +275,7 @@ internal sealed class PluginConfiguration
             throw new InvalidDataException("配置文件版本无法识别。");
         if (version == currentVersion)
             Read<string>(root, "reasoningEffort");
-        if (version == 3 && Read<string>(root, "reasoningEffort") == "LOW")
+        if (version < currentVersion && root.ContainsKey("reasoningEffort") && Read<string>(root, "reasoningEffort") == "LOW")
             root["reasoningEffort"] = Copy(Defaults["reasoningEffort"]);
         root["schemaVersion"] = currentVersion;
         if (old)

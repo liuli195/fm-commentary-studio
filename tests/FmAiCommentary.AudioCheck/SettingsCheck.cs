@@ -35,6 +35,11 @@ internal static class SettingsCheck
             migrated = JsonNode.Parse(File.ReadAllText(path));
             Check((string)migrated["reasoningEffort"] == "OFF" && upgraded.RoutineCommentaryIntervalSeconds == 32,
                 "Upgrading a previous LOW setting must switch to OFF without changing another field.");
+            File.WriteAllText(path, """{"schemaVersion":3,"routineCommentaryIntervalSeconds":33}""");
+            upgraded = PluginConfiguration.Load(path);
+            migrated = JsonNode.Parse(File.ReadAllText(path));
+            Check((string)migrated["reasoningEffort"] == "OFF" && upgraded.RoutineCommentaryIntervalSeconds == 33,
+                "An older configuration that omitted reasoning must receive the new default.");
             migrated.AsObject().Remove("reasoningEffort");
             File.WriteAllText(path, migrated.ToJsonString());
             try { PluginConfiguration.Load(path); throw new Exception("A current configuration omitted its reasoning effort."); }
@@ -177,35 +182,73 @@ internal static class SettingsCheck
 
         const string complete = """{"status":"completed","output":[{"type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"好"}]}]}""";
         var attempts = new List<JsonObject>();
+        var initialMatch = Guid.NewGuid();
+        var nextMatch = Guid.NewGuid();
+        var activeMatch = initialMatch;
+        var billedMatches = new List<Guid?>();
         using var fallbackHttp = new HttpClient(new TestHttpHandler(async request =>
         {
             var body = JsonNode.Parse(await request.Content.ReadAsStringAsync()).AsObject();
             attempts.Add(body);
             if (body["reasoning"] != null)
+            {
+                activeMatch = nextMatch;
                 return new HttpResponseMessage(HttpStatusCode.BadRequest) { Content = new StringContent(
-                    """{"error":{"param":"reasoning.effort","message":"This model does not support reasoning effort none."}}""") };
+                    """{"error":{"code":"unsupported_parameter","message":"Unsupported parameter: 'reasoning'."}}""") };
+            }
             return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(complete) };
         }));
         var alias = new ModelChoice("alias", "alias", new JsonObject
         {
             ["model"] = "proxied-test-alias", ["apiType"] = ModelChoice.Responses, ["endpoint"] = "https://proxy.example.invalid/responses"
         });
-        var fallbackWriter = new TextModelClient(fallbackHttp);
+        var fallbackWriter = new TextModelClient(fallbackHttp, (explicitMatch, _, matchId) =>
+        {
+            var owner = explicitMatch ? matchId : activeMatch;
+            billedMatches.Add(owner);
+            return new RecordTextDispatch(Guid.NewGuid(), () => (_, _, _, _, _) => { }, _ => { }, owner);
+        });
         Check(await fallbackWriter.WriteAsync(alias, "同一份指令") == "好" &&
             await fallbackWriter.WriteAsync(alias, "下一次指令") == "好" && attempts.Count == 3 &&
             (string)attempts[0]["reasoning"]?["effort"] == "none" && attempts[1]["reasoning"] == null && attempts[2]["reasoning"] == null,
             "An explicit refusal to turn off thinking must retry once and remember the compatible path.");
         attempts[0].Remove("reasoning");
         Check(JsonNode.DeepEquals(attempts[0], attempts[1]), "The compatibility retry must preserve the complete request apart from thinking.");
+        Check(billedMatches.SequenceEqual(new Guid?[] { initialMatch, initialMatch, nextMatch }),
+            "A retry must belong to the same match even if the game advances.");
 
-        foreach (var (status, parameter) in new[] { (HttpStatusCode.BadRequest, "input"), (HttpStatusCode.TooManyRequests, "reasoning.effort") })
+        var backgroundRequests = 0;
+        using var compatibleBackground = new HttpClient(new TestHttpHandler(async request =>
+        {
+            backgroundRequests++;
+            var body = JsonNode.Parse(await request.Content.ReadAsStringAsync());
+            Check(body["reasoning"] == null, "Background preparation must reuse the writer's compatibility result.");
+            var result = """{"players":[],"teams":[],"competitions":[],"general":[],"byPlayer":{}}""";
+            var envelope = new { status = "completed", output = new[] { new { type = "message", role = "assistant", status = "completed",
+                content = new[] { new { type = "output_text", text = result } } } } };
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(envelope)) };
+        }));
+        await new BackgroundSearchClient(compatibleBackground).Organize(
+            BackgroundScope.For(null, "2026-12-06", Array.Empty<MatchPlayer>(), null), Array.Empty<LibraryEntry>(),
+            new BackgroundSearchSettings(alias.Model, "test", "https://PROXY.example.invalid:443/responses", ModelChoice.Responses),
+            DateTime.UtcNow, _ => { }, CancellationToken.None);
+        Check(backgroundRequests == 1, "Equivalent gateway addresses must share the compatibility result.");
+
+        foreach (var (status, parameter, message) in new[]
+        {
+            (HttpStatusCode.BadRequest, "input", "Unsupported parameter reasoning.effort none."),
+            (HttpStatusCode.TooManyRequests, "reasoning.effort", "Unsupported parameter reasoning.effort none."),
+            (HttpStatusCode.BadRequest, (string)null, "Unsupported parameter: tools. Supported parameters include reasoning_effort (none, low)."),
+            (HttpStatusCode.BadRequest, (string)null, "Unsupported parameter: thinking_tool."),
+            (HttpStatusCode.BadRequest, "thinking", "Unsupported parameter: thinking.")
+        })
         {
             var rejectedCount = 0;
             using var rejectedHttp = new HttpClient(new TestHttpHandler(_ =>
             {
                 rejectedCount++;
                 return Task.FromResult(new HttpResponseMessage(status) { Content = new StringContent(
-                    JsonSerializer.Serialize(new { error = new { param = parameter, message = "Unsupported parameter reasoning.effort none." } })) });
+                    JsonSerializer.Serialize(new { error = new { param = parameter, code = "unsupported_parameter", message } })) });
             }));
             var other = new ModelChoice("other", "other", new JsonObject
             {
