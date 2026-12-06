@@ -27,9 +27,10 @@ if (args.Length == 1 && args[0] is "--cache-replay-samples" or "--cache-replay-s
     return;
 }
 
-if (args.Length == 2 && args[0] is "--check-cache-replay-replies" or "--check-cache-background-preservation")
+if (args.Length == 2 && args[0] is "--check-cache-replay-replies" or "--check-cache-background-preservation" or "--check-cache-fixture-switch-replies")
 {
-    await CacheReplaySamples.CheckReplies(args[1], args[0] == "--check-cache-background-preservation");
+    await CacheReplaySamples.CheckReplies(args[1], args[0] == "--check-cache-background-preservation",
+        fixtureSwitch: args[0] == "--check-cache-fixture-switch-replies");
     return;
 }
 

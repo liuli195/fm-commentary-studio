@@ -32,7 +32,8 @@ internal static class CacheReplaySamples
         var materials = new MatchBackgroundMaterials(Array.Empty<SavedMatchFact>(), Array.Empty<BackgroundFact>())
         { Selected = new[] { general, career } };
         var saved = new SavedMatchHistory("2026-11-03",
-            new[] { new SavedLeagueAppearance(3, 71, "东港队", 7, 2025) },
+            new[] { new SavedLeagueAppearance(3, 71, "东港队", 7, 2025),
+                new SavedLeagueAppearance(2, 72, "临海队", 12, 2025), new SavedLeagueAppearance(4, 73, "石港队", 15, 2025) },
             new[] { new SavedPersonIdentity(3, "周淮", "2000-01-02") });
 
         static void Check(bool condition, string message)
@@ -119,8 +120,11 @@ internal static class CacheReplaySamples
                 JsonNode body = null;
                 var scope = BackgroundScope.For(names, "2026-11-07", players.Select(p => p with { KnownRealPlayer = true }).ToArray(), saved)
                     with { SavedFacts = saved.For("2026-11-07", players) };
+                var existing = BackgroundLibrary.Objects(scope).Where(group => group.Key is "team" or "competition")
+                    .SelectMany(group => group.Value.Select(subject => new LibraryEntry(group.Key + "/" + subject, group.Key,
+                        subject, "已查证资料", "web", "球队档案", "https://example.org/archive", null, null, null, null, "long", Now, Now, null))).ToArray();
                 using var http = Capture("背景整理", format, 0, EmptyRevision, null, request => body = request, nativeBackground: true);
-                await new BackgroundSearchClient(http).Organize(scope, Array.Empty<LibraryEntry>(),
+                await new BackgroundSearchClient(http).Organize(scope, existing,
                     new BackgroundSearchSettings("deepseek-flash", "sample-only", endpoint, format), Now, _ => { }, CancellationToken.None);
                 var input = format == ModelChoice.Responses ? body["input"][0]["content"][0]["text"] : body["messages"].AsArray().Last()["content"];
                 var rules = format == ModelChoice.Responses ? body["instructions"] : format == ModelChoice.AnthropicMessages
@@ -129,7 +133,7 @@ internal static class CacheReplaySamples
             }
 
             var firstBackground = await Organize(teams, nextRoster);
-            var nextBackground = await Organize(nextTeams, nextRoster);
+            var nextBackground = await Organize(nextTeams, correctedRoster.Append(nextRoster[^1]).ToArray());
             Check(firstBackground.Rules == nextBackground.Rules && firstBackground.Rules.Contains("本场名单中的球员为曾效力") &&
                 !firstBackground.Input["organizingGuidance"].GetValue<string>().Contains("本场名单中的球员为曾效力") &&
                 firstBackground.Input.Last().Key == "match", $"{format}: keep standing guidance ahead of varying match and web facts.");
@@ -137,6 +141,13 @@ internal static class CacheReplaySamples
                 JsonNode.DeepEquals(firstBackground.Input["homeSaved"], nextBackground.Input["homeSaved"]) &&
                 nextBackground.Input["homeSaved"].AsArray().Any(row => row["球员"].GetValue<string>() == "周淮"),
                 $"{format}: keep unchanged archive data before the opponent.");
+            Check(firstBackground.Input["sharedExisting"].AsArray().Count == 2 &&
+                JsonNode.DeepEquals(firstBackground.Input["sharedExisting"], nextBackground.Input["sharedExisting"]) &&
+                firstBackground.Input["existing"].AsArray().Single()["subject"].GetValue<string>() == "峰林竞技" &&
+                nextBackground.Input["existing"].AsArray().Single()["subject"].GetValue<string>() == "海湾竞技" &&
+                firstBackground.Input["saved"].AsArray().Single()["球员"].GetValue<string>() == "许安" &&
+                nextBackground.Input["saved"].AsArray().Single()["球员"].GetValue<string>() == "莫平",
+                $"{format}: keep stable and changing library facts once, attached to their original subjects.");
             var backgroundInput = nextBackground.Input.ToJsonString(Json);
             Check(backgroundInput.Contains("海湾竞技") && backgroundInput.Contains("周淮"), $"{format}: keep opponent and roster.");
             Check(backgroundInput.Contains("东港队"), $"{format}: keep saved history.");
@@ -147,7 +158,7 @@ internal static class CacheReplaySamples
         }
     }
 
-    internal static Task CheckReplies(string path, bool requireBackgroundPreservation)
+    internal static Task CheckReplies(string path, bool requireBackgroundPreservation, bool fixtureSwitch = false)
     {
         using var replies = JsonDocument.Parse(File.ReadAllText(path));
         var recorded = replies.RootElement.EnumerateArray().ToDictionary(
@@ -156,7 +167,7 @@ internal static class CacheReplaySamples
         if (requireBackgroundPreservation && (recorded.Count != Formats.Length ||
             Formats.Any(format => !recorded.ContainsKey(("背景整理", format, 3)))))
             throw new InvalidDataException("Pass the three recorded background replies for fixture index 3.");
-        return Run(true, recorded, requireBackgroundPreservation);
+        return Run(true, recorded, requireBackgroundPreservation, nativeBackground: fixtureSwitch, fixtureSwitch: fixtureSwitch);
     }
 
     internal static async Task Run(bool optimized,
@@ -251,11 +262,11 @@ internal static class CacheReplaySamples
                     var written = await tactical.WriteAsync(new TextModelClient(http), choice, frame, e.Clock < 11250 ? "上半场" : "下半场",
                         currentTeams, players, highlight: highlight, matchDate: changedOpponent ? "2026-11-14" : "2026-11-07", materials: materials);
                     if (replies != null)
-                        Console.WriteLine(JsonSerializer.Serialize(new { kind = "写词", format, index = i, usable = written != null, text = written?.Text }, Json));
+                        Console.WriteLine(JsonSerializer.Serialize(new { kind = "写词", format, index = replayIndex, usable = written != null, text = written?.Text }, Json));
                 }
                 catch (InvalidDataException error) when (replies != null)
                 {
-                    Console.WriteLine(JsonSerializer.Serialize(new { kind = "写词", format, index = i, usable = false, error = error.Message }, Json));
+                    Console.WriteLine(JsonSerializer.Serialize(new { kind = "写词", format, index = replayIndex, usable = false, error = error.Message }, Json));
                 }
             }
 
@@ -285,12 +296,12 @@ internal static class CacheReplaySamples
                         await new BackgroundSearchClient(http).Organize(scope, existing, settings, Now, _ => { }, CancellationToken.None);
                         continue;
                     }
-                    await ReplayBackground(scope, teams, existing, http, settings, choice, i, null, requireBackgroundPreservation);
+                    await ReplayBackground(scope, backgroundTeams, existing, http, settings, choice, i, null, requireBackgroundPreservation);
                     if (requireBackgroundPreservation)
                     {
-                        await ReplayBackground(scope, teams, existing, http, settings, choice, i, existing, true);
-                        await ReplayBackground(scope, teams, existing, http, settings, choice, i, existing.Skip(1).ToArray(), true);
-                        await ReplayBackground(scope, teams, existing, http, settings, choice, i, Array.Empty<LibraryEntry>(), true);
+                        await ReplayBackground(scope, backgroundTeams, existing, http, settings, choice, i, existing, true);
+                        await ReplayBackground(scope, backgroundTeams, existing, http, settings, choice, i, existing.Skip(1).ToArray(), true);
+                        await ReplayBackground(scope, backgroundTeams, existing, http, settings, choice, i, Array.Empty<LibraryEntry>(), true);
                     }
                 }
                 catch (InvalidDataException error) when (replies != null && !requireBackgroundPreservation)
@@ -344,7 +355,7 @@ internal static class CacheReplaySamples
         IReadOnlyDictionary<(string Kind, string Format, int Index), string> replies, Action<JsonNode> captureRequest = null,
         bool nativeBackground = false) => new(new TestHttpHandler(async request =>
     {
-        if (replies == null)
+        if (replies == null || nativeBackground)
         {
             var body = JsonNode.Parse(await request.Content.ReadAsStringAsync());
             if (nativeBackground && body["tools"] != null)
@@ -368,12 +379,15 @@ internal static class CacheReplaySamples
                 };
                 return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(searchResponse, Json)) };
             }
-            if (nativeBackground && kind == "背景整理")
-                answer = """{"players":[],"teams":[{"action":"add","id":"w1","subject":"远湾联合","topic":"老看台","text":"远湾联合的旧看台由球迷协力修建。","source":"web","url":"https://example.org/native-team-story","freshness":"long"}],"competitions":[],"general":["w1"],"byPlayer":{}}""";
-            if (captureRequest != null) captureRequest(body);
-            else Console.WriteLine(JsonSerializer.Serialize(new { kind, format, index, body }, Json));
+            if (replies == null)
+            {
+                if (nativeBackground && kind == "背景整理")
+                    answer = """{"players":[],"teams":[{"action":"add","id":"w1","subject":"远湾联合","topic":"老看台","text":"远湾联合的旧看台由球迷协力修建。","source":"web","url":"https://example.org/native-team-story","freshness":"long"}],"competitions":[],"general":["w1"],"byPlayer":{}}""";
+                if (captureRequest != null) captureRequest(body);
+                else Console.WriteLine(JsonSerializer.Serialize(new { kind, format, index, body }, Json));
+            }
         }
-        else answer = replies[(kind, format, index)];
+        if (replies != null) answer = replies[(kind, format, index)];
         object response = format switch
         {
             ModelChoice.Responses => new { status = "completed", output = new[] { new { type = "message", status = "completed",
