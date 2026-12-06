@@ -1232,7 +1232,10 @@ public sealed partial class MatchPlaybackProbe
         var panel = settingsPanel.worldBound;
         popup.style.left = bounds.xMin - panel.xMin;
         popup.style.width = bounds.width;
-        if (panel.yMax - bounds.yMax >= 210) popup.style.top = bounds.yMax - panel.yMin + 4;
+        var roomBelow = panel.yMax - bounds.yMax - 4;
+        var roomAbove = bounds.yMin - panel.yMin - 4;
+        var openBelow = roomBelow >= 244 || roomBelow >= roomAbove;
+        if (openBelow) popup.style.top = bounds.yMax - panel.yMin + 4;
         else popup.style.bottom = panel.yMax - bounds.yMin + 4;
         popup.style.paddingLeft = popup.style.paddingRight = popup.style.paddingTop = popup.style.paddingBottom = 4;
         popup.style.backgroundColor = (Color)new Color32(23, 31, 33, 255);
@@ -1244,7 +1247,7 @@ public sealed partial class MatchPlaybackProbe
         StyleSettingsField(search, search.textInput);
         popup.Add(search);
         var results = new ScrollView();
-        results.style.maxHeight = 196;
+        results.style.maxHeight = Math.Clamp((openBelow ? roomBelow : roomAbove) - 48, 0, 196);
         popup.Add(results);
         var entries = options.ToArray();
         void RenderVoiceResults(string keyword)
