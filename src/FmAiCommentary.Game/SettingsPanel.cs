@@ -20,7 +20,7 @@ public sealed partial class MatchPlaybackProbe
     private DateTime usageDate;
     private float nextUsageRefresh;
     private Task<UsageTotals> usageRead;
-    private Label usagePeriod, usageWarning, usageFootnote;
+    private Label usagePeriod, usageWarning;
     private Label usageTextRequests, usageVoiceRequests;
     private static readonly string[] UsageRows = { "解说模型 · 输入", "解说模型 · 输出", "配音模型" };
     private readonly Label[] usageMissingNotes = new Label[3];
@@ -43,7 +43,11 @@ public sealed partial class MatchPlaybackProbe
     private bool configFileError;
     private GenericDropdownMenu protocolMenu;
     private VisualElement voicePicker;
+    private VisualElement voicePickerAnchor;
+    private EventCallback<PointerDownEvent> voicePickerOutsideClick;
     private Button settingsSaveButton;
+    private Label settingsSaveStatus;
+    private string settingsFavoriteMessage;
     private bool settingsServicesEdited, settingsStyleEdited;
     private JsonObject savedSettingsView;
     private VisualElement profileDialog;
@@ -63,9 +67,11 @@ public sealed partial class MatchPlaybackProbe
     private float settingsScrollHeight;
     private bool narrowPanel;
     private const int SingleLineInputHeight = 42;
-    private static readonly Color SettingsRule = new(0.19f, 0.24f, 0.25f);
-    private static readonly Color SettingsAccent = new(0.76f, 0.91f, 0.56f);
-    private static readonly Color SettingsMuted = new(0.71f, 0.76f, 0.76f);
+    private static readonly Color SettingsRule = new Color32(49, 61, 64, 255);
+    private static readonly Color SettingsAccent = new Color32(194, 232, 143, 255);
+    private static readonly Color SettingsMuted = new Color32(181, 194, 194, 255);
+    private static readonly Color SettingsText = new Color32(238, 244, 241, 255);
+    private static readonly Color SettingsFieldLine = new Color32(57, 69, 73, 255);
     private readonly List<(TextField Input, JsonObject Row, string Key)> settingsInputs = new();
     private readonly ModelConnectionTest[] connectionTests = new ModelConnectionTest[2];
     private readonly Button[] connectionButtons = new Button[2];
@@ -218,6 +224,8 @@ public sealed partial class MatchPlaybackProbe
         settingsScroll = null;
         settingsTitle = null;
         settingsTabs = settingsFooter = null;
+        settingsSaveStatus = null;
+        settingsFavoriteMessage = null;
         settingsHost = null;
         settingsDraft = null;
         panelOpen = false;
@@ -236,6 +244,7 @@ public sealed partial class MatchPlaybackProbe
         settingsPanel.Clear();
         settingsFooter = null;
         settingsSaveButton = null;
+        settingsSaveStatus = null;
         rebuildVoice = null;
         var heading = SettingsBar(settingsPanel);
         heading.style.alignItems = Align.Center;
@@ -243,6 +252,7 @@ public sealed partial class MatchPlaybackProbe
         heading.style.borderBottomColor = SettingsRule;
         settingsTitle = SettingsLabel("比赛解说设置", 48);
         ClearLabelSpacing(settingsTitle);
+        settingsTitle.style.color = SettingsText;
         settingsTitle.style.unityFontStyleAndWeight = FontStyle.Bold;
         heading.Add(settingsTitle);
         var close = AddSettingsButton(heading, "×", CloseSettingsPanel);
@@ -295,8 +305,8 @@ public sealed partial class MatchPlaybackProbe
                 var actions = SettingsBar(settingsBody);
                 actions.style.alignItems = Align.Center;
                 actions.style.flexWrap = Wrap.Wrap;
-                actions.style.marginTop = 17;
-                AddSecondaryButton(actions, "恢复默认风格", 116, () =>
+                actions.style.marginTop = 15;
+                AddSecondaryButton(actions, "恢复默认风格", 120, () =>
                 {
                     settingsDraft["commentaryStyle"] = PluginConfiguration.DefaultStyle;
                     MarkSettingsEdited(style: true);
@@ -346,7 +356,13 @@ public sealed partial class MatchPlaybackProbe
         footer.style.paddingTop = footer.style.paddingBottom = 16;
         footer.style.minHeight = 68;
         var message = settingsTab == SettingsTab.Style && string.IsNullOrEmpty(configMessage) ? rebuildStatus : configMessage;
-        var settingsSaveStatus = SettingsLabel(message, 36);
+        if (settingsTab == SettingsTab.Services && settingsFavoriteMessage != null) message = settingsFavoriteMessage;
+        settingsSaveStatus = SettingsLabel(message, 36);
+        ClearLabelSpacing(settingsSaveStatus);
+        settingsSaveStatus.style.height = StyleKeyword.Auto;
+        settingsSaveStatus.style.minHeight = 20;
+        settingsSaveStatus.style.fontSize = 13;
+        settingsSaveStatus.style.color = SettingsMuted;
         settingsSaveStatus.style.whiteSpace = WhiteSpace.Normal;
         settingsSaveStatus.style.flexGrow = 1;
         settingsSaveStatus.style.minWidth = 0;
@@ -356,17 +372,26 @@ public sealed partial class MatchPlaybackProbe
         if (settingsTab != SettingsTab.Usage && settingsDraft != null && !configFileError)
         {
             var save = settingsSaveButton = AddSettingsButton(footer, "保存设置", SaveSettings);
-            save.SetEnabled(settingsTab == SettingsTab.Style ? settingsStyleEdited && rebuildPlanRead == null : settingsServicesEdited);
+            SetSettingsSaveEnabled(settingsTab == SettingsTab.Style ? settingsStyleEdited && rebuildPlanRead == null : settingsServicesEdited);
             save.style.width = 90;
             save.style.flexShrink = 0;
             StyleSettingsPrimary(save);
+            save.style.backgroundColor = (Color)new Color32(185, 218, 139, 255);
+            save.style.color = (Color)new Color32(21, 32, 19, 255);
             save.style.marginLeft = 8;
             save.style.marginTop = save.style.marginRight = save.style.marginBottom = 0;
-            save.style.paddingLeft = save.style.paddingRight = 18;
-            save.style.paddingTop = save.style.paddingBottom = 9;
+            save.style.paddingLeft = save.style.paddingRight = 14;
+            save.style.paddingTop = save.style.paddingBottom = 7;
             save.style.height = save.style.minHeight = 38.5f;
             save.style.unityFontStyleAndWeight = FontStyle.Bold;
         }
+    }
+
+    private void SetSettingsSaveEnabled(bool enabled)
+    {
+        if (settingsSaveButton == null) return;
+        settingsSaveButton.SetEnabled(enabled);
+        settingsSaveButton.style.opacity = enabled ? 1f : 0.62f;
     }
 
     private void RenderUsage()
@@ -386,7 +411,7 @@ public sealed partial class MatchPlaybackProbe
         toolbar.style.alignItems = Align.Center;
         toolbar.style.justifyContent = narrowPanel ? Justify.FlexStart : Justify.SpaceBetween;
         toolbar.style.marginTop = -12;
-        toolbar.style.marginBottom = 20;
+        toolbar.style.marginBottom = 10;
         usagePeriod = MatchDetailText(toolbar, "正在读取用量…");
         usagePeriod.style.color = SettingsMuted;
         usagePeriod.style.fontSize = 13;
@@ -417,7 +442,7 @@ public sealed partial class MatchPlaybackProbe
             for (int i = 0; i < 2; i++)
             {
                 var label = AddUsageText(cells[4 + i], "…");
-                usageValues[rowIndex * 2 + i] = (label, new UsageNumber(label, smallUnit: true));
+                usageValues[rowIndex * 2 + i] = (label, new UsageNumber(label));
                 label.enableRichText = true;
                 if (i == 0)
                 {
@@ -427,7 +452,6 @@ public sealed partial class MatchPlaybackProbe
                 }
             }
         }
-        usageFootnote = AddUsageNote(settingsBody, left: true);
         usageWarning = SettingsLabel("", 44);
         usageWarning.style.display = DisplayStyle.None;
         usageWarning.style.whiteSpace = WhiteSpace.Normal;
@@ -471,7 +495,10 @@ public sealed partial class MatchPlaybackProbe
             for (int row = 0; row < rows.Length; row++)
             {
                 var (total, unknown) = rows[row];
-                SetUsageNote(usageMissingNotes[row], readable && unknown > 0 ? $"{unknown:N0} 次请求未记录用量" : "");
+                var missing = usageMissingNotes[row];
+                SetUsageNote(missing, readable && unknown > 0 ? $"{unknown:N0} 次请求未记录用量" : "");
+                missing.tooltip = readable && unknown > 0 && row != 2 ? totals.MissingTextNote() : null;
+                missing.pickingMode = string.IsNullOrEmpty(missing.tooltip) ? PickingMode.Ignore : PickingMode.Position;
                 var unit = row == 2 ? "字符" : "词元";
                 var sum = usageValues[row * 2];
                 sum.Number.Set(sum.Label, readable ? total : null, "", unit, "", "未知");
@@ -484,7 +511,6 @@ public sealed partial class MatchPlaybackProbe
                     if (totals.Matches > 0) average.Label.tooltip = $"{(decimal?)total / totals.Matches:N2} 估算计费字符";
                 }
             }
-            SetUsageNote(usageFootnote, readable ? totals.MissingTextNote() : "");
             usageWarning.text = totals?.Warning ?? "暂时无法读取用量，将稍后重试。";
             retryUsage = !readable;
             usageWarning.style.display = string.IsNullOrEmpty(usageWarning.text) ? DisplayStyle.None : DisplayStyle.Flex;
@@ -655,6 +681,7 @@ public sealed partial class MatchPlaybackProbe
         var text = match.Models.Where(model => model.Kind == "text").ToArray();
         var speech = match.Models.Where(model => model.Kind == "voice").ToArray();
         var cache = text.Aggregate(default(CacheUsage), (total, model) => total + model.Cache);
+        var missingTextReason = UsageTotals.FormatMissingTextNote(match.MissingTextReasons);
         for (int i = 0; i < UsageRows.Length; i++)
         {
             var cells = AddUsageRow(matchDetails, i, summary: false);
@@ -680,7 +707,10 @@ public sealed partial class MatchPlaybackProbe
             {
                 SetCacheNumber(AddCacheNumber(cells[2]), cache.Missed);
                 SetCacheNumber(AddCacheNumber(cells[3]), cache.Read);
-                SetCacheRate(AddCacheRate(cells[3]), cache);
+                var rate = AddCacheRate(cells[3]);
+                rate.style.marginTop = 6;
+                rate.style.paddingBottom = 5;
+                SetCacheRate(rate, cache);
             }
             var (amount, missing, unit) = i switch
             {
@@ -691,12 +721,19 @@ public sealed partial class MatchPlaybackProbe
             var total = AddUsageText(cells[4], "");
             total.style.color = SettingsAccent;
             total.style.unityFontStyleAndWeight = FontStyle.Bold;
-            new UsageNumber(total, smallUnit: true).Set(total, requests == 0 || missing < requests ? amount : null, "", unit, "", "未记录");
+            new UsageNumber(total).Set(total, requests == 0 || missing < requests ? amount : null, "", unit, "", "未记录");
             if (i == 2 && missing < requests) total.tooltip = $"{amount:N0} 估算计费字符";
-            if (missing > 0) SetUsageNote(AddUsageNote(cells[4]), $"{missing:N0} 次请求未记录用量");
+            if (missing > 0)
+            {
+                var note = AddUsageNote(cells[4]);
+                SetUsageNote(note, $"{missing:N0} 次请求未记录用量");
+                if (i != 2 && missingTextReason.Length > 0)
+                {
+                    note.tooltip = missingTextReason;
+                    note.pickingMode = PickingMode.Position;
+                }
+            }
         }
-        var note = UsageTotals.FormatMissingTextNote(match.MissingTextReasons);
-        if (note.Length > 0) SetUsageNote(AddUsageNote(matchDetails, left: true), note);
     }
 
     [HideFromIl2Cpp]
@@ -705,12 +742,12 @@ public sealed partial class MatchPlaybackProbe
         var label = MatchDetailText(parent, "—");
         ClearLabelSpacing(label);
         label.style.minHeight = 0;
-        label.style.fontSize = 16;
+        label.style.fontSize = 14;
         label.style.unityTextAlign = TextAnchor.MiddleRight;
         label.style.unityFontStyleAndWeight = FontStyle.Bold;
         label.style.color = SettingsAccent;
         label.enableRichText = true;
-        return (label, new UsageNumber(label, smallUnit: true));
+        return (label, new UsageNumber(label));
     }
 
     [HideFromIl2Cpp]
@@ -721,6 +758,7 @@ public sealed partial class MatchPlaybackProbe
         label.style.minHeight = 0;
         label.style.marginTop = 4;
         label.style.fontSize = 13;
+        label.style.whiteSpace = WhiteSpace.NoWrap;
         label.style.unityTextAlign = TextAnchor.MiddleRight;
         label.style.color = SettingsMuted;
         return label;
@@ -733,20 +771,20 @@ public sealed partial class MatchPlaybackProbe
     [HideFromIl2Cpp]
     private static void SetCacheRate(Label label, CacheUsage cache)
     {
-        var coverage = cache.Measured < cache.Requests ? $"（{cache.Measured:N0}/{cache.Requests:N0} 笔）" : "";
-        SetUsageNote(label, cache.HitRate is decimal rate ? $"缓存命中率 {rate:0.0%}{coverage}" : "");
+        SetUsageNote(label, cache.HitRate is decimal rate ? $"缓存命中率 {rate:0.0%}" : "");
+        label.tooltip = cache.HitRate.HasValue && cache.Measured < cache.Requests
+            ? $"有缓存用量的请求 {cache.Measured:N0}/{cache.Requests:N0} 笔" : null;
+        label.pickingMode = label.tooltip == null ? PickingMode.Ignore : PickingMode.Position;
     }
 
     private sealed class UsageNumber
     {
-        private readonly bool smallUnit;
         private decimal? value;
         private string prefix, unit, note;
         private float measuredWidth = -1;
 
-        internal UsageNumber(Label label, bool smallUnit = false)
+        internal UsageNumber(Label label)
         {
-            this.smallUnit = smallUnit;
             label.RegisterCallback<GeometryChangedEvent>((Action<GeometryChangedEvent>)OnGeometry, TrickleDown.NoTrickleDown);
         }
 
@@ -774,7 +812,7 @@ public sealed partial class MatchPlaybackProbe
             measuredWidth = width;
             float Measure(string text) => label.MeasureTextSize(text, 0, VisualElement.MeasureMode.Undefined,
                 0, VisualElement.MeasureMode.Undefined).x;
-            var suffix = smallUnit ? $"<size=12><color=#B4C2C2>{unit}</color></size>" : unit;
+            var suffix = unit;
             var number = UsageTotals.Fit(value.Value, width, Measure, prefix, " " + suffix);
             var lastLine = prefix + number;
             var text = lastLine;
@@ -810,9 +848,10 @@ public sealed partial class MatchPlaybackProbe
         row.pickingMode = PickingMode.Ignore;
         row.style.alignItems = Align.Center;
         if (!compact) row.style.marginBottom = 10;
-        var left = AddUsageText(row, match.Home ?? "未记录", fontSize: compact ? 14 : 16);
-        var score = AddUsageText(row, match.Score.Replace(" 比 ", " : "), fontSize: compact ? 14 : 16);
-        var right = AddUsageText(row, match.Away ?? "未记录", left: true, fontSize: compact ? 14 : 16);
+        if (!compact) row.style.minHeight = 22.5f;
+        var left = AddUsageText(row, match.Home ?? "未记录", fontSize: 15);
+        var score = AddUsageText(row, match.Score.Replace(" 比 ", " : "), fontSize: 15);
+        var right = AddUsageText(row, match.Away ?? "未记录", left: true, fontSize: 15);
         foreach (var team in new[] { left, right })
         {
             team.style.flexGrow = 1;
@@ -878,6 +917,7 @@ public sealed partial class MatchPlaybackProbe
         label.pickingMode = PickingMode.Ignore;
         label.style.minHeight = label.style.minWidth = 0;
         label.style.fontSize = fontSize;
+        label.style.color = SettingsText;
         label.style.unityTextAlign = left ? TextAnchor.MiddleLeft : TextAnchor.MiddleRight;
         return label;
     }
@@ -885,7 +925,7 @@ public sealed partial class MatchPlaybackProbe
     [HideFromIl2Cpp]
     private Label AddUsageNote(VisualElement parent, bool left = false)
     {
-        var label = AddUsageText(parent, "", left, 12);
+        var label = AddUsageText(parent, "", left, 13);
         label.style.marginTop = 4;
         label.style.color = SettingsMuted;
         label.style.display = DisplayStyle.None;
@@ -1036,6 +1076,8 @@ public sealed partial class MatchPlaybackProbe
             heading.style.marginRight = 12;
             var product = AddSettingsHint(titleRow, "Doubao-Seed-TTS 3.0");
             ClearLabelSpacing(product);
+            product.style.whiteSpace = WhiteSpace.NoWrap;
+            product.style.flexShrink = 0;
             product.style.height = product.style.minHeight = 20.15f;
             product.style.marginTop = 5;
             if (rows.Length > 1)
@@ -1213,14 +1255,9 @@ public sealed partial class MatchPlaybackProbe
     }
 
     [HideFromIl2Cpp]
-    private void OpenSettingsMenu(VisualElement anchor, IEnumerable<(string Title, bool Selected, Action Choose)> options, IReadOnlyList<string> searchTerms = null)
+    private void OpenSettingsMenu(VisualElement anchor, IEnumerable<(string Title, bool Selected, Action Choose)> options)
     {
         CloseProtocolMenu();
-        if (searchTerms != null)
-        {
-            OpenVoicePicker(anchor, options, searchTerms);
-            return;
-        }
         var menu = new GenericDropdownMenu();
         var menuLabels = new HashSet<string>(StringComparer.Ordinal);
         foreach (var (title, selected, choose) in options)
@@ -1246,10 +1283,10 @@ public sealed partial class MatchPlaybackProbe
     }
 
     [HideFromIl2Cpp]
-    private void OpenVoicePicker(VisualElement anchor, IEnumerable<(string Title, bool Selected, Action Choose)> options,
-        IReadOnlyList<string> searchTerms)
+    private void OpenVoicePicker(VisualElement anchor, JsonObject profile, Action<CatalogModel> choose)
     {
-        voicePicker = new VisualElement();
+        voicePickerAnchor = anchor;
+        voicePicker = new VisualElement { pickingMode = PickingMode.Ignore };
         voicePicker.style.position = Position.Absolute;
         voicePicker.style.top = voicePicker.style.bottom = voicePicker.style.left = voicePicker.style.right = 0;
         var popup = new VisualElement();
@@ -1260,57 +1297,198 @@ public sealed partial class MatchPlaybackProbe
         popup.style.width = bounds.width;
         var roomBelow = panel.yMax - bounds.yMax - 4;
         var roomAbove = bounds.yMin - panel.yMin - 4;
-        var openBelow = roomBelow >= 244 || roomBelow >= roomAbove;
+        var openBelow = roomBelow >= 297 || roomBelow >= roomAbove;
         if (openBelow) popup.style.top = bounds.yMax - panel.yMin + 4;
         else popup.style.bottom = panel.yMax - bounds.yMin + 4;
         popup.style.paddingLeft = popup.style.paddingRight = popup.style.paddingTop = popup.style.paddingBottom = 4;
         popup.style.backgroundColor = (Color)new Color32(23, 31, 33, 255);
         SettingsOutline(popup, SettingsRule, 6);
-        var search = new TextField { tooltip = "搜索音色名称或编号" };
-        search.textEdition.placeholder = "搜索音色名称或编号";
-        search.style.height = 34;
+        var search = VoicePickerInput("搜索音色名称或编号");
         search.style.marginBottom = 4;
-        StyleSettingsField(search, search.textInput);
         popup.Add(search);
         var results = new ScrollView();
-        results.style.maxHeight = Math.Clamp((openBelow ? roomBelow : roomAbove) - 48, 0, 196);
+        results.horizontalScrollerVisibility = results.verticalScrollerVisibility = ScrollerVisibility.Hidden;
+        results.style.maxHeight = Math.Clamp((openBelow ? roomBelow : roomAbove) - 100, 36, 196);
         popup.Add(results);
-        var entries = options.ToArray();
+        var footer = SettingsBar(popup);
+        footer.style.alignItems = Align.Center;
+        footer.style.marginTop = 4;
+        footer.style.paddingTop = 8;
+        footer.style.paddingBottom = footer.style.paddingLeft = footer.style.paddingRight = 4;
+        footer.style.borderTopWidth = 1;
+        footer.style.borderTopColor = SettingsRule;
+        var paste = VoicePickerInput("粘贴音色编号");
+        paste.style.flexGrow = 1;
+        paste.style.flexBasis = paste.style.minWidth = 0;
+        paste.style.marginRight = 8;
+        footer.Add(paste);
+        var error = MatchDetailText(popup, "");
+        error.style.display = DisplayStyle.None;
+        error.style.fontSize = 13;
+        error.style.color = (Color)new Color32(230, 129, 121, 255);
+        var favorites = settingsDraft[PluginConfiguration.PersonalVoicesKey].AsObject();
+        var catalog = new[] { new CatalogModel(null, "正在读取官方音色…", "官方音色") };
+
+        void ReportEdit(string message)
+        {
+            MarkSettingsEdited();
+            settingsFavoriteMessage = settingsServicesEdited ? message : null;
+            settingsSaveStatus.text = settingsFavoriteMessage ?? configMessage;
+        }
+
         void RenderVoiceResults(string keyword)
         {
             results.Clear();
-            Label heading = null;
             var shown = false;
-            for (var index = 0; index < entries.Length; index++)
-            {
-                var (title, selected, choose) = entries[index];
-                if (choose == null)
-                {
-                    heading = MatchDetailText(results, title);
-                    heading.style.display = keyword.Length == 0 ? DisplayStyle.Flex : DisplayStyle.None;
-                    heading.style.color = SettingsMuted;
-                    continue;
-                }
-                if (!searchTerms[index].Contains(keyword, StringComparison.OrdinalIgnoreCase)) continue;
-                if (heading != null) heading.style.display = DisplayStyle.Flex;
-                shown = true;
-                var item = AddSettingsButton(results, title, () => { CloseProtocolMenu(); choose(); }, selected);
-                ClearThemeFrame(item);
-                item.style.unityTextAlign = TextAnchor.MiddleLeft;
-                item.style.backgroundColor = selected ? new Color(0.15f, 0.21f, 0.17f) : Color.clear;
-                item.style.color = selected ? SettingsAccent : Color.white;
-            }
+            var personal = favorites.Where(entry => (bool)entry.Value["favorite"])
+                .Select(entry => new CatalogModel(entry.Key, (string)entry.Value["name"])).ToArray();
+            RenderGroup("我的音色", personal, removable: true);
+            RenderGroup("官方音色", catalog.Where(entry => entry.Group == "官方音色" &&
+                (entry.Id == null || (bool?)favorites[entry.Id]?["favorite"] != true)), removable: false);
             if (!shown && keyword.Length > 0) MatchDetailText(results, "没有匹配的音色。");
+
+            void RenderGroup(string title, IEnumerable<CatalogModel> entries, bool removable)
+            {
+                var matches = entries.Where(entry => entry.Id == null ? keyword.Length == 0 :
+                    entry.Name.Contains(keyword, StringComparison.OrdinalIgnoreCase) ||
+                    entry.Id.Contains(keyword, StringComparison.OrdinalIgnoreCase)).ToArray();
+                if (matches.Length == 0 && keyword.Length > 0) return;
+                var heading = MatchDetailText(results, title);
+                ClearLabelSpacing(heading);
+                heading.style.fontSize = 12;
+                heading.style.color = SettingsMuted;
+                heading.style.paddingTop = heading.style.paddingBottom = 5;
+                heading.style.paddingLeft = heading.style.paddingRight = 9;
+                foreach (var entry in matches)
+                {
+                    if (entry.Id == null)
+                    {
+                        MatchDetailText(results, entry.Name).style.color = SettingsMuted;
+                        continue;
+                    }
+                    shown = true;
+                    var selected = entry.Id == (string)profile["voice"];
+                    var row = SettingsBar(results);
+                    row.style.alignItems = Align.Center;
+                    SettingsOutline(row, Color.clear, 4);
+                    row.style.borderLeftWidth = row.style.borderRightWidth = row.style.borderTopWidth = row.style.borderBottomWidth = 0;
+                    row.style.backgroundColor = selected ? (Color)new Color32(38, 53, 43, 255) : Color.clear;
+                    if (!selected)
+                    {
+                        row.RegisterCallback<PointerEnterEvent>((Action<PointerEnterEvent>)(_ =>
+                            row.style.backgroundColor = (Color)new Color32(37, 48, 51, 255)), TrickleDown.NoTrickleDown);
+                        row.RegisterCallback<PointerLeaveEvent>((Action<PointerLeaveEvent>)(_ =>
+                            row.style.backgroundColor = Color.clear), TrickleDown.NoTrickleDown);
+                    }
+                    var item = AddSettingsButton(row, entry.Name, () => { CloseProtocolMenu(); choose(entry); });
+                    StyleVoicePickerButton(item);
+                    item.tooltip = entry.Id;
+                    item.style.unityTextAlign = TextAnchor.MiddleLeft;
+                    item.style.flexGrow = 1;
+                    item.style.minWidth = 0;
+                    item.style.whiteSpace = WhiteSpace.Normal;
+                    item.style.paddingLeft = item.style.paddingRight = 9;
+                    item.style.paddingTop = item.style.paddingBottom = 8;
+                    item.style.color = selected ? SettingsAccent : SettingsText;
+                    if (!removable) continue;
+
+                    var remove = AddSettingsButton(row, "−", () =>
+                    {
+                        PluginConfiguration.RemovePersonalVoice(settingsDraft, savedSettingsView, entry.Id);
+                        var offset = results.scrollOffset;
+                        RenderVoiceResults(search.value.Trim());
+                        results.scrollOffset = offset;
+                        ReportEdit("已从「我的音色」移除，请保存设置。");
+                        search.Focus();
+                    });
+                    StyleVoicePickerButton(remove);
+                    remove.tooltip = "从我的音色移除";
+                    remove.style.width = remove.style.height = remove.style.minHeight = 30;
+                    remove.style.flexShrink = 0;
+                    remove.style.marginLeft = 4;
+                    remove.style.fontSize = 21;
+                    remove.style.unityFontStyleAndWeight = FontStyle.Bold;
+                    remove.style.unityTextAlign = TextAnchor.MiddleCenter;
+                    remove.style.color = (Color)new Color32(230, 129, 121, 255);
+                    remove.RegisterCallback<PointerEnterEvent>((Action<PointerEnterEvent>)(_ =>
+                        remove.style.color = (Color)new Color32(255, 155, 145, 255)), TrickleDown.NoTrickleDown);
+                    remove.RegisterCallback<PointerLeaveEvent>((Action<PointerLeaveEvent>)(_ =>
+                        remove.style.color = (Color)new Color32(230, 129, 121, 255)), TrickleDown.NoTrickleDown);
+                }
+            }
         }
+
+        void AddFavorite()
+        {
+            var id = paste.value.Trim();
+            var entry = catalog.FirstOrDefault(entry => entry.Id == id);
+            var message = PluginConfiguration.AddPersonalVoice(settingsDraft, id, entry?.Name, entry?.Group == "官方音色");
+            error.text = message;
+            error.style.display = message.Length == 0 ? DisplayStyle.None : DisplayStyle.Flex;
+            if (message.Length != 0) { paste.Focus(); return; }
+            paste.value = "";
+            search.SetValueWithoutNotify("");
+            RenderVoiceResults("");
+            results.scrollOffset = Vector2.zero;
+            ReportEdit("已加入「我的音色」，请保存设置。");
+        }
+
+        var add = AddSecondaryButton(footer, "加入我的音色", 101, AddFavorite);
+        add.style.marginRight = 0;
+        add.style.height = add.style.minHeight = 34;
+        add.style.paddingTop = add.style.paddingBottom = 5;
+        add.style.paddingLeft = add.style.paddingRight = 11;
+        add.style.fontSize = 13;
+        paste.RegisterCallback<ChangeEvent<string>>((Action<ChangeEvent<string>>)(_ => error.style.display = DisplayStyle.None),
+            TrickleDown.NoTrickleDown);
+        paste.RegisterCallback<KeyDownEvent>((Action<KeyDownEvent>)(e =>
+        {
+            if (e.keyCode is not (KeyCode.Return or KeyCode.KeypadEnter)) return;
+            e.StopPropagation();
+            AddFavorite();
+        }), TrickleDown.TrickleDown);
         RenderVoiceResults("");
         search.RegisterCallback<ChangeEvent<string>>((Action<ChangeEvent<string>>)(change => RenderVoiceResults(change.newValue.Trim())), TrickleDown.NoTrickleDown);
-        voicePicker.RegisterCallback<PointerDownEvent>((Action<PointerDownEvent>)(e =>
+        voicePickerOutsideClick = (Action<PointerDownEvent>)(e =>
         {
-            if (!popup.Contains(e.target.TryCast<VisualElement>())) CloseProtocolMenu();
-        }), TrickleDown.NoTrickleDown);
+            var target = e.target.TryCast<VisualElement>();
+            if (popup.Contains(target)) return;
+            if (anchor.parent.Contains(target)) e.StopPropagation();
+            CloseProtocolMenu();
+        });
+        settingsPanel.RegisterCallback<PointerDownEvent>(voicePickerOutsideClick, TrickleDown.TrickleDown);
         voicePicker.Add(popup);
         settingsPanel.Add(voicePicker);
         search.Focus();
+        showModelCatalog = models =>
+        {
+            catalog = models.Length > 0 ? models : new[] { new CatalogModel(null, "暂时读不到官方音色，可手动填写编号。", "官方音色") };
+            foreach (var diagnostic in models.Where(entry => entry.Group == "项目音色" && entry.Id == null))
+                Record(diagnostic.Name);
+            var offset = results.scrollOffset;
+            RenderVoiceResults(search.value.Trim());
+            results.scrollOffset = offset;
+        };
+    }
+
+    [HideFromIl2Cpp]
+    private static TextField VoicePickerInput(string placeholder)
+    {
+        var input = new TextField { tooltip = placeholder };
+        input.textEdition.placeholder = placeholder;
+        input.style.height = input.style.minHeight = 34;
+        input.style.marginLeft = input.style.marginTop = input.style.marginRight = input.style.marginBottom = 0;
+        StyleSettingsField(input, input.textInput);
+        input.textInput.style.paddingLeft = input.textInput.style.paddingRight = 11;
+        return input;
+    }
+
+    [HideFromIl2Cpp]
+    private static void StyleVoicePickerButton(Button button)
+    {
+        ClearThemeFrame(button);
+        button.style.marginLeft = button.style.marginTop = button.style.marginRight = button.style.marginBottom = 0;
+        button.style.paddingLeft = button.style.paddingTop = button.style.paddingRight = button.style.paddingBottom = 0;
     }
 
     [HideFromIl2Cpp]
@@ -1327,6 +1505,15 @@ public sealed partial class MatchPlaybackProbe
         input.value = CatalogDisplayName(row, nameKey) ?? input.value;
         input.textInput.style.paddingRight = 30;
         Button arrow = null;
+        void Choose(CatalogModel model)
+        {
+            input.value = model.Name;
+            row[valueKey] = model.Id;
+            if (model.Name == model.Id) row.Remove(nameKey);
+            else row[nameKey] = model.Name;
+            MarkSettingsEdited();
+            ResetConnection(voiceCatalog ? ModelChoices.Voice : ModelChoices.Text);
+        }
         void RequestCatalog()
         {
             CloseProtocolMenu();
@@ -1336,12 +1523,15 @@ public sealed partial class MatchPlaybackProbe
             catalogCancellation = new CancellationTokenSource(TimeSpan.FromSeconds(voiceCatalog ? 22 : 10));
             modelCatalog = voiceCatalog ? ReadVoiceChoices(catalogCancellation.Token) :
                 ModelCatalogClient.ReadAsync(speechHttp, endpoint, key, catalogCancellation.Token);
+            if (voiceCatalog)
+            {
+                OpenVoicePicker(input, row, Choose);
+                return;
+            }
             showModelCatalog = models =>
             {
-                if (arrow.panel == null || (!voiceCatalog && endpoint != row["endpoint"].GetValue<string>()) ||
-                    key != row["apiKey"].GetValue<string>()) return;
+                if (arrow.panel == null || endpoint != row["endpoint"].GetValue<string>() || key != row["apiKey"].GetValue<string>()) return;
                 var options = new List<(string Title, bool Selected, Action Choose)>();
-                var searchTerms = voiceCatalog ? new List<string>() : null;
                 string group = null;
                 foreach (var model in models)
                 {
@@ -1349,29 +1539,18 @@ public sealed partial class MatchPlaybackProbe
                     {
                         group = model.Group;
                         options.Add((group, false, null));
-                        searchTerms?.Add(group);
                     }
                     if (model.Id == null)
                     {
                         options.Add((model.Name, false, null));
-                        searchTerms?.Add(model.Name);
                         continue;
                     }
                     var title = models.Count(other => other.Name == model.Name) > 1 ? $"{model.Name}（{model.Id}）" : model.Name;
-                    searchTerms?.Add(model.Name + " " + model.Id);
-                    options.Add((title, model.Id == row[valueKey].GetValue<string>(), () =>
-                    {
-                        input.value = model.Name;
-                        row[valueKey] = model.Id;
-                        if (model.Name == model.Id) row.Remove(nameKey);
-                        else row[nameKey] = model.Name;
-                        MarkSettingsEdited();
-                        ResetConnection(voiceCatalog ? ModelChoices.Voice : ModelChoices.Text);
-                    }));
+                    options.Add((title, model.Id == row[valueKey].GetValue<string>(), () => Choose(model)));
                 }
                 if (options.Count == 0)
-                    options.Add((voiceCatalog ? "暂时读不到音色列表，请手动填写编号。" : "服务没有返回模型列表，请手动填写。", false, () => input.Focus()));
-                OpenSettingsMenu(input, options, models.Length > 0 ? searchTerms : null);
+                    options.Add(("服务没有返回模型列表，请手动填写。", false, () => input.Focus()));
+                OpenSettingsMenu(input, options);
             };
         }
         arrow = AddSettingsButton(holder, "", RequestCatalog);
@@ -1400,13 +1579,19 @@ public sealed partial class MatchPlaybackProbe
 
     private async Task<CatalogModel[]> ReadVoiceChoices(CancellationToken token)
     {
-        var project = Environment.GetEnvironmentVariable("FM_DOUBAO_PROJECT") ?? "default";
+        var project = Environment.GetEnvironmentVariable("FM_DOUBAO_PROJECT")?.Trim();
         var access = Environment.GetEnvironmentVariable("VOLCENGINE_ACCESS_KEY");
         var secret = Environment.GetEnvironmentVariable("VOLCENGINE_SECRET_KEY");
-        var voices = await VoiceCatalogClient.ReadAsync(speechHttp, project, access, secret, token).ConfigureAwait(false);
-        IEnumerable<CatalogModel> options = voices.Select(voice => new CatalogModel(voice.Id, voice.Name, voice.Personal ? "我的音色" : "官方音色"));
+        var (voices, personalStatus) = await VoiceCatalogClient.ReadAsync(speechHttp,
+            string.IsNullOrEmpty(project) ? "default" : project, access, secret, token).ConfigureAwait(false);
+        IEnumerable<CatalogModel> options = voices.Select(voice => new CatalogModel(voice.Id, voice.Name, voice.Personal ? "项目音色" : "官方音色"));
         if (!voices.Any(voice => voice.Personal))
-            options = options.Prepend(new(null, "未读取到个人音色，可手动填写编号。", "我的音色"));
+            options = options.Prepend(new(null, personalStatus switch
+            {
+                PersonalVoiceCatalogStatus.MissingCredentials => "缺少火山引擎项目访问密钥，可粘贴编号收藏。",
+                PersonalVoiceCatalogStatus.Unavailable => "项目音色查询失败，可粘贴编号收藏。",
+                _ => "该项目没有可选的个人音色。"
+            }, "项目音色"));
         if (!voices.Any(voice => !voice.Personal))
             options = options.Append(new(null, "暂时读不到官方音色，可手动填写编号。", "官方音色"));
         return options.ToArray();
@@ -1437,8 +1622,14 @@ public sealed partial class MatchPlaybackProbe
     {
         if (protocolMenu?.contentContainer.panel != null) protocolMenu.Hide(giveFocusBack);
         protocolMenu = null;
-        voicePicker?.RemoveFromHierarchy();
+        if (voicePicker == null) return;
+        settingsPanel?.UnregisterCallback<PointerDownEvent>(voicePickerOutsideClick, TrickleDown.TrickleDown);
+        voicePickerOutsideClick = null;
+        voicePicker.RemoveFromHierarchy();
         voicePicker = null;
+        if (giveFocusBack) voicePickerAnchor?.Focus();
+        voicePickerAnchor = null;
+        CancelModelCatalog();
     }
 
     [HideFromIl2Cpp]
@@ -1466,7 +1657,7 @@ public sealed partial class MatchPlaybackProbe
         var text = editor.textElement;
         editor.style.marginLeft = editor.style.marginRight = editor.style.marginTop = editor.style.marginBottom = 0;
         editor.style.paddingLeft = editor.style.paddingRight = 11;
-        editor.style.paddingTop = editor.style.paddingBottom = 9;
+        editor.style.paddingTop = editor.style.paddingBottom = multiline ? 11 : 9;
         text.style.paddingLeft = text.style.paddingRight = text.style.paddingTop = text.style.paddingBottom = 0;
         text.style.marginLeft = text.style.marginRight = text.style.marginTop = text.style.marginBottom = 0;
         text.style.fontSize = 15;
@@ -1479,7 +1670,7 @@ public sealed partial class MatchPlaybackProbe
         for (VisualElement layer = text; layer != null && layer.Pointer != editor.Pointer; layer = layer.parent)
             ClearThemeFrame(layer);
         StyleSettingsField(input, editor);
-        text.style.color = Color.white;
+        text.style.color = SettingsText;
         text.cursorColor = Color.white;
         parent.Add(input);
         settingsInputs.Add((input, row, key));
@@ -1530,9 +1721,10 @@ public sealed partial class MatchPlaybackProbe
     private void MarkSettingsEdited(bool style = false)
     {
         if (style) settingsStyleEdited = (string)settingsDraft["commentaryStyle"] != (string)savedSettingsView["commentaryStyle"];
-        else settingsServicesEdited = new[] { "textModels", "activeTextModel", "voiceProfiles", "activeVoiceProfile" }
-            .Any(key => settingsDraft[key].ToJsonString() != savedSettingsView[key].ToJsonString());
-        settingsSaveButton?.SetEnabled(settingsTab == SettingsTab.Style ? settingsStyleEdited && rebuildPlanRead == null : settingsServicesEdited);
+        else settingsServicesEdited = PluginConfiguration.ServiceProfilesChanged(settingsDraft, savedSettingsView) ||
+            settingsDraft[PluginConfiguration.PersonalVoicesKey].ToJsonString() !=
+            savedSettingsView[PluginConfiguration.PersonalVoicesKey].ToJsonString();
+        SetSettingsSaveEnabled(settingsTab == SettingsTab.Style ? settingsStyleEdited && rebuildPlanRead == null : settingsServicesEdited);
         if (style && rebuildVoice != null)
         {
             rebuildVoice.style.display = settingsStyleEdited ? DisplayStyle.Flex : DisplayStyle.None;
@@ -1598,8 +1790,8 @@ public sealed partial class MatchPlaybackProbe
     {
         var button = AddSettingsButton(row, title, action);
         ClearThemeFrame(button);
-        SettingsOutline(button, new Color32(72, 85, 85, 255), 7);
-        button.style.color = (Color)new Color32(239, 244, 242, 255);
+        SettingsOutline(button, SettingsFieldLine, 7);
+        button.style.color = SettingsText;
         button.style.unityFontStyleAndWeight = FontStyle.Normal;
         button.RegisterCallback<PointerEnterEvent>((Action<PointerEnterEvent>)(e => SetSecondaryHover(e.currentTarget.TryCast<Button>(), true)),
             TrickleDown.NoTrickleDown);
@@ -1607,9 +1799,9 @@ public sealed partial class MatchPlaybackProbe
             TrickleDown.NoTrickleDown);
         button.style.width = width;
         button.style.flexShrink = button.style.flexGrow = 0;
-        button.style.height = button.style.minHeight = 39.25f;
+        button.style.height = button.style.minHeight = 38.5f;
         button.style.paddingTop = button.style.paddingBottom = 7;
-        button.style.paddingLeft = button.style.paddingRight = 12;
+        button.style.paddingLeft = button.style.paddingRight = 14;
         button.style.marginLeft = button.style.marginTop = button.style.marginBottom = 0;
         button.style.marginRight = 12;
         return button;
@@ -1676,7 +1868,7 @@ public sealed partial class MatchPlaybackProbe
                     (requestedVoiceSignature == null ? null : BaseVoiceCache.VoiceKey(requestedVoiceSignature));
                 var style = (string)settingsDraft["commentaryStyle"];
                 var current = rebuildPlanConfig = configuration;
-                settingsSaveButton?.SetEnabled(false);
+                SetSettingsSaveEnabled(false);
                 rebuildPlanRead = Task.Run(() => VoiceRebuildPlan.Create(style, current.SelectedTextModel,
                     current.SelectedVoice, baseVoiceCache.ReadRebuildSources(oldKey)));
                 _ = rebuildPlanRead.ContinueWith(task => { _ = task.Exception; }, TaskScheduler.Default);
@@ -1689,6 +1881,11 @@ public sealed partial class MatchPlaybackProbe
             return;
         }
         if (voiceSaveCheck != null) return;
+        if (!PluginConfiguration.ServiceProfilesChanged(settingsDraft, savedSettingsView))
+        {
+            CommitSettings();
+            return;
+        }
         var selected = settingsDraft["activeVoiceProfile"].GetValue<string>();
         var row = settingsDraft["voiceProfiles"].AsArray().Select(option => option.AsObject())
             .FirstOrDefault(option => (string)option["id"] == selected);
@@ -1703,7 +1900,7 @@ public sealed partial class MatchPlaybackProbe
         var legacy = StarterDrafts.LegacyVoiceKey(pendingVoice.VoiceSignature, starterStyle);
         var lines = baseVoiceLines;
         voiceSaveDraft = settingsDraft.ToJsonString();
-        settingsSaveButton?.SetEnabled(false);
+        SetSettingsSaveEnabled(false);
         voiceSaveCheck = Task.Run(() => baseVoiceCache.HasPreparedStarters(signature, lines, legacy));
     }
 
@@ -1745,7 +1942,7 @@ public sealed partial class MatchPlaybackProbe
         var validDraft = settingsTab == SettingsTab.Services && settingsDraft?.ToJsonString() == voiceSaveDraft;
         voiceSaveDraft = null;
         if (completed.IsFaulted) _ = completed.Exception;
-        settingsSaveButton?.SetEnabled(settingsServicesEdited);
+        SetSettingsSaveEnabled(settingsServicesEdited);
         if (!validDraft) return;
         if (completed.IsCompletedSuccessfully && completed.Result)
         {
@@ -1771,10 +1968,16 @@ public sealed partial class MatchPlaybackProbe
         try
         {
             var saveServices = settingsTab == SettingsTab.Services;
+            if (saveServices) settingsFavoriteMessage = null;
             var pendingRebuild = configuration.VoiceRebuild;
             var updated = configuration.SaveSettings(configPath, settingsDraft, saveServices);
-            ApplyConfiguration(updated);
-            ReadSelectedVoice();
+            if (saveServices && !PluginConfiguration.ServiceProfilesChanged(settingsDraft, savedSettingsView))
+                configuration = updated;
+            else
+            {
+                ApplyConfiguration(updated);
+                ReadSelectedVoice();
+            }
             savedSettingsView = PluginConfiguration.EditServices(updated);
             if (saveServices)
             {
@@ -1852,11 +2055,11 @@ public sealed partial class MatchPlaybackProbe
     private static void StyleSettingsField(VisualElement owner, VisualElement surface)
     {
         ClearThemeFrame(surface);
-        SettingsOutline(surface, new Color32(57, 69, 73, 255), 7);
+        SettingsOutline(surface, SettingsFieldLine, 7);
         surface.style.backgroundColor = (Color)new Color32(17, 23, 25, 255);
         owner.RegisterCallback<FocusInEvent>((Action<FocusInEvent>)(e => SetFieldBorder(e.currentTarget.TryCast<VisualElement>(), SettingsAccent)),
             TrickleDown.NoTrickleDown);
-        owner.RegisterCallback<FocusOutEvent>((Action<FocusOutEvent>)(e => SetFieldBorder(e.currentTarget.TryCast<VisualElement>(), new Color32(57, 69, 73, 255))),
+        owner.RegisterCallback<FocusOutEvent>((Action<FocusOutEvent>)(e => SetFieldBorder(e.currentTarget.TryCast<VisualElement>(), SettingsFieldLine)),
             TrickleDown.NoTrickleDown);
     }
 

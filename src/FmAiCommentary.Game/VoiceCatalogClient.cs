@@ -15,6 +15,8 @@ namespace FmAiCommentary;
 
 internal sealed record CatalogVoice(string Id, string Name, bool Personal);
 
+internal enum PersonalVoiceCatalogStatus { Ready, MissingCredentials, Unavailable }
+
 internal static class VoiceCatalogClient
 {
     private const string PublicCatalog = "https://docs.volcengine.com/docs/doubao-voice/voice-list-3-0-1?lang=zh";
@@ -22,21 +24,27 @@ internal static class VoiceCatalogClient
     private const string Query = "Action=BatchListMegaTTSTrainStatus&Version=2025-05-21";
     private const string SignedHeaders = "host;x-content-sha256;x-date";
 
-    internal static async Task<CatalogVoice[]> ReadAsync(HttpClient http, string project, string access, string secret, CancellationToken token)
+    internal static async Task<(CatalogVoice[] Voices, PersonalVoiceCatalogStatus PersonalStatus)> ReadAsync(
+        HttpClient http, string project, string access, string secret, CancellationToken token)
     {
         var published = TryRead(() => ReadPublicAsync(http, token));
-        var personal = string.IsNullOrWhiteSpace(project) || string.IsNullOrWhiteSpace(access) || string.IsNullOrWhiteSpace(secret)
-            ? Task.FromResult(Array.Empty<CatalogVoice>())
+        var missingCredentials = string.IsNullOrWhiteSpace(access) || string.IsNullOrWhiteSpace(secret);
+        var personal = missingCredentials
+            ? Task.FromResult<CatalogVoice[]>(null)
             : TryRead(() => ReadPersonalAsync(http, project, access, secret, token));
         await Task.WhenAll(personal, published).ConfigureAwait(false);
-        return personal.Result.Concat(published.Result).DistinctBy(voice => voice.Id).ToArray();
+        var status = missingCredentials ? PersonalVoiceCatalogStatus.MissingCredentials :
+            personal.Result == null ? PersonalVoiceCatalogStatus.Unavailable : PersonalVoiceCatalogStatus.Ready;
+        var voices = (personal.Result ?? Array.Empty<CatalogVoice>())
+            .Concat(published.Result ?? Array.Empty<CatalogVoice>()).DistinctBy(voice => voice.Id).ToArray();
+        return (voices, status);
     }
 
     private static async Task<CatalogVoice[]> TryRead(Func<Task<CatalogVoice[]>> read)
     {
         try { return await read().ConfigureAwait(false); }
         catch (Exception error) when (error is HttpRequestException or JsonException or OperationCanceledException or FormatException)
-        { return Array.Empty<CatalogVoice>(); }
+        { return null; }
     }
 
     private static async Task<CatalogVoice[]> ReadPublicAsync(HttpClient http, CancellationToken token)
@@ -64,15 +72,28 @@ internal static class VoiceCatalogClient
                 var body = JsonSerializer.Serialize(new { ProjectName = project, State = state, PageNumber = page, PageSize = pageSize });
                 using var request = SignedRequest(body, access, secret);
                 using var response = await http.SendAsync(request, token).ConfigureAwait(false);
-                if (!response.IsSuccessStatusCode) break;
+                response.EnsureSuccessStatusCode();
                 using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync(token).ConfigureAwait(false));
-                if (json.RootElement.ValueKind != JsonValueKind.Object || !json.RootElement.TryGetProperty("Result", out var payload) ||
-                    payload.ValueKind != JsonValueKind.Object || !payload.TryGetProperty("Statuses", out var rows) ||
-                    rows.ValueKind != JsonValueKind.Array) break;
+                var root = json.RootElement;
+                if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("Result", out var payload))
+                    throw new JsonException("The voice service did not return a project list.");
+                if (root.TryGetProperty("ResponseMetadata", out var metadata) && metadata.ValueKind == JsonValueKind.Object &&
+                    metadata.TryGetProperty("Error", out var error) && error.ValueKind == JsonValueKind.Object)
+                    throw new JsonException("The voice service rejected the project query.");
+                if (payload.ValueKind == JsonValueKind.Null) break;
+                if (payload.ValueKind != JsonValueKind.Object || !payload.TryGetProperty("Statuses", out var rows) ||
+                    rows.ValueKind is not (JsonValueKind.Array or JsonValueKind.Null))
+                    throw new JsonException("The voice service did not return a status list.");
+                if (rows.ValueKind == JsonValueKind.Null) break;
                 foreach (var row in rows.EnumerateArray())
                 {
-                    if (row.ValueKind != JsonValueKind.Object || !SupportsVoice3(row) || !row.TryGetProperty("SpeakerID", out var idValue) ||
-                        idValue.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(idValue.GetString())) continue;
+                    if (row.ValueKind != JsonValueKind.Object || !row.TryGetProperty("SpeakerID", out var idValue) ||
+                        idValue.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(idValue.GetString()))
+                        continue;
+                    if (row.TryGetProperty("State", out var rowState) && rowState.ValueKind == JsonValueKind.String &&
+                        rowState.GetString() is not ("Success" or "Active"))
+                        continue;
+                    if (!SupportsVoice3(row)) continue;
                     var id = idValue.GetString();
                     var alias = row.TryGetProperty("Alias", out var name) && name.ValueKind == JsonValueKind.String ? name.GetString() : null;
                     result.Add(new(id, string.IsNullOrWhiteSpace(alias) ? id : alias, true));
@@ -88,7 +109,10 @@ internal static class VoiceCatalogClient
 
     private static bool SupportsVoice3(JsonElement row)
     {
-        if (!row.TryGetProperty("ModelTypeDetails", out var details) || details.ValueKind != JsonValueKind.Array) return false;
+        // The project list can omit model details for an already trained voice.
+        if (!row.TryGetProperty("ModelTypeDetails", out var details) || details.ValueKind == JsonValueKind.Null) return true;
+        if (details.ValueKind != JsonValueKind.Array) return false;
+        if (details.GetArrayLength() == 0) return true;
         foreach (var detail in details.EnumerateArray())
         {
             if (detail.ValueKind != JsonValueKind.Object) continue;
