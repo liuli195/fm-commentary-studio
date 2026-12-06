@@ -273,7 +273,12 @@ public sealed partial class MatchPlaybackProbe
         foreach (var (tab, title) in new[] { (SettingsTab.Services, "服务设置"), (SettingsTab.Style, "解说风格"), (SettingsTab.Usage, "用量统计") })
         {
             var selected = tab == settingsTab;
-            var button = AddSettingsButton(tabs, title, () => { settingsTab = tab; RenderSettings(); });
+            var button = AddSettingsButton(tabs, title, () =>
+            {
+                if (tab == SettingsTab.Style && settingsTab != tab) rebuildRequested = false;
+                settingsTab = tab;
+                RenderSettings();
+            });
             ClearThemeFrame(button);
             button.style.height = button.style.minHeight = 47;
             button.style.width = 60;
@@ -346,6 +351,7 @@ public sealed partial class MatchPlaybackProbe
                 {
                     rebuildRequested = change.newValue;
                     if (checkmark != null) StyleRebuildCheckmark(checkmark, tick, rebuildRequested);
+                    RefreshSettingsSaveButton();
                 }), TrickleDown.NoTrickleDown);
                 settingsBody.Add(rebuildVoice);
             }
@@ -357,8 +363,7 @@ public sealed partial class MatchPlaybackProbe
     private void UpdateRebuildChoice()
     {
         var style = ((string)settingsDraft["commentaryStyle"]).Trim();
-        var savedStyle = ((string)savedSettingsView["commentaryStyle"]).Trim();
-        var show = style.Length > 0 && style != savedStyle && style != PluginConfiguration.DefaultStyle.Trim();
+        var show = style.Length > 0 && style != PluginConfiguration.DefaultStyle.Trim();
         rebuildVoice.style.display = show ? DisplayStyle.Flex : DisplayStyle.None;
         if (!show) rebuildVoice.value = rebuildRequested = false;
     }
@@ -426,9 +431,14 @@ public sealed partial class MatchPlaybackProbe
             save.style.paddingTop = save.style.paddingBottom = 7;
             save.style.height = save.style.minHeight = 38.5f;
             save.style.unityFontStyleAndWeight = FontStyle.Bold;
-            SetSettingsSaveEnabled(settingsTab == SettingsTab.Style ? settingsStyleEdited && rebuildPlanRead == null : settingsServicesEdited);
+            RefreshSettingsSaveButton();
         }
     }
+
+    private void RefreshSettingsSaveButton() =>
+        SetSettingsSaveEnabled(settingsTab == SettingsTab.Style
+            ? (settingsStyleEdited || rebuildRequested) && rebuildPlanRead == null
+            : settingsServicesEdited);
 
     private void SetSettingsSaveEnabled(bool enabled)
     {
@@ -1822,13 +1832,13 @@ public sealed partial class MatchPlaybackProbe
         else settingsServicesEdited = PluginConfiguration.ServiceProfilesChanged(settingsDraft, savedSettingsView) ||
             settingsDraft[PluginConfiguration.PersonalVoicesKey].ToJsonString() !=
             savedSettingsView[PluginConfiguration.PersonalVoicesKey].ToJsonString();
-        SetSettingsSaveEnabled(settingsTab == SettingsTab.Style ? settingsStyleEdited && rebuildPlanRead == null : settingsServicesEdited);
         if (style && rebuildVoice != null)
         {
             UpdateRebuildChoice();
             if (settingsTab == SettingsTab.Style && settingsSaveStatus != null)
                 settingsSaveStatus.text = settingsStyleEdited ? "有未保存的改动。" : rebuildStatus;
         }
+        RefreshSettingsSaveButton();
     }
 
     [HideFromIl2Cpp]
@@ -1949,7 +1959,7 @@ public sealed partial class MatchPlaybackProbe
     private void SaveSettings()
     {
         if (settingsTab == SettingsTab.Style && rebuildPlanRead != null) return;
-        if (settingsTab == SettingsTab.Style && rebuildRequested && settingsStyleEdited)
+        if (settingsTab == SettingsTab.Style && rebuildRequested)
         {
             if (runningRebuild != null || !VoiceRebuildPlan.HasServices(configuration.SelectedTextModel, configuration.SelectedVoice) ||
                 !configuration.Enabled)
