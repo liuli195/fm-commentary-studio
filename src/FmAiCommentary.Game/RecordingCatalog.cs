@@ -118,15 +118,25 @@ internal sealed class RecordingCatalog
 
     internal RecordingCatalog Snapshot(Random selectionRandom = null) => new(this, selectionRandom);
 
-    internal RecordingReplayInventory ReplayInventory() => new(shareStarterRecordings, byPosition.SelectMany(pair =>
-        pair.Value.Select(clip => new RecordingReplayClip(pair.Key, ReplayRecordingIdentity.For(clip.Name), clip.Text, clip.Adaptive,
+    internal RecordingReplayInventory ReplayInventory()
+    {
+        var comparisonKeys = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        string KeyFor(string name)
+        {
+            if (!comparisonKeys.TryGetValue(name, out var key))
+                comparisonKeys.Add(name, key = ReplayRecordingIdentity.For(name));
+            return key;
+        }
+
+        var clips = byPosition.SelectMany(pair => pair.Value.Select(clip => new RecordingReplayClip(
+            pair.Key, ReplayRecordingIdentity.For(clip.Name), clip.Text, clip.Adaptive,
             ReplayRecordingIdentity.For(clip.SupersededStarter),
-            (double)clip.Audio.Samples.Length / clip.Audio.Channels / clip.Audio.SampleRate,
-            ReplayRecordingIdentity.ComparisonKey(clip.Name)))).ToArray(),
-        recent.Select(ReplayRecordingIdentity.For).ToArray(),
-        positionHistory.ToDictionary(pair => pair.Key, pair => pair.Value.Select(ReplayRecordingIdentity.For).ToArray()),
-        recent.Select(ReplayRecordingIdentity.ComparisonKey).ToArray(),
-        positionHistory.ToDictionary(pair => pair.Key, pair => pair.Value.Select(ReplayRecordingIdentity.ComparisonKey).ToArray()));
+            (double)clip.Audio.Samples.Length / clip.Audio.Channels / clip.Audio.SampleRate, KeyFor(clip.Name)))).ToArray();
+        return new RecordingReplayInventory(shareStarterRecordings, clips, recent.Select(ReplayRecordingIdentity.For).ToArray(),
+            positionHistory.ToDictionary(pair => pair.Key, pair => pair.Value.Select(ReplayRecordingIdentity.For).ToArray()),
+            recent.Select(KeyFor).ToArray(),
+            positionHistory.ToDictionary(pair => pair.Key, pair => pair.Value.Select(KeyFor).ToArray()));
+    }
 
     internal void RegisterPosition(string position)
     {

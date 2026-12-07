@@ -259,6 +259,8 @@ internal static class PlaybackLogExportCheck
         const string next = @"greatsave\A.wav";
         catalog.Add(CommentaryScene.ShotSaved, played, pcm);
         catalog.Add(CommentaryScene.ShotSaved, next, pcm);
+        catalog.Add(CommentaryScene.ShotSaved, @"greatsave\ſ.wav", pcm);
+        catalog.Add(CommentaryScene.ShotSaved, @"greatsave\S.wav", pcm);
         var chosen = new RecordingSelection(new Recording(played, pcm), "shotsaved");
         catalog.MarkPlayed(chosen);
         var repetition = new PlaybackRepetition();
@@ -286,8 +288,9 @@ internal static class PlaybackLogExportCheck
         var history = historyRow.RootElement.GetProperty("data").GetProperty("current")[0];
         var play = playRow.RootElement.GetProperty("data");
         var recordingId = inventory.Clips[0].Name;
-        Check(inventory.Clips.Select(clip => clip.Name).Distinct().Count() == 2 &&
-            inventory.Clips.Select(clip => clip.ComparisonKey).Distinct().Count() == 1 &&
+        Check(inventory.Clips.Select(clip => clip.Name).Distinct().Count() == 4 &&
+            inventory.Clips[0].ComparisonKey == inventory.Clips[1].ComparisonKey &&
+            inventory.Clips[2].ComparisonKey != inventory.Clips[3].ComparisonKey &&
             inventory.RecentComparisonKeys.Single() == inventory.Clips[0].ComparisonKey &&
             recordingId == inventory.Recent.Single() && recordingId == inventory.PositionHistory["shotsaved"].Single() &&
             recordingId == history.GetProperty("statement").GetString() &&

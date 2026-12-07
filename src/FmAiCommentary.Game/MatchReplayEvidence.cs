@@ -10,8 +10,6 @@ internal static class ReplayRecordingIdentity
     internal static string For(string name) => name == null ? null :
         "recording-" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(name)));
 
-    internal static string ComparisonKey(string name) => For(name?.ToUpperInvariant());
-
     internal static string SpeechKey(string key) => key?.StartsWith("file:", StringComparison.Ordinal) == true
         ? "file:" + For(key["file:".Length..]) : key;
 
