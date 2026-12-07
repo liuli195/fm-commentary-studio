@@ -49,7 +49,7 @@ internal sealed class PlaybackTimeline
 
     internal void RecordCueEvidence(PlaybackLog log, CommentaryCue cue, double now, string action, string detail,
         RecordingSelection recording = null, CommentaryCue replacement = null, int? catalog = null,
-        double? audioSeconds = null, int? playerSample = null)
+        double? audioSeconds = null, int? playerSample = null, bool? counted = null)
     {
         log.EnqueueEvidence(cue.DiagnosticMatch ?? Match, now, "cue", new
         {
@@ -64,7 +64,7 @@ internal sealed class PlaybackTimeline
             text = cue.LiveLine?.Text ?? recording?.Clip.Text ?? cue.DiagnosticText,
             line = cue.LiveLine?.Id ?? recording?.Clip.Name,
             position = recording?.Position ?? cue.AudioPosition,
-            catalog, audioSeconds, playerSample,
+            catalog, audioSeconds, playerSample, counted,
         });
     }
 

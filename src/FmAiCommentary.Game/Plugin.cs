@@ -2118,7 +2118,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         var group = MatchCommentary.RoutinePlaybackGroup(cue);
         Record(playbackTimeline.Begin(cue, now, DateTimeOffset.UtcNow, group,
             $"{context}，台词指纹 {sentence}，录音 {recording?.Clip.Name ?? "实时配音"}", recording?.Clip.Text));
-        RecordCueEvidence(cue, now, "开播", group, recording);
+        RecordCueEvidence(cue, now, "开播", group, recording, counted: statisticsChanged);
         audibleSample = recording == null ? null : FirstAudibleSample(recording.Clip.Audio);
         audioBeforeSound = now;
         recentCommentary.MarkStarted(speech);

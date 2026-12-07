@@ -50,12 +50,12 @@ public sealed partial class MatchPlaybackProbe
 
     [HideFromIl2Cpp]
     private void RecordCueEvidence(CommentaryCue cue, double now, string action, string detail, RecordingSelection recording = null,
-        CommentaryCue replacement = null)
+        CommentaryCue replacement = null, bool? counted = null)
     {
         playbackTimeline.RecordCueEvidence(playbackLog, cue, now, action, detail, recording, replacement,
             cue.Recordings != null && evidenceCatalogs.TryGetValue(cue.Recordings, out var catalogId) ? catalogId : null,
             playingClip != null && recording != null ? playingClip.length : null,
-            action == "结束" && speaker != null && speaker.isPlaying ? speaker.timeSamples : null);
+            action == "结束" && speaker != null && speaker.isPlaying ? speaker.timeSamples : null, counted);
     }
 
     [HideFromIl2Cpp]

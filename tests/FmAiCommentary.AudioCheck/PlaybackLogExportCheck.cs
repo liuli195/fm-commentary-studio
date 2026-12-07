@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Net;
+using System.Net.Http;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -170,24 +172,62 @@ internal static class PlaybackLogExportCheck
         log.EnqueueEvidence(timeline.Match, 3, "frame", liveFrame);
         log.EnqueueEvidence(timeline.Match, 3.1, "schema-check", new { measurement = double.NaN });
         log.Enqueue(timeline.Begin(cue, 4, now, "智能解说"));
+        timeline.RecordCueEvidence(log, cue, 4, "开播", "智能解说", counted: true);
+        timeline.RecordCueEvidence(log, cue, 6, "结束", "播完");
         log.Enqueue(timeline.End(6, now.AddSeconds(2), "播完"));
-        PlaybackTimeline.RecordWritingRejection(log, timeline.Match, 48, 6.5, "差一点就进了。", "正文重复精彩镜头原播报");
-        var match = new MatchCommentary();
+
+        const string saveText = "门将把球抱住了。";
+        var flow = new TacticalPreparation
+        {
+            ReportDiagnostic = (candidate, second, action, reason) =>
+                timeline.RecordCueEvidence(log, candidate, second ?? 31, action, reason),
+        };
+        var match = new MatchCommentary(reportHighlightQueued: flow.OfferHighlight);
+        match.SetPlaybackIntervals(0, 0, 0);
         var fixedFrame = new MatchSnapshot(1300, 0, 0, MatchMode.Highlights,
             new[] { new MatchSignal(38, 1300, "EventGreatSave") });
-        var fixedCue = match.Observe(fixedFrame, 7, false, _ => true).Next;
+        var fixedCue = match.Observe(fixedFrame, 30, false, _ => true).Next;
         Check(fixedCue?.SignalIndex == 38, "The game rule must select the fixture's save commentary.");
-        match.MarkPlaybackStarted(fixedCue, 7);
-        log.Enqueue(timeline.Begin(fixedCue, 7, now.AddSeconds(3), "重点", recordingText: "门将把球抱住了。"));
+        match.MarkPlaybackStarted(fixedCue, 30);
+        log.Enqueue(timeline.Begin(fixedCue, 30, now.AddSeconds(26), "重点", recordingText: saveText));
+        flow.RememberHighlightText(fixedCue, saveText);
+
+        var output = JsonSerializer.Serialize(new { text = saveText, direction = "平静", parameters = new { speed = 1 } });
+        using var http = new HttpClient(new TestHttpHandler(_ => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent(JsonSerializer.Serialize(new { choices = new[] { new { message = new { content = output } } } })),
+        })));
+        var model = new ModelChoice("test", "test", System.Text.Json.Nodes.JsonNode.Parse(
+            """{"endpoint":"https://example.invalid","model":"test"}""").AsObject());
+        var commentary = new TacticalCommentary();
+        Task<LiveLine> writing = null;
+        Check(flow.TryStartWriting(match, fixedFrame, 30, 0, (candidate, topic, token, _, _) =>
+            writing = commentary.WriteAsync(new TextModelClient(http), model, fixedFrame, "上半场", null,
+                Array.Empty<MatchPlayer>(), token, highlight: topic,
+                reportRejectedText: (text, reason) => PlaybackTimeline.RecordWritingRejection(log,
+                    timeline.Match, candidate.DiagnosticId, 30.5, text, reason))), "The save must offer an intelligent follow-up.");
+        Check(await writing == null, "The writing rule must reject repetition of the save just played.");
+        flow.AdvanceWriting(match, fixedFrame, 31, 0,
+            _ => throw new InvalidDataException("Rejected writing must not reach speech."),
+            error => throw error);
         var resultPath = await log.ExportAsync(target);
         var result = File.ReadAllText(resultPath);
         using var rejected = JsonDocument.Parse(File.ReadLines(resultPath)
             .Single(line => line.Contains("\"kind\":\"writing-rejected\"")).Split(PlaybackLog.EvidencePrefix, 2)[1]);
         var rejection = rejected.RootElement.GetProperty("data");
-        Check(rejection.GetProperty("cue").GetInt64() == 48 &&
-            rejection.GetProperty("text").GetString() == "差一点就进了。" &&
+        var rejectedCue = rejection.GetProperty("cue").GetInt64();
+        using var start = JsonDocument.Parse(File.ReadLines(resultPath)
+            .Single(line => line.Contains("\"action\":\"开始写词\"")).Split(PlaybackLog.EvidencePrefix, 2)[1]);
+        var writingCue = start.RootElement.GetProperty("data");
+        Check(writingCue.GetProperty("cue").GetInt64() == rejectedCue &&
+            writingCue.GetProperty("originalCue").GetInt64() == fixedCue.DiagnosticId &&
+            rejection.GetProperty("text").GetString() == saveText &&
             rejection.GetProperty("reason").GetString() == "正文重复精彩镜头原播报",
-            "The export must preserve the rejected text and its reason on the same candidate.");
+            "The export must link the real rejected text and reason to the writing candidate and the original save.");
+        using var started = JsonDocument.Parse(File.ReadLines(resultPath)
+            .Single(line => line.Contains("\"action\":\"开播\"")).Split(PlaybackLog.EvidencePrefix, 2)[1]);
+        Check(started.RootElement.GetProperty("data").GetProperty("counted").GetBoolean(),
+            "The opening evidence must say whether it was counted for later recording choices.");
         Check(result.Contains(words) && result.Contains(cue.DiagnosticReference) &&
             result.Contains("门将把球抱住了。") && result.Contains(fixedCue.DiagnosticReference),
             "The exported match must contain the original spoken words and identify the commentary without a recording.");
