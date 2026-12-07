@@ -62,7 +62,7 @@ internal sealed class PlaybackTimeline
             originalCue = cue.TacticalTopic?.DiagnosticId ?? cue.ReplacedDiagnosticId,
             replacementCue = replacement?.DiagnosticId,
             replacementSignal = replacement?.ReplaySignalIndex,
-            replacementHighlight = replacement == null ? (bool?)null : MatchCommentary.IsConfirmedHighlight(replacement),
+            replacementHighlight = replacement == null ? (bool?)null : MatchCommentary.IsImportantHighlightTakeover(replacement),
             shotIndex = cue.ShotAttempt?.Index, shotClock = cue.ShotAttempt?.Clock,
             cue.Team, cue.Player, replay = cue.ReplayOf, action, detail,
             text = cue.LiveLine?.Text ?? recording?.Clip.Text ?? cue.DiagnosticText,

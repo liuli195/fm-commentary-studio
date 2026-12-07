@@ -384,7 +384,6 @@ internal sealed class MatchCommentary
     private readonly GoalScoreContext goalContext = new();
     private readonly MatchFlowContext matchFlow = new();
     private readonly PenaltyShootout shootout = new();
-    private bool stopCurrent;
     private CommentaryScene? current;
     private (CommentaryScene? Scene, bool FromReplay) previousPlayback;
     private bool currentFromGoalReplay;
@@ -582,10 +581,9 @@ internal sealed class MatchCommentary
     }
 
     internal bool CanContinueTactical(CommentaryCue cue, MatchSnapshot frame, bool normalTacticalTiming) =>
-        frame.FastForwarding || normalTacticalTiming && TacticalContentApplies(cue, frame) &&
-        (cue.TacticalTopic is { } original
-            ? FollowUpApplies(original, frame) && !goalUnderReview && !penaltyUnderReview
-            : TacticalPhase(frame) != null);
+        frame.FastForwarding || normalTacticalTiming && frame.Mode != MatchMode.Replay && !frame.LineupVisible &&
+        (frame.Mode != MatchMode.Idle || frame.Clock != tacticalIntervalClock ||
+            cue.TacticalContext?.Phase == TacticalContentPhase(frame));
 
     internal bool HasTacticalHighlight(double now) => goalUnderReview || penaltyUnderReview || WaitingForGoalDetails(now) ||
         pending.Any(other => BroadcastTier(other.Scene) == 2 && !HasExpired(other, now)) ||
@@ -953,7 +951,6 @@ internal sealed class MatchCommentary
             currentFromGoalReplay = false;
         }
         previousPlayback = (current, currentFromGoalReplay);
-        stopCurrent = false;
         var enteredReplay = frame.Mode == MatchMode.Replay && previousMode != MatchMode.Replay;
         if (frame.Mode != MatchMode.Replay && previousMode == MatchMode.Replay)
             DiscardPending(cue => cue.ReplayOf.HasValue, "已离开回放");
@@ -1300,12 +1297,6 @@ internal sealed class MatchCommentary
                 {
                     redCardQuietUntil = now + 4;
                     DiscardPending(_ => true, "红牌优先");
-                    if (!frame.FastForwarding)
-                    {
-                        stopCurrent |= playing;
-                        playing = false;
-                        current = null;
-                    }
                 }
             }
             if (scene == CommentaryScene.RefereeVerbalWarning && now - refereeCalledPlayerAt < 10)
@@ -1529,7 +1520,7 @@ internal sealed class MatchCommentary
         {
             var cue = i == pending.Count ? readyTactical : pending[i];
             var prepared = ReferenceEquals(cue, readyTactical);
-            if (prepared && (playing || stopCurrent || protectingIntroduction || kickoffAfterIntroduction ||
+            if (prepared && (playing || protectingIntroduction || kickoffAfterIntroduction ||
                 tacticalFrame is not { FastForwarding: false, Mode: not MatchMode.Replay } readyFrame ||
                 !TacticalContentApplies(cue, readyFrame) || TacticalLineObsolete(cue, now)))
                 continue;
@@ -1540,7 +1531,7 @@ internal sealed class MatchCommentary
                 WaitingForGoalDetails(now) && Priority(candidate) < 95 ||
                 playing && candidate == CommentaryScene.RefereeCallsPlayerOver && lastStartedCue is { } foul &&
                     foul.Clock == cue.Clock && IsFoulCall(foul) ||
-                protectingIntroduction && (candidate == CommentaryScene.Kickoff || !CanInterruptLive(candidate)) ||
+                protectingIntroduction && candidate == CommentaryScene.Kickoff ||
                 kickoffAfterIntroduction && !CanInterruptLive(candidate))
                 continue;
             if (!playing && !cue.ReplayOf.HasValue && now - lastPlaybackStarted < MinimumPlaybackGap &&
@@ -1550,7 +1541,8 @@ internal sealed class MatchCommentary
                 continue;
             if ((permitted == null || permitted(cue)) &&
                 (candidate != CommentaryScene.TacticalAnalysis || !playing && CanStartPreparedTactical(cue, now)) &&
-                (!playing || protectingIntroduction || IsFullTime(candidate) || IsHalftimeScene(candidate) || CanInterrupt(cue)) &&
+                (!playing || IsFullTime(candidate) || IsHalftimeScene(candidate) ||
+                    candidate == CommentaryScene.Kickoff && MatchIntroduction.IsLineupScene(current) || CanInterrupt(cue)) &&
                 (next == null || QueuePriority(cue).CompareTo(QueuePriority(next)) > 0))
             {
                 next = cue;
@@ -1558,7 +1550,7 @@ internal sealed class MatchCommentary
             }
         }
         if (next == null)
-            return new CommentaryDecision(null, stopCurrent: stopCurrent);
+            return default;
         if (!ReferenceEquals(next, readyTactical))
             pending.RemoveAt(nextIndex);
         selectedCue = next;
@@ -1567,7 +1559,7 @@ internal sealed class MatchCommentary
         openingKickoffHeld = null;
         current = next.Scene;
         currentFromGoalReplay = next.ReplayOf.HasValue;
-        return new CommentaryDecision(next, stopCurrent: stopCurrent);
+        return new CommentaryDecision(next);
     }
 
     private CommentaryDecision DuringReplay(MatchSnapshot frame, double now, bool playing, bool enteredReplay,
@@ -1954,7 +1946,6 @@ internal sealed class MatchCommentary
         var publishAt = now;
         if (scene is CommentaryScene.ShootoutScored or CommentaryScene.ShootoutMissed or CommentaryScene.PenaltySave)
         {
-            stopCurrent |= IsShootoutSetup(current) && lastStartedCue?.ShootoutKick == kick;
             DiscardPending(cue => IsShootoutSetup(cue.Scene) && cue.ShootoutKick == kick, "这一脚点球已有结果");
             publishAt += 0.2;
         }
@@ -2040,7 +2031,7 @@ internal sealed class MatchCommentary
         const string source = "goal-line-technology";
         if (pending.Any(cue => cue.Source == source))
         {
-            decision = playing ? default : TakeNext(now, false, cue => cue.Source == source);
+            decision = TakeNext(now, playing, cue => cue.Source == source);
             return true;
         }
         foreach (var signal in frame.Signals)
@@ -2053,7 +2044,7 @@ internal sealed class MatchCommentary
             DiscardUnconfirmedGoal();
             Queue(ExactPositionCue(CommentaryScene.DisallowedGoal, source, signal.Clock, now,
                 "goallinetechnology/sequence/no-goal", signal.Index), hasRecording);
-            decision = TakeNext(now, false, cue => cue.Source == source);
+            decision = TakeNext(now, playing, cue => cue.Source == source);
             return true;
         }
         decision = default;
@@ -2864,44 +2855,19 @@ internal sealed class MatchCommentary
     private static bool IsInterceptionCommentary(CommentaryScene scene) =>
         scene is CommentaryScene.Interception or CommentaryScene.PassInterceptedSequence or CommentaryScene.ClearanceAfterInterception;
 
+    internal static bool IsImportantHighlightTakeover(CommentaryCue cue) =>
+        IsConfirmedHighlight(cue) || cue.ReplaySignalIndex >= 0 &&
+        (cue.Scene is CommentaryScene.ShootoutScored or CommentaryScene.ShootoutMissed ||
+            IsReviewVerdict(MatchSignal.ReviewEvent(cue.Source)) ||
+            cue.Scene == CommentaryScene.DisallowedGoal && cue.Source == "goal-line-technology");
+
     private bool CanInterrupt(CommentaryCue cue)
     {
-        if (!current.HasValue)
+        if (!current.HasValue || !IsImportantHighlightTakeover(cue))
             return false;
-        var incoming = cue.Scene;
-        if (cue.SecondHalfRestart && lastStartedCue?.Scene == current && current == CommentaryScene.HalfTimeSubstitution)
-            return false;
-        if ((IsGoalReview(current) || current == CommentaryScene.VarPenaltyReview) &&
-            IsReviewVerdict(MatchSignal.ReviewEvent(cue.Source)))
-            return lastStartedCue is { } reason && reason.Scene == current && ReplacesReview(cue, reason);
-        if (BroadcastTier(incoming) < BroadcastTier(current.Value))
-            return false;
-        if (BroadcastTier(incoming) == 2 && BroadcastTier(current.Value) < 2)
-            return true;
-        if (incoming == CommentaryScene.TrophyLift)
-            return current != CommentaryScene.TrophyLift;
-        if (incoming == CommentaryScene.Kickoff && MatchIntroduction.IsLineupScene(current))
-            return true;
-        if (IsExtraTime(incoming) || incoming == CommentaryScene.ShootoutIntroduction || IsShootoutConclusion(incoming))
-            return true;
-        if (IsShootoutSetup(current) && incoming is CommentaryScene.ShootoutScored or
-            CommentaryScene.ShootoutMissed or CommentaryScene.PenaltySave)
-            return true;
-        if (current == CommentaryScene.QuietSpell)
-            return IsShotAction(incoming) || IsShotOutcome(incoming) || IsGoalReview(incoming) ||
-                incoming is CommentaryScene.VarReview or CommentaryScene.VarPenaltyReview or CommentaryScene.VarGoalConfirmed or
-                    CommentaryScene.VarGoalOverturnedOffside or CommentaryScene.VarPenaltyConfirmed or CommentaryScene.Foul or
-                    CommentaryScene.FoulFreeKickSequence or CommentaryScene.FreeKickAwarded or CommentaryScene.FreeKickTaken or
-                    CommentaryScene.PenaltyAwarded || IsPenaltySetup(incoming);
-        if (current == CommentaryScene.PassingSequence && BreaksPassingMove(incoming))
-            return true;
-        if (IsShotAction(incoming) && IsMissResult(current))
-            return true;
-        return (IsShotOutcome(current) && IsShotOutcome(incoming)) ||
-            incoming is CommentaryScene.Woodwork or CommentaryScene.PenaltyMissWoodwork ||
-            incoming is CommentaryScene.VarGoalConfirmed or CommentaryScene.VarGoalOverturnedOffside &&
-                (IsScoredGoal(current) || currentFromGoalReplay) ||
-            (Priority(incoming) >= 60 && Priority(incoming) - Priority(current.Value) >= 20);
+        return !(IsGoalReview(current) || current == CommentaryScene.VarPenaltyReview) ||
+            !IsReviewVerdict(MatchSignal.ReviewEvent(cue.Source)) ||
+            lastStartedCue is { } reason && reason.Scene == current && ReplacesReview(cue, reason);
     }
 
     private static bool BreaksPassingMove(CommentaryScene incoming) => IsShotOutcome(incoming) || incoming is

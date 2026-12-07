@@ -1263,10 +1263,8 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
             (timed.Home != snapshot.HomeGoals || timed.Away != snapshot.AwayGoals))
             commentary.DiscardTactics();
         if (liveSpeech is { } held &&
-            (ReadTacticalVoice() == null ||
-                (held.Started
-                    ? !commentary.CanContinueTactical(held.Cue, snapshot, keepTacticalTiming)
-                    : !commentary.TacticalContentApplies(held.Cue, snapshot, statisticsRevision))))
+            (held.Started ? !commentary.CanContinueTactical(held.Cue, snapshot, keepTacticalTiming) :
+                ReadTacticalVoice() == null || !commentary.TacticalContentApplies(held.Cue, snapshot, statisticsRevision)))
             EndLiveSpeech("智能解说资料已过时");
 
         var playing = speaker != null && speaker.isPlaying;
@@ -2040,15 +2038,16 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         }
 
         NoteRecordingPlayback(cue, now, "交给播放器", "尝试播放", selection);
-        if (playbackTimeline.Current is { } interrupted && speaker != null && speaker.isPlaying)
-        {
-            RecordCueEvidence(interrupted, now, "接管", "改播候选", replacement: cue);
-            NotePlayback(interrupted, now, "被接管", cue.DiagnosticReference);
-        }
+        var interrupted = speaker != null && speaker.isPlaying ? playbackTimeline.Current : null;
         if (liveSpeech is { Started: true })
-            EndLiveSpeech($"更新的精彩事件接管，{cue.DiagnosticReference}");
+            EndLiveSpeech(MatchCommentary.IsImportantHighlightTakeover(cue) ? $"更新的精彩事件接管，{cue.DiagnosticReference}" : PlaybackTimeline.InterruptedOutcome);
         if (StartPlayback(clip, now))
         {
+            if (interrupted != null)
+            {
+                RecordCueEvidence(interrupted, now, "接管", "改播候选", replacement: cue);
+                NotePlayback(interrupted, now, "被接管", cue.DiagnosticReference);
+            }
             playingSelection = selection;
             activeRecordings.MarkPlayed(selection);
             if (recordRepetition && repetition.SentenceCount(selection.Speech) >= configuration.SentencePlaysPerMatch)

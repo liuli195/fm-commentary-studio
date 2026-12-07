@@ -77,6 +77,8 @@ internal static class MatchLogReplayCheck
                 throw new InvalidDataException("Historical diagnostic playback remains available with explicit limitations.");
             await CheckTacticalReplay(writer, folder.FullName, failedDuringPlayback: false);
             await CheckTacticalReplay(writer, folder.FullName, failedDuringPlayback: true);
+            await CheckHighlightTakeover(writer, folder.FullName, usableRecording: true);
+            await CheckHighlightTakeover(writer, folder.FullName, usableRecording: false);
             await CheckRejectedHighlightWriting(writer, folder.FullName);
             await CheckTrendWriting(writer, folder.FullName, rejected: false);
             await CheckTrendWriting(writer, folder.FullName, rejected: true);
@@ -195,6 +197,54 @@ internal static class MatchLogReplayCheck
         if (failedDuringPlayback ? Math.Abs(ending.Second - 31) > 0.0001 || ending.Reason != source.Original(match).Single(item => item.Kind == "结束").Reason :
             !replay.Complete || ending.Reason != "播完")
             throw new InvalidDataException("A recorded voice service failure must release playback at the failure, without reporting natural completion.");
+    }
+
+    private static async Task CheckHighlightTakeover(PlaybackLog writer, string target, bool usableRecording)
+    {
+        var match = Guid.NewGuid();
+        writer.EnqueueEvidence(match, 0, "match-start", new { selectionSeed = 11, openingObserved = true });
+        writer.EnqueueEvidence(match, 0, "rules", new MatchReplayRules("测试", 0, 0, 0, 1, 2, 0, 6));
+        writer.EnqueueEvidence(match, 0, "catalog", new
+        {
+            id = 1,
+            inventory = new RecordingReplayInventory(false,
+                new[]
+                {
+                    new RecordingReplayClip("kickoff", "opening", "比赛开始。", false, null, 7, "opening"),
+                    new RecordingReplayClip("cornerawarded", "corner", "获得角球。", false, null, 1, "corner"),
+                    new RecordingReplayClip("woodwork/post", "post", "球打在门柱上。", false, null, 1, "post"),
+                },
+                Array.Empty<string>(), new(), Array.Empty<string>(), new()),
+        });
+        Frame(1, 0, new MatchSignal(1, 0, "EventKickOff"));
+        Frame(2, 360, new MatchSignal(2, 360, "EventRestartCorner", team: "Home"));
+        Frame(3, 370, new MatchSignal(3, 370, "EventShotHitsPost", team: "Away"));
+        if (!usableRecording)
+            writer.EnqueueEvidence(match, 3, "device-failure", new { reason = "无法创建录音",
+                signal = 3, clock = 370, source = "EventShotHitsPost", scene = "Woodwork", line = "post", startingPlayer = false });
+        Frame(8, 400);
+        writer.FinishMatch(match, 10, complete: true, reason: "测试完成");
+
+        var playback = MatchLogReplay.Read(await writer.ExportAsync(target)).Run(match).Playback;
+        var end = playback.Single(item => item.Scene == "Kickoff" && item.Kind == "结束");
+        if (playback.Any(item => item.Scene == "CornerAwarded" && item.Kind == "开播" && item.Second < 3))
+            throw new InvalidDataException("A routine corner must not take over an ongoing sentence.");
+        if (usableRecording)
+        {
+            if (end.Second != 3 || end.Reason != "比赛事件接管" ||
+                !playback.Any(item => item.Scene == "Woodwork" && item.Kind == "开播" && item.Second == 3))
+                throw new InvalidDataException("A ready important highlight must take over immediately.");
+        }
+        else if (end.Second != 8 || end.Reason != "播完" ||
+            !playback.Any(item => item.Scene == "Woodwork" && item.Kind == "开播失败"))
+            throw new InvalidDataException("A highlight whose audio fails to prepare must not cut the current sentence.");
+
+        void Frame(double second, int clock, params MatchSignal[] signals)
+        {
+            var frame = new MatchSnapshot(clock, 0, 0, MatchMode.Highlights, signals);
+            writer.EnqueueEvidence(match, second, "frame", new MatchReplayObservation(
+                MatchReplayFrame.From(frame, true), "Highlight", 1, null, null, false, false));
+        }
     }
 
     private static async Task CheckRejectedHighlightWriting(PlaybackLog writer, string target)

@@ -1176,9 +1176,9 @@ match.Observe(new MatchSnapshot(4000, 0, 0, MatchMode.Highlights,
     new[] { new MatchSignal(1, 4000, "EventRefereeCallsPlayerOver") }), 0, false, _ => true);
 var sendingOff = match.Observe(new MatchSnapshot(4001, 0, 0, MatchMode.Highlights,
     new[] { new MatchSignal(2, 4001, "EventSentOffForProfessionalFoul") }), 1, true, _ => true);
-if (sendingOff.Next?.Scene != CommentaryScene.RefereeRedAfterWarning || !sendingOff.StopCurrent ||
+if (sendingOff.Next?.Scene != CommentaryScene.RefereeRedAfterWarning || sendingOff.StopCurrent ||
     sendingOff.Next.AudioPosition != "redcard/early")
-    throw new InvalidDataException("The early sending-off did not stop the preceding commentary or preserve its audio position.");
+    throw new InvalidDataException("The early sending-off must select a replacement without stopping the current clip before it is playable.");
 if (match.Observe(new MatchSnapshot(4002, 0, 0, MatchMode.Highlights,
     new[] { new MatchSignal(3, 4002, "EventPassShortForward") }), 4.99, false, _ => true).Next != null ||
     match.Observe(new MatchSnapshot(4003, 0, 0, MatchMode.Highlights,
@@ -1599,8 +1599,9 @@ for (var i = 0; i < 8; i++)
 }
 var brokenMove = new MatchSnapshot(990, 0, 0, MatchMode.Highlights,
     new[] { new MatchSignal(8, 990, "EventGoodIntercept", team: "Away") });
-if (match.Observe(brokenMove, 7.5, true, _ => true).Next?.Scene != CommentaryScene.PassInterceptedSequence)
-    throw new InvalidDataException("A pass sequence continued after an interception broke the move.");
+var interception = match.Observe(brokenMove, 7.5, true, _ => true);
+if (interception.Next != null || interception.StopCurrent || interception.FadeCurrent)
+    throw new InvalidDataException("An ordinary interception must let the already started pass sequence finish.");
 
 var stoppageCases = new[]
 {
@@ -2175,9 +2176,9 @@ ObserveKick("EventTakePenalty", 30001, "Home");
 var scoredWhilePreparing = new MatchSnapshot(30002, 1, 1, MatchMode.Idle,
     new[] { new MatchSignal(2, 30002, "EventShootoutScored") });
 var resultHold = match.Observe(scoredWhilePreparing, 30002, true, _ => true);
-if (resultHold.Next != null || !resultHold.StopCurrent ||
-    match.Observe(scoredWhilePreparing, 30002.19, false, _ => true).Next != null ||
-    match.Observe(scoredWhilePreparing, 30002.2, false, _ => true).Next?.Scene != CommentaryScene.ShootoutScored ||
+if (resultHold.Next != null || resultHold.StopCurrent ||
+    match.Observe(scoredWhilePreparing, 30002.19, true, _ => true).Next != null ||
+    match.Observe(scoredWhilePreparing, 30002.2, true, _ => true).Next?.Scene != CommentaryScene.ShootoutScored ||
     match.Observe(new MatchSnapshot(30002, 1, 1, MatchMode.Idle,
             new[] { new MatchSignal(3, 30002, "EventShootoutScoredComment") }), 30002.21, false, _ => true)
         .Next != null ||
