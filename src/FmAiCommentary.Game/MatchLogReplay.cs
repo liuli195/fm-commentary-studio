@@ -141,6 +141,7 @@ internal sealed class MatchLogRuleRunner
     private readonly MatchLogWritingTape writing;
     private (string Phase, int Home, int Away, int Observations, int StatisticsRevision)? previousTacticalInput;
     private (double Time, bool Allowed)? decisionBudget;
+    private bool trendQueuedThisFrame;
     private double followUpWindow = PluginConfiguration.DefaultHighlightFollowUpWindow;
     private int tacticalMax = PluginConfiguration.DefaultTacticalAnalysisMaxCharacters;
     private readonly RecentCommentary recent = new();
@@ -175,7 +176,11 @@ internal sealed class MatchLogRuleRunner
             missing.Add("旧日志仅有提示播放失败的结果，缺少可独立模拟的设备失败输入。");
         writing = new MatchLogWritingTape(entries, missing);
         match = new MatchCommentary((cue, reason) => Report(cue, observedClock, "未播放", reason: reason),
-            reportTrendQueued: observations.ObserveTrend, reportHighlightQueued: tactical.OfferHighlight);
+            reportTrendQueued: cue =>
+            {
+                trendQueuedThisFrame = true;
+                observations.ObserveTrend(cue);
+            }, reportHighlightQueued: tactical.OfferHighlight);
         tactical.ReportDiagnostic = (cue, second, action, reason) =>
         {
             if (action == "未播放")
@@ -253,6 +258,7 @@ internal sealed class MatchLogRuleRunner
             EndInvalidSpeech(held, entry.Second, "智能解说资料已过时");
         var allowed = decisionBudget is { } budget && budget.Time == entry.Second ? budget.Allowed : observation.TacticalCanRequest;
         var deadline = tactical.FollowUpDeadline;
+        trendQueuedThisFrame = false;
         var decision = tactical.Observe(match, frame, entry.Second, playing.HasValue, CanPlay,
             line => CanPrepare(line) && !recent.WouldRepeat(line.Speech, entry.Second), keepTiming,
             allowed, out var readiness, CanPrepare,
@@ -306,7 +312,7 @@ internal sealed class MatchLogRuleRunner
         var input = (phase, frame.HomeGoals, frame.AwayGoals, observations.ObservationCount, revision);
         if (phase != null && (input.ObservationCount > 0 || revision > 0) && previousTacticalInput != input &&
             (observations.HasNewCurrentStatistics(frame, previousTacticalInput?.StatisticsRevision) ||
-             observation.TacticalOpportunity || (phase is "中场" or "加时中场" or "终场") && previousTacticalInput?.Phase != phase))
+             trendQueuedThisFrame || observation.TacticalOpportunity || (phase is "中场" or "加时中场" or "终场") && previousTacticalInput?.Phase != phase))
             tactical.OfferWhole();
         if (phase != null)
             previousTacticalInput = input;

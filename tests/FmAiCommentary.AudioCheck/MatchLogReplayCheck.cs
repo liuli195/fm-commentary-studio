@@ -55,6 +55,8 @@ internal static class MatchLogReplayCheck
                 throw new InvalidDataException("Historical diagnostic playback remains available with explicit limitations.");
             await CheckTacticalReplay(writer, folder.FullName, failedDuringPlayback: false);
             await CheckTacticalReplay(writer, folder.FullName, failedDuringPlayback: true);
+            await CheckTrendWriting(writer, folder.FullName, rejected: false);
+            await CheckTrendWriting(writer, folder.FullName, rejected: true);
             await CheckReplayFade(writer, folder.FullName);
             await CheckDeviceFailure(writer, folder.FullName, "无法写入录音数据", 4);
             await CheckDeviceFailure(writer, folder.FullName, "播放器未启动", 2);
@@ -123,6 +125,59 @@ internal static class MatchLogReplayCheck
         if (failedDuringPlayback ? Math.Abs(ending.Second - 31) > 0.0001 || ending.Reason != source.Original(match).Single(item => item.Kind == "结束").Reason :
             !replay.Complete || ending.Reason != "播完")
             throw new InvalidDataException("A recorded voice service failure must release playback at the failure, without reporting natural completion.");
+    }
+
+    private static async Task CheckTrendWriting(PlaybackLog writer, string target, bool rejected)
+    {
+        var match = Guid.NewGuid();
+        const long cue = 120;
+        const int clock = 2084;
+        const string analysis = "主队正在耐心组织。";
+        writer.EnqueueEvidence(match, 0, "match-start", new { selectionSeed = 4, openingObserved = true });
+        writer.EnqueueEvidence(match, 0, "rules", new MatchReplayRules("测试", 0, 0, 0, 1, 2, 100, 6));
+        writer.EnqueueEvidence(match, 0, "catalog", new
+        {
+            id = 1,
+            inventory = new RecordingReplayInventory(false,
+                new[] { new RecordingReplayClip("passingsequence", "pass-chain", "他们连续传球。", false, null, 0.5, "pass-chain") },
+                Array.Empty<string>(), new(), Array.Empty<string>(), new()),
+        });
+        for (var i = 0; i < 8; i++)
+        {
+            var at = 2000 + i * 12;
+            WriteFrame(1 + i, at, new[] { new MatchSignal(i + 1, at, "EventPassShortForward", team: "Home") });
+        }
+        writer.EnqueueEvidence(match, 8, "cue", new { cue, action = "开始写词", clock });
+        if (rejected)
+            writer.EnqueueEvidence(match, 8.2, "writing-rejected", new { cue, reason = "正文超过计费字数上限", text = new string('字', 101) });
+        else
+        {
+            writer.EnqueueEvidence(match, 8.2, "writing-return", new { cue, line = "analysis", text = analysis });
+            writer.EnqueueEvidence(match, 8.25, "cue", new { cue, action = "请求" });
+            writer.EnqueueEvidence(match, 8.5, "cue", new { cue, action = "声音就绪" });
+            writer.EnqueueEvidence(match, 10, "voice-result", new { cue, response = "已收完", playableSeconds = 0.5 });
+        }
+        WriteFrame(8.25, clock + 1, Array.Empty<MatchSignal>());
+        if (rejected)
+            writer.EnqueueEvidence(match, 8.5, "cue", new { cue, action = "未播放", detail = "写词失败或取消，写词失败（InvalidDataException）" });
+        WriteFrame(8.5, clock + 2, Array.Empty<MatchSignal>());
+        WriteFrame(9, clock + 3, Array.Empty<MatchSignal>());
+        writer.FinishMatch(match, 11, complete: true, reason: "测试完成");
+        var source = MatchLogReplay.Read(await writer.ExportAsync(target));
+        var replay = source.Run(match);
+        var tactical = replay.Playback.Where(item => item.Scene == "TacticalAnalysis").ToArray();
+        if (!replay.Complete || (rejected
+                ? tactical.Length != 1 || tactical[0].Kind != "未播放" || tactical[0].Second != 8.5 ||
+                    !tactical[0].Reason.Contains("写词失败（InvalidDataException）", StringComparison.Ordinal)
+                : !tactical.Any(item => item.Kind == "开播" && item.Text == analysis)))
+            throw new InvalidDataException("Replay must use the trend queued after the frame and retain the recorded writing outcome.");
+
+        void WriteFrame(double second, int at, MatchSignal[] signals)
+        {
+            var frame = new MatchSnapshot(at, 0, 0, MatchMode.Highlights, signals);
+            writer.EnqueueEvidence(match, second, "frame", new MatchReplayObservation(
+                MatchReplayFrame.From(frame, true), "Highlight", 1, null, null, true, false));
+        }
     }
 
     private static async Task CheckReplayFade(PlaybackLog writer, string target)

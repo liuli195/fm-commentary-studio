@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
 
@@ -7,8 +8,8 @@ namespace FmAiCommentary;
 
 internal sealed class MatchLogWritingTape
 {
-    private sealed record Recording(MatchLogEntry Start, MatchLogEntry Return, MatchLogEntry Request,
-        MatchLogEntry Ready, MatchLogEntry End);
+    private sealed record Recording(MatchLogEntry Start, MatchLogEntry Result, string Rejection,
+        MatchLogEntry Request, MatchLogEntry Ready, MatchLogEntry End);
     private sealed record Writing(Recording Recording, double Started, TaskCompletionSource<LiveLine> Completion);
     private sealed record Voice(MatchLogEntry End, double Ends, TaskCompletionSource<byte[]> Completion);
 
@@ -31,8 +32,13 @@ internal sealed class MatchLogWritingTape
             .Select(start =>
             {
                 var sameCue = byCue[start.Data.Long("cue").Value].ToArray();
-                return new Recording(start,
-                    sameCue.FirstOrDefault(record => record.Kind == "writing-return"),
+                var result = sameCue.FirstOrDefault(record => record.Kind == "writing-return");
+                var rejection = result == null ? sameCue.LastOrDefault(record => record.Kind == "writing-rejected" &&
+                    record.Data.String("reason") == "正文超过计费字数上限") : null;
+                if (rejection != null)
+                    result = sameCue.FirstOrDefault(record => record.Order > rejection.Order && HasAction(record, "未播放") &&
+                        record.Data.String("detail")?.StartsWith("写词失败或取消", StringComparison.Ordinal) == true) ?? rejection;
+                return new Recording(start, result, rejection?.Data.String("reason"),
                     sameCue.FirstOrDefault(record => HasAction(record, "请求")),
                     sameCue.FirstOrDefault(record => HasAction(record, "声音就绪")),
                     sameCue.FirstOrDefault(record => record.Kind == "voice-result"));
@@ -48,7 +54,7 @@ internal sealed class MatchLogWritingTape
         var source = recordings.FirstOrDefault(item => !claimed.Contains(item.Start.Order) &&
             (signal is >= 0 ? item.Start.Data.Int("signalIndex") == signal :
                 item.Start.Data.Int("signalIndex") == null && item.Start.Data.Int("clock") == candidate.Clock));
-        if (source?.Return == null)
+        if (source?.Result == null)
         {
             missing.Add($"比赛时刻 {candidate.Clock} 缺少可复用的写词结果。");
             return Task.FromResult<LiveLine>(null);
@@ -90,12 +96,17 @@ internal sealed class MatchLogWritingTape
         for (var i = writing.Count - 1; i >= 0; i--)
         {
             var draft = writing[i];
-            if (now < draft.Started + Math.Max(0, draft.Recording.Return.Second - draft.Recording.Start.Second))
+            if (now < draft.Started + Math.Max(0, draft.Recording.Result.Second - draft.Recording.Start.Second))
                 continue;
-            var data = draft.Recording.Return.Data;
-            var text = data.String("text");
-            draft.Completion.TrySetResult(text == null ? null : new LiveLine(data.String("line") ?? text, text, "", default,
-                new SpokenLine(text), data.Bool("canDefer") == true));
+            if (draft.Recording.Rejection is { } reason)
+                draft.Completion.TrySetException(new InvalidDataException(reason));
+            else
+            {
+                var data = draft.Recording.Result.Data;
+                var text = data.String("text");
+                draft.Completion.TrySetResult(text == null ? null : new LiveLine(data.String("line") ?? text, text, "", default,
+                    new SpokenLine(text), data.Bool("canDefer") == true));
+            }
             writing.RemoveAt(i);
         }
         for (var i = voices.Count - 1; i >= 0; i--)
