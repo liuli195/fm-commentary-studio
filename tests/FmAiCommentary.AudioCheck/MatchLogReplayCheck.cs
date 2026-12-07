@@ -56,6 +56,8 @@ internal static class MatchLogReplayCheck
             await CheckTacticalReplay(writer, folder.FullName, failedDuringPlayback: false);
             await CheckTacticalReplay(writer, folder.FullName, failedDuringPlayback: true);
             await CheckReplayFade(writer, folder.FullName);
+            await CheckDeviceFailure(writer, folder.FullName, "无法写入录音数据", 4);
+            await CheckDeviceFailure(writer, folder.FullName, "播放器未启动", 2);
             await CheckChangedRule(writer, folder.FullName);
             await CheckSeparateProcess(folder.FullName, file, match);
             Console.WriteLine("整场文字重放检查通过。");
@@ -83,7 +85,7 @@ internal static class MatchLogReplayCheck
                 Array.Empty<string>(), new(), Array.Empty<string>(), new()),
         });
         var signal = new MatchSignal(1445, 18299, "EventVarResultRefIsGoal");
-        foreach (var second in new[] { 30.0, 30.2, 30.4, 30.6, 31.0, 31.4, 32.0 })
+        foreach (var second in failedDuringPlayback ? new[] { 30.0, 30.2, 30.4, 30.6 } : new[] { 30.0, 30.2, 30.4, 30.6, 31.0, 31.4, 32.0 })
         {
             var frame = new MatchSnapshot(18299, 1, 0, MatchMode.Highlights, new[] { signal });
             writer.EnqueueEvidence(match, second, "frame", new MatchReplayObservation(
@@ -114,7 +116,7 @@ internal static class MatchLogReplayCheck
             started[1].Signal != 1445 || started[1].Second < 30.5)
             throw new InvalidDataException("Recorded writing and speech delays must feed the same follow-up rule after the original clip.");
         var ending = replay.Playback.Last(item => item.Kind == "结束");
-        if (failedDuringPlayback ? ending.Second != 31 || ending.Reason != "流式配音中途失败" :
+        if (failedDuringPlayback ? Math.Abs(ending.Second - 31) > 0.0001 || ending.Reason != "流式配音中途失败" :
             !replay.Complete || ending.Reason != "播完")
             throw new InvalidDataException("A recorded voice service failure must release playback at the failure, without reporting natural completion.");
     }
@@ -138,11 +140,55 @@ internal static class MatchLogReplayCheck
             MatchReplayFrame.From(replayFrame, false), "Replay", 1, null, null, false, false));
         writer.EnqueueEvidence(match, 2.5, "frame", new MatchReplayObservation(
             MatchReplayFrame.From(replayFrame, false), "Replay", 1, null, null, false, false));
+        writer.EnqueueEvidence(match, 1, "cue", new { action = "开播", cue = 22L, scene = "Kickoff",
+            signalIndex = 1, line = "clip", text = "比赛开始。" });
+        writer.EnqueueEvidence(match, 2 + (double)PlaybackTimeline.FadeSeconds, "cue",
+            new { action = "结束", cue = 22L, scene = "Kickoff", signalIndex = 1, detail = PlaybackTimeline.FadeOutcome });
         writer.FinishMatch(match, 4, complete: true, reason: "测试完成");
-        var replay = MatchLogReplay.Read(await writer.ExportAsync(target)).Run(match);
+        var input = MatchLogReplay.Read(await writer.ExportAsync(target));
+        var replay = input.Run(match);
         var ended = replay.Playback.Single(item => item.Kind == "结束");
-        if (Math.Abs(ended.Second - (2 + (double)PlaybackTimeline.FadeSeconds)) > 0.0001 || ended.Reason != "淡出")
+        if (Math.Abs(ended.Second - (2 + (double)PlaybackTimeline.FadeSeconds)) > 0.0001 ||
+            ended.Reason != PlaybackTimeline.FadeOutcome || MatchLogReplayCommand.Compare(input.Original(match), replay.Playback).Length != 0)
             throw new InvalidDataException("Entering the replay must fade a fixed line without releasing its channel early.");
+    }
+
+    private static async Task CheckDeviceFailure(PlaybackLog writer, string target, string reason, double expectedEnd)
+    {
+        var match = Guid.NewGuid();
+        writer.EnqueueEvidence(match, 0, "match-start", new { selectionSeed = 11, openingObserved = true });
+        writer.EnqueueEvidence(match, 0, "rules", new MatchReplayRules("测试", 18, 7, 25, 1, 2, 160, 6));
+        writer.EnqueueEvidence(match, 0, "catalog", new
+        {
+            id = 1,
+            inventory = new RecordingReplayInventory(false,
+                new[]
+                {
+                    new RecordingReplayClip("kickoff", "kickoff", "比赛开始。", false, null, 3, "kickoff"),
+                    new RecordingReplayClip("goal", "goal", "球进了！", false, null, 1, "goal"),
+                },
+                Array.Empty<string>(), new(), Array.Empty<string>(), new()),
+        });
+        var kickoff = new MatchSnapshot(0, 0, 0, MatchMode.Highlights, new[] { new MatchSignal(1, 0, "EventKickOff") });
+        var goal = new MatchSnapshot(250, 1, 0, MatchMode.Highlights, new[] { new MatchSignal(2, 250, "EventGoalScored", team: "Home") });
+        writer.EnqueueEvidence(match, 1, "frame", new MatchReplayObservation(
+            MatchReplayFrame.From(kickoff, true), "Highlight", 1, null, null, false, false));
+        writer.EnqueueEvidence(match, 1.9, "frame", new MatchReplayObservation(
+            MatchReplayFrame.From(goal, true), "Highlight", 1, null, null, false, false));
+        writer.EnqueueEvidence(match, 1.9, "frame", new MatchReplayObservation(
+            MatchReplayFrame.From(goal, true), "Highlight", 1, null, null, false, false));
+        writer.EnqueueEvidence(match, 2, "frame", new MatchReplayObservation(
+            MatchReplayFrame.From(goal, true), "Highlight", 1, null, null, false, false));
+        writer.EnqueueEvidence(match, 2, "device-failure", new
+        {
+            signal = 2, clock = 250, source = "EventGoalScored", scene = "Goal", line = "goal", reason,
+        });
+        writer.FinishMatch(match, 5, complete: true, reason: "测试完成");
+        var input = MatchLogReplay.Read(await writer.ExportAsync(target));
+        var playback = input.Run(match).Playback;
+        if (playback.SingleOrDefault(item => item.Kind == "开播失败")?.Reason != reason ||
+            playback.Single(item => item.Kind == "结束" && item.Scene == "Kickoff").Second != expectedEnd)
+            throw new InvalidDataException("The previous clip stops only when the device fails after attempting to switch audio. " + JsonSerializer.Serialize(playback));
     }
 
     private static async Task CheckChangedRule(PlaybackLog writer, string target)

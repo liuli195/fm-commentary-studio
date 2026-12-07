@@ -6,6 +6,7 @@ namespace FmAiCommentary;
 internal sealed class PlaybackTimeline
 {
     internal const float FadeSeconds = 0.4f;
+    internal const string FadeOutcome = "淡出";
     private double? startedAt;
     private double? previousStartedAt;
     private double? endedAt;

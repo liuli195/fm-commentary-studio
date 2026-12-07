@@ -18,6 +18,7 @@ internal sealed class MatchLogWritingTape
     private readonly List<Writing> writing = new();
     private readonly List<Voice> voices = new();
     private readonly Dictionary<long, double?> durations = new();
+    private readonly Dictionary<long, double> failures = new();
     private readonly HashSet<string> missing;
     private double now;
 
@@ -72,11 +73,16 @@ internal sealed class MatchLogWritingTape
         var end = second + Math.Max(0, source.End.Second - source.Request.Second);
         if (source.End.Data.String("response") is "已收完" or "失败" or "取消")
             voices.Add(new Voice(source.End, end, completion));
+        if (source.End.Data.String("response") is "失败" or "取消")
+            failures[cue.DiagnosticId] = end;
         durations[cue.DiagnosticId] = source.End.Data.Number("playableSeconds");
         return new LiveSpeechAudio(cue, second, completion.Task, () => ready is double at && now >= at);
     }
 
     internal double? Duration(CommentaryCue cue) => durations.GetValueOrDefault(cue.DiagnosticId);
+
+    internal double? FailureTime(CommentaryCue cue) =>
+        failures.TryGetValue(cue.DiagnosticId, out var second) ? second : null;
 
     internal void Advance(double second)
     {

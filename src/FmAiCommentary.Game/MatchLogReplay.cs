@@ -229,6 +229,7 @@ internal sealed class MatchLogRuleRunner
         frames++;
         observedClock = entry.Second;
         ApplyInputs(entry.Second);
+        EndFailedVoice(entry.Second);
         writing.Advance(entry.Second);
         var observation = entry.Data.Read<MatchReplayObservation>();
         var frame = observation.Frame.ToSnapshot();
@@ -240,15 +241,12 @@ internal sealed class MatchLogRuleRunner
         }
         var originalEnded = false;
         if (playing is { } old && Math.Min(old.End, fadeEnds ?? old.End) is var stopAt && stopAt <= entry.Second)
-            originalEnded = End(stopAt, fadeEnds.HasValue ? "淡出" : "播完");
+            originalEnded = End(stopAt, fadeEnds.HasValue ? PlaybackTimeline.FadeOutcome : "播完");
         var keepTiming = observation.Frame.KeepTacticalTiming;
         if (!keepTiming || frame.Mode == MatchMode.Replay)
             tactical.ForgetHighlight("进入回放或失去正常播放时机");
         if (!keepTiming)
             match.DiscardTactics(keepAnalysis: true);
-        if (tactical.Speech is { Started: true } interrupted &&
-            (interrupted.Response.IsFaulted || interrupted.Response.IsCanceled))
-            End(entry.Second, "流式配音中途失败");
         if (tactical.Speech is { } held && (held.Started
                 ? !match.CanContinueTactical(held.Cue, frame, keepTiming)
                 : !match.TacticalContentApplies(held.Cue, frame, observations.CurrentStatisticsRevision(frame))))
@@ -341,7 +339,10 @@ internal sealed class MatchLogRuleRunner
         if (recordedFailure != null)
         {
             failedAttempts.Add(recordedFailure.Order);
-            Report(cue, second, "开播失败", clip.Name, clip.Text, recordedFailure.Data.String("reason"));
+            var reason = recordedFailure.Data.String("reason");
+            if (reason == "播放器未启动")
+                End(second, "比赛事件接管");
+            Report(cue, second, "开播失败", clip.Name, clip.Text, reason);
             match.RetryFailedRecording(cue, clip.Name, catalog, second);
             match.MarkPlaybackFailed(playing.HasValue);
             return;
@@ -402,12 +403,20 @@ internal sealed class MatchLogRuleRunner
         string reason = null, bool? counted = null) =>
         output.Add(new MatchLogPlayback(second, stage, cue.Scene.ToString(), cue.ReplaySignalIndex, line, text, reason, counted));
 
+    private void EndFailedVoice(double through)
+    {
+        if (playing is { } active && active.Cue.LiveLine != null &&
+            writing.FailureTime(active.Cue) is double second && second <= through && second <= active.End)
+            End(second, "流式配音中途失败");
+    }
+
     internal MatchLogResult Finish()
     {
+        EndFailedVoice(double.PositiveInfinity);
         if (playing is { } last)
         {
             if (fadeEnds.HasValue || double.IsFinite(last.End))
-                End(Math.Min(last.End, fadeEnds ?? last.End), fadeEnds.HasValue ? "淡出" : "播完");
+                End(Math.Min(last.End, fadeEnds ?? last.End), fadeEnds.HasValue ? PlaybackTimeline.FadeOutcome : "播完");
             else
                 End(observedClock, "配音结束时刻未取得");
         }

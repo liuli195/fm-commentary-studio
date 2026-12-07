@@ -395,7 +395,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
                     Time.realtimeSinceStartupAsDouble, fadeStarted < 0f);
                 if (originalEndedThisFrame)
                     nextPoll = now;
-                RecordPlaybackEnd(now, fadeStarted < 0f ? "播完" : "淡出");
+                RecordPlaybackEnd(now, fadeStarted < 0f ? "播完" : PlaybackTimeline.FadeOutcome);
             }
             try
             {
@@ -1832,7 +1832,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         }
         speaker.volume = Mathf.Clamp01(1f - ((now - fadeStarted) / PlaybackTimeline.FadeSeconds));
         if (now - fadeStarted >= PlaybackTimeline.FadeSeconds)
-            StopPlayback(now);
+            StopPlayback(now, PlaybackTimeline.FadeOutcome);
     }
 
     [HideFromIl2Cpp]
