@@ -438,6 +438,10 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
                         ResetMatchAfterExit();
                 }
             }
+            if (diagnosticFrame?.AtFullTime == true && commentary.HasFinished && !commentary.HasPendingClosing &&
+                playbackTimeline.Current == null && liveSpeech == null && !tacticalPreparation.IsWriting)
+                FinishReplayEvidence(now);
+            FlushMatchFinishes();
         }
         catch (Exception error)
         {
@@ -1019,6 +1023,14 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
             MatchCommentary.CanUseTacticalPlaybackSpeed(mode, gameSpeed, normalHighlightSpeed);
         if (jumped)
         {
+            if (mode != MatchMode.Replay && frame.CurrentTimeSlice < lastLiveClock)
+            {
+                evidenceLiveRewind = true;
+                playbackLog.EnqueueEvidence(playbackTimeline.Match, now, "clock-rewind", new
+                {
+                    from = lastLiveClock, to = frame.CurrentTimeSlice,
+                });
+            }
             if (liveSpeech is { Started: true })
                 EndLiveSpeech("比赛跳转");
             else if (mode != MatchMode.Replay && frame.CurrentTimeSlice < lastLiveClock &&
@@ -1187,6 +1199,8 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         evidenceConfiguration = null;
         evidenceMatchStarted = false;
         evidenceSawOpening = false;
+        evidenceLiveRewind = false;
+        evidenceMatchSealed = false;
         previousHighlightEvidence = null;
         reportedSignals.Clear();
         reportedScorers.Clear();
@@ -1369,6 +1383,8 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
             tacticalPreparation.TryStartWriting(commentary, snapshot, now, input.StatisticsRevision,
                 async (writingCue, topic, token, explainCancellation, finishSentRequest) =>
                 {
+                    var diagnosticMatch = writingCue.DiagnosticMatch ?? playbackTimeline.Match;
+                    using var activity = playbackLog.TrackMatchActivity(diagnosticMatch);
                     var elapsed = System.Diagnostics.Stopwatch.StartNew();
                     if (topic is { } item)
                         Record($"智能解说写词：精彩镜头，事件 {item.Cue.SignalIndex}，比赛时刻 {item.Cue.Clock}");
@@ -1379,13 +1395,13 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
                     var draft = await tactics.WriteAsync(adaptiveWriter, writer, snapshot, phase, fixtureText, roster,
                         token, configuration.CommentaryStyle, topic, configuration.TacticalAnalysisMaxCharacters,
                         matchDate.Date, materials, explainCancellation, finishSentRequest, configuration.MatchBackgroundMaxCharacters,
-                        (facts, context) => playbackLog.EnqueueEvidence(writingCue.DiagnosticMatch ?? playbackTimeline.Match,
+                        (facts, context) => playbackLog.EnqueueEvidence(diagnosticMatch,
                             now, "writing-input", new { cue = writingCue.DiagnosticId, facts, context }),
                         (text, reason) => PlaybackTimeline.RecordWritingRejection(playbackLog,
-                            writingCue.DiagnosticMatch ?? playbackTimeline.Match, writingCue.DiagnosticId,
+                            diagnosticMatch, writingCue.DiagnosticId,
                             now + elapsed.Elapsed.TotalSeconds, text, reason))
                         .ConfigureAwait(false);
-                    playbackLog.EnqueueEvidence(writingCue.DiagnosticMatch ?? playbackTimeline.Match, now + elapsed.Elapsed.TotalSeconds,
+                    playbackLog.EnqueueEvidence(diagnosticMatch, now + elapsed.Elapsed.TotalSeconds,
                         "writing-return", new { cue = writingCue.DiagnosticId, text = draft?.Text,
                             line = draft?.Id, delivery = draft?.Delivery, canDefer = draft?.CanDeferAcrossHighlight });
                     Record(draft == null ? $"智能解说写词结果：比赛时刻 {snapshot.Clock}，未形成可播台词。" :
@@ -2959,6 +2975,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         if (playingClip != null)
             StopPlayback(Time.unscaledTime, "退出插件");
         FinishReplayEvidence(Time.unscaledTime);
+        FlushMatchFinishes();
         StopStarterWriting();
         rebuildStop?.Cancel();
         adaptiveStop.Cancel();

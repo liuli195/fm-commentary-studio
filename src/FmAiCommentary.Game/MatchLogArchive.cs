@@ -8,53 +8,82 @@ namespace FmAiCommentary;
 internal sealed class MatchLogArchive
 {
     private readonly string directory;
-    private readonly string legacyPath;
     private readonly int maxBytes;
+    private readonly Action<string> warn;
     private readonly HashSet<Guid> active = new();
     private readonly HashSet<Guid> incomplete = new();
+    private readonly HashSet<Guid> started = new();
+    private readonly HashSet<Guid> observed = new();
+    private readonly Dictionary<Guid, int> writeGaps = new();
     private readonly HashSet<Guid> retired = new();
 
-    internal MatchLogArchive(string legacyPath, int maxBytes)
+    internal MatchLogArchive(string legacyPath, int maxBytes, Action<string> warn)
     {
-        this.legacyPath = legacyPath;
         directory = Path.GetFullPath(legacyPath) + ".matches";
         this.maxBytes = maxBytes;
+        this.warn = warn;
     }
 
     internal void MarkGap(Guid match) => incomplete.Add(match);
 
-    internal void Append(Guid match, string line, bool? complete)
+    internal void MarkWriteFailure(Guid match, int count)
+    {
+        MarkGap(match);
+        writeGaps[match] = writeGaps.GetValueOrDefault(match) + count;
+    }
+
+    internal bool CanFinish(Guid match) => started.Contains(match) && observed.Contains(match) && !incomplete.Contains(match);
+
+    internal bool Append(Guid match, string line, string kind, bool? complete)
     {
         if (retired.Contains(match))
-            return;
+            return false;
         Directory.CreateDirectory(directory);
         var finished = FileFor(match, "complete");
         var interrupted = FileFor(match, "incomplete");
+        if (File.Exists(finished) || File.Exists(interrupted))
+            return false;
+
         var pending = FileFor(match, "open");
-        var current = File.Exists(finished) ? finished : File.Exists(interrupted) ? interrupted : pending;
-        if (current == pending)
-            active.Add(match);
-        File.AppendAllText(current, line + Environment.NewLine);
-        if (current == pending && complete.HasValue)
+        active.Add(match);
+        var lost = writeGaps.GetValueOrDefault(match);
+        var prefix = lost == 0 ? "" :
+            $"{DateTimeOffset.UtcNow:O} | 比赛日志写入缺口：场次 {match:N}，写入故障遗漏 {lost} 条。{Environment.NewLine}";
+        File.AppendAllText(pending, prefix + line + Environment.NewLine);
+        writeGaps.Remove(match);
+        if (kind == "match-start")
+            started.Add(match);
+        else if (kind == "frame")
+            observed.Add(match);
+        if (complete.HasValue)
         {
-            File.Move(pending, complete.Value && !incomplete.Contains(match) ? finished : interrupted);
+            File.Move(pending, complete.Value ? finished : interrupted);
             active.Remove(match);
-            Prune(complete.Value && !incomplete.Contains(match) ? match : null);
+            started.Remove(match);
+            observed.Remove(match);
+            incomplete.Remove(match);
+            try { Prune(complete.Value ? match : null); }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                warn("整场日志已保留，容量清理暂未完成。");
+            }
         }
-        else if (current == finished && incomplete.Contains(match))
-        {
-            File.Move(finished, interrupted);
-            Prune();
-        }
+        return true;
     }
 
     internal IEnumerable<string> ReadSnapshot()
     {
+        if (retired.Count > 0)
+            yield return $"整场日志清理：本次已清理 {retired.Count} 场，场次 {string.Join("、", retired.Select(match => match.ToString("N")))}。";
         foreach (var entry in Files().OrderBy(item => item.File.CreationTimeUtc).ThenBy(item => item.File.Name))
         {
             var status = entry.State == "complete" && !incomplete.Contains(entry.Match) ? "完整" :
                 entry.State == "open" && active.Contains(entry.Match) && !incomplete.Contains(entry.Match) ? "进行中" : "未完成";
             yield return $"比赛日志状态：{status}，场次 {entry.Match:N}";
+            if (entry.File.Length > maxBytes)
+                yield return $"整场日志容量：场次 {entry.Match:N}，{entry.File.Length} 字节，单场超过目标并完整保留现有记录。";
+            if (writeGaps.TryGetValue(entry.Match, out var lost))
+                yield return $"比赛日志写入缺口：场次 {entry.Match:N}，尚未恢复的写入故障遗漏 {lost} 条。";
             foreach (var line in File.ReadLines(entry.File.FullName))
                 yield return line;
         }
@@ -79,8 +108,7 @@ internal sealed class MatchLogArchive
     {
         var files = Files().ToArray();
         var total = files.Sum(entry => entry.File.Length);
-        if (File.Exists(legacyPath))
-            total += new FileInfo(legacyPath).Length;
+        // Historic text logs retain their previous retention policy. Only self-contained matches share this budget.
         var sealedMatches = files.Where(entry => entry.State != "open" || !active.Contains(entry.Match))
             .OrderBy(entry => entry.File.CreationTimeUtc).ThenBy(entry => entry.File.Name).ToArray();
         var latestComplete = newestComplete ?? sealedMatches.LastOrDefault(entry => entry.State == "complete").Match;

@@ -11,6 +11,9 @@ public sealed partial class MatchPlaybackProbe
     private PluginConfiguration evidenceConfiguration;
     private bool evidenceMatchStarted;
     private bool evidenceSawOpening;
+    private bool evidenceLiveRewind;
+    private bool evidenceMatchSealed;
+    private readonly Queue<(Guid Match, float Second, string IncompleteReason)> matchesToFinish = new();
     private (Guid Match, long Generation, int Window)? selectionHistoryRecorded;
     private int? audibleSample;
     private double? audioBeforeSound;
@@ -113,6 +116,8 @@ public sealed partial class MatchPlaybackProbe
     [HideFromIl2Cpp]
     private void CaptureReplayInputs(MatchSnapshot snapshot, float now, bool keepTacticalTiming)
     {
+        if (evidenceMatchSealed)
+            return;
         var match = playbackTimeline.Match;
         if (!evidenceMatchStarted)
         {
@@ -148,13 +153,22 @@ public sealed partial class MatchPlaybackProbe
     [HideFromIl2Cpp]
     private void FinishReplayEvidence(float now)
     {
-        if (!evidenceMatchStarted || playbackLog == null)
+        if (!evidenceMatchStarted || evidenceMatchSealed || playbackLog == null)
             return;
         var reason = !evidenceSawOpening ? "未取得开场记录" :
+            evidenceLiveRewind ? "比赛直播时钟倒退，记录含重复时段" :
             commentary?.HasFinished != true ? "未确认终场" :
             playbackTimeline.Current != null || commentary.HasPendingClosing ? "终场播报尚有未完成记录" : null;
-        playbackLog.FinishMatch(playbackTimeline.Match, now, complete: reason == null, reason ?? "完整比赛");
-        evidenceMatchStarted = false;
+        matchesToFinish.Enqueue((playbackTimeline.Match, now, reason));
+        evidenceMatchSealed = true;
+    }
+
+    [HideFromIl2Cpp]
+    private void FlushMatchFinishes()
+    {
+        while (matchesToFinish.TryDequeue(out var finished))
+            playbackLog.FinishMatch(finished.Match, finished.Second, complete: finished.IncompleteReason == null,
+                finished.IncompleteReason ?? "完整比赛");
     }
 
     [HideFromIl2Cpp]

@@ -350,6 +350,41 @@ internal static class PlaybackLogExportCheck
         var damaged = File.ReadAllText(await missingCapture.ExportAsync(target));
         Check(damaged.Contains($"比赛日志状态：未完成，场次 {damagedMatch:N}") && damaged.Contains("\"error\""),
             "A game reaching full time must not be advertised as a complete log if capture was lost.");
+        Check(damaged.Contains("\"complete\":false") && !damaged.Contains("\"complete\":true"),
+            "The match status and structured completion record must agree.");
+
+        var activities = new PlaybackLog(Path.Combine(root, "activities.log"), _ => { }, wholeMatches: true);
+        var waiting = Guid.NewGuid();
+        using (activities.TrackMatchActivity(waiting))
+        {
+            activities.EnqueueEvidence(waiting, 0, "match-start", new { marker = "before" });
+            activities.EnqueueEvidence(waiting, 45, "frame", new { marker = "middle" });
+            activities.FinishMatch(waiting, 90, complete: true, reason: "比赛结束");
+            var waitingSnapshot = File.ReadAllText(await activities.ExportAsync(target));
+            Check(waitingSnapshot.Contains($"比赛日志状态：进行中，场次 {waiting:N}"),
+                "An unfinished writing request must keep the match snapshot open.");
+            activities.EnqueueEvidence(waiting, 91, "writing-return", new { marker = "returned-before-seal" });
+        }
+        activities.EnqueueEvidence(waiting, 92, "frame", new { marker = "late-after-seal" });
+        var frozen = File.ReadAllText(await activities.ExportAsync(target));
+        Check(frozen.Contains($"比赛日志状态：完整，场次 {waiting:N}") &&
+            frozen.Contains("returned-before-seal") && !frozen.Contains("late-after-seal"),
+            "Finish must wait for known work and prevent later changes to a sealed match.");
+
+        var diskFile = Path.Combine(root, "disk-failure.log");
+        var blockedArchivePath = diskFile + ".matches";
+        File.WriteAllText(blockedArchivePath, "block the directory");
+        var failed = new PlaybackLog(diskFile, _ => { }, writeRetry: TimeSpan.Zero, wholeMatches: true);
+        var failure = Guid.NewGuid();
+        failed.EnqueueEvidence(failure, 1, "frame", new { marker = "failed-frame" });
+        Check(failed.TryFlush(TimeSpan.FromSeconds(3)), "The actual disk fault must be observed.");
+        File.Delete(blockedArchivePath);
+        failed.EnqueueEvidence(failure, 2, "frame", new { marker = "recovered-frame" });
+        failed.FinishMatch(failure, 90, complete: true, reason: "比赛结束");
+        var recoveredSnapshot = File.ReadAllText(await failed.ExportAsync(target));
+        Check(recoveredSnapshot.Contains($"比赛日志状态：未完成，场次 {failure:N}") &&
+            recoveredSnapshot.Contains($"比赛日志写入缺口：场次 {failure:N}，写入故障遗漏 1 条") &&
+            recoveredSnapshot.Contains("recovered-frame"), "A recovered disk fault must leave a durable match-specific gap.");
     }
 
     private static async Task CheckOverload(string root, string target)
