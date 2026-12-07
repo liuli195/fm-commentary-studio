@@ -102,10 +102,12 @@ internal static class TacticalCommentaryCheck
         {
             PlayerRatings = new Dictionary<int, double> { [1] = 7.3, [2] = 6.8, [99] = 9.9 },
         };
+        (string Text, string Reason) rejection = default;
         Task<LiveLine> Write() => data.WriteAsync(new TextModelClient(http), model, frame, "上半场",
             new FixtureDisplayNames("巴塞罗那", "瓦伦西亚", "示例赛事"),
             new[] { new MatchPlayer(1, "Home", "亚马尔"), new MatchPlayer(2, "Away", "杜罗"), new MatchPlayer(3, "Home", "替补") }, style: style, highlight: highlight, matchDate: "2026-10-10",
-            materials: withBackground ? new(savedSample.For("2026-10-10", new[] { new MatchPlayer(1, "Home", "亚马尔") }), new[] { realSample }) : null);
+            materials: withBackground ? new(savedSample.For("2026-10-10", new[] { new MatchPlayer(1, "Home", "亚马尔") }), new[] { realSample }) : null,
+            reportRejectedText: (text, reason) => rejection = (text, reason));
         data.ObserveStatistics(statistics with
         {
             Clock = 500,
@@ -163,6 +165,8 @@ internal static class TacticalCommentaryCheck
             throw new Exception("The shared delivery validation must reject invalid tactical speed.");
         }
         catch (InvalidDataException) { }
+        if (rejection != (responseText, "写词格式或配音参数无效"))
+            throw new InvalidDataException("A rejected delivery must still report the original generated text and the reason.");
         speed = 1.12;
         expectCurrentStatistics = false;
         expectedEarlierSegment = null;

@@ -137,12 +137,15 @@ internal static class AdaptiveLineWriter
         Parse(scene, position, output, out _);
 
     internal static BaseVoiceLine Parse(CommentaryScene scene, string position, string output, out bool canDeferAcrossHighlight,
-        int textLimit = TextLimit)
+        int textLimit = TextLimit, Action<string> reportCandidateText = null)
     {
         try
         {
             using var document = JsonDocument.Parse(output);
             var root = document.RootElement;
+            if (reportCandidateText != null && root.ValueKind == JsonValueKind.Object &&
+                root.TryGetProperty("text", out var rawText) && rawText.ValueKind == JsonValueKind.String)
+                reportCandidateText(rawText.GetString());
             var fields = 3;
             canDeferAcrossHighlight = false;
             if (scene == CommentaryScene.TacticalAnalysis && root.ValueKind == JsonValueKind.Object &&

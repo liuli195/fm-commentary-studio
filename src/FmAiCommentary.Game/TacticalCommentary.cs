@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.IO;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -219,7 +220,21 @@ internal sealed class TacticalCommentary
         var promptParts = cacheable ? CacheablePrompt(prompt, evidence, background, frame.Clock, promptRoster ?? playerRows, playerRows) : null;
         var output = await writer.WriteAsync(model, prompt, cancellation, explainCancellation: explainCancellation,
             finishSentRequest: finishSentRequest, promptParts: promptParts).ConfigureAwait(false);
-        var draft = AdaptiveLineWriter.Parse(CommentaryScene.TacticalAnalysis, "tactics", output, out var canDeferAcrossHighlight, characterLimit);
+        BaseVoiceLine draft;
+        bool canDeferAcrossHighlight;
+        string candidateText = null;
+        try
+        {
+            draft = AdaptiveLineWriter.Parse(CommentaryScene.TacticalAnalysis, "tactics", output, out canDeferAcrossHighlight,
+                characterLimit, content => candidateText = content);
+        }
+        catch (InvalidDataException)
+        {
+            var reason = candidateText != null && DoubaoSpeechClient.EstimateBillableCharacters(candidateText) > characterLimit
+                ? "正文超过计费字数上限" : "写词格式或配音参数无效";
+            reportRejectedText?.Invoke(candidateText, reason);
+            throw;
+        }
         var text = draft.Text;
         var rejection = text is "无" or "「无」" ? "写词留白" :
             text.IndexOfAny(new[] { '【', '】', '`' }) >= 0 || text.Contains("Event", StringComparison.Ordinal) ? "正文包含非播报内容" :

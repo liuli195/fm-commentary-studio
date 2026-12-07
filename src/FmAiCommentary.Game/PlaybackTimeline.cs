@@ -44,6 +44,27 @@ internal sealed class PlaybackTimeline
             Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(key)))[..16];
     }
 
+    internal void RecordCueEvidence(PlaybackLog log, CommentaryCue cue, double now, string action, string detail,
+        RecordingSelection recording = null, CommentaryCue replacement = null, int? catalog = null,
+        double? audioSeconds = null, int? playerSample = null)
+    {
+        log.EnqueueEvidence(cue.DiagnosticMatch ?? Match, now, "cue", new
+        {
+            cue = cue.DiagnosticId, scene = cue.Scene.ToString(), cue.Clock, cue.QueuedAt,
+            cue.Source, signalIndex = cue.DiagnosticEventIndex ?? (cue.SignalIndex >= 0 ? cue.SignalIndex : null),
+            originalCue = cue.TacticalTopic?.DiagnosticId ?? cue.ReplacedDiagnosticId,
+            replacementCue = replacement?.DiagnosticId,
+            replacementSignal = replacement?.SignalIndex,
+            replacementHighlight = replacement == null ? (bool?)null : MatchCommentary.IsConfirmedHighlight(replacement),
+            shotIndex = cue.ShotAttempt?.Index, shotClock = cue.ShotAttempt?.Clock,
+            cue.Team, cue.Player, replay = cue.ReplayOf, action, detail,
+            text = cue.LiveLine?.Text ?? recording?.Clip.Text ?? cue.DiagnosticText,
+            line = cue.LiveLine?.Id ?? recording?.Clip.Name,
+            position = recording?.Position ?? cue.AudioPosition,
+            catalog, audioSeconds, playerSample,
+        });
+    }
+
     internal string Note(CommentaryCue cue, double now, DateTimeOffset utc, string action, string detail)
     {
         cue.DiagnosticMatch ??= Match;

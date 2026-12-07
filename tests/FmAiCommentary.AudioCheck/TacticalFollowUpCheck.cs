@@ -48,13 +48,13 @@ internal static class TacticalFollowUpCheck
             foreach (var scenario in new[] { "写词留白", "写词失败", "写词仍未完成", "回放", "快进", "重点播报接管" })
             {
                 var diagnosticTimeline = new PlaybackTimeline();
-                var samplePreparation = new TacticalPreparation
+                void RecordEvidence(CommentaryCue cue, double? now, string action, string detail)
                 {
-                    ReportDiagnostic = (cue, now, action, detail) => diagnostics.Enqueue(
-                        diagnosticTimeline.Note(cue, now ?? 33, DateTimeOffset.UnixEpoch, action, detail))
-                };
-                void RecordCue(CommentaryCue cue, string action, string detail) => diagnostics.Enqueue(
-                    diagnosticTimeline.Note(cue, 33, DateTimeOffset.UnixEpoch, action, detail));
+                    diagnostics.Enqueue(diagnosticTimeline.Note(cue, now ?? 33, DateTimeOffset.UnixEpoch, action, detail));
+                    diagnosticTimeline.RecordCueEvidence(diagnostics, cue, now ?? 33, action, detail);
+                }
+                var samplePreparation = new TacticalPreparation { ReportDiagnostic = RecordEvidence };
+                void RecordCue(CommentaryCue cue, string action, string detail) => RecordEvidence(cue, 33, action, detail);
                 var sampleMatch = new MatchCommentary((cue, reason) => RecordCue(cue, "未播放", reason),
                     reportHighlightQueued: samplePreparation.OfferHighlight, reportQueued: cue => RecordCue(cue, "入队", ""));
                 sampleMatch.SetPlaybackIntervals(0, 0, 25);
@@ -100,8 +100,13 @@ internal static class TacticalFollowUpCheck
                     true, true, out _);
                 Check(diagnostics.TryFlush(TimeSpan.FromSeconds(3)), "The production log must finish writing during shutdown.");
                 var export = await diagnostics.ExportAsync(diagnosticDirectory.FullName, $"诊断-{scenario}.log");
-                var entries = System.IO.File.ReadAllLines(export).Where(item => item.Contains($"场次 {diagnosticTimeline.Match:N}")).ToArray();
+                var exported = System.IO.File.ReadAllLines(export);
+                var entries = exported.Where(item => item.Contains($"场次 {diagnosticTimeline.Match:N}")).ToArray();
+                var evidence = exported.Where(item => item.Contains(PlaybackLog.EvidencePrefix)).ToArray();
                 System.IO.File.Delete(export);
+                Check(evidence.Any(item => item.Contains(diagnosticTimeline.Match.ToString("D")) &&
+                    item.Contains("\"originalCue\":") && item.Contains("\"action\":\"未播放\"")),
+                    $"Exported structured evidence must retain the rejected follow-up in the {scenario} case.");
                 var expected = scenario is "快进" or "回放" ? "没有适用的播放时机" : scenario;
                 Check(entries.Count(item => item.Contains("未播放") && item.Contains("原候选") && item.Contains("事件 1445")) == 1 &&
                     entries.Any(item => item.Contains(expected) && item.Contains("事件 1445")),

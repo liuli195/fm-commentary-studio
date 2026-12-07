@@ -1261,10 +1261,16 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         var wasDeferred = waiting?.Deferred == true;
         var followUpDeadline = tacticalPreparation.FollowUpDeadline;
         var immediateFollowUp = originalEndedThisFrame && tacticalPreparation.FollowUpHasNoWait;
+        var decisionBudget = tacticalBudget?.ReadState();
+        if (decisionBudget.HasValue)
+            playbackLog.EnqueueEvidence(playbackTimeline.Match, now, "decision-budget", new
+            {
+                decisionBudget.Value.Used, decisionBudget.Value.Limit, decisionBudget.Value.CanRequest,
+            });
         var decision = tacticalPreparation.Observe(commentary, snapshot, now, playing,
             cue => ReplayCatalog(cue, now).HasRecording(cue),
             line => CanUseLiveSentence(line) && !recentCommentary.WouldRepeat(line.Speech, now),
-            keepTacticalTiming, tacticalBudget?.CanRequest == true, out var readiness, CanPrepareTacticalLine,
+            keepTacticalTiming, decisionBudget?.CanRequest == true, out var readiness, CanPrepareTacticalLine,
             followUpNow: immediateFollowUp ? followUpDeadline : Time.realtimeSinceStartupAsDouble,
             onRejectedDraft: StopTacticalIfUnaffordable);
         if (commentary.WaitingForGoalDetails(now))

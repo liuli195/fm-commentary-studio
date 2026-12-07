@@ -10,7 +10,7 @@ public sealed partial class MatchPlaybackProbe
     private readonly Dictionary<RecordingCatalog, int> evidenceCatalogs = new();
     private PluginConfiguration evidenceConfiguration;
     private bool evidenceMatchStarted;
-    private (Guid Match, long Generation)? selectionHistoryRecorded;
+    private (Guid Match, long Generation, int Window)? selectionHistoryRecorded;
     private int? audibleSample;
     private double? audioBeforeSound;
     private (int? Start, int? End, int? EndClock, string Mode, int? ReplayClock)? previousHighlightEvidence;
@@ -52,23 +52,10 @@ public sealed partial class MatchPlaybackProbe
     private void RecordCueEvidence(CommentaryCue cue, double now, string action, string detail, RecordingSelection recording = null,
         CommentaryCue replacement = null)
     {
-        playbackLog.EnqueueEvidence(cue.DiagnosticMatch ?? playbackTimeline.Match, now, "cue", new
-        {
-            cue = cue.DiagnosticId, scene = cue.Scene.ToString(), cue.Clock, cue.QueuedAt,
-            cue.Source, signalIndex = cue.DiagnosticEventIndex ?? (cue.SignalIndex >= 0 ? cue.SignalIndex : null),
-            originalCue = cue.TacticalTopic?.DiagnosticId ?? cue.ReplacedDiagnosticId,
-            replacementCue = replacement?.DiagnosticId,
-            replacementSignal = replacement?.SignalIndex,
-            replacementHighlight = replacement == null ? (bool?)null : MatchCommentary.IsConfirmedHighlight(replacement),
-            shotIndex = cue.ShotAttempt?.Index, shotClock = cue.ShotAttempt?.Clock,
-            cue.Team, cue.Player, replay = cue.ReplayOf, action, detail,
-            text = cue.LiveLine?.Text ?? recording?.Clip.Text ?? cue.DiagnosticText,
-            line = cue.LiveLine?.Id ?? recording?.Clip.Name,
-            position = recording?.Position ?? cue.AudioPosition,
-            catalog = cue.Recordings != null && evidenceCatalogs.TryGetValue(cue.Recordings, out var catalogId) ? (int?)catalogId : null,
-            audioSeconds = playingClip != null && recording != null ? (double?)playingClip.length : null,
-            playerSample = action == "结束" && speaker != null && speaker.isPlaying ? (int?)speaker.timeSamples : null,
-        });
+        playbackTimeline.RecordCueEvidence(playbackLog, cue, now, action, detail, recording, replacement,
+            cue.Recordings != null && evidenceCatalogs.TryGetValue(cue.Recordings, out var catalogId) ? catalogId : null,
+            playingClip != null && recording != null ? playingClip.length : null,
+            action == "结束" && speaker != null && speaker.isPlaying ? speaker.timeSamples : null);
     }
 
     [HideFromIl2Cpp]
@@ -145,13 +132,13 @@ public sealed partial class MatchPlaybackProbe
     [HideFromIl2Cpp]
     private void CaptureSelectionHistory(double now)
     {
-        var key = (playbackTimeline.Match, repetitionGeneration);
+        var key = (playbackTimeline.Match, repetitionGeneration, repetition.CrossMatchWindow);
         if (selectionHistoryRecorded == key)
             return;
         selectionHistoryRecorded = key;
         playbackLog.EnqueueEvidence(key.Match, now, "selection-history", new
         {
-            history = repetition.Export(), repetition.CrossMatchWindow,
+            history = repetition.Export(), current = repetition.CurrentReplayPlays(), repetition.CrossMatchWindow,
         });
     }
 
