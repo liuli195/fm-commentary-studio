@@ -49,25 +49,29 @@ internal sealed class PlaybackLog
     private readonly string path;
     private readonly Action<string> warn;
     private readonly int maxBytes;
+    private readonly MatchLogArchive archive;
+    private readonly Dictionary<Guid, int> droppedMatchEntries = new();
     private readonly TimeSpan writeRetry;
     private readonly int pendingLimit;
     private readonly object fileGate = new();
     private DateTimeOffset retryAt;
     private int unwritten;
     private readonly object submissionGate = new();
-    private sealed record Evidence(Guid Match, long Order, double Second, string Kind, object Data);
+    private sealed record Evidence(Guid Match, long Order, double Second, string Kind, object Data, bool? Complete = null);
     private readonly ConcurrentQueue<(string Message, TaskCompletionSource<string[]> Snapshot, int Entries, Evidence Evidence)> pending = new();
     private int pendingCount, dropped, draining;
     private long evidenceOrder;
 
     internal PlaybackLog(string path, Action<string> warn, int maxBytes = CapacityBytes, TimeSpan? writeRetry = null,
-        int pendingLimit = 4096)
+        int pendingLimit = 4096, bool wholeMatches = false)
     {
         this.path = path;
         this.warn = warn;
         this.maxBytes = maxBytes;
         this.writeRetry = writeRetry ?? TimeSpan.FromSeconds(2);
         this.pendingLimit = pendingLimit;
+        if (wholeMatches)
+            archive = new MatchLogArchive(path, maxBytes);
     }
 
     internal void Enqueue(string message) => EnqueueMessage(SingleLine(message));
@@ -75,17 +79,26 @@ internal sealed class PlaybackLog
     internal void EnqueueEvidence(Guid match, double second, string kind, object data) =>
         EnqueueMessage(EvidencePrefix, match, second, kind, data);
 
-    private void EnqueueMessage(string message, Guid match = default, double second = 0, string kind = null, object data = null)
+    internal void FinishMatch(Guid match, double second, bool complete, string reason) =>
+        EnqueueMessage(EvidencePrefix, match, second, "match-end", new { complete, reason }, complete);
+
+    internal void EnqueueMatchText(Guid match, string message) => EnqueueMessage(SingleLine(message), match);
+
+    private void EnqueueMessage(string message, Guid match = default, double second = 0, string kind = null, object data = null,
+        bool? complete = null)
     {
         var utc = DateTimeOffset.UtcNow;
         lock (submissionGate)
         {
-            if (Volatile.Read(ref pendingCount) < pendingLimit)
+            if (complete.HasValue || Volatile.Read(ref pendingCount) < pendingLimit)
             {
                 QueueDropNotice();
-                var evidence = kind == null ? null : new Evidence(match, ++evidenceOrder, second, kind, data);
+                var evidence = kind == null && match == Guid.Empty ? null :
+                    new Evidence(match, ++evidenceOrder, second, kind, data, complete);
                 QueueLine($"{utc:O}{TimestampSeparator}{message}", evidence: evidence);
             }
+            else if (archive != null && match != Guid.Empty)
+                droppedMatchEntries[match] = droppedMatchEntries.GetValueOrDefault(match) + 1;
             else
                 dropped++;
         }
@@ -94,6 +107,11 @@ internal sealed class PlaybackLog
 
     private void WriteEvidence(string prefix, Evidence evidence)
     {
+        if (evidence.Kind == null)
+        {
+            Write(prefix, includeMetadata: true, match: evidence.Match);
+            return;
+        }
         var record = new JsonObject
         {
             ["version"] = 1, ["match"] = evidence.Match, ["order"] = evidence.Order,
@@ -103,7 +121,8 @@ internal sealed class PlaybackLog
         {
             record["data"] = JsonSerializer.SerializeToNode(evidence.Data, EvidenceJson);
             RemovePrivateEvidence(record);
-            Write(prefix + record.ToJsonString(EvidenceJson), includeMetadata: true, alreadyFiltered: true);
+            Write(prefix + record.ToJsonString(EvidenceJson), includeMetadata: true, alreadyFiltered: true,
+                match: evidence.Match, complete: evidence.Complete, gap: evidence.Kind == "capture-gap");
         }
         catch (Exception error) when (error is JsonException or NotSupportedException or ArgumentException or InvalidOperationException)
         {
@@ -112,7 +131,8 @@ internal sealed class PlaybackLog
             record["error"] = error.GetType().Name;
             if (!double.IsFinite(evidence.Second))
                 record.Remove("second");
-            Write(prefix + record.ToJsonString(EvidenceJson), includeMetadata: true, alreadyFiltered: true);
+            Write(prefix + record.ToJsonString(EvidenceJson), includeMetadata: true, alreadyFiltered: true,
+                match: evidence.Match, complete: evidence.Complete, gap: true);
         }
     }
 
@@ -181,10 +201,17 @@ internal sealed class PlaybackLog
 
     private void QueueDropNotice()
     {
-        if (dropped == 0)
-            return;
-        QueueLine($"日志暂存已满，遗漏 {dropped} 条记录。", dropped);
-        dropped = 0;
+        if (dropped > 0)
+        {
+            QueueLine($"日志暂存已满，遗漏 {dropped} 条记录。", dropped);
+            dropped = 0;
+        }
+        foreach (var (match, count) in droppedMatchEntries)
+        {
+            var evidence = new Evidence(match, ++evidenceOrder, 0, "capture-gap", new { count, reason = "日志暂存已满" });
+            QueueLine($"{DateTimeOffset.UtcNow:O}{TimestampSeparator}{EvidencePrefix}", evidence: evidence);
+        }
+        droppedMatchEntries.Clear();
     }
 
     private void ReadSnapshot(TaskCompletionSource<string[]> completion)
@@ -197,6 +224,8 @@ internal sealed class PlaybackLog
                 string[] lines;
                 try { lines = File.ReadAllLines(path); }
                 catch (FileNotFoundException) { lines = Array.Empty<string>(); }
+                if (archive != null)
+                    lines = lines.Concat(archive.ReadSnapshot()).ToArray();
                 if (unwritten > 0)
                     lines = lines.Append($"当前日志写入受阻，已知遗漏 {unwritten} 条记录。").ToArray();
                 completion.SetResult(lines);
@@ -213,12 +242,18 @@ internal sealed class PlaybackLog
 
     internal void Write(string message) => Write(message, includeMetadata: false);
 
-    private void Write(string message, bool includeMetadata, int entries = 1, bool alreadyFiltered = false)
+    private void Write(string message, bool includeMetadata, int entries = 1, bool alreadyFiltered = false,
+        Guid match = default, bool? complete = null, bool gap = false)
     {
         lock (fileGate)
         {
+            var whole = archive != null && match != Guid.Empty;
+            if (whole && gap)
+                archive.MarkGap(match);
             if (DateTimeOffset.UtcNow < retryAt)
             {
+                if (whole)
+                    archive.MarkGap(match);
                 unwritten += entries;
                 return;
             }
@@ -230,11 +265,16 @@ internal sealed class PlaybackLog
                     Append($"日志恢复，写入故障期间遗漏 {unwritten} 条记录。", includeMetadata);
                     unwritten = 0;
                 }
-                Append(safe, includeMetadata);
+                if (whole)
+                    archive.Append(match, safe, complete);
+                else
+                    Append(safe, includeMetadata);
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException)
             {
                 var firstFailure = unwritten == 0;
+                if (whole)
+                    archive.MarkGap(match);
                 unwritten += entries;
                 retryAt = DateTimeOffset.UtcNow + writeRetry;
                 if (firstFailure)
@@ -403,7 +443,8 @@ internal sealed class PlaybackLog
             if (separator > 0 && DateTimeOffset.TryParseExact(timestamp, "O", null,
                     System.Globalization.DateTimeStyles.None, out _))
                 lines.Add(WithoutPrivateFields(line));
-            else if (line == Rollover || line.StartsWith("日志恢复，", StringComparison.Ordinal) ||
+            else if (line == Rollover || line.StartsWith("比赛日志状态：", StringComparison.Ordinal) ||
+                line.StartsWith("日志恢复，", StringComparison.Ordinal) ||
                 line.StartsWith("日志暂存已满，", StringComparison.Ordinal) ||
                 line.StartsWith("当前日志写入受阻，", StringComparison.Ordinal) ||
                 LegacyEvent.IsMatch(line) || LegacyState.IsMatch(line) || LegacyMetadata.IsMatch(line))

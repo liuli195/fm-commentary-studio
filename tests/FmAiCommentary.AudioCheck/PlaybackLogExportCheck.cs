@@ -128,6 +128,7 @@ internal static class PlaybackLogExportCheck
                 quietExport.Contains("比赛恢复"), "Background-only rotation must keep context for the currently observed match.");
 
             await CheckExportedCommentaryText(root, chosen);
+            await CheckWholeMatches(root, chosen);
             await CheckOverload(root, chosen);
             var broken = Path.Combine(root, "broken.log");
             Directory.CreateDirectory(broken);
@@ -148,7 +149,8 @@ internal static class PlaybackLogExportCheck
         {
             foreach (var file in Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories))
                 File.Delete(file);
-            foreach (var directory in Directory.EnumerateDirectories(root))
+            foreach (var directory in Directory.EnumerateDirectories(root, "*", SearchOption.AllDirectories)
+                         .OrderByDescending(path => path.Length))
                 Directory.Delete(directory);
             Directory.Delete(root);
         }
@@ -304,6 +306,50 @@ internal static class PlaybackLogExportCheck
                 .All(key => key.StartsWith("recording-", StringComparison.Ordinal) &&
                     key.Length == "recording-".Length + 64 && key["recording-".Length..].All(Uri.IsHexDigit)),
             "An exported Windows recording and its selection history must share a unique non-path identity.");
+    }
+
+    private static async Task CheckWholeMatches(string root, string target)
+    {
+        var path = Path.Combine(root, "whole.log");
+        var log = new PlaybackLog(path, _ => { }, maxBytes: 2400, wholeMatches: true);
+        var first = Guid.NewGuid();
+        var second = Guid.NewGuid();
+        var unfinished = Guid.NewGuid();
+
+        void Run(Guid id, string name)
+        {
+            log.EnqueueEvidence(id, 0, "match-start", new { name });
+            for (var i = 0; i < 6; i++)
+                log.EnqueueEvidence(id, i + 1, "frame", new { marker = $"{name}-{i}", note = new string('x', 250) });
+            log.FinishMatch(id, 90, complete: true, reason: "比赛正常结束");
+        }
+
+        Run(first, "first-match");
+        Run(second, "second-match");
+        var complete = File.ReadAllText(await log.ExportAsync(target));
+        Check(!complete.Contains("first-match", StringComparison.Ordinal) &&
+            Enumerable.Range(0, 6).All(i => complete.Contains($"second-match-{i}", StringComparison.Ordinal)) &&
+            complete.Contains("比赛日志状态：完整", StringComparison.Ordinal),
+            "Capacity cleanup must keep the newest match intact even when that match alone exceeds the target.");
+        log.EnqueueEvidence(unfinished, 0, "match-start", new { name = "unfinished-match" });
+        var active = File.ReadAllText(await log.ExportAsync(target));
+        Check(active.Contains("比赛日志状态：进行中") && active.Contains("unfinished-match"),
+            "An export while a match is active must identify it as in progress.");
+        Check(log.TryFlush(TimeSpan.FromSeconds(3)), "The match recorder must drain before the restart.");
+        var reopened = new PlaybackLog(path, _ => { }, maxBytes: 2400, wholeMatches: true);
+        var afterRestart = File.ReadAllText(await reopened.ExportAsync(target));
+        Check(afterRestart.Contains("比赛日志状态：未完成") && afterRestart.Contains("unfinished-match") &&
+            Enumerable.Range(0, 6).All(i => afterRestart.Contains($"second-match-{i}", StringComparison.Ordinal)),
+            "After restart an abandoned match is incomplete and the last complete match stays available.");
+
+        var missingCapture = new PlaybackLog(Path.Combine(root, "missing-capture.log"), _ => { }, wholeMatches: true);
+        var damagedMatch = Guid.NewGuid();
+        missingCapture.EnqueueEvidence(damagedMatch, 0, "match-start", new { });
+        missingCapture.EnqueueEvidence(damagedMatch, 2, "frame", new { measurement = double.NaN });
+        missingCapture.FinishMatch(damagedMatch, 90, complete: true, reason: "比赛正常结束");
+        var damaged = File.ReadAllText(await missingCapture.ExportAsync(target));
+        Check(damaged.Contains($"比赛日志状态：未完成，场次 {damagedMatch:N}") && damaged.Contains("\"error\""),
+            "A game reaching full time must not be advertised as a complete log if capture was lost.");
     }
 
     private static async Task CheckOverload(string root, string target)

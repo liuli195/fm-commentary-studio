@@ -37,6 +37,7 @@
     <Compile Include="../../src/FmAiCommentary.Game/RecordingCatalog.cs" Link="RecordingCatalog.cs" />
     <Compile Include="../../src/FmAiCommentary.Game/UsageLedger.cs" Link="UsageLedger.cs" />
     <Compile Include="../../src/FmAiCommentary.Game/PlaybackLog.cs" Link="PlaybackLog.cs" />
+    <Compile Include="../../src/FmAiCommentary.Game/MatchLogArchive.cs" Link="MatchLogArchive.cs" />
     <Compile Include="../../src/FmAiCommentary.Game/PlaybackRepetition.cs" Link="PlaybackRepetition.cs" />
     <Compile Include="../../src/FmAiCommentary.Game/RepetitionStore.cs" Link="RepetitionStore.cs" />
     <Compile Include="../../src/FmAiCommentary.Game/MissingAudio.cs" Link="MissingAudio.cs" />

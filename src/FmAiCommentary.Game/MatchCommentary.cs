@@ -521,6 +521,7 @@ internal sealed class MatchCommentary
     internal void ClearRecentForm() => recentLeagueResults.Clear();
 
     internal bool HasFinished => finalWhistleClaimed || shootout.IsDecided;
+    internal bool HasPendingClosing => pending.Any(cue => IsFullTime(cue.Scene) || cue.Scene == CommentaryScene.TrophyLift);
     internal long TacticalHighlightRevision { get; private set; }
     internal string HighlightForDiagnostics => previousMode == MatchMode.Highlights
         ? $"观察到精彩模式，比赛时刻 {highlight.End}，独立镜头编号未取得" : "精彩镜头未取得";

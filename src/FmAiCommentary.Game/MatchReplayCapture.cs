@@ -10,6 +10,7 @@ public sealed partial class MatchPlaybackProbe
     private readonly Dictionary<RecordingCatalog, int> evidenceCatalogs = new();
     private PluginConfiguration evidenceConfiguration;
     private bool evidenceMatchStarted;
+    private bool evidenceSawOpening;
     private (Guid Match, long Generation, int Window)? selectionHistoryRecorded;
     private int? audibleSample;
     private double? audioBeforeSound;
@@ -51,7 +52,8 @@ public sealed partial class MatchPlaybackProbe
     [HideFromIl2Cpp]
     private void NoteRecordingPlayback(CommentaryCue cue, double now, string action, string reason, RecordingSelection recording)
     {
-        Record(playbackTimeline.Note(cue, now, DateTimeOffset.UtcNow, action, $"录音 {recording.Clip.Name}，{reason}"));
+        var line = playbackTimeline.Note(cue, now, DateTimeOffset.UtcNow, action, $"录音 {recording.Clip.Name}，{reason}");
+        playbackLog.EnqueueMatchText(cue.DiagnosticMatch ?? playbackTimeline.Match, line);
         RecordCueEvidence(cue, now, action, reason, recording);
     }
 
@@ -77,7 +79,8 @@ public sealed partial class MatchPlaybackProbe
                 reason = audibleSample.HasValue ? "播放器未观测到首段有声" : "未取得首段样本位置",
             });
         RecordCueEvidence(cue, now, "结束", outcome);
-        Record(playbackTimeline.End(now, DateTimeOffset.UtcNow, outcome));
+        playbackLog.EnqueueMatchText(cue.DiagnosticMatch ?? playbackTimeline.Match,
+            playbackTimeline.End(now, DateTimeOffset.UtcNow, outcome));
         audibleSample = null;
         audioBeforeSound = null;
     }
@@ -114,9 +117,15 @@ public sealed partial class MatchPlaybackProbe
         if (!evidenceMatchStarted)
         {
             evidenceMatchStarted = true;
+            evidenceSawOpening = snapshot.Mode != MatchMode.Replay && snapshot.Clock is >= 0 and <= 60 &&
+                snapshot.HomeGoals == 0 && snapshot.AwayGoals == 0;
             var selectionSeed = System.Random.Shared.Next();
             voiceLock.UseSelectionSeed(selectionSeed);
-            playbackLog.EnqueueEvidence(match, now, "match-start", new { selectionSeed, fixture = voiceLock.MatchId });
+            playbackLog.EnqueueEvidence(match, now, "match-start", new
+            {
+                selectionSeed, fixture = voiceLock.MatchId, openingObserved = evidenceSawOpening,
+                plugin = Plugin.CurrentVersion, game = reportedGameVersion,
+            });
         }
         var budget = tacticalBudget?.ReadState();
         playbackLog.EnqueueEvidence(match, now, "frame", new MatchReplayObservation(
@@ -134,6 +143,18 @@ public sealed partial class MatchPlaybackProbe
                 configuration.TacticalAnalysisMaxCharacters, repetition.CrossMatchWindow,
             });
         }
+    }
+
+    [HideFromIl2Cpp]
+    private void FinishReplayEvidence(float now)
+    {
+        if (!evidenceMatchStarted || playbackLog == null)
+            return;
+        var reason = !evidenceSawOpening ? "未取得开场记录" :
+            commentary?.HasFinished != true ? "未确认终场" :
+            playbackTimeline.Current != null || commentary.HasPendingClosing ? "终场播报尚有未完成记录" : null;
+        playbackLog.FinishMatch(playbackTimeline.Match, now, complete: reason == null, reason ?? "完整比赛");
+        evidenceMatchStarted = false;
     }
 
     [HideFromIl2Cpp]

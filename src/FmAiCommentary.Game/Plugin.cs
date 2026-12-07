@@ -209,7 +209,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
     internal void Startup(string directory, Action<string> reportLogFailure)
     {
         warnPlaybackLog = reportLogFailure;
-        playbackLog = new PlaybackLog(Path.Combine(directory, "probe.log"), reportLogFailure);
+        playbackLog = new PlaybackLog(Path.Combine(directory, "probe.log"), reportLogFailure, wholeMatches: true);
         var applicationVersion = Application.version;
         var engineVersion = Application.unityVersion;
         var loaderVersion = typeof(Paths).Assembly.GetName().Version;
@@ -1031,12 +1031,12 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
             !Mathf.Approximately(previousPlayback.Speed, gameSpeed))
         {
             reportedPlayback = (gameMode, gameSpeed);
-            Record(FormattableString.Invariant($"比赛播放状态：{gameMode}，速度 {gameSpeed:0.##}，{frame.CurrentTimeSlice}，场次 {playbackTimeline.Match:N}"));
+            RecordMatch(FormattableString.Invariant($"比赛播放状态：{gameMode}，速度 {gameSpeed:0.##}，{frame.CurrentTimeSlice}，场次 {playbackTimeline.Match:N}"));
         }
         if (mode != MatchMode.Replay && reportedScore != (frame.HomeGoals, frame.AwayGoals))
         {
             reportedScore = (frame.HomeGoals, frame.AwayGoals);
-            Record($"现场比分：{frame.HomeGoals} 比 {frame.AwayGoals}，比赛时刻 {frame.CurrentTimeSlice}，{gameMode}，场次 {playbackTimeline.Match:N}");
+            RecordMatch($"现场比分：{frame.HomeGoals} 比 {frame.AwayGoals}，比赛时刻 {frame.CurrentTimeSlice}，{gameMode}，场次 {playbackTimeline.Match:N}");
         }
         PrepareMatchNames(now);
         ObserveMatchContext(matchController, now);
@@ -1050,7 +1050,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         var signals = ReadSignals(frame, mode);
         foreach (var signal in signals)
             if (reportedSignals.Add((signal.Index, signal.Clock, signal.Code)))
-                Record(FormattableString.Invariant($"已读到比赛事件：{signal.Code}，{signal.Clock}，编号 {signal.Index}，场次 {playbackTimeline.Match:N}，{DateTimeOffset.UtcNow:O}，运行秒 {now:F3}，模式 {gameMode}，快进 {fastForwarding}"));
+                RecordMatch(FormattableString.Invariant($"已读到比赛事件：{signal.Code}，{signal.Clock}，编号 {signal.Index}，场次 {playbackTimeline.Match:N}，{DateTimeOffset.UtcNow:O}，运行秒 {now:F3}，模式 {gameMode}，快进 {fastForwarding}"));
 
         var matchCompetition = ReadCompetition();
         var needLeagueFixture = atFullTime && !commentary.HasFinished || frame.CurrentTimeSlice <= 60 || signals.Any(signal => MatchSignal.IsFinalResult(signal.Code));
@@ -1167,6 +1167,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         ResetTacticalMatch();
         if (stopCurrentRecording && playbackTimeline.Current != null)
             StopPlayback(Time.unscaledTime, "离开本场比赛");
+        FinishReplayEvidence(Time.unscaledTime);
         retainedMatchVoice = null;
         retainedMatchVoiceKey = null;
         repairedMatchVoiceKey = null;
@@ -1185,6 +1186,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         evidenceCatalogs.Clear();
         evidenceConfiguration = null;
         evidenceMatchStarted = false;
+        evidenceSawOpening = false;
         previousHighlightEvidence = null;
         reportedSignals.Clear();
         reportedScorers.Clear();
@@ -2116,8 +2118,9 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
             $"当前比赛时刻 {frame.Clock}，模式 {frame.Mode}，快进 {frame.FastForwarding}，{commentary.HighlightForDiagnostics}";
         var sentence = PlaybackTimeline.SentenceFingerprint(cue.LiveLine?.Text, speech);
         var group = MatchCommentary.RoutinePlaybackGroup(cue);
-        Record(playbackTimeline.Begin(cue, now, DateTimeOffset.UtcNow, group,
-            $"{context}，台词指纹 {sentence}，录音 {recording?.Clip.Name ?? "实时配音"}", recording?.Clip.Text));
+        var started = playbackTimeline.Begin(cue, now, DateTimeOffset.UtcNow, group,
+            $"{context}，台词指纹 {sentence}，录音 {recording?.Clip.Name ?? "实时配音"}", recording?.Clip.Text);
+        playbackLog.EnqueueMatchText(cue.DiagnosticMatch ?? playbackTimeline.Match, started);
         RecordCueEvidence(cue, now, "开播", group, recording, counted: statisticsChanged);
         audibleSample = recording == null ? null : FirstAudibleSample(recording.Clip.Audio);
         audioBeforeSound = now;
@@ -2955,6 +2958,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         EndLiveSpeech("退出插件");
         if (playingClip != null)
             StopPlayback(Time.unscaledTime, "退出插件");
+        FinishReplayEvidence(Time.unscaledTime);
         StopStarterWriting();
         rebuildStop?.Cancel();
         adaptiveStop.Cancel();
@@ -3012,16 +3016,19 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
             return;
         reportedFixture = next;
         var fixtureLabel = fixture > 0 ? fixture.ToString(System.Globalization.CultureInfo.InvariantCulture) : "未取得";
-        Record($"比赛资料：场次 {playbackTimeline.Match:N}，游戏场次 {fixtureLabel}，日期 {next.Date ?? "未取得"}，主队 {next.Names?.Home ?? "未取得"}，客队 {next.Names?.Away ?? "未取得"}，赛事 {next.Names?.Competition ?? "未取得"}");
+        RecordMatch($"比赛资料：场次 {playbackTimeline.Match:N}，游戏场次 {fixtureLabel}，日期 {next.Date ?? "未取得"}，主队 {next.Names?.Home ?? "未取得"}，客队 {next.Names?.Away ?? "未取得"}，赛事 {next.Names?.Competition ?? "未取得"}");
     }
 
     [HideFromIl2Cpp]
     private void NotePlayback(CommentaryCue cue, double? time, string action, string detail)
     {
         var now = time ?? Time.unscaledTime;
-        Record(playbackTimeline.Note(cue, now, DateTimeOffset.UtcNow, action, detail));
+        var line = playbackTimeline.Note(cue, now, DateTimeOffset.UtcNow, action, detail);
+        playbackLog.EnqueueMatchText(cue.DiagnosticMatch ?? playbackTimeline.Match, line);
         RecordCueEvidence(cue, now, action, detail);
     }
+
+    private void RecordMatch(string message) => playbackLog.EnqueueMatchText(playbackTimeline.Match, message);
 
     private void Record(string message) => playbackLog.Enqueue(message);
 }
