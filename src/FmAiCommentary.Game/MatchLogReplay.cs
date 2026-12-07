@@ -33,16 +33,17 @@ internal sealed class MatchLogReplay
     internal static MatchLogReplay Read(string file)
     {
         var replay = new MatchLogReplay();
-        var name = Path.GetFileName(file);
-        const string openSuffix = ".open.log";
-        var match = Guid.Empty;
-        var live = name.EndsWith(openSuffix, StringComparison.OrdinalIgnoreCase) &&
-            Guid.TryParseExact(name[..^openSuffix.Length], "N", out match);
-        var (openedFile, isStillOpen) = OpenLog(file, live);
+        var live = MatchLogArchive.TryParseName(file, out var match, out var state) && state == "open";
+        var (openedFile, isStillOpen) = OpenLog(file, live, match);
         using var stream = openedFile;
         using var reader = new StreamReader(stream);
         if (isStillOpen)
+        {
             replay.statuses[match] = "进行中";
+            var lost = MatchLogArchive.ReadPendingWriteGap(file, match);
+            if (lost > 0)
+                replay.ReadLine(MatchLogArchive.GapLine(match, lost));
+        }
         string line = null;
         while (reader.ReadLine() is { } next)
         {
@@ -56,17 +57,16 @@ internal sealed class MatchLogReplay
         return replay;
     }
 
-    private static (FileStream File, bool IsStillOpen) OpenLog(string file, bool live)
+    private static (FileStream File, bool IsStillOpen) OpenLog(string file, bool live, Guid match)
     {
-        const FileShare sharing = FileShare.ReadWrite | FileShare.Delete;
-        try { return (File.Open(file, FileMode.Open, FileAccess.Read, sharing), live); }
-        catch (FileNotFoundException) when (live)
+        try { return (MatchLogArchive.OpenSharedRead(file), live); }
+        catch (Exception error) when (live && error is FileNotFoundException or UnauthorizedAccessException)
         {
             // The game can publish the finished archive between listing and opening the live file.
-            var stem = file[..^".open.log".Length];
-            foreach (var suffix in new[] { ".complete.log", ".incomplete.log" })
+            var directory = Path.GetDirectoryName(file) ?? "";
+            foreach (var state in new[] { "complete", "incomplete" })
             {
-                try { return (File.Open(stem + suffix, FileMode.Open, FileAccess.Read, sharing), false); }
+                try { return (MatchLogArchive.OpenSharedRead(MatchLogArchive.PathFor(directory, match, state)), false); }
                 catch (FileNotFoundException) { }
             }
             throw;
@@ -176,7 +176,7 @@ internal sealed class MatchLogReplay
         var reason = gaps.Length > 0 ? string.Join(" ", gaps) : damaged ? "本场有无法读取的证据记录。" :
             continuity.IncompleteReason ?? recordedReason;
         var status = recorded;
-        if (damaged || recorded == "完整" && (gaps.Length > 0 || continuity.IncompleteReason != null))
+        if (damaged || gaps.Length > 0 || recorded == "完整" && continuity.IncompleteReason != null)
             status = "未完成";
         else if (recorded == "未完成" && gaps.Length == 0 && issues.Count == 0 &&
             recordedReason == MatchLogContinuity.LegacyRewind && continuity.IncompleteReason == null &&

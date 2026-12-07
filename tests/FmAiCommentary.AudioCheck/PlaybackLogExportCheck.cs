@@ -132,6 +132,7 @@ internal static class PlaybackLogExportCheck
             await CheckOverload(root, chosen);
             await CheckTemporaryWriteLock(root, chosen);
             await CheckRetryLoss(root, chosen);
+            await CheckExportWhileWriteBlocked(root, chosen);
             var broken = Path.Combine(root, "broken.log");
             Directory.CreateDirectory(broken);
             var warnings = new List<string>();
@@ -500,18 +501,26 @@ internal static class PlaybackLogExportCheck
         log.EnqueueEvidence(match, 0, "match-start", new { });
         Check(log.TryFlush(TimeSpan.FromSeconds(3)), "The match must begin before blocking writes.");
         var open = Path.Combine(path + ".matches", $"{match:N}.open.log");
+        Task<string> duringLock;
+        var secondMatch = Guid.NewGuid();
         using (File.Open(open, FileMode.Open, FileAccess.Read, FileShare.None))
         {
             log.EnqueueEvidence(match, 1, "frame", new { marker = "head" });
             Check(failed.Wait(TimeSpan.FromSeconds(3)), "The queued head must try to write.");
             log.EnqueueEvidence(match, 2, "note", new { marker = "second" });
             log.EnqueueEvidence(match, 3, "note", new { marker = "too-many" });
+            duringLock = log.ExportAsync(target);
             log.FinishMatch(match, 4, complete: true, reason: "比赛结束");
+            log.FinishMatch(secondMatch, 5, complete: false, reason: "第二场未播完");
         }
+        var beforeEnd = File.ReadAllText(await duringLock);
+        Check(!beforeEnd.Contains("\"kind\":\"match-end\""), "Export must stop at the clicked boundary.");
         var snapshot = File.ReadAllText(await log.ExportAsync(target));
         Check(snapshot.Contains($"比赛日志状态：未完成，场次 {match:N}") &&
             snapshot.Contains("\"kind\":\"capture-gap\",\"data\":{\"count\":1") &&
             snapshot.Contains("head") && snapshot.Contains("second") && !snapshot.Contains("too-many") &&
+            File.Exists(Path.Combine(path + ".matches", $"{match:N}.incomplete.log")) &&
+            File.Exists(Path.Combine(path + ".matches", $"{secondMatch:N}.incomplete.log")) &&
             snapshot.Contains("\"kind\":\"match-end\""),
             "Only the excess entry should be lost, and its gap and the final marker must both be retained.");
 
@@ -535,6 +544,39 @@ internal static class PlaybackLogExportCheck
         Check(afterExit.Contains($"比赛日志状态：未完成，场次 {match:N}") &&
             afterExit.Contains("写入故障遗漏 2 条") && !afterExit.Contains("\"complete\":true"),
             "A shutdown under a persistent fault must leave both the frame and final marker accounted for.");
+        var direct = MatchLogReplay.Read(open).IntegrityOf(match);
+        var exported = MatchLogReplay.Read(await restarted.ExportAsync(target)).IntegrityOf(match);
+        Check(direct.Status == exported.Status && direct.WriteGaps.SequenceEqual(exported.WriteGaps),
+            "Direct replay of an unsealed file and export must report the same durable write gap.");
+    }
+
+    private static async Task CheckExportWhileWriteBlocked(string root, string target)
+    {
+        var path = Path.Combine(root, "blocked-export.log");
+        using var failed = new ManualResetEventSlim();
+        var log = new PlaybackLog(path, _ => failed.Set(), wholeMatches: true);
+        var earlier = Guid.NewGuid();
+        log.EnqueueEvidence(earlier, 0, "match-start", new { });
+        log.EnqueueEvidence(earlier, 1, "frame", new { });
+        log.FinishMatch(earlier, 2, complete: true, reason: "比赛结束");
+        var current = Guid.NewGuid();
+        log.EnqueueEvidence(current, 0, "match-start", new { });
+        Check(log.TryFlush(TimeSpan.FromSeconds(3)), "The first archive and second open file must be ready.");
+        var open = Path.Combine(path + ".matches", $"{current:N}.open.log");
+        using (File.Open(open, FileMode.Open, FileAccess.Read, FileShare.None))
+        {
+            log.EnqueueEvidence(current, 3, "note", new { marker = "still-pending" });
+            Check(failed.Wait(TimeSpan.FromSeconds(3)), "The second match must be waiting to write.");
+            var export = log.ExportAsync(target);
+            log.Enqueue("点击后不应出现在导出内容");
+            var snapshot = File.ReadAllText(await export);
+            Check(snapshot.Contains($"比赛日志状态：完整，场次 {earlier:N}") &&
+                snapshot.Contains("尚未写完") && !snapshot.Contains("still-pending") &&
+                !snapshot.Contains("点击后不应出现在导出内容"),
+                "F8 must still export sealed matches and label the incomplete snapshot if the writer remains blocked.");
+        }
+        Check(log.TryFlush(TimeSpan.FromSeconds(3)) && File.ReadAllText(open).Contains("still-pending"),
+            "Taking a partial export must not abandon pending writes.");
     }
 
     private static async Task CheckOverload(string root, string target)

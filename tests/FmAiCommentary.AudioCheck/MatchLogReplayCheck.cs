@@ -47,13 +47,18 @@ internal static class MatchLogReplayCheck
                     throw new InvalidDataException("A log being written must replay complete lines and show it is still open.");
                 liveWriter.SetLength(originalLength);
             }
-            writer.FinishMatch(match, 4, complete: true, reason: "测试完成");
-            var file = await writer.ExportAsync(folder.FullName);
+            string file;
+            using (File.Open(livePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+            {
+                writer.FinishMatch(match, 4, complete: true, reason: "测试完成");
+                file = await writer.ExportAsync(folder.FullName);
+                var sealedWhileOpening = MatchLogReplay.Read(livePath);
+                var exported = MatchLogReplay.Read(file);
+                if (sealedWhileOpening.IntegrityOf(match).Status != "完整" ||
+                    !sealedWhileOpening.Original(match).SequenceEqual(exported.Original(match)))
+                    throw new InvalidDataException("The old path must resolve to the sealed match while another reader still holds it.");
+            }
             var source = MatchLogReplay.Read(file);
-            var sealedWhileOpening = MatchLogReplay.Read(livePath);
-            if (sealedWhileOpening.IntegrityOf(match).Status != "完整" ||
-                !sealedWhileOpening.Original(match).SequenceEqual(source.Original(match)))
-                throw new InvalidDataException("A live path sealed just before opening must resolve to the finished match.");
             var restored = source.Original(match);
             var replay = source.Run(match);
             if (restored.Length != 2 || restored.Any(item => item.Text != "比赛开始。") ||

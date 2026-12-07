@@ -53,6 +53,7 @@ internal sealed class PlaybackLog
     private readonly Dictionary<Guid, int> droppedMatchEntries = new();
     private readonly Dictionary<Guid, int> matchActivities = new();
     private readonly Dictionary<Guid, (double Second, bool Complete, string Reason)> pendingMatchEnds = new();
+    private readonly HashSet<Guid> queuedMatchEnds = new();
     private readonly TimeSpan writeRetry;
     private readonly int pendingLimit;
     private readonly object fileGate = new();
@@ -63,7 +64,7 @@ internal sealed class PlaybackLog
     private int unwritten;
     private readonly object submissionGate = new();
     private sealed record Evidence(Guid Match, long Order, double Second, string Kind, object Data, bool? Complete = null);
-    private readonly ConcurrentQueue<(string Message, TaskCompletionSource<string[]> Snapshot, int Entries, Evidence Evidence)> pending = new();
+    private readonly ConcurrentQueue<(string Message, TaskCompletionSource<string[]> Snapshot, int Entries, Evidence Evidence, bool CountsTowardLimit)> pending = new();
     private int pendingCount, dropped, draining, pendingSnapshots;
     private bool abandonedAtExit;
     private long evidenceOrder;
@@ -133,12 +134,14 @@ internal sealed class PlaybackLog
         var utc = DateTimeOffset.UtcNow;
         lock (submissionGate)
         {
-            if (Volatile.Read(ref pendingCount) < pendingLimit + (complete.HasValue ? 1 : 0))
+            if (complete.HasValue && !queuedMatchEnds.Add(match))
+                return;
+            if (complete.HasValue || Volatile.Read(ref pendingCount) < pendingLimit)
             {
                 QueueDropNotice();
                 var evidence = kind == null && match == Guid.Empty ? null :
                     new Evidence(match, ++evidenceOrder, second, kind, data, complete);
-                QueueLine($"{utc:O}{TimestampSeparator}{message}", evidence: evidence);
+                QueueLine($"{utc:O}{TimestampSeparator}{message}", evidence: evidence, countsTowardLimit: !complete.HasValue);
             }
             else if (archive != null && match != Guid.Empty)
                 droppedMatchEntries[match] = droppedMatchEntries.GetValueOrDefault(match) + 1;
@@ -200,19 +203,12 @@ internal sealed class PlaybackLog
                 throw new IOException("已有诊断日志正在等待导出，请在写入恢复后再试。");
             QueueDropNotice();
             Interlocked.Increment(ref pendingSnapshots);
-            pending.Enqueue((null, request, 0, null));
+            pending.Enqueue((null, request, 0, null, false));
         }
         StartDrain();
-        string[] source;
-        try
-        {
-            source = await request.Task.WaitAsync(TimeSpan.FromSeconds(SnapshotWaitSeconds)).ConfigureAwait(false);
-        }
-        catch (TimeoutException)
-        {
-            request.TrySetCanceled();
-            throw new IOException("诊断日志还有记录未写入，请在写入恢复后重新导出。");
-        }
+        if (await Task.WhenAny(request.Task, Task.Delay(TimeSpan.FromSeconds(SnapshotWaitSeconds))).ConfigureAwait(false) != request.Task)
+            ReadSnapshot(request, sealedOnly: true);
+        var source = await request.Task.ConfigureAwait(false);
         return await Task.Run(() => SaveExport(directory, requestedName, source)).ConfigureAwait(false);
     }
 
@@ -276,7 +272,13 @@ internal sealed class PlaybackLog
                     }
 
                     pending.TryDequeue(out _);
-                    Interlocked.Decrement(ref pendingCount);
+                    if (item.Evidence is { Complete: not null } terminal)
+                    {
+                        lock (submissionGate)
+                            queuedMatchEnds.Remove(terminal.Match);
+                    }
+                    if (item.CountsTowardLimit)
+                        Interlocked.Decrement(ref pendingCount);
                 }
                 lock (submissionGate)
                     QueueDropNotice();
@@ -290,10 +292,11 @@ internal sealed class PlaybackLog
         }
     }
 
-    private void QueueLine(string line, int entries = 1, Evidence evidence = null)
+    private void QueueLine(string line, int entries = 1, Evidence evidence = null, bool countsTowardLimit = false)
     {
-        Interlocked.Increment(ref pendingCount);
-        pending.Enqueue((line, null, entries, evidence));
+        if (countsTowardLimit)
+            Interlocked.Increment(ref pendingCount);
+        pending.Enqueue((line, null, entries, evidence, countsTowardLimit));
     }
 
     private void QueueDropNotice()
@@ -311,18 +314,29 @@ internal sealed class PlaybackLog
         droppedMatchEntries.Clear();
     }
 
-    private void ReadSnapshot(TaskCompletionSource<string[]> completion)
+    private void ReadSnapshot(TaskCompletionSource<string[]> completion, bool sealedOnly = false)
     {
         try
         {
             lock (fileGate)
             {
-                // Verify access with the read itself. File.Exists would hide permission failures.
+                // Until this request completes, the writer cannot move past its position in the queue.
+                if (completion.Task.IsCompleted)
+                    return;
                 string[] lines;
-                try { lines = File.ReadAllLines(path); }
-                catch (FileNotFoundException) { lines = Array.Empty<string>(); }
-                if (archive != null)
-                    lines = lines.Concat(archive.ReadSnapshot()).ToArray();
+                if (sealedOnly)
+                {
+                    lines = (archive?.ReadSnapshot(sealedOnly: true) ?? Enumerable.Empty<string>())
+                        .Prepend("当前日志写入受阻，尚未写完，此次只导出已封存的比赛。").ToArray();
+                }
+                else
+                {
+                    // Verify access with the read itself. File.Exists would hide permission failures.
+                    try { lines = File.ReadAllLines(path); }
+                    catch (FileNotFoundException) { lines = Array.Empty<string>(); }
+                    if (archive != null)
+                        lines = lines.Concat(archive.ReadSnapshot()).ToArray();
+                }
                 if (unwritten > 0)
                     lines = lines.Append($"当前日志写入受阻，已知遗漏 {unwritten} 条记录。").ToArray();
                 completion.TrySetResult(lines);

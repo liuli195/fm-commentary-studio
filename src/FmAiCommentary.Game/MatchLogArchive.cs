@@ -55,18 +55,17 @@ internal sealed class MatchLogArchive
         {
             try
             {
-                var entries = ReadIndexLines();
+                var entries = ReadIndexLines(indexPath);
                 foreach (var entry in entries)
                 {
-                    var parts = entry.Split(' ');
-                    if (parts.Length != 3 || !Guid.TryParseExact(parts[1], "N", out var match) || pendingIndex.ContainsKey(match))
+                    if (!TryReadIndexEntry(entry, out var kind, out var match, out var count) || pendingIndex.ContainsKey(match))
                         continue;
-                    if (parts[0] == "retired")
+                    if (kind == "retired")
                     {
                         retired.Add(match);
                         writeGaps.Remove(match);
                     }
-                    else if (parts[0] == "gap" && int.TryParse(parts[2], out var count))
+                    else if (kind == "gap")
                     {
                         if (count > 0)
                         {
@@ -106,7 +105,7 @@ internal sealed class MatchLogArchive
             return;
         try
         {
-            var existing = ReadIndexLines();
+            var existing = ReadIndexLines(indexPath);
             var temporary = indexPath + $".{Guid.NewGuid():N}.new";
             try
             {
@@ -134,12 +133,46 @@ internal sealed class MatchLogArchive
         pendingIndex.Clear();
     }
 
-    private string[] ReadIndexLines()
+    private static bool TryReadIndexEntry(string line, out string kind, out Guid match, out int count)
     {
-        try { return File.ReadAllLines(indexPath); }
+        var parts = line.Split(' ');
+        kind = parts[0];
+        match = default;
+        count = 0;
+        return parts.Length == 3 && Guid.TryParseExact(parts[1], "N", out match) && int.TryParse(parts[2], out count);
+    }
+
+    private static string[] ReadIndexLines(string indexPath)
+    {
+        try
+        {
+            using var file = OpenSharedRead(indexPath);
+            using var reader = new StreamReader(file);
+            var lines = new List<string>();
+            while (reader.ReadLine() is { } line)
+                lines.Add(line);
+            return lines.ToArray();
+        }
         catch (FileNotFoundException) { return Array.Empty<string>(); }
         catch (DirectoryNotFoundException) { return Array.Empty<string>(); }
     }
+
+    internal static int ReadPendingWriteGap(string openPath, Guid match)
+    {
+        var directory = Path.GetDirectoryName(Path.GetFullPath(openPath));
+        var count = 0;
+        foreach (var line in ReadIndexLines(directory + ".index"))
+            if (TryReadIndexEntry(line, out var kind, out var indexedMatch, out var lost) && indexedMatch == match)
+                count = kind == "gap" ? lost : 0;
+        return count;
+    }
+
+    internal static FileStream OpenSharedRead(string path) =>
+        File.Open(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+
+    private static string PendingGapDetail(int lost) => $"尚未恢复的写入故障遗漏 {lost} 条。";
+
+    internal static string GapLine(Guid match, int lost) => $"比赛日志写入缺口：场次 {match:N}，{PendingGapDetail(lost)}";
 
     private void DeleteRetiredFile(Guid match)
     {
@@ -213,7 +246,7 @@ internal sealed class MatchLogArchive
         }
     }
 
-    internal IEnumerable<string> ReadSnapshot()
+    internal IEnumerable<string> ReadSnapshot(bool sealedOnly = false)
     {
         LoadIndex();
         if (retired.Count > 0)
@@ -221,26 +254,40 @@ internal sealed class MatchLogArchive
         var files = MatchFiles().OrderBy(item => item.File.CreationTimeUtc).ThenBy(item => item.File.Name).ToArray();
         var stored = files.Select(item => item.Match).ToHashSet();
         foreach (var (match, lost) in writeGaps)
-            if (!stored.Contains(match) && !retired.Contains(match))
+            if (!sealedOnly && !stored.Contains(match) && !retired.Contains(match))
             {
                 yield return $"比赛日志状态：未完成，场次 {match:N}";
                 yield return $"比赛日志写入缺口：场次 {match:N}，没有可读正文，写入故障遗漏 {lost} 条。";
             }
         foreach (var entry in files)
         {
+            if (sealedOnly && entry.State == "open")
+                continue;
             var status = entry.State == "complete" ? "完整" :
                 entry.State == "open" && active.Contains(entry.Match) && !incomplete.Contains(entry.Match) ? "进行中" : "未完成";
             yield return $"比赛日志状态：{status}，场次 {entry.Match:N}";
             if (entry.File.Length > maxBytes)
                 yield return $"整场日志容量：场次 {entry.Match:N}，{entry.File.Length} 字节，单场超过目标并完整保留现有记录。";
             if (writeGaps.TryGetValue(entry.Match, out var lost))
-                yield return $"比赛日志写入缺口：场次 {entry.Match:N}，尚未恢复的写入故障遗漏 {lost} 条。";
+                yield return GapLine(entry.Match, lost);
             foreach (var line in File.ReadLines(entry.File.FullName))
                 yield return line;
         }
     }
 
-    private string FileFor(Guid match, string status) => Path.Combine(directory, $"{match:N}.{status}.log");
+    private string FileFor(Guid match, string status) => PathFor(directory, match, status);
+
+    internal static string PathFor(string directory, Guid match, string state) =>
+        Path.Combine(directory, $"{match:N}.{state}.log");
+
+    internal static bool TryParseName(string file, out Guid match, out string state)
+    {
+        var name = Path.GetFileName(file).Split('.');
+        match = default;
+        state = name.Length == 3 ? name[1] : null;
+        return name.Length == 3 && name[2] == "log" && Guid.TryParseExact(name[0], "N", out match) &&
+            state is "open" or "complete" or "incomplete" or "retired";
+    }
 
     private IEnumerable<(FileInfo File, Guid Match, string State)> Files()
     {
@@ -248,10 +295,8 @@ internal sealed class MatchLogArchive
             yield break;
         foreach (var file in new DirectoryInfo(directory).EnumerateFiles("*.log"))
         {
-            var name = file.Name.Split('.');
-            if (name.Length == 3 && Guid.TryParseExact(name[0], "N", out var match) &&
-                name[1] is "open" or "complete" or "incomplete" or "retired")
-                yield return (file, match, name[1]);
+            if (TryParseName(file.Name, out var match, out var state))
+                yield return (file, match, state);
         }
     }
 
