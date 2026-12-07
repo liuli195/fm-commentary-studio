@@ -82,12 +82,21 @@ internal sealed class MatchLogReplay
             var separator = line.IndexOf(" | ", StringComparison.Ordinal);
             var recordedAt = separator > 0 && DateTimeOffset.TryParse(line[..separator], out var time) ? (DateTimeOffset?)time : null;
             var kind = value.GetProperty("kind").GetString();
-            var observation = kind == "frame" ? data.Read<MatchReplayObservation>() : null;
-            if (kind == "frame" && (observation?.Frame?.Signals == null ||
-                observation.Frame.Signals.Any(signal => signal?.Code == null)))
+            MatchReplayObservation observation = null;
+            if (kind == "frame")
             {
-                damagedMatches.Add(match);
-                return;
+                if (!data.TryGetProperty("frame", out var frame) || frame.ValueKind != JsonValueKind.Object ||
+                    !frame.Int("clock").HasValue)
+                {
+                    damagedMatches.Add(match);
+                    return;
+                }
+                observation = data.Read<MatchReplayObservation>();
+                if (observation?.Frame?.Signals == null || observation.Frame.Signals.Any(signal => signal?.Code == null))
+                {
+                    damagedMatches.Add(match);
+                    return;
+                }
             }
             entries.Add(new MatchLogEntry(match, value.GetProperty("order").GetInt64(),
                 value.GetProperty("second").GetDouble(), kind, data.Clone(), recordedAt, observation));

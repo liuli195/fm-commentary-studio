@@ -99,6 +99,17 @@ internal static class MatchLogContinuityCheck
                 item.GetString().Contains("无法读取", StringComparison.Ordinal)))
             throw new InvalidDataException("Malformed evidence must affect only the owning match.");
 
+        var noClock = Path.Combine(folder, "missing-clock.log");
+        File.Copy(sealedFastForward, noClock);
+        var incompleteFrame = JsonSerializer.Serialize(new
+        {
+            version = 1, match = fastForward, kind = "frame", data = new { frame = new { signals = Array.Empty<object>() } },
+        });
+        File.AppendAllText(noClock, PlaybackLog.EvidencePrefix + incompleteFrame + Environment.NewLine);
+        var missingClock = MatchLogReplay.Read(noClock).IntegrityOf(fastForward);
+        if (missingClock.Status != "未完成" || missingClock.Reason != "本场有无法读取的证据记录。")
+            throw new InvalidDataException("No recorded match clock must not fall back to zero.");
+
         Task<Guid> Check(string status, string finding, string legacyReason,
             params View[] sequence) =>
             CheckMatch(status, finding, legacyReason, false, sequence);
