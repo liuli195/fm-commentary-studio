@@ -12,7 +12,7 @@ public sealed partial class MatchPlaybackProbe
     private bool evidenceMatchStarted;
     private bool evidenceSawOpening;
     private bool evidenceAtFullTime;
-    private bool evidenceLiveRewind;
+    private MatchLogContinuity evidenceContinuity = new();
     private bool evidenceMatchSealed;
     private readonly Queue<(Guid Match, float Second, string IncompleteReason)> matchesToFinish = new();
     private (Guid Match, long Generation, int Window)? selectionHistoryRecorded;
@@ -122,7 +122,7 @@ public sealed partial class MatchPlaybackProbe
     }
 
     [HideFromIl2Cpp]
-    private void CaptureReplayInputs(MatchSnapshot snapshot, float now, bool keepTacticalTiming)
+    private void CaptureReplayInputs(MatchSnapshot snapshot, float now, bool keepTacticalTiming, bool nativeFrame)
     {
         if (evidenceMatchSealed)
             return;
@@ -142,10 +142,12 @@ public sealed partial class MatchPlaybackProbe
         }
         evidenceAtFullTime |= snapshot.AtFullTime;
         var budget = tacticalBudget?.ReadState();
-        playbackLog.EnqueueEvidence(match, now, "frame", new MatchReplayObservation(
+        var observation = new MatchReplayObservation(
             MatchReplayFrame.From(snapshot, keepTacticalTiming), reportedPlayback?.Mode.ToString(),
             reportedPlayback?.Speed, matchDate.Date, fixtureText, budget?.CanRequest == true, tacticalOpportunity,
-            budget?.Used, budget?.Limit));
+            budget?.Used, budget?.Limit, nativeFrame);
+        evidenceContinuity.Observe(observation, now);
+        playbackLog.EnqueueEvidence(match, now, "frame", observation);
         if (configuration != null && !ReferenceEquals(configuration, evidenceConfiguration))
         {
             evidenceConfiguration = configuration;
@@ -161,10 +163,11 @@ public sealed partial class MatchPlaybackProbe
     {
         if (!evidenceMatchStarted || evidenceMatchSealed || playbackLog == null)
             return;
+        evidenceContinuity.Finish();
         var reason = !evidenceSawOpening ? "未取得开场记录" :
-            evidenceLiveRewind ? "比赛直播时钟倒退，记录含重复时段" :
             commentary?.HasFinished != true ? "未确认终场" :
-            playbackTimeline.Current != null || commentary.HasPendingClosing ? "终场播报尚有未完成记录" : null;
+            playbackTimeline.Current != null || commentary.HasPendingClosing ? "终场播报尚有未完成记录" :
+            evidenceContinuity.IncompleteReason;
         matchesToFinish.Enqueue((playbackTimeline.Match, now, reason));
         evidenceMatchSealed = true;
     }

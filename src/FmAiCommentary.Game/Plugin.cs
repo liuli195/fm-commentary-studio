@@ -1022,7 +1022,6 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
             MatchCommentary.CanUseTacticalPlaybackSpeed(mode, gameSpeed, normalHighlightSpeed);
         if (mode != MatchMode.Replay && frame.CurrentTimeSlice < lastLiveClock)
         {
-            evidenceLiveRewind = true;
             playbackLog.EnqueueEvidence(playbackTimeline.Match, now, "clock-rewind", new
             {
                 from = lastLiveClock, to = frame.CurrentTimeSlice,
@@ -1097,7 +1096,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         }
         var wasFinished = commentary.HasFinished;
         CaptureNativeHighlight(frame, now);
-        ObservePlayback(snapshot, now, keepTacticalTiming);
+        ObservePlayback(snapshot, now, keepTacticalTiming, nativeFrame: true);
         if (mode != MatchMode.Replay && frame.CurrentTimeSlice >= 22500 && !wasFinished && commentary.HasFinished)
             usageLedger.ConfirmFullTime(matchId, frame.HomeGoals, frame.AwayGoals);
     }
@@ -1199,7 +1198,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         evidenceMatchStarted = false;
         evidenceSawOpening = false;
         evidenceAtFullTime = false;
-        evidenceLiveRewind = false;
+        evidenceContinuity = new MatchLogContinuity();
         evidenceMatchSealed = false;
         previousHighlightEvidence = null;
         reportedSignals.Clear();
@@ -1251,10 +1250,10 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
     private bool IsOpeningIntroductionPlaying() => commentary.IsOpeningIntroductionPlaying(speaker != null && speaker.isPlaying);
 
     [HideFromIl2Cpp]
-    private void ObservePlayback(MatchSnapshot snapshot, float now, bool keepTacticalTiming = true)
+    private void ObservePlayback(MatchSnapshot snapshot, float now, bool keepTacticalTiming = true, bool nativeFrame = false)
     {
         diagnosticFrame = snapshot;
-        CaptureReplayInputs(snapshot, now, keepTacticalTiming);
+        CaptureReplayInputs(snapshot, now, keepTacticalTiming, nativeFrame);
         var statisticsRevision = tactics.CurrentStatisticsRevision(snapshot);
         if (!keepTacticalTiming || snapshot.Mode == MatchMode.Replay)
             tacticalPreparation.ForgetHighlight("进入回放或失去正常播放时机");

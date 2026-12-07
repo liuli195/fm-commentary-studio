@@ -30,11 +30,12 @@ internal static class MatchLogReplayCommand
             }
             var report = matches.Select(match =>
             {
+                var integrity = log.IntegrityOf(match);
                 var original = log.Original(match);
                 var replay = log.Run(match);
                 return new
                 {
-                    match, status = log.StatusOf(match), original, replay,
+                    match, status = integrity.Status, integrity, original, replay,
                     differences = Compare(original, replay.Playback),
                     diagnosis = MatchLogDiagnosis.Run(log.Evidence(match)),
                 };

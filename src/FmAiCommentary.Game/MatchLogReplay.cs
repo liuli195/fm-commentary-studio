@@ -10,15 +10,21 @@ namespace FmAiCommentary;
 internal sealed record MatchLogEntry(Guid Match, long Order, double Second, string Kind, JsonElement Data, DateTimeOffset? RecordedAt);
 internal sealed record MatchLogPlayback(double Second, string Kind, string Scene, int? Signal, string Line, string Text,
     string Reason = null, bool? Counted = null, long? Cue = null);
+internal sealed record MatchLogIntegrity(string Status, string Reason, string RecordedStatus, string RecordedReason,
+    string[] WriteGaps, IReadOnlyList<MatchContinuityFinding> Findings);
 internal sealed record MatchLogResult(MatchLogPlayback[] Playback, string[] Missing, bool Complete);
 
 internal sealed class MatchLogReplay
 {
     private readonly List<MatchLogEntry> entries = new();
     private readonly Dictionary<Guid, string> statuses = new();
+    private readonly Dictionary<Guid, MatchLogIntegrity> integrity = new();
+    private readonly Dictionary<Guid, List<string>> writeGaps = new();
     private readonly List<MatchLogPlayback> legacy = new();
     private readonly HashSet<string> issues = new(StringComparer.Ordinal);
     private static readonly Regex Status = new(@"^比赛日志状态：(?<status>[^，]+)，场次 (?<id>[a-f0-9]{32})", RegexOptions.CultureInvariant);
+    private static readonly Regex WriteGap = new(@"^(?:[^|]+ \| )?比赛日志写入缺口：场次 (?<id>[a-f0-9]{32})，(?<detail>.+)$",
+        RegexOptions.CultureInvariant);
     private static readonly Regex Legacy = new(@"播放时序：[^，]+，运行秒 (?<time>[\d.]+)，(?<kind>开播|结束|被接管)，(?<scene>[^，]+).*",
         RegexOptions.CultureInvariant);
 
@@ -41,6 +47,13 @@ internal sealed class MatchLogReplay
         var marker = line.IndexOf(PlaybackLog.EvidencePrefix, StringComparison.Ordinal);
         if (marker < 0)
         {
+            if (WriteGap.Match(line) is { Success: true } gap)
+            {
+                var id = Guid.ParseExact(gap.Groups["id"].Value, "N");
+                if (!writeGaps.TryGetValue(id, out var details))
+                    writeGaps.Add(id, details = new List<string>());
+                details.Add(gap.Groups["detail"].Value);
+            }
             var match = Legacy.Match(line);
             if (match.Success && double.TryParse(match.Groups["time"].Value, System.Globalization.NumberStyles.AllowDecimalPoint,
                     System.Globalization.CultureInfo.InvariantCulture, out var time))
@@ -76,7 +89,70 @@ internal sealed class MatchLogReplay
     internal Guid[] Matches => entries.Select(entry => entry.Match).Concat(statuses.Keys).Distinct().ToArray();
     internal IReadOnlyCollection<string> Issues => issues;
     internal IReadOnlyList<MatchLogPlayback> LegacyPlayback => legacy;
-    internal string StatusOf(Guid match) => statuses.GetValueOrDefault(match) ?? "完整状态未取得";
+    internal MatchLogIntegrity IntegrityOf(Guid match)
+    {
+        if (integrity.TryGetValue(match, out var known))
+            return known;
+        var records = Evidence(match);
+        var continuity = new MatchLogContinuity();
+        var sawFullTime = false;
+        foreach (var record in records.Where(record => record.Kind == "frame"))
+        {
+            var observation = record.Data.Read<MatchReplayObservation>();
+            continuity.Observe(observation, record.Second);
+            sawFullTime |= observation?.NativeFrame != false && observation?.Frame?.AtFullTime == true &&
+                observation.Frame.Mode != MatchMode.Replay;
+        }
+        continuity.Finish();
+
+        var terminal = records.LastOrDefault(record => record.Kind == "match-end");
+        var recorded = statuses.GetValueOrDefault(match) ??
+            (terminal?.Data.Bool("complete") switch { true => "完整", false => "未完成", _ => "完整状态未取得" });
+        var recordedReason = terminal?.Data.String("reason");
+        var gaps = (writeGaps.GetValueOrDefault(match) ?? Enumerable.Empty<string>())
+            .Concat(records.Where(record => record.Kind == "capture-gap")
+                .Select(record => record.Data.String("reason") ?? "部分比赛记录未能保存。"))
+            .Distinct().ToArray();
+        var reason = gaps.Length > 0 ? string.Join(" ", gaps) : continuity.IncompleteReason ?? recordedReason;
+        var status = recorded;
+        if (recorded == "完整" && (gaps.Length > 0 || continuity.IncompleteReason != null))
+            status = "未完成";
+        else if (recorded == "未完成" && gaps.Length == 0 && issues.Count == 0 &&
+            recordedReason == MatchLogContinuity.LegacyRewind && continuity.IncompleteReason == null &&
+            sawFullTime && terminal == records.LastOrDefault() && CanRecoverLegacyBounce(records, continuity.Findings))
+        {
+            status = "完整";
+            reason = "开场和终场播报均有记录，直播时钟只短暂回摆。";
+        }
+        var result = new MatchLogIntegrity(status, reason, recorded, recordedReason, gaps, continuity.Findings);
+        integrity.Add(match, result);
+        return result;
+    }
+
+    private static bool CanRecoverLegacyBounce(MatchLogEntry[] records, IReadOnlyList<MatchContinuityFinding> findings)
+    {
+        if (!records.Any(record => record.Kind == "match-start" && record.Data.Bool("openingObserved") == true))
+            return false;
+        var rewinds = records.Where(record => record.Kind == "clock-rewind").ToArray();
+        if (rewinds.Length == 0 || !rewinds.All(record => findings.Any(item => item.Kind == MatchLogContinuity.ShortBounce &&
+                item.Second == record.Second && item.From == record.Data.Int("from") && item.To == record.Data.Int("to"))))
+            return false;
+
+        var open = new HashSet<long>();
+        var closingFinished = false;
+        foreach (var record in records.Where(record => record.Kind == "cue"))
+        {
+            var data = record.Data;
+            if (data.Long("cue") is not long cue)
+                continue;
+            if (data.String("action") == "开播")
+                open.Add(cue);
+            else if (data.String("action") == "结束" && open.Remove(cue))
+                closingFinished |= Enum.TryParse<CommentaryScene>(data.String("scene"), out var scene) &&
+                    MatchClosing.IsSignoff(scene) && (data.Bool("naturalEnd") ?? data.String("detail") == "播完");
+        }
+        return closingFinished && open.Count == 0;
+    }
     internal MatchLogEntry[] Evidence(Guid match) => entries.Where(entry => entry.Match == match).OrderBy(entry => entry.Order).ToArray();
 
     internal MatchLogPlayback[] Original(Guid match)
@@ -112,8 +188,9 @@ internal sealed class MatchLogReplay
             runner.Step(frame);
         var result = runner.Finish();
         var missing = issues.Concat(result.Missing).Distinct().ToList();
-        if (StatusOf(match) != "完整")
-            missing.Add("此场尚未确认是完整日志。");
+        var integrityStatus = IntegrityOf(match);
+        if (integrityStatus.Status != "完整")
+            missing.Add(integrityStatus.Reason == null ? "此场尚未确认是完整日志。" : $"日志完整性：{integrityStatus.Reason}");
         return new MatchLogResult(result.Playback, missing.ToArray(), missing.Count == 0);
     }
 }

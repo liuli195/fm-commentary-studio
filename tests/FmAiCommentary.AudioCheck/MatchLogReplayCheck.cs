@@ -62,6 +62,7 @@ internal static class MatchLogReplayCheck
             await CheckDeviceFailure(writer, folder.FullName, "无法写入录音数据", 4);
             await CheckDeviceFailure(writer, folder.FullName, "播放器未启动", 2);
             await CheckChangedRule(writer, folder.FullName);
+            await MatchLogContinuityCheck.Run(writer, folder.FullName);
             await CheckSeparateProcess(folder.FullName, file, match);
             Console.WriteLine("整场文字重放检查通过。");
         }
