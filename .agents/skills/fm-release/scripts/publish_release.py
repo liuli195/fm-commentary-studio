@@ -35,8 +35,9 @@ def verify(repo: Path, asset: Path, accepted_hash: str) -> dict:
             "FM-AI-Commentary-Install.md", "FM-AI-Commentary-LICENSE.txt", "ThirdParty/SOURCES.md",
             f"{PLUGIN_DIR}/FmAiCommentary.dll", f"{PLUGIN_DIR}/FmAiCommentary.deps.json",
             f"{PLUGIN_DIR}/save-reader/read_history.py", f"{PLUGIN_DIR}/save-reader/python.exe",
-            f"{PLUGIN_DIR}/save-reader/python314.dll", f"{PLUGIN_DIR}/save-reader/LICENSE.txt",
-            f"{PLUGIN_DIR}/save-reader/fmsave/__init__.py",
+            f"{PLUGIN_DIR}/save-reader/python314.dll", f"{PLUGIN_DIR}/save-reader/python314.zip",
+            f"{PLUGIN_DIR}/save-reader/python314._pth", f"{PLUGIN_DIR}/save-reader/LICENSE.txt",
+            f"{PLUGIN_DIR}/save-reader/fmsave/__init__.py", f"{PLUGIN_DIR}/save-reader/fmsave-0.17.0.dist-info/licenses/LICENSE",
         }
         if not required.issubset(names):
             raise ValueError("安装包缺少必需文件。")
