@@ -55,6 +55,7 @@ internal static class MatchLogReplayCheck
                 throw new InvalidDataException("Historical diagnostic playback remains available with explicit limitations.");
             await CheckTacticalReplay(writer, folder.FullName, failedDuringPlayback: false);
             await CheckTacticalReplay(writer, folder.FullName, failedDuringPlayback: true);
+            await CheckRejectedHighlightWriting(writer, folder.FullName);
             await CheckTrendWriting(writer, folder.FullName, rejected: false);
             await CheckTrendWriting(writer, folder.FullName, rejected: true);
             await CheckReplayFade(writer, folder.FullName);
@@ -125,6 +126,37 @@ internal static class MatchLogReplayCheck
         if (failedDuringPlayback ? Math.Abs(ending.Second - 31) > 0.0001 || ending.Reason != source.Original(match).Single(item => item.Kind == "结束").Reason :
             !replay.Complete || ending.Reason != "播完")
             throw new InvalidDataException("A recorded voice service failure must release playback at the failure, without reporting natural completion.");
+    }
+
+    private static async Task CheckRejectedHighlightWriting(PlaybackLog writer, string target)
+    {
+        var match = Guid.NewGuid();
+        const long cue = 19;
+        writer.EnqueueEvidence(match, 0, "match-start", new { selectionSeed = 4, openingObserved = true });
+        writer.EnqueueEvidence(match, 0, "rules", new MatchReplayRules("测试", 18, 7, 0, 1, 2, 100, 6));
+        writer.EnqueueEvidence(match, 0, "catalog", new
+        {
+            id = 1,
+            inventory = new RecordingReplayInventory(false,
+                new[] { new RecordingReplayClip("vargoalconfirmed", "confirmed", "裁判确认进球有效。", false, null, 0.5, "confirmed") },
+                Array.Empty<string>(), new(), Array.Empty<string>(), new()),
+        });
+        var frame = new MatchSnapshot(18299, 1, 0, MatchMode.Highlights,
+            new[] { new MatchSignal(1445, 18299, "EventVarResultRefIsGoal") });
+        foreach (var second in new[] { 30.0, 30.2, 30.4 })
+            writer.EnqueueEvidence(match, second, "frame", new MatchReplayObservation(
+                MatchReplayFrame.From(frame, true), "Highlight", 1, null, null, true, false));
+        writer.EnqueueEvidence(match, 30, "cue", new { cue, action = "开始写词", signalIndex = 1445 });
+        writer.EnqueueEvidence(match, 30.1, "writing-rejected", new { cue, reason = "正文超过计费字数上限" });
+        writer.EnqueueEvidence(match, 30.4, "cue", new { cue, action = "未播放", detail = "写词失败或取消，写词失败（InvalidDataException）" });
+        writer.FinishMatch(match, 32, complete: true, reason: "测试完成");
+
+        var source = MatchLogReplay.Read(await writer.ExportAsync(target));
+        var replay = source.Run(match);
+        var followUp = replay.Playback.SingleOrDefault(item => item.Scene == "TacticalAnalysis");
+        if (!replay.Complete || followUp?.Kind != "未播放" || followUp.Second != 30.2 || followUp.Signal != 1445 ||
+            !followUp.Reason.Contains("写词失败（InvalidDataException）", StringComparison.Ordinal))
+            throw new InvalidDataException("A rejected highlight follow-up must be handled on the first frame after the recorded response.");
     }
 
     private static async Task CheckTrendWriting(PlaybackLog writer, string target, bool rejected)
