@@ -17,7 +17,7 @@ internal static class MatchLogDiagnosisCheck
             writer.EnqueueEvidence(match, 0, "match-start", new { selectionSeed = 4, openingObserved = true });
             AddLine(1, 2, 100, 1.2, "打偏了。", soundFrom: 2, soundTo: 2);
             AddLine(2, 5, 200, 4, "打偏了！", soundFrom: 5, soundTo: 5);
-            AddLine(3, 9, 300, 7, "射偏了。", soundFrom: 9, soundTo: 9, ending: "中断", takeover: false);
+            AddLine(3, 9, 300, 7, "射偏了，唉。", soundFrom: 9, soundTo: 9);
             AddLine(4, 11, 400, 10, "射偏了，皮球出了底线。", soundFrom: 11, soundTo: 11, ending: "中断", takeover: true);
             AddLine(5, 13, 500, 12, "打偏了。", soundFrom: 13, soundTo: 13);
             AddLine(6, 16, 600, 15, "球进了！", soundFrom: 16.5, soundTo: 16.5);
@@ -29,18 +29,29 @@ internal static class MatchLogDiagnosisCheck
             AddLine(12, 34, 1200, 33, "这是场精彩的较量。", 34, 34, ending: "中断", takeover: true, replacementFailed: true);
             AddLine(13, 37, 1300, 36.2, "他在调整节奏。", 37, 37, ending: "淡出", naturalEnd: true);
             AddLine(14, 40, 1400, 39.2, "他在调整节奏准备向前。", 40, 40);
-            writer.FinishMatch(match, 42, complete: true, reason: "测试完成");
+            AddLine(15, 43, 1500, 42.2, "球被回传。", 43, 43, ending: "中断", takeover: true, replacementSilent: true);
+            AddLine(16, 47, 1600, 45, "一脚横传。", 47, 47, otherHighlight: true);
+            AddLine(17, 50, 1700, 49.2, "比分是一比零。", 50, 50, code: "EventGoalScored", homeAfter: 1);
+            AddLine(18, 53, 1800, 52.2, "球进了！不过越位在先，进球无效。", 53, 53, code: "EventVarResultRefIsNotGoalOffside");
+            AddLine(19, 56, 1900, 55.2, "比赛节奏明显加快，比分是二比一。", 56, 56, ending: "中断", takeover: false);
+            AddLine(20, 59, 2000, 58.2, "门将把球抱住了。", 59, 59, code: "EventGoalkeeperTippedWide");
+            AddLine(21, 62, 2100, 61.2, "比分是一比零。", 62, 62, scoreMissing: true);
+            AddLine(22, 65, 2200, 63, "任意球。", 65, 65, beforeOffset: 0, highlightAfterFirstFrame: true);
+            AddLine(23, 68, 2300, 67.2, "比分扳平了。", 68, 68, code: "EventGoalScored", homeAfter: 0);
+            AddLine(24, 71, 2400, 70.2, "他们把比分追平了。", 71, 71, code: "EventGoalScored", homeAfter: 0);
+            writer.FinishMatch(match, 73, complete: true, reason: "测试完成");
             var path = await writer.ExportAsync(folder.FullName);
             using var output = new StringWriter();
             using var error = new StringWriter();
             if (MatchLogReplayCommand.Run(new[] { path, match.ToString() }, output, error) != 0)
                 throw new InvalidDataException(error.ToString());
             using var report = JsonDocument.Parse(output.ToString());
-            var rows = report.RootElement.GetProperty("matches")[0].GetProperty("diagnosis").EnumerateArray().ToArray();
+            var problems = report.RootElement.GetProperty("matches")[0].GetProperty("diagnosis").EnumerateArray().ToArray();
+            var rows = problems.SelectMany(problem => problem.GetProperty("findings").EnumerateArray()).ToArray();
             Require(1, "延时", null);
             Require(2, "重复", "轻微");
             Require(3, "重复", "轻微");
-            Require(3, "异常打断", "一般");
+            Require(3, "异常打断", null);
             Require(3, "延时", "一般");
             Require(4, "重复", null);
             Require(4, "异常打断", null);
@@ -59,6 +70,21 @@ internal static class MatchLogDiagnosisCheck
             Require(12, "异常打断", "一般");
             Require(13, "异常打断", null);
             Require(14, "重复", "待确认");
+            Require(15, "异常打断", "一般");
+            Require(16, "延时", "待确认");
+            Require(17, "解说错误", null);
+            Require(18, "解说错误", null);
+            Require(19, "解说错误", "待确认");
+            Require(19, "异常打断", "一般");
+            Require(20, "解说错误", "严重");
+            Require(21, "解说错误", "待确认");
+            Require(22, "延时", "待确认");
+            Require(24, "重复", "轻微");
+            var combined = problems.Single(problem => problem.GetProperty("line").GetProperty("cue").GetInt64() == 9);
+            if (combined.GetProperty("status").GetString() != "待确认" ||
+                combined.GetProperty("severity").ValueKind != JsonValueKind.Null ||
+                combined.GetProperty("findings").GetArrayLength() < 2)
+                throw new InvalidDataException("One item must group all categories and remain open for review if any are uncertain.");
             if (rows.Any(row => row.GetProperty("basis").GetArrayLength() == 0 ||
                 row.GetProperty("line").GetProperty("order").GetInt64() <= 0 ||
                 row.GetProperty("line").GetProperty("at").ValueKind != JsonValueKind.String ||
@@ -68,21 +94,36 @@ internal static class MatchLogDiagnosisCheck
 
             void AddLine(int id, double start, int clock, double? sceneAt, string text,
                 double? soundFrom, double? soundTo, string ending = "播完", bool? takeover = null, double beforeOffset = 0.1,
-                bool replacementFailed = false, bool naturalEnd = false)
+                bool replacementFailed = false, bool naturalEnd = false,
+                bool replacementSilent = false, bool otherHighlight = false, string code = "EventShotWide",
+                int? homeAfter = null, bool scoreMissing = false, bool highlightAfterFirstFrame = false)
             {
-                var signal = new MatchSignal(id, clock, "EventShotWide", team: "Home");
+                var signal = new MatchSignal(id, clock, code, team: "Home");
                 var at = sceneAt ?? start;
+                var camera = new { start = otherHighlight ? id + 1 : id, end = otherHighlight ? id + 1 : id,
+                    endClock = clock, mode = "Highlight", clock = clock - 1 };
+                if (sceneAt.HasValue && !highlightAfterFirstFrame)
+                    writer.EnqueueEvidence(match, at - beforeOffset, "highlight", camera);
                 writer.EnqueueEvidence(match, at - beforeOffset, "frame", new MatchReplayObservation(
                     MatchReplayFrame.From(new MatchSnapshot(clock - 1, 0, 0, MatchMode.Highlights, Array.Empty<MatchSignal>()), true),
                     "Highlight", 1, null, null, false, false));
-                if (sceneAt.HasValue)
-                    writer.EnqueueEvidence(match, at - beforeOffset, "highlight", new { start = id, end = id, endClock = clock, mode = "Highlight", clock = clock - 1 });
-                else
+                if (highlightAfterFirstFrame)
+                    writer.EnqueueEvidence(match, at, "highlight", camera);
+                else if (!sceneAt.HasValue)
                     writer.EnqueueEvidence(match, at, "highlight", new { mode = "Highlight", clock });
-                writer.EnqueueEvidence(match, at, "frame", new MatchReplayObservation(
-                    MatchReplayFrame.From(new MatchSnapshot(clock, 0, 0, MatchMode.Highlights, new[] { signal }), true),
-                    "Highlight", 1, null, null, false, false));
+                var snapshot = new MatchSnapshot(clock, 0, 0, MatchMode.Highlights, new[] { signal });
+                var scene = new MatchReplayObservation(MatchReplayFrame.From(snapshot, true), "Highlight", 1, null, null, false, false);
+                if (scoreMissing)
+                {
+                    var evidence = JsonSerializer.SerializeToNode(scene, PlaybackLog.EvidenceJson);
+                    evidence["frame"].AsObject().Remove("homeGoals");
+                    writer.EnqueueEvidence(match, at, "frame", evidence);
+                }
+                else
+                    writer.EnqueueEvidence(match, at, "frame", scene);
                 writer.EnqueueEvidence(match, start, "cue", new { action = "开播", cue = id, scene = "ShotMissSequence", clock, signalIndex = id, text });
+                if (homeAfter is int home)
+                    writer.EnqueueEvidence(match, start, "frame", scene with { Frame = scene.Frame with { HomeGoals = home } });
                 if (soundTo is double observed)
                     writer.EnqueueEvidence(match, observed, "audible", new { cue = id, observed = true, notBefore = soundFrom });
                 else
@@ -91,7 +132,7 @@ internal static class MatchLogDiagnosisCheck
                 if (takeover.HasValue)
                     writer.EnqueueEvidence(match, start + 0.8, "cue", new { action = "接管", cue = id, replacementHighlight = takeover,
                         replacementCue = next });
-                writer.EnqueueEvidence(match, start + 0.8, "cue", new { action = "结束", cue = id, detail = ending, naturalEnd });
+                writer.EnqueueEvidence(match, start + 0.8, "cue", new { action = "结束", cue = id, detail = ending, naturalEnd = naturalEnd || ending == "播完" });
                 if (takeover == true)
                 {
                     writer.EnqueueEvidence(match, start + 0.8, "cue", new
@@ -100,7 +141,7 @@ internal static class MatchLogDiagnosisCheck
                     });
                     if (!replacementFailed)
                     {
-                        writer.EnqueueEvidence(match, start + 0.9, "audible", new { cue = next, observed = true, notBefore = start + 0.8 });
+                        writer.EnqueueEvidence(match, start + 0.9, "audible", new { cue = next, observed = !replacementSilent, notBefore = start + 0.8 });
                         writer.EnqueueEvidence(match, start + 1.5, "cue", new { action = "结束", cue = next, detail = "播完" });
                     }
                 }

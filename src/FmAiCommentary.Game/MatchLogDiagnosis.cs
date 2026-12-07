@@ -7,6 +7,7 @@ namespace FmAiCommentary;
 
 internal sealed record DiagnosisEvidence(long Order, double Second, DateTimeOffset? At, int? Clock,
     long? Cue, int? Signal, string Scene, string Text, string Detail, double? NotBefore = null);
+internal sealed record MatchLogDiagnosisItem(DiagnosisEvidence Line, string Status, string Severity, MatchLogFinding[] Findings);
 internal sealed record MatchLogFinding(string Category, string Status, string Severity, string Reason,
     DiagnosisEvidence Line, DiagnosisEvidence[] Basis, double? DelayFrom = null, double? DelayTo = null);
 
@@ -18,6 +19,11 @@ internal sealed class MatchLogDiagnosis
         RegexOptions.CultureInvariant);
     private static readonly Regex SaveParaphrases = new(@"^(?:守门员|门将)(?:稳稳)?(?:把球抱住了|抱住了球|抱住皮球)$",
         RegexOptions.CultureInvariant);
+
+    private static readonly Regex LevelParaphrases = new(@"^(?:他们)?(?:(?:把)?比分(?:被)?(?:扳平了|追平了)|(?:扳平了|追平了)比分)$",
+        RegexOptions.CultureInvariant);
+    private static readonly string[] Filler = { "啊", "唉", "哎", "哦", "哎呀", "好家伙" };
+    private static readonly string[] Topics = { "比分", "射门", "门将", "守门员", "扑救", "角球", "越位", "点球", "传中", "任意球", "黄牌", "红牌" };
 
     private sealed record Frame(MatchLogEntry Entry, MatchReplayObservation Observation, MatchLogEntry Highlight)
     {
@@ -33,13 +39,13 @@ internal sealed class MatchLogDiagnosis
     private MatchLogDiagnosis(MatchLogEntry[] entries)
     {
         byCue = entries.Where(entry => entry.Data.Long("cue").HasValue).ToLookup(entry => entry.Data.Long("cue").Value);
-        var highlights = entries.Where(entry => entry.Kind == "highlight").OrderBy(entry => entry.Second).ToArray();
-        var nextHighlight = 0;
         MatchLogEntry highlight = null;
-        foreach (var entry in entries.Where(entry => entry.Kind == "frame"))
+        foreach (var entry in entries)
         {
-            while (nextHighlight < highlights.Length && highlights[nextHighlight].Second <= entry.Second)
-                highlight = highlights[nextHighlight++];
+            if (entry.Kind == "highlight")
+                highlight = entry;
+            if (entry.Kind != "frame")
+                continue;
             var observation = entry.Data.Read<MatchReplayObservation>();
             if (observation?.Frame == null)
                 continue;
@@ -51,7 +57,7 @@ internal sealed class MatchLogDiagnosis
         }
     }
 
-    internal static MatchLogFinding[] Run(MatchLogEntry[] entries)
+    internal static MatchLogDiagnosisItem[] Run(MatchLogEntry[] entries)
     {
         var diagnosis = new MatchLogDiagnosis(entries);
         MatchLogEntry previous = null;
@@ -64,7 +70,14 @@ internal sealed class MatchLogDiagnosis
             diagnosis.CheckTimingAndFacts(opening);
             previous = opening;
         }
-        return diagnosis.findings.ToArray();
+        return diagnosis.findings.GroupBy(finding => finding.Line.Order).Select(group =>
+        {
+            var categories = group.ToArray();
+            var needsReview = categories.Any(finding => finding.Status == "待确认");
+            var severity = needsReview ? null : new[] { "严重", "一般", "轻微" }
+                .First(level => categories.Any(finding => finding.Severity == level));
+            return new MatchLogDiagnosisItem(categories[0].Line, needsReview ? "待确认" : "已确认", severity, categories);
+        }).ToArray();
     }
 
     private static bool IsAudible(MatchLogEntry record) => record?.Data.Bool("observed") == true;
@@ -72,13 +85,22 @@ internal sealed class MatchLogDiagnosis
     private MatchLogEntry Audible(MatchLogEntry opening) =>
         byCue[opening.Data.Long("cue") ?? -1].FirstOrDefault(entry => entry.Kind == "audible");
 
+    private MatchLogEntry Ending(MatchLogEntry opening) => byCue[opening.Data.Long("cue") ?? -1]
+        .FirstOrDefault(entry => entry.Data.String("action") == "结束" && entry.Order > opening.Order);
+
+    private static bool FinishedNaturally(MatchLogEntry ending) =>
+        ending?.Data.Bool("naturalEnd") ?? ending?.Data.String("detail") == "播完";
+
+    private bool HeardInFull(MatchLogEntry opening, MatchLogEntry sound) =>
+        IsAudible(sound) && FinishedNaturally(Ending(opening));
+
     private void CheckRepeat(MatchLogEntry earlier, MatchLogEntry later)
     {
         var left = earlier.Data.String("text");
         var right = later.Data.String("text");
         var firstSound = Audible(earlier);
         var nextSound = Audible(later);
-        var evidence = References(earlier, firstSound, nextSound);
+        var evidence = References(earlier, firstSound, nextSound, Ending(earlier), Ending(later));
         if (left == null || right == null)
         {
             Add("重复", later, evidence, "相邻解说缺少正文。");
@@ -92,18 +114,22 @@ internal sealed class MatchLogDiagnosis
         var exact = SpokenLine.TextKey(left) == SpokenLine.TextKey(right);
         if (exact || first.SequenceEqual(next))
         {
-            var bothAudible = IsAudible(firstSound) && IsAudible(nextSound);
-            Add("重复", later, evidence, bothAudible
+            var bothFinished = HeardInFull(earlier, firstSound) && HeardInFull(later, nextSound);
+            Add("重复", later, evidence, bothFinished
                 ? exact ? "相邻两次开口台词相同。" : "相邻台词换了说法，表达的内容相同。"
-                : "相邻台词相同或同义，首段有声证据不足。", bothAudible ? "轻微" : null);
+                : "相邻台词相同或同义，未核实两句都已播完。", bothFinished ? "轻微" : null);
         }
-        else if (!AddsFullClause(first, next) && !AddsFullClause(next, first) && SharesUnclearWording(first, next))
+        else if (!AddsFullClause(first, next) && !AddsFullClause(next, first) &&
+            (SharesUnclearWording(first, next) || Topics.Any(word => left.Contains(word, StringComparison.Ordinal) &&
+                right.Contains(word, StringComparison.Ordinal))))
             Add("重复", later, evidence, "相邻台词有相同表述，是否增加了新内容需要听感判断。");
     }
 
     private static string[] Clauses(string text) => ClauseBreak.Split(text)
         .Select(clause => SimpleParaphrases.Replace(clause.Trim(), "射偏了"))
+        .Where(clause => !Filler.Contains(clause))
         .Select(clause => SaveParaphrases.Replace(clause, "门将抱住球"))
+        .Select(clause => LevelParaphrases.Replace(clause, "比分扳平了"))
         .Select(SpokenLine.TextKey).Where(key => key != null).ToArray();
 
     private static bool AddsFullClause(string[] earlier, string[] later) =>
@@ -116,9 +142,9 @@ internal sealed class MatchLogDiagnosis
 
     private void CheckInterruption(MatchLogEntry opening, IEnumerable<MatchLogEntry> cues)
     {
-        var ending = cues.FirstOrDefault(entry => entry.Data.String("action") == "结束");
+        var ending = Ending(opening);
         var reason = ending?.Data.String("detail");
-        if (reason == "播完" || ending?.Data.Bool("naturalEnd") == true)
+        if (FinishedNaturally(ending))
             return;
         var takeover = cues.LastOrDefault(entry => entry.Data.String("action") == "接管" &&
             entry.Order > opening.Order && (ending == null || entry.Order < ending.Order));
@@ -133,7 +159,8 @@ internal sealed class MatchLogDiagnosis
             Add("异常打断", opening, evidence, reason == null ? "缺少播完或中途停止的记录。" : "中途停止，未能核实此前是否有声。");
             return;
         }
-        if (takeover?.Data.Bool("replacementHighlight") == true && replacement?.Data.String("action") == "开播")
+        if (takeover?.Data.Bool("replacementHighlight") == true && replacement?.Data.String("action") == "开播" &&
+            IsAudible(Audible(replacement)))
             return;
         Add("异常打断", opening, evidence, $"解说有声后提前结束。记录原因为「{reason}」。",
             IsImportant(opening) ? "严重" : "一般");
@@ -154,7 +181,7 @@ internal sealed class MatchLogDiagnosis
             var clock = replay ? replayEvent.Int("clock") : action?.Signal.Clock;
             if (clock is not int expected || !IsAudible(sound) ||
                 sound.Data.Number("notBefore") is not double first || first > sound.Second ||
-                VisualAction(expected, mode, sound.Second) is not { } camera)
+                VisualAction(expected, mode, number, sound.Second) is not { } camera)
                 Add("延时", opening, evidence, "缺少相应画面动作或实际开口的可靠时间范围。");
             else
             {
@@ -175,15 +202,19 @@ internal sealed class MatchLogDiagnosis
             Add("解说错误", opening, evidence, "缺少实际播报的台词正文。");
             return;
         }
-        var result = MatchLogClaims.Check(text, action?.Signal, action?.Reported.State);
+        var scoreFrame = replay ? action?.Reported : frames.LastOrDefault(frame => frame.State.Mode != MatchMode.Replay &&
+            frame.Entry.Order <= (sound?.Order ?? opening.Order) && frame.Entry.Second <= (sound?.Second ?? opening.Second));
+        var score = scoreFrame == null ? null : ReadScore(scoreFrame.Entry);
+        var result = MatchLogClaims.Check(text, action?.Signal, score);
         if (result == null)
             return;
-        var audible = IsAudible(sound);
-        Add("解说错误", opening, evidence, audible ? result.Reason : $"没能核实听众是否听到该句。{result.Reason}",
-            audible && result.Conflict ? "严重" : null);
+        var heard = HeardInFull(opening, sound);
+        var factEvidence = evidence.Concat(References(scoreFrame?.Entry, Ending(opening))).DistinctBy(item => item.Order).ToArray();
+        Add("解说错误", opening, factEvidence, heard ? result.Reason : $"未核实台词中的说法已经播出。{result.Reason}",
+            heard && result.Conflict ? "严重" : null);
     }
 
-    private (Frame Before, Frame After)? VisualAction(int clock, MatchMode mode, double beforeSound)
+    private (Frame Before, Frame After)? VisualAction(int clock, MatchMode mode, int? signal, double beforeSound)
     {
         for (var index = frames.Count - 1; index > 0; index--)
         {
@@ -198,15 +229,24 @@ internal sealed class MatchLogDiagnosis
             if (before.State.FastForwarding || after.State.FastForwarding || before.Observation.Speed is not > 0 ||
                 before.Observation.Speed != after.Observation.Speed || before.Highlight == null || before.Highlight != after.Highlight)
                 continue;
-            if (mode == MatchMode.Replay
-                ? before.Highlight.Data.Int("replayClock") != clock
-                : !before.Highlight.Data.Int("start").HasValue || !before.Highlight.Data.Int("end").HasValue)
+            var camera = before.Highlight.Data;
+            if (mode == MatchMode.Replay)
+            {
+                if (camera.Int("replayClock") != clock)
+                    continue;
+            }
+            else if (!signal.HasValue || camera.Int("start") is not int from || camera.Int("end") is not int to ||
+                signal.Value < from || signal.Value > to)
                 continue;
             if (!MatchCommentary.IsPlaybackClockJump(before.State.Clock, after.State.Clock, automaticAdvance: false))
                 return (before, after);
         }
         return null;
     }
+
+    private static (int Home, int Away)? ReadScore(MatchLogEntry entry) =>
+        entry.Data.TryGetProperty("frame", out var frame) &&
+        frame.Int("homeGoals") is int home && frame.Int("awayGoals") is int away ? (home, away) : null;
 
     private static DiagnosisEvidence[] Reference(ActionFrame action)
     {
@@ -218,7 +258,7 @@ internal sealed class MatchLogDiagnosis
             Signal = action.Signal.Index,
             Scene = action.Signal.Code,
             Text = action.Signal.DisplayText,
-            Detail = $"比分 {action.Reported.State.HomeGoals} 比 {action.Reported.State.AwayGoals}。{action.Signal.Team} {action.Signal.PlayerText}".TrimEnd(),
+            Detail = $"球队 {action.Signal.Team}，球员 {action.Signal.PlayerText}".TrimEnd(),
         };
         return action.Reported.Highlight == null ? new[] { context } : new[] { context, AsReference(action.Reported.Highlight) };
     }
@@ -232,9 +272,11 @@ internal sealed class MatchLogDiagnosis
         var clock = data.Int("clock");
         if (data.TryGetProperty("frame", out var rawFrame))
             clock = rawFrame.Int("clock");
+        var detail = ReadScore(entry) is { } score ? $"比分 {score.Home} 比 {score.Away}" :
+            data.String("detail") ?? data.String("reason") ?? data.String("action") ?? entry.Kind;
         return new DiagnosisEvidence(entry.Order, entry.Second, entry.RecordedAt, clock, data.Long("cue"),
             data.Int("signalIndex") ?? data.Int("replacementSignal"), data.String("scene") ?? data.String("mode"),
-            data.String("text"), data.String("detail") ?? data.String("reason") ?? data.String("action") ?? entry.Kind,
+            data.String("text"), detail,
             data.Number("notBefore"));
     }
 

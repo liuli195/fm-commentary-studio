@@ -13,41 +13,50 @@ internal static class MatchLogClaims
         RegexOptions.CultureInvariant);
     private static readonly Regex Level = new(@"^(?:比分扳平了|比分被扳平了|扳平了比分|他们扳平了|扳平了)(?:[，。！!]|$)",
         RegexOptions.CultureInvariant);
-    private static readonly Regex Scored = new(@"^(?:这球进了|球进了|球确实进了|破门了|裁判确认进球有效|进球有效)(?:[，。！!]|$)",
+    private static readonly Regex Scored = new(@"^(?:这球进了|球进了|球确实进了|破门了)(?:[，。！!]|$)",
         RegexOptions.CultureInvariant);
-    private static readonly Regex NoGoal = new(@"^(?:球没进|这球没进|进球无效|进球被取消|裁判认定进球无效)(?:[，。！!]|$)",
+    private static readonly Regex NoGoal = new(@"^(?:球没进|这球没进)(?:[，。！!]|$)",
+        RegexOptions.CultureInvariant);
+    private static readonly Regex Allowed = new(@"^(?:裁判确认进球有效|进球有效)(?:[，。！!]|$)", RegexOptions.CultureInvariant);
+    private static readonly Regex Disallowed = new(@"(?:^|[，。！；!]|不过|认定)(?:进球无效|进球被取消)(?:[，。！!]|$)",
         RegexOptions.CultureInvariant);
     private static readonly Regex Wide = new(@"^(?:(?:这一脚|这脚|这球)?(?:打偏了|射偏了|射门偏出了|射门打偏了))(?:[，。！!]|$)",
         RegexOptions.CultureInvariant);
-    private static readonly Regex Save = new(@"^(?:守门员|门将)(?:稳稳)?(?:把球抱住了|抱住了球|抱住皮球|把球扑出去了|完成扑救|扑救成功)(?:[，。！!]|$)",
+    private static readonly Regex Save = new(@"^(?:守门员|门将)(?:把球扑出去了|完成扑救|扑救成功)(?:[，。！!]|$)",
         RegexOptions.CultureInvariant);
 
-    internal static Result Check(string text, MatchReplaySignal signal, MatchReplayFrame frame)
+    private static readonly Regex Held = new(@"^(?:守门员|门将)(?:稳稳)?(?:把球抱住了|抱住了球|抱住皮球)(?:[，。！!]|$)",
+        RegexOptions.CultureInvariant);
+
+    internal static Result Check(string text, MatchReplaySignal signal, (int Home, int Away)? scoreline)
     {
         var score = Score.Match(text.Trim());
         var level = Level.IsMatch(text);
-        var says = Scored.IsMatch(text) ? "进球" : NoGoal.IsMatch(text) ? "没进" :
-            Wide.IsMatch(text) ? "射偏" : Save.IsMatch(text) ? "扑救" : null;
+        var confirms = Outcome(signal?.Code);
+        var revoked = Disallowed.IsMatch(text);
+        var says = Allowed.IsMatch(text) ? "进球有效" : revoked ? "进球无效" : Scored.IsMatch(text) ? "进球" :
+            NoGoal.IsMatch(text) ? "没进" : Wide.IsMatch(text) ? "射偏" : Held.IsMatch(text) ? "门将抱住球" :
+            Save.IsMatch(text) ? "扑救" : null;
         if (!score.Success && !level && says == null)
             return null;
         if (ContextDependent.IsMatch(text))
             return Pending("这句话涉及假设或之前的比赛情况，需要核对所指的镜头。");
-        if (signal == null || frame == null)
-            return Pending("台词含可核对的事实，但日志缺少对应的比赛画面或事件。");
-
-        var confirms = Outcome(signal.Code);
         if (says != null && confirms != null && Contradicts(says, confirms))
             return new Result(true, $"台词称「{says}」，对应事件记录为「{confirms}」。");
-        if (score.Success && !AggregateOrShootout(text, signal.Code))
+        if (score.Success && !AggregateOrShootout(text, signal?.Code) && scoreline is { } actual)
         {
             var home = ReadNumber(score.Groups["home"].Value);
             var away = ReadNumber(score.Groups["away"].Value);
-            if (home.HasValue && away.HasValue && (home != frame.HomeGoals || away != frame.AwayGoals))
-                return new Result(true, $"台词说比分是 {home} 比 {away}，对应画面的比分是 {frame.HomeGoals} 比 {frame.AwayGoals}。");
+            if (!home.HasValue || !away.HasValue)
+                return Pending("未能完整识别台词中的比分。");
+            if (home != actual.Home || away != actual.Away)
+                return new Result(true, $"台词说比分是 {home} 比 {away}，开口时画面的比分是 {actual.Home} 比 {actual.Away}。");
         }
-        if (level && confirms == "进球" && frame.HomeGoals != frame.AwayGoals)
-            return new Result(true, $"台词称比分扳平，对应画面的比分是 {frame.HomeGoals} 比 {frame.AwayGoals}。");
-        if (says != null && confirms == null || level && confirms != "进球" || score.Success && AggregateOrShootout(text, signal.Code))
+        if (level && confirms == "进球" && scoreline is { } result && result.Home != result.Away)
+            return new Result(true, $"台词称比分扳平，开口时画面的比分是 {result.Home} 比 {result.Away}。");
+        if (says != null && (confirms == null || says == "进球" && confirms == "进球无效") ||
+            level && (confirms != "进球" || scoreline == null) ||
+            score.Success && (scoreline == null || AggregateOrShootout(text, signal?.Code)))
             return Pending("提取出了台词中的说法，当前记录不足以核实它。");
         return null;
     }
@@ -60,8 +69,12 @@ internal static class MatchLogClaims
 
     private static bool Contradicts(string says, string seen) => (says, seen) switch
     {
-        ("没进", "进球") or ("进球", "射偏" or "扑救" or "进球无效") or
-        ("射偏", "进球" or "扑救") or ("扑救", "进球" or "射偏") => true,
+        ("进球有效", "射偏" or "门将抱住球" or "门将托出" or "进球无效") or
+        ("没进" or "进球无效", "进球") or
+        ("进球", "射偏" or "门将抱住球" or "门将托出") or
+        ("射偏", "进球" or "门将抱住球" or "门将托出") or
+        ("扑救" or "门将抱住球", "进球" or "射偏") or
+        ("门将抱住球", "门将托出") => true,
         _ => false,
     };
 
@@ -70,8 +83,8 @@ internal static class MatchLogClaims
         "EventGoalScored" or "EventGoalScoredButBallDoesntHitBackOfNet" or "EventVarResultRefIsGoal" or
         "EventOwnGoal" or "EventGoalieOwnGoal" => "进球",
         "EventShotOver" or "EventHeaderOver" or "EventShotWide" or "EventHeaderWide" or "EventIntoSideNetting" => "射偏",
-        "EventGoodSaveHeld" or "EventGoalkeeperHeld" or "EventGoalkeeperTippedWide" or "EventGoodSaveTippedWide" or
-        "EventGoalkeeperTippedOver" => "扑救",
+        "EventGoodSaveHeld" or "EventGoalkeeperHeld" => "门将抱住球",
+        "EventGoalkeeperTippedWide" or "EventGoodSaveTippedWide" or "EventGoalkeeperTippedOver" => "门将托出",
         "EventVarResultRefIsNotGoalOffside" or "EventGoalDisallowed" => "进球无效",
         _ => null,
     };
