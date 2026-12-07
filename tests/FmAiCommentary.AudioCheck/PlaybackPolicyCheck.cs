@@ -8,6 +8,7 @@ internal static class PlaybackPolicyCheck
     internal static void Run()
     {
         CheckConfiguredIntervals();
+        CheckPendingLifetimes();
         var reviewSequence = new MatchCommentary();
         foreach (var (index, questionClock, consultingClock, verdictClock, time) in new[]
         {
@@ -382,19 +383,22 @@ internal static class PlaybackPolicyCheck
         var match = new MatchCommentary((_, reason) => reasons.Add(reason),
             reportTrendQueued: cue => queuedTrends.Add(cue.Scene));
         var busy = new CommentaryCue(CommentaryScene.Goal, "busy", 390, 0.9);
-        Step(match, 1, 400, 1, "EventPressurePaysOff", busy);
-        Step(match, 1.2, 401, 2, "EventSittingBack", busy);
+        Step(match, 1.6, 400, 1, "EventPressurePaysOff", busy);
+        Step(match, 1.8, 401, 2, "EventSittingBack", busy);
         Check(queuedTrends.Count == 2 && queuedTrends[1] == CommentaryScene.SittingBack,
             "The log must distinguish two queued trends from a line that was never queued.");
         var pressure = Step(match, 2, 402).Next;
         Check(pressure?.Scene == CommentaryScene.SittingBack, "Expected the higher-tier tactical observation.");
         match.MarkPlaybackStarted(pressure, 2);
-        Check(Step(match, 2.5, 403).Next == null && reasons.Contains("开播前：走势播报间隔未到（0.500 / 25 秒）"),
+        Check(Step(match, 2.5, 403).Next == null && reasons.Contains("开播前：走势播报间隔未到（0.500 / 18 秒）"),
             "An already queued state-of-play line must respect its interval.");
         var clearance = Step(match, 2.6, 404, 3, "EventHeadClear").Next;
         Check(clearance?.Scene == CommentaryScene.HeadedClearance,
             "A recently started trend must not consume a routine playback opportunity.");
         match.MarkPlaybackStarted(clearance, 2.6);
+        Check(Step(match, 19.99, 440, 7, "EventSittingBack").Next == null &&
+            Step(match, 20, 441, 8, "EventSittingBack").Next?.Scene == CommentaryScene.SittingBack,
+            "State-of-play lines are admitted at eighteen seconds.");
         Check(Step(match, 20.59, 450, 4, "EventPassShortLeft").Next == null &&
             reasons.Contains("入队前：日常播报间隔未到（17.990 / 18 秒）") &&
             Step(match, 20.6, 451, 5, "EventPassShortLeft").Next?.Scene == CommentaryScene.LeftPass,
@@ -402,9 +406,6 @@ internal static class PlaybackPolicyCheck
         var freshPass = Step(match, 26, 480, 6, "EventPassShortForward").Next;
         Check(freshPass?.Scene == CommentaryScene.ForwardPass, "A routine cue is available for the second direction.");
         match.MarkPlaybackStarted(freshPass, 26);
-        Check(Step(match, 26.99, 490, 7, "EventSittingBack").Next == null &&
-            Step(match, 27, 510, 8, "EventSittingBack").Next?.Scene == CommentaryScene.SittingBack,
-            "State-of-play lines are admitted at twenty-five seconds.");
 
         foreach (var missing in new[] { true, false })
         {
@@ -676,6 +677,49 @@ internal static class PlaybackPolicyCheck
 
         match = new MatchCommentary();
         Console.WriteLine("Playback policy: checked the latest corner, repeated shot and video-review patterns and both real-time frequency gates.");
+    }
+
+    private static void CheckPendingLifetimes()
+    {
+        foreach (var (scene, seconds) in new[]
+        {
+            (CommentaryScene.GoalkeeperDistribution, 1.0), (CommentaryScene.ShortPass, 1.0),
+            (CommentaryScene.Cross, 1.0), (CommentaryScene.PassingSequence, 1.0),
+            (CommentaryScene.ThrowInTaken, 1.25), (CommentaryScene.PassRunsOutForGoalKick, 1.25),
+            (CommentaryScene.GoalCelebration, 4.0),
+            (CommentaryScene.GreatSave, 4.0), (CommentaryScene.PassDownLine, 1.0),
+            (CommentaryScene.Kickoff, 4.0), (CommentaryScene.RecentForm, 15.0),
+        })
+        {
+            var cue = new CommentaryCue(scene, "test", 4100, 10);
+            Check(!MatchCommentary.HasExpired(cue, 10 + seconds) &&
+                MatchCommentary.HasExpired(cue, 10 + seconds + 0.001),
+                $"{scene} should expire only after its {seconds}-second pending lifetime.");
+        }
+
+        foreach (var scene in new[] { CommentaryScene.MatchIntroduction, CommentaryScene.FullTimeSignoff, CommentaryScene.TrophyLift })
+            Check(!MatchCommentary.HasExpired(new CommentaryCue(scene, "test", 0, 10), 60),
+                $"{scene} should keep its existing phase-based handling.");
+
+        var match = new MatchCommentary();
+        var distribution = new MatchSnapshot(4100, 0, 0, MatchMode.Highlights,
+            new[] { new MatchSignal(306, 4100, "EventGoalkeeperThrowPass", team: "Home") });
+        var forward = new MatchSnapshot(4116, 0, 0, MatchMode.Highlights,
+            new[] { new MatchSignal(307, 4116, "EventPassShortForward", team: "Home") });
+        Check(match.Observe(distribution, 10, true, _ => true).Next == null &&
+            match.Observe(forward, 12.7, true, _ => true).Next == null &&
+            Step(match, 13.2, 4116).Next?.Scene == CommentaryScene.ForwardPass,
+            "An expired goalkeeper distribution must give way to the fresh pass after the previous line finishes.");
+
+        foreach (var (wait, expected) in new[] { (0.9, (CommentaryScene?)CommentaryScene.PassDownLine), (1.001, null) })
+        {
+            var alongLine = new MatchCommentary();
+            var frame = new MatchSnapshot(4100, 0, 0, MatchMode.Highlights,
+                new[] { new MatchSignal(308, 4100, "EventPassBallDownLine", team: "Home") });
+            Check(alongLine.Observe(frame, 10, true, _ => true).Next == null &&
+                Step(alongLine, 10 + wait, 4101).Next?.Scene == expected,
+                "A pass down the line may open within one second, and must be dropped once it expires.");
+        }
     }
 
     private static void CheckConfiguredIntervals()

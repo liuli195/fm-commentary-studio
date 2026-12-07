@@ -25,13 +25,17 @@ internal static class SettingsCheck
                 stored["experimentalMatchBackgroundEnabled"] is JsonValue experiment && !experiment.GetValue<bool>() &&
                 !stored.AsObject().ContainsKey("backgroundSearch"),
                 "First launch must write complete settings, both limits, an experiment off by default and an editable style.");
+            Check((int)stored["routineCommentaryIntervalSeconds"] == 18 && (int)stored["stateOfPlayIntervalSeconds"] == 18 &&
+                (int)stored["tacticalAnalysisIntervalSeconds"] == 26,
+                "First launch must write the default routine, state-of-play and tactical intervals.");
 
             CheckExperimentalBackgroundSettings(path, first);
             Check((string)stored["reasoningEffort"] == "OFF", "First launch must write OFF in the actual configuration.");
-            File.WriteAllText(path, """{"schemaVersion":2,"routineCommentaryIntervalSeconds":31}""");
+            File.WriteAllText(path, """{"schemaVersion":2,"routineCommentaryIntervalSeconds":31,"stateOfPlayIntervalSeconds":45,"tacticalAnalysisIntervalSeconds":25}""");
             var upgraded = PluginConfiguration.Load(path);
             var migrated = JsonNode.Parse(File.ReadAllText(path));
-            Check((string)migrated["reasoningEffort"] == "OFF" && upgraded.RoutineCommentaryIntervalSeconds == 31,
+            Check((string)migrated["reasoningEffort"] == "OFF" && upgraded.RoutineCommentaryIntervalSeconds == 31 &&
+                upgraded.StateOfPlayIntervalSeconds == 45 && upgraded.TacticalAnalysisIntervalSeconds == 25,
                 "Upgrading must write OFF and preserve existing settings.");
             File.WriteAllText(path, """{"schemaVersion":3,"reasoningEffort":"LOW","routineCommentaryIntervalSeconds":32}""");
             upgraded = PluginConfiguration.Load(path);

@@ -203,7 +203,7 @@ internal static class AdaptiveSceneDescription
         Kickoff =>
             "开场哨已经响起，球被踢出，比赛从这一刻开始。",
         RestartLevel =>
-            "比分持平，比赛暂停后重新开球，双方回到比赛中。",
+            "双方比分持平，比赛重新开球。",
         RestartWithLead =>
             "刚才的中断已经结束，双方在中圈摆好球，比赛重新开球；当前比分没有在这个镜头里交代。",
         RestartOneNil or RestartTwoNil or RestartTwoOne or RestartComfortableLead =>
@@ -654,7 +654,7 @@ internal static class AdaptiveSceneDescription
         CommentaryScene.MatchIntroduction or DynamicIntroductionFlavour or NamedFixtureIntroduction =>
             "比赛还没开球，镜头来到球场和两队的赛前准备，观众正在等比赛开始。",
         LeagueIntroduction =>
-            "两队在为本场比赛做赛前准备，即将开球。联赛只是赛事类型，赛季阶段和轮次未知，不作推断。只说这场球要开始；已有台词只用于避免重复，不作为事实依据。",
+            "两队在为本场比赛做赛前准备，即将开球。联赛只是赛事类型，赛季阶段和轮次未知，只介绍本场比赛。",
         CupIntroduction =>
             "杯赛比赛即将开球，双方准备开始这场杯赛较量。",
         FriendlyIntroduction =>

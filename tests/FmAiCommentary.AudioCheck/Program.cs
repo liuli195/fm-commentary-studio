@@ -3563,7 +3563,9 @@ using (var draftHttp = new System.Net.Http.HttpClient(new TestHttpHandler(async 
         !prompt[outputAt..].Contains("把【场景描述】中给出的关键动作和有辨识度的细节写进正文", StringComparison.Ordinal) ||
         prompt.Contains("当前镜头", StringComparison.Ordinal) ||
         prompt.Contains("ImportantChallenge", StringComparison.Ordinal) ||
-        previousAt >= 0 && (previousAt <= sceneAt || outputAt <= previousAt))
+        previousAt >= 0 ||
+        prompt.Contains("这一下拼得真凶！", StringComparison.Ordinal) ||
+        prompt.Contains("双方都没让，这球争得够激烈！", StringComparison.Ordinal))
         throw new InvalidDataException("The writer must receive the same delivery template and the requested scene.");
     capturedWritingPrompts.Add(prompt);
     var response = System.Text.Json.JsonSerializer.Serialize(new
@@ -3582,9 +3584,11 @@ using (var draftHttp = new System.Net.Http.HttpClient(new TestHttpHandler(async 
     };
 })))
 {
-    var line = await AdaptiveLineWriter.WriteAsync(new TextModelClient(draftHttp), draftProfile,
-        CommentaryScene.ImportantChallenge, "importantchallenge", default,
+    var task = new AdaptiveWritingTask(CommentaryScene.ImportantChallenge, "importantchallenge", 1,
         new[] { "这一下拼得真凶！", "双方都没让，这球争得够激烈！" });
+    var drafts = await AdaptiveLineWriter.WriteAsync(new TextModelClient(draftHttp), draftProfile,
+        new[] { task }, default, immediate: true);
+    var line = drafts.Single().Single();
     if (line.Text != "这一下抢得漂亮！" || line.Delivery.Speed != 1.12 || line.Position != "importantchallenge")
         throw new InvalidDataException("A structured model reply must reach the requested recording position.");
     var writer = new TextModelClient(draftHttp);
@@ -3595,13 +3599,11 @@ using (var draftHttp = new System.Net.Http.HttpClient(new TestHttpHandler(async 
     if (!capturedWritingPrompts[0].Contains("普通镜头：") || !capturedWritingPrompts[1].Contains("精彩镜头：") ||
         !capturedWritingPrompts[2].Contains("精彩镜头：") || !capturedWritingPrompts[3].Contains("普通镜头：") ||
         !capturedWritingPrompts[0].Contains("争夺球权", StringComparison.Ordinal) ||
-        !capturedWritingPrompts[0].Contains("【已有台词】\n\n- 这一下拼得真凶！", StringComparison.Ordinal) ||
-        capturedWritingPrompts.Skip(1).Any(prompt => prompt.Contains("【已有台词】", StringComparison.Ordinal)) ||
         !capturedWritingPrompts[1].Contains("进球已确认", StringComparison.Ordinal) ||
         !capturedWritingPrompts[2].Contains("击中了横梁", StringComparison.Ordinal) ||
         !capturedWritingPrompts[3].Contains("把球传向球门前", StringComparison.Ordinal) ||
         !capturedWritingPrompts[4].Contains("把球交给队友，随即向前跑，队友把球回给他", StringComparison.Ordinal))
-        throw new InvalidDataException("The captured prompt must contain the facts for its scene and only attach existing lines when supplied.");
+        throw new InvalidDataException("The captured prompt must contain the facts for its scene.");
 }
 var goalLinePrompts = new List<string>();
 using (var goalLineHttp = new System.Net.Http.HttpClient(new TestHttpHandler(async request =>
@@ -3631,7 +3633,7 @@ using (var goalLineHttp = new System.Net.Http.HttpClient(new TestHttpHandler(asy
 }
 if (args.Contains("--prompt-samples", StringComparer.Ordinal))
 {
-    var titles = new[] { "关键对抗（有旧台词）", "确认进球", "射门中横梁", "共用传中", "二过一", "门线复核开始", "门线复核等待", "门线复核进球无效" };
+    var titles = new[] { "关键对抗", "确认进球", "射门中横梁", "共用传中", "二过一", "门线复核开始", "门线复核等待", "门线复核进球无效" };
     Console.WriteLine("BEGIN WRITING PROMPTS");
     foreach (var (title, prompt) in titles.Zip(capturedWritingPrompts.Concat(goalLinePrompts)))
         Console.WriteLine($"## {title}\n\n```text\n{prompt}\n```\n");
@@ -3755,7 +3757,7 @@ try
         throw new InvalidDataException("The second missing event must update the same entry without scheduling a second draft.");
     var liveCache = new BaseVoiceCache(modelChainFolder.FullName);
     var newAudio = await AdaptiveRecordingCheck.DraftAsync(liveCache, selectedSignature, pending.Value,
-        (item, known, token) => AdaptiveLineWriter.WriteAsync(writer, draftProfile, item.Scene, item.Position, token, known),
+        (item, _, token) => AdaptiveLineWriter.WriteAsync(writer, draftProfile, item.Scene, item.Position, token),
         (line, token) => voiceClient.SynthesizeAsync(doubaoProfile, line.Text, token, line.Direction, line.Delivery), default);
     var committed = liveCache.TryCommitAdaptive(selectedSignature, newAudio, null, default);
     chainLock.PublishRecording(selectedSignature, newAudio.Line, committed);
@@ -4637,10 +4639,11 @@ if (!FixtureDisplayNames.TryMerge(ref boundFixture, partialFixture) ||
     if (skippedLineup.Next != null || skippedLineup.StopCurrent || skippedLineup.FadeCurrent ||
         idleDecision.Next != null || idleDecision.StopCurrent || idleDecision.FadeCurrent)
         throw new InvalidDataException("Skipping the lineup and starting play must let the spoken introduction finish.");
-    if (protectedOpening.Observe(betweenOpeningHighlights, 16, true, _ => true).Next != null ||
-        protectedOpening.Observe(betweenOpeningHighlights, 17, false, _ => true).Next?.Scene != CommentaryScene.Kickoff ||
+    var expiredOpening = protectedOpening.Observe(betweenOpeningHighlights, 16, true, _ => true);
+    if (expiredOpening.Next != null || expiredOpening.StopCurrent || expiredOpening.FadeCurrent ||
+        protectedOpening.Observe(betweenOpeningHighlights, 17, false, _ => true).Next?.Scene == CommentaryScene.Kickoff ||
         protectedOpening.Observe(kickoff, 18, false, _ => true).Next?.Scene == CommentaryScene.Kickoff)
-        throw new InvalidDataException("Kickoff must play once after the opening introduction.");
+        throw new InvalidDataException("An expired kickoff must not play or cut the opening introduction.");
 
     protectedOpening.Reset();
     introduction = protectedOpening.Observe(lineups, 0, false, _ => true).Next;

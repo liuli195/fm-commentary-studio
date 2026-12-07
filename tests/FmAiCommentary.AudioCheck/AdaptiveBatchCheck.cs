@@ -163,11 +163,12 @@ internal static class AdaptiveBatchCheck
                 cache.ReadAdaptiveStatements(signature, "woodwork/bar", default).Length != 1 ||
                 cache.ReadAdaptiveStatements(signature, "onetwopass", default).Length != 3 ||
                 !capturedPrompts[0].Contains("【任务 03｜需要 3 条】", StringComparison.Ordinal) ||
-                capturedPrompts[0].Split("【已有台词】", StringSplitOptions.None).Length != 2 ||
+                capturedPrompts.Any(prompt => prompt.Contains("【已有台词】", StringComparison.Ordinal) ||
+                    prompt.Contains(previous, StringComparison.Ordinal)) ||
                 capturedPrompts[1].Contains("【任务 03", StringComparison.Ordinal) ||
                 capturedPrompts[1].Contains("进球已确认", StringComparison.Ordinal) ||
-                !capturedPrompts[1].Contains("给出去，人往前走，球又回来了！", StringComparison.Ordinal))
-                throw new InvalidDataException("Batching did not preserve scenes, counts and already accepted statements.");
+                capturedPrompts[1].Contains("给出去，人往前走，球又回来了！", StringComparison.Ordinal))
+                throw new InvalidDataException("Batching must preserve scenes, counts and local duplicate checks without sending existing lines.");
             Console.WriteLine("Batch writing: 5 requested, accepted 3 from shuffled partial reply; published those 3; requested only 2 missing; published 5 total.");
         }
         finally

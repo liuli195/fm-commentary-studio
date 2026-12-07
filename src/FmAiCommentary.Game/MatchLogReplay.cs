@@ -415,13 +415,9 @@ internal sealed class MatchLogRuleRunner
             PlayLive(live, entry.Second);
         else if (decision.Next is { } cue && recordings != null)
             Play(cue, frame, entry.Second);
-        if (tactical.Speech is { Started: false } waiting)
-        {
-            if (readiness is LiveSpeechReadiness.Unavailable or LiveSpeechReadiness.Expired or LiveSpeechReadiness.Repeated)
-                EndInvalidSpeech(waiting, entry.Second, readiness.ToString());
-            else if (decision.Next != null || playing.HasValue || !keepTiming || !match.CanStartPreparedTactical(waiting.Cue, entry.Second))
-                waiting.Deferred = true;
-        }
+        if (tactical.Speech is { Started: false } waiting &&
+            readiness is LiveSpeechReadiness.Unavailable or LiveSpeechReadiness.Expired or LiveSpeechReadiness.Repeated)
+            EndInvalidSpeech(waiting, entry.Second, readiness.ToString());
         UpdateTactics(frame, observation, entry.Second, allowed);
     }
 

@@ -79,7 +79,7 @@ internal sealed class MatchLogWritingTape
         if (source.End.Data.String("response") is "失败" or "取消")
             failures[cue.DiagnosticId] = end;
         durations[cue.DiagnosticId] = source.End.Data.Number("playableSeconds");
-        return new LiveSpeechAudio(cue, second, completion.Task, () => ready is double at && now >= at);
+        return new LiveSpeechAudio(cue, completion.Task, () => ready is double at && now >= at);
     }
 
     internal double? Duration(CommentaryCue cue) => durations.GetValueOrDefault(cue.DiagnosticId);

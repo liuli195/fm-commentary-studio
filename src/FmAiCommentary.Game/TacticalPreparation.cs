@@ -287,7 +287,7 @@ internal sealed class TacticalPreparation
         (CommentaryCue Source, LiveLine Line)? rejectedDraft = null;
         var followUpSpeech = Speech is { Started: false, Cue.TacticalTopic: not null };
         readiness = Speech is { Started: false } waiting
-            ? LiveSpeechTransition.Inspect(waiting, now, permitted,
+            ? LiveSpeechTransition.Inspect(waiting, permitted,
                 keepTiming && !playing && !snapshot.FastForwarding && snapshot.Mode != MatchMode.Replay)
             : null;
         if (followUp is { } active)

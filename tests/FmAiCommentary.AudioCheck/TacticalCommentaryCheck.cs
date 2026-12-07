@@ -10,7 +10,11 @@ internal static class TacticalCommentaryCheck
     internal static async Task Run(ModelChoice testVoice, string speechResponse)
     {
         var frame = new MatchSnapshot(1900, 0, 1, MatchMode.Highlights,
-            new[] { new MatchSignal(7, 1880, "EventDefaultShot", team: "Home", playerText: "亚马尔") });
+            new[]
+            {
+                new MatchSignal(7, 1880, "EventDefaultShot", team: "Home", playerText: "亚马尔"),
+                new MatchSignal(8, 1890, "EventGoalieCatchBall", team: "Away"),
+            });
         var data = new TacticalCommentary();
         data.Observe(frame);
         data.ObserveTrend(new CommentaryCue(CommentaryScene.RepeatedChances, "sample", 1885, 0) { Team = "Home" });
@@ -62,6 +66,18 @@ internal static class TacticalCommentaryCheck
             if ((optional >= 0) != withBackground || withBackground && (!prompt.Contains("示例青年队") || !prompt.Contains(realSample.Text)))
                 throw new InvalidDataException("Optional prose must include available material without source numbers.");
             using var matchData = System.Text.Json.JsonDocument.Parse(prompt[(factsAt + 2)..(optional < 0 ? rulesAt : optional)]);
+            var events = matchData.RootElement.GetProperty("精彩画面观察");
+            if (!events[0].TryGetProperty("事件编号", out var shotIndex) || shotIndex.GetInt32() != 7 ||
+                events[0].GetProperty("比赛时间").GetString() != "07:31" ||
+                events[0].GetProperty("球队").GetString() != "巴塞罗那" ||
+                events[0].GetProperty("球队角色").GetString() != "射门方" ||
+                events[0].GetProperty("球员").GetString() != "亚马尔" ||
+                events[0].GetProperty("结果").ValueKind != System.Text.Json.JsonValueKind.Null ||
+                events[1].GetProperty("球队").GetString() != "瓦伦西亚" ||
+                events[1].GetProperty("球队角色").GetString() != "接球方" ||
+                events[1].GetProperty("球员").ValueKind != System.Text.Json.JsonValueKind.Null ||
+                events[1].GetProperty("动作").GetString() != "门将抱住球")
+                throw new InvalidDataException("Observed actions must carry their own time, team role, actor and known result.");
             if ((matchData.RootElement.GetProperty("本次确认镜头").ValueKind == System.Text.Json.JsonValueKind.Object) != highlight.HasValue)
                 throw new InvalidDataException("Confirmed highlights must be passed in the match data.");
             var board = matchData.RootElement.GetProperty("完整统计看板");
@@ -216,7 +232,7 @@ internal static class TacticalCommentaryCheck
         if (unplayed?.LiveLine != line || !isolated.CanQueueTactical(3))
             throw new InvalidDataException("Selecting a tactical line without starting it must not consume the interval.");
         isolated.MarkPlaybackStarted(unplayed, 3);
-        if (isolated.CanQueueTactical(27.99) || !isolated.CanQueueTactical(28))
+        if (isolated.CanQueueTactical(28.99) || !isolated.CanQueueTactical(29))
             throw new InvalidDataException("The default tactical interval starts at actual opening.");
         var trendFrame = new MatchSnapshot(1910, 0, 0, MatchMode.Highlights,
             new[] { new MatchSignal(90, 1910, "EventSittingBack") });
@@ -248,8 +264,8 @@ internal static class TacticalCommentaryCheck
             if (!isolated.CanStartPreparedTactical(unplayed, 4))
                 throw new InvalidDataException("Rejected configuration must preserve the effective tactical interval.");
             LoadIntervals("""{"stateOfPlayIntervalSeconds":45}""");
-            if (isolated.CanStartPreparedTactical(unplayed, 27.99) || !isolated.CanStartPreparedTactical(unplayed, 28))
-                throw new InvalidDataException("Legacy configurations must keep a separate default of 25 tactical seconds.");
+            if (isolated.CanStartPreparedTactical(unplayed, 28.99) || !isolated.CanStartPreparedTactical(unplayed, 29))
+                throw new InvalidDataException("Legacy configurations missing the tactical interval must use the separate 26-second default.");
         }
         finally { File.Delete(configPath); }
 

@@ -20,7 +20,7 @@ internal static class AdaptiveLineWriter
 
     private const string Output =
         "交付可以在同类镜头里复用的解说。把【场景描述】中给出的关键动作和有辨识度的细节写进正文；如果交代了动作先后，就按这个顺序写。只使用对应场景给出的事实。\n\n" +
-        "有旧台词时换一个表达角度，避免只改一两个字。同一场景需要多条时，每条须独立可播，几条之间也要明显不同。只确认进球、未提供比分时，省去比分播报。";
+        "同一场景需要多条时，每条须独立可播，几条之间也要明显不同。只确认进球、未提供比分时，省去比分播报。";
 
     private const string ParameterField =
         "parameters：配音参数对象。只可填写 speed（语速，0.5 至 2）或 volume（音量，0.5 至 2）。使用默认设置时返回空对象 {}。音高使用服务默认值，语气指令也不要要求改变音高。";
@@ -31,9 +31,9 @@ internal static class AdaptiveLineWriter
         ParameterField;
 
     internal static async Task<BaseVoiceLine> WriteAsync(TextModelClient client, ModelChoice profile, CommentaryScene scene,
-        string position, CancellationToken cancellation, IReadOnlyList<string> existingStatements = null, string style = null, Guid? matchId = null)
+        string position, CancellationToken cancellation, string style = null, Guid? matchId = null)
     {
-        var tasks = new[] { new AdaptiveWritingTask(scene, position, 1, existingStatements) };
+        var tasks = new[] { new AdaptiveWritingTask(scene, position, 1, null) };
         var lines = await WriteAsync(client, profile, tasks, cancellation, immediate: true, style: style, matchId: matchId).ConfigureAwait(false);
         return lines[0].Length == 1 ? lines[0][0] : throw InvalidResult();
     }
@@ -50,7 +50,7 @@ internal static class AdaptiveLineWriter
             index.ToString("D2", System.Globalization.CultureInfo.InvariantCulture)).ToArray();
         var scenes = tasks.Select((task, index) =>
             (immediate ? "" : $"【任务 {taskIds[index]}｜需要 {task.Count} 条】\n") +
-            $"【场景描述】\n\n{AdaptiveSceneDescription.Describe(task.Scene, task.Position)}{ExistingSection(task.Existing)}");
+            $"【场景描述】\n\n{AdaptiveSceneDescription.Describe(task.Scene, task.Position)}");
         var rules = tasks.Select((task, index) => (immediate ? "" : $"任务 {taskIds[index]}：") + WritingRules(task));
         var prompt = FormatPrompt(style, string.Join("\n\n", scenes),
             Output + "\n\n" + string.Join("\n", rules), immediate);
@@ -115,9 +115,6 @@ internal static class AdaptiveLineWriter
             throw InvalidResult();
         return line;
     }
-
-    private static string ExistingSection(IReadOnlyList<string> statements) => statements == null || statements.Count == 0
-        ? "" : $"\n\n【已有台词】\n\n- {string.Join("\n- ", statements)}";
 
     private static string WritingRules(AdaptiveWritingTask task)
     {

@@ -390,7 +390,6 @@ internal sealed class MatchCommentary
     private bool openingClaimed;
     private bool introductionStarted;
     private bool introductionPlayed;
-    private CommentaryCue openingKickoffHeld;
     private bool aggregateIntroPlayed;
     private string lastScoringTeam;
     private bool trophyStarted;
@@ -686,7 +685,6 @@ internal sealed class MatchCommentary
         openingClaimed = false;
         introductionStarted = false;
         introductionPlayed = false;
-        openingKickoffHeld = null;
         aggregateIntroPlayed = false;
         lastScoringTeam = null;
         trophyStarted = false;
@@ -1506,10 +1504,7 @@ internal sealed class MatchCommentary
                 "智能解说不适合延后");
         }
         var protectingIntroduction = IsOpeningIntroductionPlaying(playing);
-        if (protectingIntroduction)
-            openingKickoffHeld ??= pending.Find(cue => cue.Scene == CommentaryScene.Kickoff);
-        DiscardPending(cue => !ReferenceEquals(cue, openingKickoffHeld) && !cue.TacticalContext.HasValue &&
-            HasExpired(cue, now), "待播已过期");
+        DiscardPending(cue => !cue.TacticalContext.HasValue && HasExpired(cue, now), "待播已过期");
         DiscardPending(cue => cue.FirstCoveredPass.HasValue && cue.PossessionPhase != possessionPhase ||
             cue.Scene == CommentaryScene.QuietSpell && !matchFlow.CanOfferQuietInterval(cue.Clock), "走势所描述的局面已改变");
         DiscardPending(cue => PlaybackRepeatReason(cue, now) != null, "同类事件已有播报");
@@ -1564,7 +1559,6 @@ internal sealed class MatchCommentary
         selectedCue = next;
         if (protectingIntroduction)
             DiscardPending(cue => cue.Scene == CommentaryScene.Kickoff, "高优先级比赛事件接管开场");
-        openingKickoffHeld = null;
         current = next.Scene;
         currentFromGoalReplay = next.ReplayOf.HasValue;
         return new CommentaryDecision(next);
@@ -2857,8 +2851,7 @@ internal sealed class MatchCommentary
         cue.SecondHalfRestart ? (2, Priority(CommentaryScene.SecondHalfRestartLevel)) :
         (BroadcastTier(cue.Scene), Priority(cue.Scene));
 
-    internal static bool HasExpired(CommentaryCue cue, double now, double? waitingSince = null) =>
-        now - (waitingSince ?? cue.QueuedAt) > Lifetime(cue.Scene);
+    internal static bool HasExpired(CommentaryCue cue, double now) => now - cue.QueuedAt > Lifetime(cue.Scene);
 
     private static bool IsInterceptionCommentary(CommentaryScene scene) =>
         scene is CommentaryScene.Interception or CommentaryScene.PassInterceptedSequence or CommentaryScene.ClearanceAfterInterception;
@@ -3920,16 +3913,24 @@ internal sealed class MatchCommentary
 
     private static double Lifetime(CommentaryScene scene) => scene switch
     {
-        CommentaryScene.OneTwoPass or CommentaryScene.FirstTimePass or CommentaryScene.CounterAttack or
-            CommentaryScene.Run or CommentaryScene.RunAtPace or CommentaryScene.Dribble => 1,
         CommentaryScene.ShortPass or CommentaryScene.MediumPass or CommentaryScene.LeftPass or CommentaryScene.RightPass or
-            CommentaryScene.ForwardPass or CommentaryScene.BackwardPass or CommentaryScene.ThrowInTaken or
-            CommentaryScene.GoalKickTaken => 1.25,
-        CommentaryScene.Kickoff or CommentaryScene.RecentForm => 15,
-        _ when MatchIntroduction.IsLineupScene(scene) => double.PositiveInfinity,
-        CommentaryScene.TrophyLift => double.PositiveInfinity,
-        CommentaryScene.GoalCelebration => 5,
-        _ when MatchClosing.IsSignoff(scene) => double.PositiveInfinity,
+            CommentaryScene.ForwardPass or CommentaryScene.BackwardPass or CommentaryScene.CentralPass or
+            CommentaryScene.HeaderPass or CommentaryScene.PassBackToKeeper or CommentaryScene.HeaderBackToKeeper or
+            CommentaryScene.OneTwoPass or CommentaryScene.FirstTimePass or CommentaryScene.PassingSequence or
+            CommentaryScene.LongPass or CommentaryScene.ThroughBall or CommentaryScene.LongBallChase or
+            CommentaryScene.Cross or CommentaryScene.FirstTimeCross or CommentaryScene.HighCrossLeft or
+            CommentaryScene.HighCrossRight or CommentaryScene.LowCrossLeft or CommentaryScene.LowCrossRight or
+            CommentaryScene.CounterAttack or CommentaryScene.Run or CommentaryScene.RunAtPace or CommentaryScene.Dribble or
+            CommentaryScene.CutsInside or CommentaryScene.ReachesByline or CommentaryScene.FindsAGap or
+            CommentaryScene.DangerousAttack or CommentaryScene.AttackingPressure or CommentaryScene.OneOnOneChance or
+            CommentaryScene.LooseBall or CommentaryScene.LooseBallRecovery or CommentaryScene.ImportantChallenge or
+            CommentaryScene.WaitOnBall or CommentaryScene.WaitUnderPressure or CommentaryScene.GoalkeeperJoinsAttack or
+            CommentaryScene.GoalkeeperDistribution or CommentaryScene.PassDownLine => 1,
+        CommentaryScene.ThrowInTaken or CommentaryScene.GoalKickTaken or CommentaryScene.PassRunsOutForGoalKick or
+            CommentaryScene.PassRunsOutForThrowIn => 1.25,
+        CommentaryScene.RecentForm => 15,
+        _ when MatchIntroduction.IsLineupScene(scene) || scene == CommentaryScene.TrophyLift ||
+            MatchClosing.IsSignoff(scene) => double.PositiveInfinity,
         _ => 4,
     };
 

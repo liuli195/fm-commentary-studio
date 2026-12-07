@@ -114,9 +114,10 @@ internal static class CacheReplaySamples
             Check(afterHistory.SelectMany(part => part.Split('\n'))
                 .Count(row => row.StartsWith("[\"镜头\",")) == 257, $"{format}: keep all 257 observations.");
             Check(string.Join('\n', after).Contains("\"统计\",2600,1,0,{\"shots\":255}") &&
-                after.Any(part => part.Contains("[\"镜头\",2550,\"EventGoal\",\"Home\",\"陈澄\"]")) &&
+                after.Any(part => part.Contains("[\"镜头\",2550,\"10:12\",255,\"EventGoal\",\"远湾联合\",null,\"陈澄\",null,null,null]")) &&
+                after.Any(part => part.Contains("[\"镜头\",10,\"00:02\",1,\"EventDefaultShot\",\"远湾联合\",\"射门方\",\"陈澄\",\"射门\",null,null]")) &&
                 after.Any(part => part.Contains("EventSubstitution") && part.Contains("周淮")) &&
-                after[^1].Contains("[\"上半场\",3800,0,0,") && after[^1].Contains(original) &&
+                after[^1].Contains("[\"上半场\",3800,\"15:12\",0,0,") && after[^1].Contains(original) &&
                 after[^1].Contains("EventGoalDisallowed") && after[^1].Contains(general) && after[^1].Contains(career) &&
                 next[2].Contains("海湾竞技") && !next[2].Contains("峰林竞技") && next.Length == 4,
                 $"{format}: keep statistics, substitution, corrected score, real names and both kinds of background.");

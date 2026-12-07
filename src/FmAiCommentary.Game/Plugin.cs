@@ -1418,7 +1418,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         var capture = configuration?.CaptureLiveSpeech == true && tacticalTraceCount < 4;
         var budget = tacticalBudget;
         var audio = new LiveSpeechAudio(speech, voice, cue, line, capture,
-            characters => ReserveTacticalSpeech(budget, line.Speech, characters), requestedAt: now,
+            characters => ReserveTacticalSpeech(budget, line.Speech, characters),
             onUndispatched: characters => tacticalPreparation.ReleaseUnsentSpeech(line.Speech, budget, characters));
         nextPoll = Math.Min(nextPoll, now + 0.05f);
         if (audio.Dispatched is { } usage)
@@ -2667,8 +2667,8 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
                     }
                     else if (draft == null)
                         draft = await AdaptiveRecordingRun.WriteAsync(baseVoiceCache, signature, request,
-                            (item, known, token) => TraceWriting($"{writingLabel}（{item.Position}）", () =>
-                                AdaptiveLineWriter.WriteAsync(adaptiveWriter, textProfile, item.Scene, item.Position, token, known, style, item.MatchId)),
+                            (item, _, token) => TraceWriting($"{writingLabel}（{item.Position}）", () =>
+                                AdaptiveLineWriter.WriteAsync(adaptiveWriter, textProfile, item.Scene, item.Position, token, style, item.MatchId)),
                             cancellation, starterTexts, retired).ConfigureAwait(false);
                     else
                         baseVoiceCache.EnsureAdaptiveCapacity(signature, request.Position, retired);

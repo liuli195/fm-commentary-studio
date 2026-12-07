@@ -35,7 +35,7 @@ internal sealed class TacticalCommentary
     private static readonly JsonSerializerOptions readably = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
     private readonly Dictionary<(int Index, int Clock, string Code), MatchSignal> observations = new();
     private readonly HashSet<(int Clock, string Team, CommentaryScene Scene)> observedTrends = new();
-    private readonly List<string> spoken = new();
+    private readonly List<(int Clock, string Text)> spoken = new();
     private readonly Queue<(int Clock, string Text)> fixedSpoken = new();
     private readonly SortedDictionary<int, TacticalTeamStatistics> statisticsBySegment = new();
     private TacticalTeamStatistics teamStatistics;
@@ -114,7 +114,7 @@ internal sealed class TacticalCommentary
         fixedSpoken.Enqueue((cue.Clock, text));
     }
 
-    internal void MarkSpoken(string text) => spoken.Add(text);
+    internal void MarkSpoken(string text) => spoken.Add((lastObservedClock, text));
 
     internal void MarkSpoken(LiveLine line)
     {
@@ -122,6 +122,73 @@ internal sealed class TacticalCommentary
     }
 
     internal void ObserveTrend(CommentaryCue cue) => observedTrends.Add((cue.Clock, cue.Team, cue.Scene));
+
+    private static string MatchTime(int clock)
+    {
+        var seconds = (long)clock * 60 / 250;
+        return FormattableString.Invariant($"{seconds / 60:00}:{seconds % 60:00}");
+    }
+
+    private static string EventTeam(string side, string home, string away) => side switch
+    {
+        "Home" => string.IsNullOrWhiteSpace(home) ? "主队" : home,
+        "Away" => string.IsNullOrWhiteSpace(away) ? "客队" : away,
+        _ => null,
+    };
+
+    internal static object DescribeObservation(MatchSignal signal, string home, string away)
+    {
+        var (role, action, result) = (signal.Code ?? "") switch
+        {
+            "EventGoalieCatchBall" => ("接球方", "门将抱住球", (string)null),
+            "EventGoalkeeperPunch" or "EventKeeperPunchesBallAway" => ("解围方", "门将用拳击球解围", null),
+            "EventGoalkeeperParry" => ("扑救方", "门将挡出射门", null),
+            "EventRestartGoalKick" => ("重开方", "球门球重开", null),
+            "EventRestartThrowIn" => ("重开方", "界外球重开", null),
+            "EventRestartCorner" => ("重开方", "角球重开", null),
+            "EventRestartFreekick" or "EventRestartIndirectFreekick" => ("重开方", "任意球重开", null),
+            "EventRestartOffside" => ("重开方", "越位后重开", null),
+            "EventShotFromAngleVolley" => ("射门方", "从斜角凌空射门", null),
+            "EventShotHeader" => ("射门方", "头球射门", null),
+            "EventShotWide" or "EventShotJustWide" => ("射门方", "射门", "偏出"),
+            "EventShotOver" or "EventShotJustOver" => ("射门方", "射门", "高出"),
+            "EventShotHitsPost" => ("射门方", "射门", "击中门柱"),
+            "EventShotHitsBar" or "EventShotHitsCrossbar" => ("射门方", "射门", "击中横梁"),
+            "EventDefaultShot" => ("射门方", "射门", null),
+            "EventGoalScored" or "EventGoalScoredButBallDoesntHitBackOfNet" => ("进球方", "进球", null),
+            "EventGoodIntercept" => ("拦截方", "拦截来球", null),
+            "EventClearBall" => ("解围方", "解围", null),
+            "EventHeadClear" => ("解围方", "头球解围", null),
+            "EventRunPastOpponent" or "EventRunPastOpponentWithPace" => ("带球方", "带球越过对手", null),
+            "EventCreateSpaceWithSkillMove" => ("持球方", "用脚下动作拉开空间", null),
+            "EventAttemptPassFloor" => ("传球方", "尝试地面传球", null),
+            "EventOneTwoPass" => ("传球方", "二过一配合", null),
+            "EventPassMediumForwardFirstTimeIntoPath" => ("传球方", "第一时间向前中距离传球，送到队友跑动路线上", null),
+            "EventPassBallDownLine" => ("传球方", "沿边线送球", null),
+            "EventCrossIt" or "EventCrossToPlayer" => ("传球方", "传中", null),
+            "EventCrossHighFarPostFromRight" => ("传球方", "从右路高球传向后点", null),
+            "EventCrossLowNearPostFromRight" => ("传球方", "从右路低球传向前点", null),
+            "EventTakeCorner" => ("主罚方", "开出角球", null),
+            _ when MatchSignal.IsKickoff(signal.Code) => ("开球方", "开球", null),
+            _ when MatchSignal.IsConfirmedSubstitution(signal.Code) => ("换人方", "换人", null),
+            _ when MatchSignal.IsGoalVerdictOrReview(signal.Code) => (null, "进球或判罚复核记录", null),
+            _ when MatchSignal.IsLiveSave(signal.Code) => ("扑救方", "门将扑救", null),
+            _ when signal.Code is "EventTakePenalty" or "EventTakePenaltyForHattrick" => ("主罚方", "主罚点球", null),
+            var code when code.StartsWith("EventPassShort", StringComparison.Ordinal) => ("传球方", "短传", null),
+            var code when code.StartsWith("EventPassMedium", StringComparison.Ordinal) => ("传球方", "中距离传球", null),
+            var code when code.StartsWith("EventPassLong", StringComparison.Ordinal) => ("传球方", "长传", null),
+            _ => (null, (string)null, null),
+        };
+        return new
+        {
+            时间刻 = signal.Clock, 比赛时间 = MatchTime(signal.Clock), 事件编号 = signal.Index >= 0 ? signal.Index : (int?)null,
+            事件 = signal.Code, 球队 = EventTeam(signal.Team, home, away), 球队角色 = role,
+            球员 = string.IsNullOrWhiteSpace(signal.PlayerText) ? null : signal.PlayerText,
+            动作 = action, 结果 = result,
+            上场球员 = signal.IncomingPlayers is { Length: > 0 } incoming
+                ? incoming.Select(player => player.Name).Where(name => !string.IsNullOrWhiteSpace(name)).ToArray() : null,
+        };
+    }
 
     private static object Describe(TacticalTeamStatistics statistics, IReadOnlyList<MatchPlayer> players) => new
     {
@@ -172,7 +239,7 @@ internal sealed class TacticalCommentary
             场次编号 = frame.Identity?.Match, 赛季 = frame.Identity?.Season > 0 ? frame.Identity?.Season : null,
             赛事编号 = frame.Identity?.Competition > 0 ? frame.Identity?.Competition : null,
             比赛阶段 = phase,
-            当前时间刻 = frame.Clock,
+            当前时间刻 = frame.Clock, 当前比赛时间 = MatchTime(frame.Clock),
             本次确认镜头 = highlight is { } item ? new
             {
                 时间刻 = item.Cue.Clock, 事件 = item.Cue.Source, 球队 = item.Cue.Team,
@@ -187,11 +254,14 @@ internal sealed class TacticalCommentary
             球员 = playerRows,
             精彩画面观察 = observations.Values.Where(signal => signal.Clock <= frame.Clock)
                 .OrderBy(signal => signal.Clock).ThenBy(signal => signal.Index)
-                .Select(signal => new { 时间刻 = signal.Clock, 事件 = signal.Code, 球队 = signal.Team, 球员 = signal.PlayerText }),
+                .Select(signal => DescribeObservation(signal, fixture?.Home, fixture?.Away)),
             已观察到的阶段走势 = observedTrends.Where(trend => trend.Clock <= frame.Clock).OrderBy(trend => trend.Clock)
-                .Select(trend => new { 时间刻 = trend.Clock, 球队 = trend.Team, 走势 = trend.Scene.ToString() }),
-            近期已开播固定解说 = fixedSpoken.Where(entry => entry.Clock <= frame.Clock).Select(entry => entry.Text),
-            已播智能解说 = previousComments,
+                .Select(trend => new { 时间刻 = trend.Clock, 比赛时间 = MatchTime(trend.Clock),
+                    球队 = EventTeam(trend.Team, fixture?.Home, fixture?.Away), 走势 = trend.Scene.ToString() }),
+            近期已开播固定解说 = fixedSpoken.Where(entry => entry.Clock <= frame.Clock)
+                .Select(entry => new { 时间刻 = entry.Clock, 比赛时间 = MatchTime(entry.Clock), 台词 = entry.Text }),
+            已播智能解说 = previousComments.Where(entry => entry.Clock <= frame.Clock)
+                .Select(entry => new { 时间刻 = entry.Clock, 比赛时间 = MatchTime(entry.Clock), 台词 = entry.Text }),
             完整统计看板 = currentStatistics ? Describe(teamStatistics, players) : null,
             较早的统计看板 = !currentStatistics && teamStatistics is { } earlier && earlier.Clock < frame.Clock
                 ? Describe(earlier, players) : null,
@@ -229,7 +299,7 @@ internal sealed class TacticalCommentary
         var text = draft.Text;
         var rejection = text is "无" or "「无」" ? "写词留白" :
             text.IndexOfAny(new[] { '【', '】', '`' }) >= 0 || text.Contains("Event", StringComparison.Ordinal) ? "正文包含非播报内容" :
-            previousComments.Contains(text) ? "正文重复已播智能解说" :
+            previousComments.Any(entry => entry.Text == text) ? "正文重复已播智能解说" :
             highlight is { } source && SpokenLine.TextKey(text) == SpokenLine.TextKey(source.OriginalText) ? "正文重复精彩镜头原播报" : null;
         if (rejection != null)
         {
@@ -280,10 +350,10 @@ internal sealed class TacticalCommentary
             if (current.Remove(name, out var value)) fixedFacts[name] = value;
         current.Remove("球员");
 
-        var observationColumns = new[] { "时间刻", "事件", "球队", "球员" };
+        var observationColumns = new[] { "时间刻", "比赛时间", "事件编号", "事件", "球队", "球队角色", "球员", "动作", "结果", "上场球员" };
         var statisticsColumns = new[] { "采样时间刻", "主队进球", "客队进球", "主队", "客队", "本场球员评分" };
         var highlightColumns = new[] { "时间刻", "事件", "球队", "球员", "原播报" };
-        var trendColumns = new[] { "时间刻", "球队", "走势" };
+        var trendColumns = new[] { "时间刻", "比赛时间", "球队", "走势" };
         var history = new List<(int Clock, string Text)>();
         if (current.Remove("精彩画面观察", out var observations))
             foreach (var observation in observations.AsArray())

@@ -38,10 +38,24 @@ internal static class MatchPhasePlaybackCheck
         Check(Step(kickoff, 3, true).Next == null && Step(fast, 8).Next == null,
             "A repeated kickoff must not open again.");
 
+        foreach (var (wait, expected) in new[] { (4.0, (CommentaryScene?)CommentaryScene.Kickoff), (4.001, null) })
+        {
+            StartIntroduction();
+            var waiting = Step(kickoff, 0.5, true);
+            Check(waiting.Next == null && !waiting.StopCurrent && !waiting.FadeCurrent &&
+                Step(fast, 0.5 + wait).Next?.Scene == expected,
+                "A spoken introduction may finish, and kickoff can follow only within its four-second lifetime.");
+        }
+
+        match.Reset();
+        Step(kickoff, 0.45, true);
+        Check(Step(fast, 4.5).Next?.Scene != CommentaryScene.Kickoff,
+            "Without a spoken introduction, the opening must also expire after four seconds.");
+
         StartIntroduction();
         Step(Frame(5, MatchMode.Idle, new MatchSignal(0, 5, "EventStartMatch")), 0.45, true);
-        Check(Step(Frame(1000, MatchMode.Idle), 5).Next?.Scene == CommentaryScene.Kickoff,
-            "A match starting directly in fast-forward must retain the opening until the introduction finishes.");
+        Check(Step(Frame(1000, MatchMode.Idle), 4).Next?.Scene == CommentaryScene.Kickoff,
+            "A match starting directly in fast-forward can retain a fresh opening until the introduction finishes.");
 
         StartIntroduction();
         Check(Step(Frame(65, MatchMode.Idle, new MatchSignal(0, 5, "EventStartMatch")), 5).Next?.Scene == CommentaryScene.Kickoff,
