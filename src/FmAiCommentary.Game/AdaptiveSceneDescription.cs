@@ -654,7 +654,7 @@ internal static class AdaptiveSceneDescription
         CommentaryScene.MatchIntroduction or DynamicIntroductionFlavour or NamedFixtureIntroduction =>
             "比赛还没开球，镜头来到球场和两队的赛前准备，观众正在等比赛开始。",
         LeagueIntroduction =>
-            "联赛比赛即将开球，两队正在赛前准备，比赛尚未开始。",
+            "两队在为本场比赛做赛前准备，即将开球。联赛只是赛事类型，赛季阶段和轮次未知，不作推断。只说这场球要开始；已有台词只用于避免重复，不作为事实依据。",
         CupIntroduction =>
             "杯赛比赛即将开球，双方准备开始这场杯赛较量。",
         FriendlyIntroduction =>
