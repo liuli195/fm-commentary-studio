@@ -316,16 +316,16 @@ internal static class PlaybackLogExportCheck
         var second = Guid.NewGuid();
         var unfinished = Guid.NewGuid();
 
-        void Run(Guid id, string name)
+        void Run(PlaybackLog recorder, Guid id, string name)
         {
-            log.EnqueueEvidence(id, 0, "match-start", new { name });
+            recorder.EnqueueEvidence(id, 0, "match-start", new { name });
             for (var i = 0; i < 6; i++)
-                log.EnqueueEvidence(id, i + 1, "frame", new { marker = $"{name}-{i}", note = new string('x', 250) });
-            log.FinishMatch(id, 90, complete: true, reason: "比赛正常结束");
+                recorder.EnqueueEvidence(id, i + 1, "frame", new { marker = $"{name}-{i}", note = new string('x', 250) });
+            recorder.FinishMatch(id, 90, complete: true, reason: "比赛正常结束");
         }
 
-        Run(first, "first-match");
-        Run(second, "second-match");
+        Run(log, first, "first-match");
+        Run(log, second, "second-match");
         var complete = File.ReadAllText(await log.ExportAsync(target));
         Check(!complete.Contains("first-match", StringComparison.Ordinal) &&
             Enumerable.Range(0, 6).All(i => complete.Contains($"second-match-{i}", StringComparison.Ordinal)) &&
@@ -342,6 +342,25 @@ internal static class PlaybackLogExportCheck
             afterRestart.Contains($"整场日志清理：已清理 1 场，场次 {first:N}") &&
             Enumerable.Range(0, 6).All(i => afterRestart.Contains($"second-match-{i}", StringComparison.Ordinal)),
             "After restart an abandoned match is incomplete and the last complete match stays available.");
+
+        var retirementPath = Path.Combine(root, "retirement.log");
+        var retirement = new PlaybackLog(retirementPath, _ => { }, maxBytes: 2400, wholeMatches: true);
+        var oldMatch = Guid.NewGuid();
+        var newMatch = Guid.NewGuid();
+        var retirementIndex = retirementPath + ".matches.index";
+        var pendingRemoval = Path.Combine(retirementPath + ".matches", $"{oldMatch:N}.retired.log");
+        using (File.Open(retirementIndex, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None))
+        {
+            Run(retirement, oldMatch, "retired-match");
+            Run(retirement, newMatch, "kept-match");
+            Check(retirement.TryFlush(TimeSpan.FromSeconds(3)) && File.Exists(pendingRemoval),
+                "The old whole file must retain the retirement evidence while the index is unavailable.");
+        }
+        var afterRetirement = new PlaybackLog(retirementPath, _ => { }, maxBytes: 2400, wholeMatches: true);
+        var recoveredRetirement = File.ReadAllText(await afterRetirement.ExportAsync(target));
+        Check(recoveredRetirement.Contains($"整场日志清理：已清理 1 场，场次 {oldMatch:N}") &&
+            !recoveredRetirement.Contains("retired-match-0") && !File.Exists(pendingRemoval),
+            "Restart must recover and persist a whole-match removal delayed by an index fault.");
 
         var missingCapture = new PlaybackLog(Path.Combine(root, "missing-capture.log"), _ => { }, wholeMatches: true);
         var damagedMatch = Guid.NewGuid();
@@ -390,14 +409,36 @@ internal static class PlaybackLogExportCheck
                 "An old open file held by a reader must not create a second, contradictory exported match.");
         }
 
+        var publicationPath = Path.Combine(root, "publication-failure.log");
+        var publication = new PlaybackLog(publicationPath, _ => { }, writeRetry: TimeSpan.Zero, wholeMatches: true);
+        var blockedMatch = Guid.NewGuid();
+        publication.EnqueueEvidence(blockedMatch, 0, "match-start", new { });
+        publication.EnqueueEvidence(blockedMatch, 45, "frame", new { });
+        Check(publication.TryFlush(TimeSpan.FromSeconds(3)), "The match must be on disk before simulated publication failure.");
+        var blockedOpen = Path.Combine(publicationPath + ".matches", $"{blockedMatch:N}.open.log");
+        var beforeFailure = File.ReadAllText(blockedOpen);
+        Directory.CreateDirectory(Path.Combine(publicationPath + ".matches", $"{blockedMatch:N}.complete.log"));
+        publication.FinishMatch(blockedMatch, 90, complete: true, reason: "比赛结束");
+        var failedPublish = File.ReadAllText(await publication.ExportAsync(target));
+        Check(failedPublish.Contains($"比赛日志状态：未完成，场次 {blockedMatch:N}") &&
+            !failedPublish.Contains("\"complete\":true") && File.ReadAllText(blockedOpen) == beforeFailure,
+            "A publication failure must leave the original open capture unchanged and clearly incomplete.");
+
         var diskFile = Path.Combine(root, "disk-failure.log");
         var blockedArchivePath = diskFile + ".matches";
         File.WriteAllText(blockedArchivePath, "block the directory");
         var failed = new PlaybackLog(diskFile, _ => { }, writeRetry: TimeSpan.Zero, wholeMatches: true);
         var failure = Guid.NewGuid();
-        failed.EnqueueEvidence(failure, 1, "frame", new { marker = "failed-frame" });
-        Check(failed.TryFlush(TimeSpan.FromSeconds(3)), "The actual disk fault must be observed.");
+        using (File.Open(diskFile + ".matches.index", FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None))
+        {
+            failed.EnqueueEvidence(failure, 1, "frame", new { marker = "failed-frame" });
+            Check(failed.TryFlush(TimeSpan.FromSeconds(3)), "The disk and index faults must be observed.");
+        }
+        failed.Enqueue("索引写入恢复");
+        Check(failed.TryFlush(TimeSpan.FromSeconds(3)), "Recovered storage must receive the pending index record.");
         var restartedFailure = new PlaybackLog(diskFile, _ => { }, writeRetry: TimeSpan.Zero, wholeMatches: true);
+        using (File.Open(diskFile + ".matches.index", FileMode.Open, FileAccess.Read, FileShare.None))
+            await restartedFailure.ExportAsync(target);
         var noBody = File.ReadAllText(await restartedFailure.ExportAsync(target));
         Check(noBody.Contains($"比赛日志写入缺口：场次 {failure:N}，没有可读正文，写入故障遗漏 1 条"),
             "Restart must preserve the identity of a match that could not write any evidence.");

@@ -18,6 +18,7 @@ internal sealed class MatchLogArchive
     private readonly HashSet<Guid> observed = new();
     private readonly Dictionary<Guid, int> writeGaps = new();
     private readonly HashSet<Guid> retired = new();
+    private readonly Dictionary<Guid, (string Kind, int Count)> pendingIndex = new();
     private bool indexLoaded;
 
     internal MatchLogArchive(string legacyPath, int maxBytes, Action<string> warn)
@@ -41,53 +42,87 @@ internal sealed class MatchLogArchive
 
     internal bool IsSealed(Guid match)
     {
-        LoadIndex();
+        if (!indexLoaded || pendingIndex.Count > 0)
+            LoadIndex();
         return retired.Contains(match) || File.Exists(FileFor(match, "complete")) || File.Exists(FileFor(match, "incomplete"));
     }
 
     private void LoadIndex()
     {
-        if (indexLoaded)
-            return;
-        indexLoaded = true;
-        try
+        if (!indexLoaded)
         {
-            if (!File.Exists(indexPath))
-                return;
-            foreach (var entry in File.ReadLines(indexPath))
+            try
             {
-                var parts = entry.Split(' ');
-                if (parts.Length != 3 || !Guid.TryParseExact(parts[1], "N", out var match))
-                    continue;
-                if (parts[0] == "retired")
+                var entries = File.Exists(indexPath) ? File.ReadAllLines(indexPath) : Array.Empty<string>();
+                foreach (var entry in entries)
                 {
-                    retired.Add(match);
-                    writeGaps.Remove(match);
-                }
-                else if (parts[0] == "gap" && int.TryParse(parts[2], out var count))
-                {
-                    if (count > 0)
+                    var parts = entry.Split(' ');
+                    if (parts.Length != 3 || !Guid.TryParseExact(parts[1], "N", out var match) || pendingIndex.ContainsKey(match))
+                        continue;
+                    if (parts[0] == "retired")
                     {
-                        writeGaps[match] = count;
-                        MarkGap(match);
-                    }
-                    else
+                        retired.Add(match);
                         writeGaps.Remove(match);
+                    }
+                    else if (parts[0] == "gap" && int.TryParse(parts[2], out var count))
+                    {
+                        if (count > 0)
+                        {
+                            writeGaps[match] = count;
+                            MarkGap(match);
+                        }
+                        else
+                            writeGaps.Remove(match);
+                    }
                 }
+                indexLoaded = true;
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                warn("暂未能读取整场日志的清理和缺口记录。");
             }
         }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        foreach (var entry in Files().Where(entry => entry.State == "retired"))
         {
-            warn("暂未能读取整场日志的清理和缺口记录。");
+            if (retired.Add(entry.Match))
+                pendingIndex[entry.Match] = ("retired", 0);
+            else if (indexLoaded && !pendingIndex.ContainsKey(entry.Match))
+                DeleteRetiredFile(entry.Match);
         }
+        FlushIndex();
     }
 
     private void RecordIndex(string kind, Guid match, int count = 0)
     {
-        try { File.AppendAllText(indexPath, $"{kind} {match:N} {count}{Environment.NewLine}"); }
+        pendingIndex[match] = (kind, count);
+        FlushIndex();
+    }
+
+    internal void FlushIndex()
+    {
+        if (pendingIndex.Count == 0)
+            return;
+        try
+        {
+            File.AppendAllLines(indexPath, pendingIndex.Select(entry =>
+                $"{entry.Value.Kind} {entry.Key:N} {entry.Value.Count}"));
+        }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
-            warn("整场日志缺口或清理记录暂未能保存。");
+            warn($"整场日志缺口或清理记录暂未能保存，涉及场次 {string.Join("、", pendingIndex.Keys.Select(match => match.ToString("N")))}。");
+            return;
+        }
+        foreach (var entry in pendingIndex.Where(entry => entry.Value.Kind == "retired"))
+            DeleteRetiredFile(entry.Key);
+        pendingIndex.Clear();
+    }
+
+    private void DeleteRetiredFile(Guid match)
+    {
+        try { File.Delete(FileFor(match, "retired")); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            warn("已保留整场清理记录，暂未能回收对应文件。");
         }
     }
 
@@ -190,13 +225,13 @@ internal sealed class MatchLogArchive
         {
             var name = file.Name.Split('.');
             if (name.Length == 3 && Guid.TryParseExact(name[0], "N", out var match) &&
-                name[1] is "open" or "complete" or "incomplete")
+                name[1] is "open" or "complete" or "incomplete" or "retired")
                 yield return (file, match, name[1]);
         }
     }
 
     private IEnumerable<(FileInfo File, Guid Match, string State)> MatchFiles() =>
-        Files().GroupBy(entry => entry.Match)
+        Files().Where(entry => entry.State != "retired").GroupBy(entry => entry.Match)
             .Select(group => group.OrderBy(entry => entry.State == "open").First());
 
     private void Prune(Guid? newestComplete = null)
@@ -217,7 +252,8 @@ internal sealed class MatchLogArchive
             var length = entry.File.Length;
             if (entry.State != "open")
                 File.Delete(FileFor(entry.Match, "open"));
-            entry.File.Delete();
+            // The whole file is the recovery marker until its removal has a durable index entry.
+            File.Move(entry.File.FullName, FileFor(entry.Match, "retired"));
             retired.Add(entry.Match);
             RecordIndex("retired", entry.Match);
             incomplete.Remove(entry.Match);

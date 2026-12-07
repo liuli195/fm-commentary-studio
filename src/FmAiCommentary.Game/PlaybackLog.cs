@@ -307,6 +307,7 @@ internal sealed class PlaybackLog
             }
             try
             {
+                archive?.FlushIndex();
                 var safe = includeMetadata && !alreadyFiltered ? WithoutPrivateFields(message) : message;
                 if (unwritten > 0)
                 {
