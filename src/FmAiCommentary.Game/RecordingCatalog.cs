@@ -121,9 +121,12 @@ internal sealed class RecordingCatalog
     internal RecordingReplayInventory ReplayInventory() => new(shareStarterRecordings, byPosition.SelectMany(pair =>
         pair.Value.Select(clip => new RecordingReplayClip(pair.Key, ReplayRecordingIdentity.For(clip.Name), clip.Text, clip.Adaptive,
             ReplayRecordingIdentity.For(clip.SupersededStarter),
-            (double)clip.Audio.Samples.Length / clip.Audio.Channels / clip.Audio.SampleRate))).ToArray(),
+            (double)clip.Audio.Samples.Length / clip.Audio.Channels / clip.Audio.SampleRate,
+            ReplayRecordingIdentity.ComparisonKey(clip.Name)))).ToArray(),
         recent.Select(ReplayRecordingIdentity.For).ToArray(),
-        positionHistory.ToDictionary(pair => pair.Key, pair => pair.Value.Select(ReplayRecordingIdentity.For).ToArray()));
+        positionHistory.ToDictionary(pair => pair.Key, pair => pair.Value.Select(ReplayRecordingIdentity.For).ToArray()),
+        recent.Select(ReplayRecordingIdentity.ComparisonKey).ToArray(),
+        positionHistory.ToDictionary(pair => pair.Key, pair => pair.Value.Select(ReplayRecordingIdentity.ComparisonKey).ToArray()));
 
     internal void RegisterPosition(string position)
     {

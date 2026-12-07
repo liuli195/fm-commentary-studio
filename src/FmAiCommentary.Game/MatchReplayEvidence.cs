@@ -8,7 +8,9 @@ namespace FmAiCommentary;
 internal static class ReplayRecordingIdentity
 {
     internal static string For(string name) => name == null ? null :
-        "recording-" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(name.ToUpperInvariant())));
+        "recording-" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(name)));
+
+    internal static string ComparisonKey(string name) => For(name?.ToUpperInvariant());
 
     internal static string SpeechKey(string key) => key?.StartsWith("file:", StringComparison.Ordinal) == true
         ? "file:" + For(key["file:".Length..]) : key;
@@ -21,9 +23,10 @@ internal static class ReplayRecordingIdentity
 }
 
 internal sealed record RecordingReplayClip(string Position, string Name, string Text, bool Adaptive,
-    string SupersededStarter, double Seconds);
+    string SupersededStarter, double Seconds, string ComparisonKey);
 internal sealed record RecordingReplayInventory(bool ShareStarterRecordings, RecordingReplayClip[] Clips,
-    string[] Recent, System.Collections.Generic.Dictionary<string, string[]> PositionHistory);
+    string[] Recent, System.Collections.Generic.Dictionary<string, string[]> PositionHistory,
+    string[] RecentComparisonKeys, System.Collections.Generic.Dictionary<string, string[]> PositionComparisonKeys);
 
 internal sealed record MatchReplaySignal(int Index, int Clock, string Code, string DisplayText, string Team,
     bool NativePenaltyContext, bool NativeSendingOff, bool NativeFreeKickTaken, bool NativeCornerTaken,

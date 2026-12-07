@@ -49,12 +49,19 @@ public sealed partial class MatchPlaybackProbe
     }
 
     [HideFromIl2Cpp]
+    private void NoteRecordingPlayback(CommentaryCue cue, double now, string action, string reason, RecordingSelection recording)
+    {
+        Record(playbackTimeline.Note(cue, now, DateTimeOffset.UtcNow, action, $"录音 {recording.Clip.Name}，{reason}"));
+        RecordCueEvidence(cue, now, action, reason, recording);
+    }
+
+    [HideFromIl2Cpp]
     private void RecordCueEvidence(CommentaryCue cue, double now, string action, string detail, RecordingSelection recording = null,
         CommentaryCue replacement = null, bool? counted = null)
     {
         playbackTimeline.RecordCueEvidence(playbackLog, cue, now, action, detail, recording, replacement,
             cue.Recordings != null && evidenceCatalogs.TryGetValue(cue.Recordings, out var catalogId) ? catalogId : null,
-            playingClip != null && recording != null ? playingClip.length : null,
+            recording is { Clip.Audio: { } audio } ? (double)audio.Samples.Length / audio.Channels / audio.SampleRate : null,
             action == "结束" && speaker != null && speaker.isPlaying ? speaker.timeSamples : null, counted);
     }
 

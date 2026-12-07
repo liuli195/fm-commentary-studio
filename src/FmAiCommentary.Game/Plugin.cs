@@ -2010,19 +2010,19 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
             decoded.Channels, decoded.SampleRate, stream: false);
         if (clip == null)
         {
-            NotePlayback(cue, now, "开播失败", $"录音 {name}，无法创建录音");
+            NoteRecordingPlayback(cue, now, "开播失败", "无法创建录音", selection);
             commentary.RetryFailedRecording(cue, name, activeRecordings, now);
             return false;
         }
         if (!clip.SetData(decoded.Samples, 0))
         {
             Destroy(clip);
-            NotePlayback(cue, now, "开播失败", $"录音 {name}，无法写入录音数据");
+            NoteRecordingPlayback(cue, now, "开播失败", "无法写入录音数据", selection);
             commentary.RetryFailedRecording(cue, name, activeRecordings, now);
             return false;
         }
 
-        NotePlayback(cue, now, "交给播放器", $"录音 {name}");
+        NoteRecordingPlayback(cue, now, "交给播放器", "尝试播放", selection);
         if (playbackTimeline.Current is { } interrupted && speaker != null && speaker.isPlaying)
         {
             RecordCueEvidence(interrupted, now, "接管", "改播候选", replacement: cue);
@@ -2051,7 +2051,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
                 Record($"实播录音用途：{recordingScene}，{selection.Position}，{cue.Clock}");
             return true;
         }
-        NotePlayback(cue, now, "开播失败", $"录音 {name}，播放器未启动");
+        NoteRecordingPlayback(cue, now, "开播失败", "播放器未启动", selection);
         commentary.RetryFailedRecording(cue, name, activeRecordings, now);
         return false;
     }
