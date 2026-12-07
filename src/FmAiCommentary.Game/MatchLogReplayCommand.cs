@@ -36,6 +36,7 @@ internal static class MatchLogReplayCommand
                 {
                     match, status = log.StatusOf(match), original, replay,
                     differences = Compare(original, replay.Playback),
+                    diagnosis = MatchLogDiagnosis.Run(log.Evidence(match)),
                 };
             }).ToArray();
             output.WriteLine(JsonSerializer.Serialize(new

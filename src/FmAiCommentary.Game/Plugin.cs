@@ -395,7 +395,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
                     Time.realtimeSinceStartupAsDouble, fadeStarted < 0f);
                 if (originalEndedThisFrame)
                     nextPoll = now;
-                RecordPlaybackEnd(now, fadeStarted < 0f ? "播完" : PlaybackTimeline.FadeOutcome);
+                RecordPlaybackEnd(now, fadeStarted < 0f ? "播完" : PlaybackTimeline.FadeOutcome, natural: true);
             }
             try
             {

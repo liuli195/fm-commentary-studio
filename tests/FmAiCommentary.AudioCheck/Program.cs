@@ -41,6 +41,12 @@ if (args.Length == 2 && args[0] is "--check-cache-replay-replies" or "--check-ca
     return;
 }
 
+if (args.SequenceEqual(new[] { "--check-match-log-diagnosis" }))
+{
+    await MatchLogDiagnosisCheck.Run();
+    return;
+}
+
 if (args.SequenceEqual(new[] { "--check-match-log-replay" }))
 {
     await MatchLogReplayCheck.Run();
@@ -4725,6 +4731,7 @@ Console.WriteLine("Playback routing: verified game input through matching decode
 
 await PlaybackLogExportCheck.Run();
 await MatchLogReplayCheck.Run();
+await MatchLogDiagnosisCheck.Run();
 
 var loggingDirectory = Directory.CreateTempSubdirectory("fm-ai-log-check-");
 var logPath = Path.Combine(loggingDirectory.FullName, "probe.log");

@@ -70,16 +70,16 @@ public sealed partial class MatchPlaybackProbe
 
     [HideFromIl2Cpp]
     private void RecordCueEvidence(CommentaryCue cue, double now, string action, string detail, RecordingSelection recording = null,
-        CommentaryCue replacement = null, bool? counted = null)
+        CommentaryCue replacement = null, bool? counted = null, bool? naturalEnd = null)
     {
         playbackTimeline.RecordCueEvidence(playbackLog, cue, now, action, detail, recording, replacement,
             cue.Recordings != null && evidenceCatalogs.TryGetValue(cue.Recordings, out var catalogId) ? catalogId : null,
             recording is { Clip.Audio: { } audio } ? (double)audio.Samples.Length / audio.Channels / audio.SampleRate : null,
-            action == "结束" && speaker != null && speaker.isPlaying ? speaker.timeSamples : null, counted);
+            action == "结束" && speaker != null && speaker.isPlaying ? speaker.timeSamples : null, counted, naturalEnd);
     }
 
     [HideFromIl2Cpp]
-    private void RecordPlaybackEnd(float now, string outcome)
+    private void RecordPlaybackEnd(float now, string outcome, bool natural = false)
     {
         if (playbackTimeline.Current is not { } cue)
             return;
@@ -89,7 +89,7 @@ public sealed partial class MatchPlaybackProbe
                 cue = cue.DiagnosticId, observed = false,
                 reason = audibleSample.HasValue ? "播放器未观测到首段有声" : "未取得首段样本位置",
             });
-        RecordCueEvidence(cue, now, "结束", outcome);
+        RecordCueEvidence(cue, now, "结束", outcome, naturalEnd: natural || outcome == "播完");
         playbackLog.EnqueueMatchText(cue.DiagnosticMatch ?? playbackTimeline.Match,
             playbackTimeline.End(now, DateTimeOffset.UtcNow, outcome));
         audibleSample = null;

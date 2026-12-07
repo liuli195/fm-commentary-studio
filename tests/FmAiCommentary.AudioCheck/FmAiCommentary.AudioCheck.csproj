@@ -20,6 +20,8 @@
     <Compile Include="../../src/FmAiCommentary.Game/MatchLogReplay.cs" Link="MatchLogReplay.cs" />
     <Compile Include="../../src/FmAiCommentary.Game/MatchLogReplayCommand.cs" Link="MatchLogReplayCommand.cs" />
     <Compile Include="../../src/FmAiCommentary.Game/MatchLogWritingTape.cs" Link="MatchLogWritingTape.cs" />
+    <Compile Include="../../src/FmAiCommentary.Game/MatchLogDiagnosis.cs" Link="MatchLogDiagnosis.cs" />
+    <Compile Include="../../src/FmAiCommentary.Game/MatchLogClaims.cs" Link="MatchLogClaims.cs" />
     <Compile Include="../../src/FmAiCommentary.Game/GoalScoreContext.cs" Link="GoalScoreContext.cs" />
     <Compile Include="../../src/FmAiCommentary.Game/MatchFlowContext.cs" Link="MatchFlowContext.cs" />
     <Compile Include="../../src/FmAiCommentary.Game/ResponsesProtocol.cs" Link="ResponsesProtocol.cs" />

@@ -53,7 +53,7 @@ internal sealed class PlaybackTimeline
 
     internal void RecordCueEvidence(PlaybackLog log, CommentaryCue cue, double now, string action, string detail,
         RecordingSelection recording = null, CommentaryCue replacement = null, int? catalog = null,
-        double? audioSeconds = null, int? playerSample = null, bool? counted = null)
+        double? audioSeconds = null, int? playerSample = null, bool? counted = null, bool? naturalEnd = null)
     {
         log.EnqueueEvidence(cue.DiagnosticMatch ?? Match, now, "cue", new
         {
@@ -61,14 +61,14 @@ internal sealed class PlaybackTimeline
             cue.Source, signalIndex = cue.ReplaySignalIndex,
             originalCue = cue.TacticalTopic?.DiagnosticId ?? cue.ReplacedDiagnosticId,
             replacementCue = replacement?.DiagnosticId,
-            replacementSignal = replacement?.SignalIndex,
+            replacementSignal = replacement?.ReplaySignalIndex,
             replacementHighlight = replacement == null ? (bool?)null : MatchCommentary.IsConfirmedHighlight(replacement),
             shotIndex = cue.ShotAttempt?.Index, shotClock = cue.ShotAttempt?.Clock,
             cue.Team, cue.Player, replay = cue.ReplayOf, action, detail,
             text = cue.LiveLine?.Text ?? recording?.Clip.Text ?? cue.DiagnosticText,
             line = cue.LiveLine?.Id ?? ReplayRecordingIdentity.For(recording?.Clip.Name),
             position = recording?.Position ?? cue.AudioPosition,
-            catalog, audioSeconds, playerSample, counted,
+            catalog, audioSeconds, playerSample, counted, naturalEnd,
         });
     }
 
