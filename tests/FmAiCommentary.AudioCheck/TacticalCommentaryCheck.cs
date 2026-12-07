@@ -291,6 +291,10 @@ internal static class TacticalCommentaryCheck
         if (!fastMatch.CanContinueTactical(startedCue, betweenHighlights, normalTacticalTiming: false) ||
             fastMatch.CanContinueTactical(startedCue, replay, normalTacticalTiming: false))
             throw new InvalidDataException("A started tactical line may finish in fast forward, but must stop for a replay.");
+        var halftime = new MatchSnapshot(12000, 0, 1, MatchMode.Idle,
+            new[] { new MatchSignal(4, 12000, "EventHalfTimeWhistle") });
+        if (fastMatch.CanContinueTactical(startedCue, halftime, normalTacticalTiming: true))
+            throw new InvalidDataException("The first confirmed halftime frame must preserve the existing tactical playback transition.");
         var fastHighlight = new MatchSnapshot(1920, 0, 1, MatchMode.Highlights,
             new[] { new MatchSignal(3, 1920, "EventShotHitsPost") }) { FastForwarding = true };
         var duringFastForward = fastMatch.Observe(fastHighlight, 2.2, true, _ => true);

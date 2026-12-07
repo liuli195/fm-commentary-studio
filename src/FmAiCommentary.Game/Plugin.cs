@@ -2038,16 +2038,8 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         }
 
         NoteRecordingPlayback(cue, now, "交给播放器", "尝试播放", selection);
-        var interrupted = speaker != null && speaker.isPlaying ? playbackTimeline.Current : null;
-        if (liveSpeech is { Started: true })
-            EndLiveSpeech(MatchCommentary.IsImportantHighlightTakeover(cue) ? $"更新的精彩事件接管，{cue.DiagnosticReference}" : PlaybackTimeline.InterruptedOutcome);
-        if (StartPlayback(clip, now))
+        if (StartPlayback(clip, now, replacement: cue))
         {
-            if (interrupted != null)
-            {
-                RecordCueEvidence(interrupted, now, "接管", "改播候选", replacement: cue);
-                NotePlayback(interrupted, now, "被接管", cue.DiagnosticReference);
-            }
             playingSelection = selection;
             activeRecordings.MarkPlayed(selection);
             if (recordRepetition && repetition.SentenceCount(selection.Speech) >= configuration.SentencePlaysPerMatch)
@@ -2073,35 +2065,73 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
     }
 
     [HideFromIl2Cpp]
-    private bool StartPlayback(AudioClip clip, float now, double? followUpDeadline = null)
+    private bool StartPlayback(AudioClip clip, float now, double? followUpDeadline = null, CommentaryCue replacement = null)
     {
-        if (speaker == null)
+        if (followUpDeadline is double deadline && Time.realtimeSinceStartupAsDouble > deadline)
         {
-            speaker = gameObject.AddComponent<AudioSource>();
-            if (speaker == null)
+            Destroy(clip);
+            return false;
+        }
+
+        var previous = speaker;
+        var interrupted = replacement != null && previous != null && previous.isPlaying ? playbackTimeline.Current : null;
+        var candidate = interrupted == null ? previous : null;
+        if (candidate == null)
+        {
+            candidate = gameObject.AddComponent<AudioSource>();
+            if (candidate == null)
             {
                 Destroy(clip);
                 return false;
             }
-            speaker.playOnAwake = false;
-            speaker.spatialBlend = 0f;
+            candidate.playOnAwake = false;
+            candidate.spatialBlend = 0f;
         }
-        if (playingClip != null && speaker.isPlaying)
-            Record($"打断：{playingClip.name}，改播 {clip.name}");
-        StopPlayback(now);
-        playingClip = clip;
-        speaker.clip = clip;
-        speaker.volume = 1f;
-        if (followUpDeadline is double deadline && Time.realtimeSinceStartupAsDouble > deadline)
+
+        if (interrupted == null)
+            EndBeforePlayback(now, PlaybackTimeline.InterruptedOutcome);
+        candidate.clip = clip;
+        // Confirm that the new source can start without cutting the old source or overlapping its sound.
+        candidate.volume = interrupted == null ? 1f : 0f;
+        candidate.Play();
+        if (!candidate.isPlaying)
         {
-            StopPlayback(now);
+            candidate.clip = null;
+            Destroy(clip);
+            if (candidate != previous)
+                Destroy(candidate);
             return false;
         }
-        speaker.Play();
-        if (speaker.isPlaying)
-            return true;
-        StopPlayback(now);
-        return false;
+
+        if (interrupted != null)
+        {
+            var reason = PlaybackTimeline.InterruptedOutcome;
+            if (liveSpeech is { Started: true } speech && speech.HasPlayedAll(previous.timeSamples))
+                reason = "播完";
+            else
+            {
+                RecordCueEvidence(interrupted, now, "接管", "改播候选", replacement: replacement);
+                NotePlayback(interrupted, now, "被接管", replacement.DiagnosticReference);
+                Record($"打断：{playingClip?.name}，改播 {clip.name}");
+                if (MatchCommentary.IsImportantHighlightTakeover(replacement))
+                    reason = $"比赛事件接管，{replacement.DiagnosticReference}";
+            }
+            EndBeforePlayback(now, reason);
+            Destroy(previous);
+            candidate.volume = 1f;
+        }
+        speaker = candidate;
+        playingClip = clip;
+        return true;
+    }
+
+    [HideFromIl2Cpp]
+    private void EndBeforePlayback(float now, string reason)
+    {
+        if (liveSpeech is { Started: true })
+            EndLiveSpeech(reason);
+        else
+            StopPlayback(now, reason);
     }
 
     [HideFromIl2Cpp]

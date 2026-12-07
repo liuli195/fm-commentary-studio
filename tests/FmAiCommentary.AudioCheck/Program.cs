@@ -2190,7 +2190,7 @@ ObserveKick("EventTakePenalty", 30001, "Home");
 match.Observe(scoredWhilePreparing, 30002, true, _ => true);
 var confirmedWinner = new MatchSnapshot(30003, 1, 1, MatchMode.Idle,
     new[] { new MatchSignal(4, 30003, "EventWinTheShootout") });
-if (match.Observe(confirmedWinner, 30002.1, false, _ => true).Next?.Scene != CommentaryScene.ShootoutWon ||
+if (match.Observe(confirmedWinner, 30002.1, true, _ => true).Next?.Scene != CommentaryScene.ShootoutWon ||
     match.Observe(confirmedWinner, 30002.5, false, _ => true).Next != null)
     throw new InvalidDataException("A finished shootout replayed an earlier result after the winner.");
 match.Reset();

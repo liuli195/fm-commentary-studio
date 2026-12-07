@@ -83,8 +83,8 @@ internal static class MatchLogReplayCheck
             await CheckTrendWriting(writer, folder.FullName, rejected: false);
             await CheckTrendWriting(writer, folder.FullName, rejected: true);
             await CheckReplayFade(writer, folder.FullName);
-            await CheckDeviceFailure(writer, folder.FullName, "无法写入录音数据", 4);
-            await CheckDeviceFailure(writer, folder.FullName, "播放器未启动", 2);
+            await CheckDeviceFailure(writer, folder.FullName, "无法写入录音数据", startingPlayer: false);
+            await CheckDeviceFailure(writer, folder.FullName, "播放器未启动", startingPlayer: true);
             await CheckChangedRule(writer, folder.FullName);
             await MatchLogContinuityCheck.Run(writer, folder.FullName);
             await CheckSeparateProcess(folder.FullName, file, match);
@@ -363,7 +363,7 @@ internal static class MatchLogReplayCheck
             throw new InvalidDataException("Entering the replay must fade a fixed line without releasing its channel early.");
     }
 
-    private static async Task CheckDeviceFailure(PlaybackLog writer, string target, string reason, double expectedEnd)
+    private static async Task CheckDeviceFailure(PlaybackLog writer, string target, string reason, bool startingPlayer)
     {
         var match = Guid.NewGuid();
         writer.EnqueueEvidence(match, 0, "match-start", new { selectionSeed = 11, openingObserved = true });
@@ -391,9 +391,8 @@ internal static class MatchLogReplayCheck
             MatchReplayFrame.From(goal, true), "Highlight", 1, null, null, false, false));
         writer.EnqueueEvidence(match, 1, "cue", new { action = "开播", cue = 90L, scene = "Kickoff",
             signalIndex = 1, text = "比赛开始。" });
-        var startingPlayer = expectedEnd == 2;
-        writer.EnqueueEvidence(match, expectedEnd, "cue", new { action = "结束", cue = 90L, scene = "Kickoff",
-            signalIndex = 1, detail = startingPlayer ? PlaybackTimeline.InterruptedOutcome : "播完" });
+        writer.EnqueueEvidence(match, 4, "cue", new { action = "结束", cue = 90L, scene = "Kickoff",
+            signalIndex = 1, detail = "播完" });
         writer.EnqueueEvidence(match, 2, "device-failure", new
         {
             signal = 2, clock = 250, source = "EventGoalScored", scene = "Goal", line = "goal", reason, startingPlayer,
@@ -406,7 +405,7 @@ internal static class MatchLogReplayCheck
         var playback = input.Run(match).Playback;
         if (playback.SingleOrDefault(item => item.Kind == "开播失败")?.Reason != reason ||
             MatchLogReplayCommand.Compare(input.Original(match), playback).Length != 0)
-            throw new InvalidDataException("The previous clip stops only when the device fails after attempting to switch audio. " + JsonSerializer.Serialize(playback));
+            throw new InvalidDataException("The previous clip must finish if preparing or starting its replacement failed. " + JsonSerializer.Serialize(playback));
     }
 
     private static async Task CheckChangedRule(PlaybackLog writer, string target)

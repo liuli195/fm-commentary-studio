@@ -582,8 +582,10 @@ internal sealed class MatchCommentary
 
     internal bool CanContinueTactical(CommentaryCue cue, MatchSnapshot frame, bool normalTacticalTiming) =>
         frame.FastForwarding || normalTacticalTiming && frame.Mode != MatchMode.Replay && !frame.LineupVisible &&
-        (frame.Mode != MatchMode.Idle || frame.Clock != tacticalIntervalClock ||
-            cue.TacticalContext?.Phase == TacticalContentPhase(frame));
+        (frame.Mode != MatchMode.Idle ||
+            (frame.Clock == tacticalIntervalClock
+                ? cue.TacticalContext?.Phase == TacticalContentPhase(frame)
+                : !frame.Signals.Any(signal => MatchSignal.IsHalftimeResult(signal.Code) || signal.Code == "EventHalfTimeExtraTime")));
 
     internal bool HasTacticalHighlight(double now) => goalUnderReview || penaltyUnderReview || WaitingForGoalDetails(now) ||
         pending.Any(other => BroadcastTier(other.Scene) == 2 && !HasExpired(other, now)) ||
@@ -2858,7 +2860,7 @@ internal sealed class MatchCommentary
     internal static bool IsImportantHighlightTakeover(CommentaryCue cue) =>
         IsConfirmedHighlight(cue) || cue.ReplaySignalIndex >= 0 &&
         (cue.Scene is CommentaryScene.ShootoutScored or CommentaryScene.ShootoutMissed ||
-            IsReviewVerdict(MatchSignal.ReviewEvent(cue.Source)) ||
+            IsShootoutConclusion(cue.Scene) || IsReviewVerdict(MatchSignal.ReviewEvent(cue.Source)) ||
             cue.Scene == CommentaryScene.DisallowedGoal && cue.Source == "goal-line-technology");
 
     private bool CanInterrupt(CommentaryCue cue)

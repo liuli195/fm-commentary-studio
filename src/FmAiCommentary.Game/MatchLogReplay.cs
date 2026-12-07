@@ -488,8 +488,6 @@ internal sealed class MatchLogRuleRunner
         {
             failedAttempts.Add(recordedFailure.Order);
             var reason = recordedFailure.Data.String("reason");
-            if (recordedFailure.Data.Bool("startingPlayer") ?? reason == "播放器未启动")
-                End(second, PlaybackTimeline.InterruptedOutcome);
             Report(cue, second, "开播失败", clip.Name, clip.Text, reason);
             match.RetryFailedRecording(cue, clip.Name, catalog, second);
             match.MarkPlaybackFailed(playing.HasValue);
