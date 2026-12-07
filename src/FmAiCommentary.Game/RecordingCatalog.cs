@@ -12,15 +12,19 @@ internal sealed class Recording
     internal string SupersededStarter { get; }
     internal string SpeechKey { get; }
     internal string Text { get; }
+    internal double? Seconds { get; }
+    internal string RecentKey { get; }
 
     internal Recording(string name, WavePcm audio, bool adaptive = false,
-        string supersededStarter = null, string text = null)
+        string supersededStarter = null, string text = null, double? seconds = null, string recentKey = null)
     {
         Name = name;
         Audio = audio;
         Adaptive = adaptive;
         SupersededStarter = supersededStarter;
         Text = text;
+        Seconds = seconds ?? (audio == null ? null : (double)audio.Samples.Length / audio.Channels / audio.SampleRate);
+        RecentKey = recentKey ?? name;
         SpeechKey = SpokenLine.TextKey(text) ?? "file:" + name;
     }
 }
@@ -105,9 +109,9 @@ internal sealed class RecordingCatalog
         this.shareStarterRecordings = shareStarterRecordings;
     }
 
-    private RecordingCatalog(RecordingCatalog source)
+    private RecordingCatalog(RecordingCatalog source, Random selectionRandom)
     {
-        random = source.random;
+        random = selectionRandom ?? source.random;
         shareStarterRecordings = source.shareStarterRecordings;
         positionHistory = source.positionHistory;
         recent = source.recent;
@@ -116,7 +120,42 @@ internal sealed class RecordingCatalog
             byPosition.Add(item.Key, new List<Recording>(item.Value));
     }
 
-    internal RecordingCatalog Snapshot() => new(this);
+    internal RecordingCatalog Snapshot(Random selectionRandom = null) => new(this, selectionRandom);
+
+    internal RecordingReplayInventory ReplayInventory()
+    {
+        var comparisonKeys = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        string KeyFor(string name)
+        {
+            if (!comparisonKeys.TryGetValue(name, out var key))
+                comparisonKeys.Add(name, key = ReplayRecordingIdentity.For(name));
+            return key;
+        }
+
+        var clips = byPosition.SelectMany(pair => pair.Value.Select(clip => new RecordingReplayClip(
+            pair.Key, ReplayRecordingIdentity.For(clip.Name), clip.Text, clip.Adaptive,
+            ReplayRecordingIdentity.For(clip.SupersededStarter),
+            (double)clip.Audio.Samples.Length / clip.Audio.Channels / clip.Audio.SampleRate, KeyFor(clip.Name)))).ToArray();
+        return new RecordingReplayInventory(shareStarterRecordings, clips, recent.Select(ReplayRecordingIdentity.For).ToArray(),
+            positionHistory.ToDictionary(pair => pair.Key, pair => pair.Value.Select(ReplayRecordingIdentity.For).ToArray()),
+            recent.Select(KeyFor).ToArray(),
+            positionHistory.ToDictionary(pair => pair.Key, pair => pair.Value.Select(KeyFor).ToArray()), byPosition.Keys.ToArray());
+    }
+
+    internal static RecordingCatalog FromReplay(RecordingReplayInventory inventory, Random random)
+    {
+        var catalog = new RecordingCatalog(random, inventory.ShareStarterRecordings);
+        foreach (var position in inventory.Positions ?? Array.Empty<string>())
+            catalog.RegisterPosition(position);
+        foreach (var clip in inventory.Clips)
+            catalog.Add(default, new Recording(clip.Name, null, clip.Adaptive, clip.SupersededStarter,
+                clip.Text, clip.Seconds, clip.ComparisonKey), clip.Position);
+        foreach (var name in inventory.RecentComparisonKeys)
+            catalog.recent.Enqueue(name);
+        foreach (var (position, keys) in inventory.PositionComparisonKeys)
+            catalog.positionHistory.Add(position, new Queue<string>(keys));
+        return catalog;
+    }
 
     internal void RegisterPosition(string position)
     {
@@ -242,7 +281,7 @@ internal sealed class RecordingCatalog
             yield return GeneralSavePosition;
     }
 
-    internal void MarkPlayed(RecordingSelection selection) => RememberPlayed(selection.Position, selection.Clip.Name);
+    internal void MarkPlayed(RecordingSelection selection) => RememberPlayed(selection.Position, selection.Clip.RecentKey);
 
     private void RememberPlayed(string position, string name)
     {
@@ -288,11 +327,11 @@ internal sealed class RecordingCatalog
         var avoid = new HashSet<string>(recent, StringComparer.OrdinalIgnoreCase);
         if (positionHistory.TryGetValue(selectedPosition, out var recentInScene))
             avoid.UnionWith(recentInScene);
-        var candidates = recordings.FindAll(recording => !avoid.Contains(recording.Name));
+        var candidates = recordings.FindAll(recording => !avoid.Contains(recording.RecentKey));
         if (candidates.Count == 0 && recordings.Count > 1)
         {
             var last = recentInScene?.LastOrDefault();
-            candidates = recordings.FindAll(recording => !string.Equals(recording.Name, last, StringComparison.OrdinalIgnoreCase));
+            candidates = recordings.FindAll(recording => !string.Equals(recording.RecentKey, last, StringComparison.OrdinalIgnoreCase));
         }
         if (candidates.Count == 0)
             candidates = recordings;
@@ -386,6 +425,7 @@ internal sealed class MatchVoiceLock
     private RecordingCatalog locked;
     private string lockedVoice;
     private bool versionInUse;
+    private Random selectionRandom;
     private string previous;
     private string remembered;
     private long matchId;
@@ -419,13 +459,20 @@ internal sealed class MatchVoiceLock
         available[previous] = (catalog, complete);
     }
 
+    internal void UseSelectionSeed(int seed)
+    {
+        selectionRandom = new Random(seed);
+        if (locked != null)
+            locked = locked.Snapshot(selectionRandom);
+    }
+
     internal RecordingCatalog ForMatch(string requested)
     {
         versionInUse = true;
         if (locked != null)
             return locked;
         if (string.IsNullOrEmpty(requested))
-            return locked = testRecordings.Snapshot();
+            return locked = testRecordings.Snapshot(selectionRandom);
         var hasRequested = available.TryGetValue(requested, out var candidate) && candidate.Catalog.Count > 0;
         if (hasRequested && PrefersRequested(requested, candidate))
         {
@@ -434,13 +481,13 @@ internal sealed class MatchVoiceLock
         if (previous != null && available.TryGetValue(previous, out var existing) && existing.Catalog.Count > 0)
         {
             lockedVoice = previous;
-            return locked = existing.Catalog.Snapshot();
+            return locked = existing.Catalog.Snapshot(selectionRandom);
         }
         if (!hasRequested)
         {
             if (testRecordings.Count == 0)
                 lockedVoice = requested;
-            return locked = testRecordings.Snapshot();
+            return locked = testRecordings.Snapshot(selectionRandom);
         }
         return LockVoice(requested, candidate);
     }
@@ -454,7 +501,7 @@ internal sealed class MatchVoiceLock
         }
         previous = requested;
         lockedVoice = requested;
-        return locked = candidate.Catalog.Snapshot();
+        return locked = candidate.Catalog.Snapshot(selectionRandom);
     }
 
     internal RecordingCatalog ForCue(CommentaryCue cue, string requested) =>

@@ -37,24 +37,23 @@ internal static class TacticalFollowUpCheck
                 timing, budget.CanRequest, out _).Next;
 
         LiveSpeechAudio Send(CommentaryCue cue) => new(speech, voice, cue, cue.LiveLine,
-            allowDispatch: characters => preparation.ReserveSpeech(cue.LiveLine.Speech, budget, characters),
-            requestedAt: cue.QueuedAt);
+            allowDispatch: characters => preparation.ReserveSpeech(cue.LiveLine.Speech, budget, characters));
 
         var diagnosticDirectory = System.IO.Directory.CreateTempSubdirectory("fm-commentary-diagnostic-");
         var diagnosticPath = System.IO.Path.Combine(diagnosticDirectory.FullName, "probe.log");
         try
         {
             var diagnostics = new PlaybackLog(diagnosticPath, _ => { });
-            foreach (var scenario in new[] { "写词留白", "写词仍未完成", "回放", "快进", "重点播报接管" })
+            foreach (var scenario in new[] { "写词留白", "写词失败", "写词仍未完成", "回放", "快进", "重点播报接管" })
             {
                 var diagnosticTimeline = new PlaybackTimeline();
-                var samplePreparation = new TacticalPreparation
+                void RecordEvidence(CommentaryCue cue, double? now, string action, string detail)
                 {
-                    ReportDiagnostic = (cue, now, action, detail) => diagnostics.Enqueue(
-                        diagnosticTimeline.Note(cue, now ?? 33, DateTimeOffset.UnixEpoch, action, detail))
-                };
-                void RecordCue(CommentaryCue cue, string action, string detail) => diagnostics.Enqueue(
-                    diagnosticTimeline.Note(cue, 33, DateTimeOffset.UnixEpoch, action, detail));
+                    diagnostics.Enqueue(diagnosticTimeline.Note(cue, now ?? 33, DateTimeOffset.UnixEpoch, action, detail));
+                    diagnosticTimeline.RecordCueEvidence(diagnostics, cue, now ?? 33, action, detail);
+                }
+                var samplePreparation = new TacticalPreparation { ReportDiagnostic = RecordEvidence };
+                void RecordCue(CommentaryCue cue, string action, string detail) => RecordEvidence(cue, 33, action, detail);
                 var sampleMatch = new MatchCommentary((cue, reason) => RecordCue(cue, "未播放", reason),
                     reportHighlightQueued: samplePreparation.OfferHighlight, reportQueued: cue => RecordCue(cue, "入队", ""));
                 sampleMatch.SetPlaybackIntervals(0, 0, 25);
@@ -66,9 +65,10 @@ internal static class TacticalFollowUpCheck
                 var draft = new TaskCompletionSource<LiveLine>();
                 Check(samplePreparation.TryStartWriting(sampleMatch, incident, 30, 0, (_, _) => draft.Task, followUpSeconds: 0),
                     "The confirmed goal must start the follow-up.");
-                if (scenario == "写词留白")
+                if (scenario is "写词留白" or "写词失败")
                 {
-                    draft.SetResult(null);
+                    if (scenario == "写词失败") draft.SetException(new InvalidOperationException("测试写词失败"));
+                    else draft.SetResult(null);
                     samplePreparation.AdvanceWriting(sampleMatch, incident, 31, 0,
                         _ => throw new InvalidOperationException("An empty draft cannot reach speech."), _ => { });
                 }
@@ -98,7 +98,14 @@ internal static class TacticalFollowUpCheck
                 samplePreparation.Observe(sampleMatch, Frame(18307, home: 1), 33.7, true, _ => true, _ => true,
                     true, true, out _);
                 Check(diagnostics.TryFlush(TimeSpan.FromSeconds(3)), "The production log must finish writing during shutdown.");
-                var entries = System.IO.File.ReadAllLines(diagnosticPath).Where(item => item.Contains($"场次 {diagnosticTimeline.Match:N}")).ToArray();
+                var export = await diagnostics.ExportAsync(diagnosticDirectory.FullName, $"诊断-{scenario}.log");
+                var exported = System.IO.File.ReadAllLines(export);
+                var entries = exported.Where(item => item.Contains($"场次 {diagnosticTimeline.Match:N}")).ToArray();
+                var evidence = exported.Where(item => item.Contains(PlaybackLog.EvidencePrefix)).ToArray();
+                System.IO.File.Delete(export);
+                Check(evidence.Any(item => item.Contains(diagnosticTimeline.Match.ToString("D")) &&
+                    item.Contains($"\"originalCue\":{confirmed.DiagnosticId},") && item.Contains("\"action\":\"未播放\"")),
+                    $"Exported structured evidence must retain the rejected follow-up in the {scenario} case.");
                 var expected = scenario is "快进" or "回放" ? "没有适用的播放时机" : scenario;
                 Check(entries.Count(item => item.Contains("未播放") && item.Contains("原候选") && item.Contains("事件 1445")) == 1 &&
                     entries.Any(item => item.Contains(expected) && item.Contains("事件 1445")),
@@ -349,17 +356,17 @@ internal static class TacticalFollowUpCheck
         intervalMatch.MarkPlaybackStarted(ready, 80);
         var intervalFrame = Frame(1640);
         interval.OfferWhole();
-        Check(!interval.TryStartWriting(intervalMatch, intervalFrame, 104.99, 0,
+        Check(!interval.TryStartWriting(intervalMatch, intervalFrame, 105.99, 0,
             (_, _) => throw new InvalidOperationException("Writing must still use the existing interval.")),
             "The same existing interval governs preparation, even if the queue is empty.");
-        Check(!interval.TryStartWriting(intervalMatch, intervalFrame, 105, 0,
+        Check(!interval.TryStartWriting(intervalMatch, intervalFrame, 106, 0,
             (_, _) => throw new InvalidOperationException("An old opportunity cannot return at the interval boundary.")),
             "An opportunity skipped inside the interval is dropped.");
-        Check(intervalMatch.Observe(intervalFrame, 104.99, false, _ => true, ready).Next == null &&
-            ReferenceEquals(intervalMatch.Observe(intervalFrame, 105, false, _ => true, ready).Next, ready),
+        Check(intervalMatch.Observe(intervalFrame, 105.99, false, _ => true, ready).Next == null &&
+            ReferenceEquals(intervalMatch.Observe(intervalFrame, 106, false, _ => true, ready).Next, ready),
             "The production selector chooses a ready line only when the actual interval elapses.");
         intervalMatch.MarkPlaybackFailed(false);
-        Check(ReferenceEquals(intervalMatch.Observe(intervalFrame, 105.01, false, _ => true, ready).Next, ready),
+        Check(ReferenceEquals(intervalMatch.Observe(intervalFrame, 106.01, false, _ => true, ready).Next, ready),
             "A failed start does not reset the interval.");
 
         var resetFlow = new TacticalPreparation();
@@ -385,7 +392,8 @@ internal static class TacticalFollowUpCheck
         {
             foreach (var (json, seconds) in new[]
             {
-                ("""{"schemaVersion":1}""", 1.0),
+                ("""{"schemaVersion":1}""", 3.0),
+                ("""{"highlightFollowUpWindowSeconds":1}""", 1.0),
                 ("""{"highlightFollowUpWindowSeconds":0.75}""", 0.75),
             })
             {
@@ -413,6 +421,9 @@ internal static class TacticalFollowUpCheck
             (12.99, 1.0, false, (CommentaryScene?)CommentaryScene.TacticalAnalysis),
             (13.0, 1.0, false, (CommentaryScene?)CommentaryScene.TacticalAnalysis),
             (13.001, 1.0, false, (CommentaryScene?)null),
+            (14.99, 3.0, false, (CommentaryScene?)CommentaryScene.TacticalAnalysis),
+            (15.0, 3.0, false, (CommentaryScene?)CommentaryScene.TacticalAnalysis),
+            (15.001, 3.0, false, (CommentaryScene?)null),
             (12.5, 1.0, true, (CommentaryScene?)CommentaryScene.Woodwork),
         })
         {
@@ -463,7 +474,8 @@ internal static class TacticalFollowUpCheck
             }
             follow.DetachSpeech();
             if (!newHighlight)
-                Check(Next(Frame(1704), 14.5) == null, "Neither the follow-up nor skipped ordinary cues can be replayed.");
+                Check(Next(Frame(1704), Math.Max(readyAt, 12 + window) + 1.5) == null,
+                    "Neither the follow-up nor skipped ordinary cues can be replayed.");
         }
 
         var choiceFlow = new TacticalPreparation();
@@ -489,7 +501,7 @@ internal static class TacticalFollowUpCheck
         choiceFlow.Reset();
         foreach (var (writerFaulted, checkedAt, shouldCheckBudget) in new[]
         {
-            (false, 25.1, true), (true, 25.1, false), (false, 26.1, false),
+            (false, 25.1, true), (true, 25.1, false), (false, 28.1, false),
         })
         {
             var flow = new TacticalPreparation();
@@ -520,7 +532,7 @@ internal static class TacticalFollowUpCheck
                 }).Next;
             Check(recovered?.Scene == CommentaryScene.ThrowInAwarded && budgetChecked == shouldCheckBudget,
                 "A failed or unusable draft releases the slot immediately, and an expired draft cannot touch the budget.");
-            if (checkedAt > 26)
+            if (checkedAt > 28)
                 Check(explainCancellation() == "请求取消（超过接话窗口）", "The expired request keeps the actual cancellation reason.");
         }
 

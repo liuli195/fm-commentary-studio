@@ -56,6 +56,8 @@ internal static class CacheReplaySamples
                 i == 255 ? "EventGoal" : "EventDefaultShot", team: "Home", playerText: "陈澄", playerId: 1)).ToArray();
             var kickoff = new MatchSnapshot(2600, 1, 0, MatchMode.Highlights, signals);
             tactical.Observe(kickoff);
+            tactical.MarkFixedSpoken(new CommentaryCue(CommentaryScene.Goal, "EventGoal", 2550, 0), "固定录音样例。");
+            tactical.MarkSpoken("智能实播样例。");
             tactical.ObserveStatistics(new(2600, 1, 0, new Dictionary<string, double> { ["shots"] = 255 },
                 new Dictionary<string, double> { ["shots"] = 0 }));
 
@@ -90,6 +92,15 @@ internal static class CacheReplaySamples
             var next = await Write(nextMatch, nextTeams, correctedRoster);
             Check(before[0] == after[0] && after[0] == next[0] && before[0].Contains("改判后的旧进球") &&
                 !before[0].Contains("峰林竞技"), $"{format}: rules must survive roster changes, opponents and the history boundary.");
+            Check(before[^1].Contains("自由解说") && after[^1].Contains("战术分析或点评") &&
+                !after[^1].Contains("自由解说") && !after[^1].Contains("写一句"),
+                $"{format}: the current task must distinguish ordinary commentary and highlight analysis without splitting the cached prefix.");
+            Check(before[^1].Contains("{\"对应事件时间刻\":2550,\"对应事件时间\":\"10:12\",\"台词\":\"固定录音样例。\"}") &&
+                before[^1].Contains("{\"时间刻\":2600,\"比赛时间\":\"10:24\",\"台词\":\"智能实播样例。\"}"),
+                $"{format}: distinguish the fixed clip's event time from the latest live observation at commentary playback.");
+            Check(before[0].Contains("【输出规范】\n\n正文最多 50 个字符，汉字、数字、字母、空格和标点各算 1 个。") &&
+                !before[0].Contains("计费字符") && !after[^1].Contains("正文最多"),
+                $"{format}: state the converted limit in ordinary characters in the shared output rules.");
             Check(before[1] == after[1] && before[1].Contains("陈澄") && !before[1].Contains("峰林竞技") &&
                 after[^1].Contains("\"球员编号\":3"), $"{format}: stable player identifiers must precede fixture facts and a lineup change belongs in the current scene.");
             Check(beforeRosterArrives[1].EndsWith("[]") && before[1].Contains("许安") &&
@@ -108,9 +119,10 @@ internal static class CacheReplaySamples
             Check(afterHistory.SelectMany(part => part.Split('\n'))
                 .Count(row => row.StartsWith("[\"镜头\",")) == 257, $"{format}: keep all 257 observations.");
             Check(string.Join('\n', after).Contains("\"统计\",2600,1,0,{\"shots\":255}") &&
-                after.Any(part => part.Contains("[\"镜头\",2550,\"EventGoal\",\"Home\",\"陈澄\"]")) &&
+                after.Any(part => part.Contains("[\"镜头\",2550,\"10:12\",255,\"EventGoal\",\"远湾联合\",null,\"陈澄\",null,null,null]")) &&
+                after.Any(part => part.Contains("[\"镜头\",10,\"00:02\",1,\"EventDefaultShot\",\"远湾联合\",\"射门方\",\"陈澄\",\"射门\",null,null]")) &&
                 after.Any(part => part.Contains("EventSubstitution") && part.Contains("周淮")) &&
-                after[^1].Contains("[\"上半场\",3800,0,0,") && after[^1].Contains(original) &&
+                after[^1].Contains("[\"上半场\",3800,\"15:12\",0,0,") && after[^1].Contains(original) &&
                 after[^1].Contains("EventGoalDisallowed") && after[^1].Contains(general) && after[^1].Contains(career) &&
                 next[2].Contains("海湾竞技") && !next[2].Contains("峰林竞技") && next.Length == 4,
                 $"{format}: keep statistics, substitution, corrected score, real names and both kinds of background.");

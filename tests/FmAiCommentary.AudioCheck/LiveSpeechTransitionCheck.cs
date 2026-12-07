@@ -172,24 +172,36 @@ internal static class LiveSpeechTransitionCheck
         }));
         var exhausted = new MatchStreamingBudget(
             DoubaoSpeechClient.EstimateBillableCharacters(noShots.Text) * MatchStreamingBudget.YuanPerCharacter);
-        using var next = new LiveSpeechAudio(new DoubaoSpeechClient(http), voice, cue, noShots,
-            allowDispatch: characters => ++reservations == 1 && exhausted.TryReserve(characters), requestedAt: 7);
+        var lateAnalysis = new TacticalPreparation();
+        var lateMatch = new MatchCommentary();
+        lateMatch.Observe(beforeFreeKick, 7, false, _ => true);
+        lateAnalysis.OfferWhole();
+        if (!lateAnalysis.TryStartWriting(lateMatch, beforeFreeKick, 7, 0, (_, _) => Task.FromResult(noShots)))
+            throw new InvalidDataException("The sample must start an overall analysis.");
+        lateAnalysis.AdvanceWriting(lateMatch, beforeFreeKick, 7, 0,
+            candidate => new LiveSpeechAudio(new DoubaoSpeechClient(http), voice, candidate, noShots,
+                allowDispatch: characters => ++reservations == 1 && exhausted.TryReserve(characters)),
+            error => throw new InvalidDataException("Unexpected tactical writing error.", error));
+        using var next = lateAnalysis.Speech ?? throw new InvalidDataException("The sample must request tactical speech.");
+        CommentaryDecision SelectLateAnalysis(double now, out LiveSpeechReadiness? readiness) =>
+            lateAnalysis.Observe(lateMatch, beforeFreeKick, now, false, _ => true, _ => true, true, true, out readiness);
         await response.FirstRead.Task.WaitAsync(TimeSpan.FromSeconds(3));
         for (var tries = 0; tries < 300 && next.PlaybackCounts(0).ReceivedSamples == 0; tries++)
             await Task.Delay(10);
-        if (LiveSpeechTransition.Inspect(next, 7.4, _ => true) != LiveSpeechReadiness.Waiting)
+        if (SelectLateAnalysis(7.4, out var earlyReadiness).Next != null || earlyReadiness != LiveSpeechReadiness.Waiting)
             throw new InvalidDataException("Tactical audio must buffer more than the first short block.");
+        if (SelectLateAnalysis(12, out var lateReadiness).Next != null || lateReadiness != LiveSpeechReadiness.Waiting)
+            throw new InvalidDataException("Overall analysis must keep buffering after four seconds even when playback is idle.");
         response.Finish();
         await next.Response.WaitAsync(TimeSpan.FromSeconds(3));
-        if (LiveSpeechTransition.Inspect(next, 7.6, _ => true) != LiveSpeechReadiness.Ready ||
-            LiveSpeechTransition.Inspect(next, 7.6, _ => false) != LiveSpeechReadiness.Repeated ||
-            LiveSpeechTransition.Inspect(next, 12, _ => true) != LiveSpeechReadiness.Expired)
-            throw new InvalidDataException("Only ready, timely, nonrepeating tactical audio may start.");
+        if (SelectLateAnalysis(12.1, out var ready).Next != next.Cue || ready != LiveSpeechReadiness.Ready ||
+            LiveSpeechTransition.Inspect(next, _ => false) != LiveSpeechReadiness.Repeated)
+            throw new InvalidDataException("Ready, nonrepeating overall analysis must not have a four-second audio deadline.");
         var canStartDuringSlowerFastForward = MatchCommentary.CanUseTacticalPlaybackSpeed(MatchMode.Idle, 20, null);
         var canStartDuringFasterFastForward = MatchCommentary.CanUseTacticalPlaybackSpeed(MatchMode.Idle, 40, null);
-        if (LiveSpeechTransition.Inspect(next, 8, _ => true, canStart: canStartDuringFasterFastForward) != LiveSpeechReadiness.Deferred ||
-            LiveSpeechTransition.Inspect(next, 12, _ => true, canStart: canStartDuringSlowerFastForward) != LiveSpeechReadiness.Deferred ||
-            LiveSpeechTransition.Inspect(next, 16, _ => true) != LiveSpeechReadiness.Ready ||
+        if (LiveSpeechTransition.Inspect(next, _ => true, canStart: canStartDuringFasterFastForward) != LiveSpeechReadiness.Deferred ||
+            LiveSpeechTransition.Inspect(next, _ => true, canStart: canStartDuringSlowerFastForward) != LiveSpeechReadiness.Deferred ||
+            LiveSpeechTransition.Inspect(next, _ => true) != LiveSpeechReadiness.Ready ||
             requests != 1 || reservations != 1)
             throw new InvalidDataException("Prepared tactical audio must wait through both fast-forward speeds and reuse the same response.");
         if (exhausted.CanRequest || exhausted.Used != exhausted.Limit ||
@@ -204,8 +216,8 @@ internal static class LiveSpeechTransitionCheck
         using var failed = new LiveSpeechAudio(new DoubaoSpeechClient(failedHttp), voice, cue, line);
         try { await failed.Response; }
         catch (VoiceServiceException) { }
-        if (LiveSpeechTransition.Inspect(failed, 1.6, _ => true) != LiveSpeechReadiness.Unavailable)
+        if (LiveSpeechTransition.Inspect(failed, _ => true) != LiveSpeechReadiness.Unavailable)
             throw new InvalidDataException("A failed speech request cannot start playback.");
-        Console.WriteLine("Tactical playback: verified startup buffering and skipping failed, expired and repeated audio.");
+        Console.WriteLine("Tactical playback: verified late overall analysis, startup buffering, and skipping failed or repeated audio.");
     }
 }

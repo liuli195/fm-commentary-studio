@@ -6,6 +6,7 @@ namespace FmAiCommentary;
 
 internal sealed class WavePcm
 {
+    internal const int AudibleSampleThreshold16Bit = 100;
     private const uint Riff = 0x46464952;
     private const uint Wave = 0x45564157;
     private const uint Format = 0x20746d66;

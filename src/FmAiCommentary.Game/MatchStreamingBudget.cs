@@ -10,8 +10,15 @@ internal sealed class MatchStreamingBudget
     internal int Limit { get; private set; }
     internal bool CanRequest
     {
-        get { lock (gate) return !stopped && Used < Limit; }
+        get { lock (gate) return CanRequestUnderLock; }
     }
+
+    internal (int Used, int Limit, bool CanRequest) ReadState()
+    {
+        lock (gate) return (Used, Limit, CanRequestUnderLock);
+    }
+
+    private bool CanRequestUnderLock => !stopped && Used < Limit;
 
     internal MatchStreamingBudget(decimal yuan) => SetLimit((int)decimal.Floor(yuan / YuanPerCharacter));
     internal MatchStreamingBudget(int characters) => SetLimit(characters);

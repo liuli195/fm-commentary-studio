@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.IO;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -34,7 +35,7 @@ internal sealed class TacticalCommentary
     private static readonly JsonSerializerOptions readably = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
     private readonly Dictionary<(int Index, int Clock, string Code), MatchSignal> observations = new();
     private readonly HashSet<(int Clock, string Team, CommentaryScene Scene)> observedTrends = new();
-    private readonly List<string> spoken = new();
+    private readonly List<(int Clock, string Text)> spoken = new();
     private readonly Queue<(int Clock, string Text)> fixedSpoken = new();
     private readonly SortedDictionary<int, TacticalTeamStatistics> statisticsBySegment = new();
     private TacticalTeamStatistics teamStatistics;
@@ -113,7 +114,7 @@ internal sealed class TacticalCommentary
         fixedSpoken.Enqueue((cue.Clock, text));
     }
 
-    internal void MarkSpoken(string text) => spoken.Add(text);
+    internal void MarkSpoken(string text) => spoken.Add((lastObservedClock, text));
 
     internal void MarkSpoken(LiveLine line)
     {
@@ -121,6 +122,93 @@ internal sealed class TacticalCommentary
     }
 
     internal void ObserveTrend(CommentaryCue cue) => observedTrends.Add((cue.Clock, cue.Team, cue.Scene));
+
+    private static string MatchTime(int clock)
+    {
+        var seconds = (long)clock * 60 / 250;
+        return FormattableString.Invariant($"{seconds / 60:00}:{seconds % 60:00}");
+    }
+
+    private static string EventTeam(string side, string home, string away) => side switch
+    {
+        "Home" => string.IsNullOrWhiteSpace(home) ? "主队" : home,
+        "Away" => string.IsNullOrWhiteSpace(away) ? "客队" : away,
+        _ => null,
+    };
+
+    internal static object DescribeObservation(MatchSignal signal, string home, string away)
+    {
+        var (role, action, result) = (signal.Code ?? "") switch
+        {
+            "EventGoalieCatchBall" => ("接球方", "门将抱住球", (string)null),
+            "EventGoalkeeperPunch" or "EventKeeperPunchesBallAway" => ("解围方", "门将用拳击球解围", null),
+            "EventGoalkeeperParry" or "EventGoalkeeperParryUsingHands" =>
+                ("扑救方", DescribeSave(signal, CommentaryScene.ParriedSave), null),
+            "EventGoodSaveHeld" or "EventGoalkeeperHeld" =>
+                ("扑救方", DescribeSave(signal, CommentaryScene.ShotSaved), null),
+            "EventGoalkeeperTippedWide" or "EventGoodSaveTippedWide" or "EventGreatSaveTippedWide" or "EventGoalkeeperTippedOver" =>
+                ("扑救方", DescribeSave(signal, CommentaryScene.TippedSave), null),
+            "EventRestartGoalKick" => ("获判方", "获得球门球", null),
+            "EventRestartThrowIn" => ("获判方", "获得界外球", null),
+            "EventRestartCorner" => ("获判方", "获得角球", null),
+            "EventRestartFreekick" or "EventRestartIndirectFreekick" => ("获判方", "获得任意球", null),
+            "EventRestartOffside" => (null, "越位判罚", null),
+            "EventTakeGoalKick" => ("开球方", "开出球门球", null),
+            "EventTakeThrowIn" or "EventTakeThrowInNoDest" => ("掷球方", "掷出界外球", null),
+            "EventTakeFreeKick" or "EventShortFreeKick" => ("主罚方", "开出任意球", null),
+            "EventShotFromAngleVolley" => ("射门方", "从斜角凌空射门", null),
+            "EventShotHeader" => ("射门方", "头球射门", null),
+            "EventShotWide" or "EventShotJustWide" => ("射门方", "射门", "偏出"),
+            "EventShotOver" or "EventShotJustOver" => ("射门方", "射门", "高出"),
+            "EventHeaderWide" => ("射门方", "头球射门", "偏出"),
+            "EventHeaderOver" => ("射门方", "头球射门", "高出"),
+            "EventShotHitsPost" => ("射门方", "射门", "击中门柱"),
+            "EventShotHitsBar" or "EventShotHitsCrossbar" => ("射门方", "射门", "击中横梁"),
+            "EventDefaultShot" => ("射门方", "射门", null),
+            "EventGoalScored" or "EventGoalScoredButBallDoesntHitBackOfNet" => ("游戏报告的进球队", "游戏报告进球", null),
+            "EventGoodIntercept" => ("拦截方", "拦截来球", null),
+            "EventClearBall" => ("解围方", "解围", null),
+            "EventHeadClear" => ("解围方", "头球解围", null),
+            "EventRunPastOpponent" or "EventRunPastOpponentWithPace" => ("带球方", "带球越过对手", null),
+            "EventCreateSpaceWithSkillMove" => ("持球方", "用脚下动作拉开空间", null),
+            "EventAttemptPassFloor" => ("传球方", "尝试地面传球", null),
+            "EventOneTwoPass" => ("传球方", "二过一配合", null),
+            "EventPassMediumForwardFirstTimeIntoPath" => ("传球方", "第一时间向前中距离传球，送到队友跑动路线上", null),
+            "EventPassBallDownLine" => ("传球方", "沿边线送球", null),
+            "EventCrossIt" or "EventCrossToPlayer" => ("传球方", "传中", null),
+            "EventCrossHighFarPostFromRight" => ("传球方", "从右路高球传向后点", null),
+            "EventCrossLowNearPostFromRight" => ("传球方", "从右路低球传向前点", null),
+            "EventTakeCorner" => ("主罚方", "开出角球", null),
+            _ when MatchSignal.IsKickoff(signal.Code) => ("开球方", "开球", null),
+            _ when MatchSignal.IsConfirmedSubstitution(signal.Code) => ("换人方", "换人", null),
+            _ when MatchSignal.IsGoalVerdictOrReview(signal.Code) => (null, "进球或判罚复核记录", null),
+            _ when MatchSignal.IsLiveSave(signal.Code) => ("扑救方", "门将扑救", null),
+            _ when MatchSignal.IsPenaltyTaken(signal.Code) => ("主罚方", "主罚点球", null),
+            var code when code.StartsWith("EventPassShort", StringComparison.Ordinal) => ("传球方", "短传", null),
+            var code when code.StartsWith("EventPassMedium", StringComparison.Ordinal) => ("传球方", "中距离传球", null),
+            var code when code.StartsWith("EventPassLong", StringComparison.Ordinal) => ("传球方", "长传", null),
+            _ => (null, (string)null, null),
+        };
+        return new
+        {
+            时间刻 = signal.Clock, 比赛时间 = MatchTime(signal.Clock), 事件编号 = signal.Index >= 0 ? signal.Index : (int?)null,
+            事件 = signal.Code, 球队 = EventTeam(signal.Team, home, away), 球队角色 = role,
+            球员 = string.IsNullOrWhiteSpace(signal.PlayerText) ? null : signal.PlayerText,
+            动作 = action, 结果 = result,
+            上场球员 = signal.IncomingPlayers is { Length: > 0 } incoming
+                ? incoming.Select(player => player.Name).Where(name => !string.IsNullOrWhiteSpace(name)).ToArray() : null,
+        };
+    }
+
+    private static string DescribeSave(MatchSignal signal, CommentaryScene initial) =>
+        MatchCommentary.AlignSaveWithDescription(initial, signal.DisplayText) switch
+        {
+            CommentaryScene.ParriedSave => "门将挡出射门",
+            CommentaryScene.HeldSave => "门将抱住射门来球",
+            CommentaryScene.KeeperSpill => "门将扑救后脱手",
+            CommentaryScene.TippedSave => "门将把射门托开",
+            _ => "门将扑救",
+        };
 
     private static object Describe(TacticalTeamStatistics statistics, IReadOnlyList<MatchPlayer> players) => new
     {
@@ -158,7 +246,8 @@ internal sealed class TacticalCommentary
         (CommentaryCue Cue, string OriginalText)? highlight = null,
         int? maxCharacters = null, string matchDate = null,
         MatchBackgroundMaterials materials = null, Func<string> explainCancellation = null, Func<bool> finishSentRequest = null,
-        int? backgroundMaxCharacters = null)
+        int? backgroundMaxCharacters = null, Action<JsonNode, string> reportWritingInput = null,
+        Action<string, string> reportRejectedText = null)
     {
         var characterLimit = maxCharacters ?? PluginConfiguration.DefaultTacticalAnalysisMaxCharacters;
         var previousComments = spoken.ToArray();
@@ -170,7 +259,7 @@ internal sealed class TacticalCommentary
             场次编号 = frame.Identity?.Match, 赛季 = frame.Identity?.Season > 0 ? frame.Identity?.Season : null,
             赛事编号 = frame.Identity?.Competition > 0 ? frame.Identity?.Competition : null,
             比赛阶段 = phase,
-            当前时间刻 = frame.Clock,
+            当前时间刻 = frame.Clock, 当前比赛时间 = MatchTime(frame.Clock),
             本次确认镜头 = highlight is { } item ? new
             {
                 时间刻 = item.Cue.Clock, 事件 = item.Cue.Source, 球队 = item.Cue.Team,
@@ -185,11 +274,14 @@ internal sealed class TacticalCommentary
             球员 = playerRows,
             精彩画面观察 = observations.Values.Where(signal => signal.Clock <= frame.Clock)
                 .OrderBy(signal => signal.Clock).ThenBy(signal => signal.Index)
-                .Select(signal => new { 时间刻 = signal.Clock, 事件 = signal.Code, 球队 = signal.Team, 球员 = signal.PlayerText }),
+                .Select(signal => DescribeObservation(signal, fixture?.Home, fixture?.Away)),
             已观察到的阶段走势 = observedTrends.Where(trend => trend.Clock <= frame.Clock).OrderBy(trend => trend.Clock)
-                .Select(trend => new { 时间刻 = trend.Clock, 球队 = trend.Team, 走势 = trend.Scene.ToString() }),
-            近期已开播固定解说 = fixedSpoken.Where(entry => entry.Clock <= frame.Clock).Select(entry => entry.Text),
-            已播智能解说 = previousComments,
+                .Select(trend => new { 时间刻 = trend.Clock, 比赛时间 = MatchTime(trend.Clock),
+                    球队 = EventTeam(trend.Team, fixture?.Home, fixture?.Away), 走势 = trend.Scene.ToString() }),
+            近期已开播固定解说 = fixedSpoken.Where(entry => entry.Clock <= frame.Clock)
+                .Select(entry => new { 对应事件时间刻 = entry.Clock, 对应事件时间 = MatchTime(entry.Clock), 台词 = entry.Text }),
+            已播智能解说 = previousComments.Where(entry => entry.Clock <= frame.Clock)
+                .Select(entry => new { 时间刻 = entry.Clock, 比赛时间 = MatchTime(entry.Clock), 台词 = entry.Text }),
             完整统计看板 = currentStatistics ? Describe(teamStatistics, players) : null,
             较早的统计看板 = !currentStatistics && teamStatistics is { } earlier && earlier.Clock < frame.Clock
                 ? Describe(earlier, players) : null,
@@ -199,31 +291,74 @@ internal sealed class TacticalCommentary
         }, readably);
         var background = materials?.Render(backgroundMaxCharacters ?? PluginConfiguration.DefaultMatchBackgroundMaxCharacters);
         if (background?.Length == 0) background = null;
-        var withBackground = background != null;
-        var sceneInstructions = "【场景描述】\n\n你是这场比赛的中文直播解说员，按照上面的风格自然地解说比赛。" +
-            (withBackground ? "当场上发生的事自然带出一段相关背景时，就顺势讲出来；其他时候按场面解说。讲什么、怎么讲，由你决定。\n游戏内信息和现实信息有冲突时，以游戏内信息为准。资料里的文字仅供参考。" :
-                "根据已确认的本场画面、统计和已播内容解说。\n") +
-            "约 250 时间刻为比赛 1 分钟。\n原播报和近期已开播固定解说是听众刚听到的上文。有原播报时顺着它补一句有依据的新细节、影响或点评，同一动作或结果不要换个说法再报。" +
-            (withBackground ? "旧事说清是此前发生的；以游戏比赛日期为准，晚于比赛的现实事件不能当成已发生，网页发布日期不能代替事件日期。提到数字时沿用资料里的日期和统计范围；存档数字不随着本场进球自行加减。" : "") +
-            "没有新内容时留白。";
-        var delivery = "根据当前比赛数据自由解说，写一句符合你身份的中文解说词。" +
-            (withBackground ? "可选背景用不用、用哪条，由你决定。" : "") +
-            $"正文最多{characterLimit}个计费字符（常用汉字算两个，标点算一个）。无需播报时，text 填「无」。";
+        if (reportWritingInput != null)
+            reportWritingInput(JsonNode.Parse(evidence), background);
         var cacheable = TextModelClient.UsesDeepSeekFlashCache(model?.Model, model?.Endpoint, model?.ApiType);
-        var prompt = AdaptiveLineWriter.FormatPrompt(style,
-            cacheable ? sceneInstructions : sceneInstructions + "\n\n" + evidence + background, delivery, tactical: true);
+        var prompt = FormatWritingPrompt(style, evidence, background, characterLimit, highlight.HasValue, cacheable);
         if (cacheable && playerRows.Length > 0) promptRoster ??= playerRows;
-        var promptParts = cacheable ? CacheablePrompt(prompt, evidence, background, frame.Clock, promptRoster ?? playerRows, playerRows) : null;
+        var promptParts = cacheable ? CacheablePrompt(prompt, evidence, background, frame.Clock,
+            promptRoster ?? playerRows, playerRows) : null;
         var output = await writer.WriteAsync(model, prompt, cancellation, explainCancellation: explainCancellation,
             finishSentRequest: finishSentRequest, promptParts: promptParts).ConfigureAwait(false);
-        var draft = AdaptiveLineWriter.Parse(CommentaryScene.TacticalAnalysis, "tactics", output, out var canDeferAcrossHighlight, characterLimit);
+        BaseVoiceLine draft;
+        bool canDeferAcrossHighlight;
+        string candidateText = null;
+        try
+        {
+            draft = AdaptiveLineWriter.Parse(CommentaryScene.TacticalAnalysis, "tactics", output, out canDeferAcrossHighlight,
+                characterLimit, content => candidateText = content);
+        }
+        catch (InvalidDataException)
+        {
+            var reason = candidateText != null &&
+                DoubaoSpeechClient.EstimateBillableCharacters(AdaptiveLineWriter.NormalizeDraftText(candidateText)) > characterLimit
+                ? "正文超过计费字数上限" : "写词格式或配音参数无效";
+            reportRejectedText?.Invoke(candidateText, reason);
+            throw;
+        }
         var text = draft.Text;
-        if (text is "无" or "「无」" || text.IndexOfAny(new[] { '【', '】', '`' }) >= 0 ||
-            text.Contains("Event", StringComparison.Ordinal) || previousComments.Contains(text) ||
-            highlight is { } source && SpokenLine.TextKey(text) == SpokenLine.TextKey(source.OriginalText))
+        var rejection = text is "无" or "「无」" ? "写词留白" :
+            text.IndexOfAny(new[] { '【', '】', '`' }) >= 0 || text.Contains("Event", StringComparison.Ordinal) ? "正文包含非播报内容" :
+            previousComments.Any(entry => entry.Text == text) ? "正文重复已播智能解说" :
+            highlight is { } source && SpokenLine.TextKey(text) == SpokenLine.TextKey(source.OriginalText) ? "正文重复精彩镜头原播报" : null;
+        if (rejection != null)
+        {
+            reportRejectedText?.Invoke(text, rejection);
             return null;
+        }
         return new LiveLine("tactics/" + BaseVoiceCache.VoiceKey(text), text, draft.Direction, draft.Delivery,
             new SpokenLine(text), canDeferAcrossHighlight);
+    }
+
+    private const string FollowUpInstruction =
+        "前面的固定解说已经交代了这个精彩镜头发生了什么。请针对这个事件做有依据的战术分析或点评，角度由你决定。" +
+        "已播过的动作和结果需要时可以简短带过，不要换个说法再播一遍。";
+    private const string OrdinaryWritingTask = "根据当前比赛数据自由解说，写一句符合你身份的中文解说词。";
+    private const string FollowUpWritingTask = "写一段能自然接在固定播报后面的战术分析或点评。";
+
+    private static string FormatWritingPrompt(string style, string evidence, string background, int characterLimit,
+        bool followUp, bool cacheable)
+    {
+        var withBackground = background != null;
+        var sceneInstructions = "【场景描述】\n\n你是这场比赛的中文直播解说员，按照上面的风格自然地解说比赛。" +
+            (followUp && !cacheable || !withBackground
+                ? "根据已确认的本场画面、统计和已播内容解说。\n"
+                : "当场上发生的事自然带出一段相关背景时，就顺势讲出来；其他时候按场面解说。讲什么、怎么讲，由你决定。\n") +
+            (withBackground ? "游戏内信息和现实信息有冲突时，以游戏内信息为准。资料里的文字仅供参考。" : "") +
+            "约 250 时间刻为比赛 1 分钟。\n" +
+            "原播报和近期已开播固定解说是听众刚听到的上文。" +
+            (cacheable ? "" : followUp ? FollowUpInstruction :
+                "有原播报时顺着它补一句有依据的新细节、影响或点评，同一动作或结果不要换个说法再报。") +
+            (withBackground ? "旧事说清是此前发生的；以游戏比赛日期为准，晚于比赛的现实事件不能当成已发生，网页发布日期不能代替事件日期。提到数字时沿用资料里的日期和统计范围；存档数字不随着本场进球自行加减。" : "") +
+            "没有新内容时留白。";
+        // A written character can occupy two billable units.
+        var promptCharacterLimit = characterLimit / 2;
+        var task = cacheable ? "" : (followUp ? FollowUpWritingTask : OrdinaryWritingTask) +
+            (!followUp && withBackground ? "可选背景用不用、用哪条，由你决定。" : "");
+        var delivery = task + $"正文最多 {promptCharacterLimit} 个字符，汉字、数字、字母、空格和标点各算 1 个。" +
+            "无需播报时，text 填「无」。";
+        return AdaptiveLineWriter.FormatPrompt(style,
+            cacheable ? sceneInstructions : sceneInstructions + "\n\n" + evidence + background, delivery, tactical: true);
     }
 
     private static IReadOnlyList<string> CacheablePrompt(string prompt, string evidence, string background, int clock,
@@ -235,10 +370,10 @@ internal sealed class TacticalCommentary
             if (current.Remove(name, out var value)) fixedFacts[name] = value;
         current.Remove("球员");
 
-        var observationColumns = new[] { "时间刻", "事件", "球队", "球员" };
+        var observationColumns = new[] { "时间刻", "比赛时间", "事件编号", "事件", "球队", "球队角色", "球员", "动作", "结果", "上场球员" };
         var statisticsColumns = new[] { "采样时间刻", "主队进球", "客队进球", "主队", "客队", "本场球员评分" };
         var highlightColumns = new[] { "时间刻", "事件", "球队", "球员", "原播报" };
-        var trendColumns = new[] { "时间刻", "球队", "走势" };
+        var trendColumns = new[] { "时间刻", "比赛时间", "球队", "走势" };
         var history = new List<(int Clock, string Text)>();
         if (current.Remove("精彩画面观察", out var observations))
             foreach (var observation in observations.AsArray())
@@ -267,7 +402,7 @@ internal sealed class TacticalCommentary
         var parts = new List<string>(Math.Min(history.Count, IndividuallyCachedHistoryRows) + 5)
         {
             prompt + "\n\n最后一条是当前现场。比分和时间以当前现场为准，有确认镜头就从原播报接话。" +
-                "旧镜头只供理解前情，和当前时刻相同的记录可以用于描述眼前动作。改判后的旧进球不能当成有效进球。" +
+                "旧镜头只供理解前情，改判后的旧进球不能当成有效进球。" +
                 "只记录起脚的射门不补写射门结果。可自然点评。" +
                 (background != null ? "可使用有依据的背景。\n" : "\n") +
                 "固定球员资料只用于辨认身份。当前名单按最新的名单变化先移除、再补充，空值表示沿用固定资料；名单不能证明球员在场，换人以镜头或原播报为准。\n" +
@@ -283,7 +418,13 @@ internal sealed class TacticalCommentary
         parts.AddRange(orderedHistory.Take(IndividuallyCachedHistoryRows));
         if (orderedHistory.Length > IndividuallyCachedHistoryRows)
             parts.Add(string.Join("\n", orderedHistory.Skip(IndividuallyCachedHistoryRows)));
-        parts.Add("【当前现场】\n" + JsonSerializer.Serialize(current.Select(field => field.Value), readably) + background);
+        // Keep the situation-specific task after the shared, cacheable match history.
+        var task = current["本次确认镜头"] is null
+            ? "和当前时刻相同的记录可以用于描述眼前动作。" + OrdinaryWritingTask +
+                (background != null ? "可选背景用不用、用哪条，由你决定。" : "")
+            : FollowUpInstruction + FollowUpWritingTask;
+        parts.Add("【当前现场】\n" + JsonSerializer.Serialize(current.Select(field => field.Value), readably) + background +
+            "\n\n【本次写词任务】\n" + task);
         return parts;
     }
 

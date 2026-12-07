@@ -9,14 +9,27 @@ internal static class TacticalCommentaryCheck
 {
     internal static async Task Run(ModelChoice testVoice, string speechResponse)
     {
-        var frame = new MatchSnapshot(1900, 0, 1, MatchMode.Highlights,
-            new[] { new MatchSignal(7, 1880, "EventDefaultShot", team: "Home", playerText: "亚马尔") });
+        var shot = new MatchSignal(7, 1880, "EventDefaultShot", team: "Home", playerText: "亚马尔");
+        var frame = new MatchSnapshot(1900, 0, 1, MatchMode.Highlights, new[] { shot });
         var data = new TacticalCommentary();
-        data.Observe(frame);
+        data.Observe(new MatchSnapshot(1900, 0, 1, MatchMode.Highlights,
+            new[]
+            {
+                shot,
+                new MatchSignal(8, 1890, "EventGoalieCatchBall", team: "Away"),
+                new MatchSignal(9, 1893, "EventRestartGoalKick", team: "Away"),
+                new MatchSignal(10, 1896, "EventTakeGoalKick", team: "Away"),
+                new MatchSignal(11, 1897, "EventGoalkeeperParryUsingHands", team: "Home"),
+                new MatchSignal(12, 1898, "EventGoalkeeperHeld", "The goalkeeper held it", team: "Home"),
+                new MatchSignal(13, 1899, "EventHeaderOver", team: "Away"),
+                new MatchSignal(14, 1899, "EventGoodSaveHeld", "The goalkeeper spilled it", team: "Home"),
+                new MatchSignal(15, 1899, "EventGoodSaveHeld", team: "Home"),
+            }));
         data.ObserveTrend(new CommentaryCue(CommentaryScene.RepeatedChances, "sample", 1885, 0) { Team = "Home" });
         var responseText = "巴塞罗那可以让亚马尔更早接球。";
         var speed = 1.12;
         var expectCurrentStatistics = true;
+        var verifiedInitialEvents = false;
         (int Clock, int AwayGoals)? expectedHistory = null;
         int? expectedEarlierSegment = 500;
         var withBackground = true;
@@ -30,8 +43,6 @@ internal static class TacticalCommentaryCheck
             var payload = await request.Content.ReadAsStringAsync();
             using var json = System.Text.Json.JsonDocument.Parse(payload);
             var prompt = json.RootElement.GetProperty("messages")[0].GetProperty("content").GetString();
-            if (!prompt.Contains("最多100个计费字符", StringComparison.Ordinal))
-                throw new InvalidDataException("A default tactical request must ask the writer for no more than 50 characters.");
             if (!prompt.Contains("canDeferAcrossHighlight"))
                 throw new InvalidDataException("The tactical writer must mark whether the unchanged line can follow another highlight.");
             if (!prompt.Contains("巴塞罗那") || !prompt.Contains("杜罗") || !prompt.Contains("EventDefaultShot") ||
@@ -46,7 +57,16 @@ internal static class TacticalCommentaryCheck
             if (factsAt < sceneAt || factsAt >= rulesAt || !prompt.AsSpan(sceneAt, factsAt - sceneAt).StartsWith(sceneOpening, StringComparison.Ordinal))
                 throw new InvalidDataException("Ordinary and highlight requests must introduce the live commentator before the match data.");
             var output = prompt[rulesAt..];
-            if (!output.Contains("正文最多100个计费字符") || !output.Contains("text：") || !output.Contains("direction：") ||
+            var scene = prompt[sceneAt..factsAt];
+            if (highlight.HasValue
+                ? !scene.Contains("战术分析或点评", StringComparison.Ordinal) ||
+                  !scene.Contains("不要换个说法再播一遍", StringComparison.Ordinal) ||
+                  !output.Contains("战术分析或点评", StringComparison.Ordinal) ||
+                  output.Contains("自由解说", StringComparison.Ordinal) || output.Contains("写一句", StringComparison.Ordinal)
+                : !output.Contains("根据当前比赛数据自由解说，写一句", StringComparison.Ordinal))
+                throw new InvalidDataException("Highlight follow-ups must request analysis without a one-sentence rule; ordinary commentary keeps its existing task.");
+            if (!output.Contains("正文最多 50 个字符，汉字、数字、字母、空格和标点各算 1 个。") || output.Contains("计费字符") ||
+                !output.Contains("text：") || !output.Contains("direction：") ||
                 !output.Contains("parameters：") || !output.Contains("canDeferAcrossHighlight：") || output.Contains("backgroundIds") ||
                 output.Contains("统计") || output.Contains("镜头或走势") || output.Contains("风格") || output.Contains("只用有依据") ||
                 output.Contains("一句自然") || output.Contains("点名") || output.Contains("猜测"))
@@ -55,6 +75,29 @@ internal static class TacticalCommentaryCheck
             if ((optional >= 0) != withBackground || withBackground && (!prompt.Contains("示例青年队") || !prompt.Contains(realSample.Text)))
                 throw new InvalidDataException("Optional prose must include available material without source numbers.");
             using var matchData = System.Text.Json.JsonDocument.Parse(prompt[(factsAt + 2)..(optional < 0 ? rulesAt : optional)]);
+            var events = matchData.RootElement.GetProperty("精彩画面观察");
+            if (!verifiedInitialEvents && (events.GetArrayLength() != 9 ||
+                !events[0].TryGetProperty("事件编号", out var shotIndex) || shotIndex.GetInt32() != 7 ||
+                events[0].GetProperty("比赛时间").GetString() != "07:31" ||
+                events[0].GetProperty("球队").GetString() != "巴塞罗那" ||
+                events[0].GetProperty("球队角色").GetString() != "射门方" ||
+                events[0].GetProperty("球员").GetString() != "亚马尔" ||
+                events[0].GetProperty("结果").ValueKind != System.Text.Json.JsonValueKind.Null ||
+                events[1].GetProperty("球队").GetString() != "瓦伦西亚" ||
+                events[1].GetProperty("球队角色").GetString() != "接球方" ||
+                events[1].GetProperty("球员").ValueKind != System.Text.Json.JsonValueKind.Null ||
+                events[1].GetProperty("动作").GetString() != "门将抱住球" ||
+                events[2].GetProperty("动作").GetString() != "获得球门球" ||
+                events[2].GetProperty("球队角色").GetString() != "获判方" ||
+                events[3].GetProperty("动作").GetString() != "开出球门球" ||
+                events[4].GetProperty("动作").GetString() != "门将挡出射门" ||
+                events[5].GetProperty("动作").GetString() != "门将抱住射门来球" ||
+                events[6].GetProperty("动作").GetString() != "头球射门" ||
+                events[6].GetProperty("结果").GetString() != "高出" ||
+                events[7].GetProperty("动作").GetString() != "门将扑救后脱手" ||
+                events[8].GetProperty("动作").GetString() != "门将扑救"))
+                throw new InvalidDataException("Observed actions must carry their own time, team role, actor and known result.");
+            verifiedInitialEvents = true;
             if ((matchData.RootElement.GetProperty("本次确认镜头").ValueKind == System.Text.Json.JsonValueKind.Object) != highlight.HasValue)
                 throw new InvalidDataException("Confirmed highlights must be passed in the match data.");
             var board = matchData.RootElement.GetProperty("完整统计看板");
@@ -102,10 +145,12 @@ internal static class TacticalCommentaryCheck
         {
             PlayerRatings = new Dictionary<int, double> { [1] = 7.3, [2] = 6.8, [99] = 9.9 },
         };
+        (string Text, string Reason) rejection = default;
         Task<LiveLine> Write() => data.WriteAsync(new TextModelClient(http), model, frame, "上半场",
             new FixtureDisplayNames("巴塞罗那", "瓦伦西亚", "示例赛事"),
             new[] { new MatchPlayer(1, "Home", "亚马尔"), new MatchPlayer(2, "Away", "杜罗"), new MatchPlayer(3, "Home", "替补") }, style: style, highlight: highlight, matchDate: "2026-10-10",
-            materials: withBackground ? new(savedSample.For("2026-10-10", new[] { new MatchPlayer(1, "Home", "亚马尔") }), new[] { realSample }) : null);
+            materials: withBackground ? new(savedSample.For("2026-10-10", new[] { new MatchPlayer(1, "Home", "亚马尔") }), new[] { realSample }) : null,
+            reportRejectedText: (text, reason) => rejection = (text, reason));
         data.ObserveStatistics(statistics with
         {
             Clock = 500,
@@ -163,6 +208,8 @@ internal static class TacticalCommentaryCheck
             throw new Exception("The shared delivery validation must reject invalid tactical speed.");
         }
         catch (InvalidDataException) { }
+        if (rejection != (responseText, "写词格式或配音参数无效"))
+            throw new InvalidDataException("A rejected delivery must still report the original generated text and the reason.");
         speed = 1.12;
         expectCurrentStatistics = false;
         expectedEarlierSegment = null;
@@ -205,7 +252,7 @@ internal static class TacticalCommentaryCheck
         if (unplayed?.LiveLine != line || !isolated.CanQueueTactical(3))
             throw new InvalidDataException("Selecting a tactical line without starting it must not consume the interval.");
         isolated.MarkPlaybackStarted(unplayed, 3);
-        if (isolated.CanQueueTactical(27.99) || !isolated.CanQueueTactical(28))
+        if (isolated.CanQueueTactical(28.99) || !isolated.CanQueueTactical(29))
             throw new InvalidDataException("The default tactical interval starts at actual opening.");
         var trendFrame = new MatchSnapshot(1910, 0, 0, MatchMode.Highlights,
             new[] { new MatchSignal(90, 1910, "EventSittingBack") });
@@ -237,8 +284,8 @@ internal static class TacticalCommentaryCheck
             if (!isolated.CanStartPreparedTactical(unplayed, 4))
                 throw new InvalidDataException("Rejected configuration must preserve the effective tactical interval.");
             LoadIntervals("""{"stateOfPlayIntervalSeconds":45}""");
-            if (isolated.CanStartPreparedTactical(unplayed, 27.99) || !isolated.CanStartPreparedTactical(unplayed, 28))
-                throw new InvalidDataException("Legacy configurations must keep a separate default of 25 tactical seconds.");
+            if (isolated.CanStartPreparedTactical(unplayed, 28.99) || !isolated.CanStartPreparedTactical(unplayed, 29))
+                throw new InvalidDataException("Legacy configurations missing the tactical interval must use the separate 26-second default.");
         }
         finally { File.Delete(configPath); }
 
@@ -287,6 +334,24 @@ internal static class TacticalCommentaryCheck
         if (!fastMatch.CanContinueTactical(startedCue, betweenHighlights, normalTacticalTiming: false) ||
             fastMatch.CanContinueTactical(startedCue, replay, normalTacticalTiming: false))
             throw new InvalidDataException("A started tactical line may finish in fast forward, but must stop for a replay.");
+        var halftime = new MatchSnapshot(12000, 0, 1, MatchMode.Idle,
+            new[] { new MatchSignal(4, 12000, "EventHalfTimeWhistle") });
+        if (fastMatch.CanContinueTactical(startedCue, halftime, normalTacticalTiming: true))
+            throw new InvalidDataException("The first confirmed halftime frame must preserve the existing tactical playback transition.");
+        var intervalMatch = new MatchCommentary();
+        intervalMatch.Observe(halftime, 3, false, _ => true);
+        var restart = new MatchSnapshot(12001, 0, 1, MatchMode.Highlights,
+            new[] { new MatchSignal(5, 12001, "EventKickOff") });
+        intervalMatch.Observe(restart, 4, false, _ => true);
+        var secondHalf = new MatchSnapshot(12600, 0, 1, MatchMode.Highlights, Array.Empty<MatchSignal>());
+        intervalMatch.QueueTactical(line, secondHalf, "下半场", 5);
+        var secondHalfCue = intervalMatch.Observe(secondHalf, 6, false, _ => true).Next
+            ?? throw new InvalidDataException("The next tactical sentence must be ready after halftime.");
+        intervalMatch.MarkPlaybackStarted(secondHalfCue, 6);
+        var staleInterval = new MatchSnapshot(12601, 0, 1, MatchMode.Idle,
+            new[] { new MatchSignal(6, 12000, "EventHalfTimeWhistle") });
+        if (!intervalMatch.CanContinueTactical(secondHalfCue, staleInterval, normalTacticalTiming: true))
+            throw new InvalidDataException("A late halftime notification must not stop a second-half sentence.");
         var fastHighlight = new MatchSnapshot(1920, 0, 1, MatchMode.Highlights,
             new[] { new MatchSignal(3, 1920, "EventShotHitsPost") }) { FastForwarding = true };
         var duringFastForward = fastMatch.Observe(fastHighlight, 2.2, true, _ => true);
@@ -453,10 +518,12 @@ internal static class TacticalCommentaryCheck
             if (fixedLine.Text.Length != 90)
                 throw new InvalidDataException("Fixed recordings must retain their original limit.");
 
-            foreach (var (configuration, expectedLimit, sendLimit) in new[]
+            File.WriteAllText(path, """{"tacticalAnalysisMaxBillableCharacters":120}""");
+            var local = PluginConfiguration.Load(path);
+            foreach (var (configuration, expectedLimit, promptLimit, sendLimit) in new[]
             {
-                (legacy, 100, 100), (configured, 182, 182),
-                (shorter, 24, 24), (configured, 182, 24),
+                (legacy, 100, 50, 100), (local, 120, 60, 120), (configured, 182, 91, 182),
+                (shorter, 24, 12, 24), (configured, 182, 91, 24),
             })
             {
                 var preparation = new TacticalPreparation();
@@ -471,8 +538,9 @@ internal static class TacticalCommentaryCheck
                     {
                         using var json = System.Text.Json.JsonDocument.Parse(await request.Content.ReadAsStringAsync());
                         var prompt = json.RootElement.GetProperty("messages")[0].GetProperty("content").GetString();
-                        if (!prompt.Contains($"最多{expectedLimit}个计费字符", StringComparison.Ordinal))
-                            throw new InvalidOperationException("The tactical request must carry the loaded character limit.");
+                        if (!prompt.Contains($"正文最多 {promptLimit} 个字符", StringComparison.Ordinal) ||
+                            prompt.Contains("计费字符", StringComparison.Ordinal))
+                            throw new InvalidOperationException("The tactical request must express the converted limit in ordinary characters.");
                         var jsonReply = System.Text.Json.JsonSerializer.Serialize(
                             new { choices = new[] { new { message = new { content = Reply(await responseText.Task) } } } });
                         return new HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = new StringContent(jsonReply) };

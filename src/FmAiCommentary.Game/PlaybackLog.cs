@@ -1,9 +1,11 @@
 using System;
-using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text;
+using System.Text.Encodings.Web;
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
@@ -15,6 +17,15 @@ internal sealed class PlaybackLog
     internal const int CapacityBytes = 32 * 1024 * 1024;
     private const string Rollover = "较早日志已按容量上限淘汰。";
     private const string TimestampSeparator = " | ";
+    internal const string EvidencePrefix = "重放证据：";
+    internal static readonly JsonSerializerOptions EvidenceJson = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+    };
+    private static readonly Regex PrivateProperty = new(
+        @"^(?:authorization|bearer|api[-_ ]?key|access[-_ ]?token|client[-_ ]?secret|密钥|令牌)$",
+        RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
     private static readonly Regex PrivateField = new(
         @"(?i)://|\\|[a-z]:/|/(?:users|home|tmp|mnt|var|private)/|(?:authorization|bearer|api[-_ ]?key|access[-_ ]?token|client[-_ ]?secret)\s*[""':=： ]|(?:密钥|令牌)\s*[:=：]",
         RegexOptions.CultureInvariant);
@@ -37,39 +48,146 @@ internal sealed class PlaybackLog
     private readonly string path;
     private readonly Action<string> warn;
     private readonly int maxBytes;
+    private readonly MatchLogArchive archive;
+    private readonly Dictionary<Guid, int> droppedMatchEntries = new();
+    private readonly Dictionary<Guid, int> matchActivities = new();
+    private readonly Dictionary<Guid, (double Second, bool Complete, string Reason)> pendingMatchEnds = new();
+    private readonly HashSet<Guid> queuedMatchEnds = new();
     private readonly TimeSpan writeRetry;
     private readonly int pendingLimit;
     private readonly object fileGate = new();
-    private DateTimeOffset retryAt;
+    private readonly CancellationTokenSource shutdownRetry = new();
+    private readonly LogFileAppend fileAppend = new();
+    private const int SnapshotWaitSeconds = 5;
+    private const int PendingSnapshotLimit = 8;
     private int unwritten;
     private readonly object submissionGate = new();
-    private readonly ConcurrentQueue<(string Message, TaskCompletionSource<string[]> Snapshot, int Entries)> pending = new();
-    private int pendingCount, dropped, draining;
+    private sealed record Evidence(Guid Match, long Order, double Second, string Kind, object Data, bool? Complete = null);
+    private sealed record QueuedRecord(string Message, TaskCompletionSource<string[]> Snapshot, int Entries,
+        Evidence Evidence, bool CountsTowardLimit, bool GapNotice = false, bool SealedOnly = false);
+    private readonly LinkedList<QueuedRecord> pending = new();
+    private int pendingCount, dropped, draining, pendingSnapshots, queuedGapNotices;
+    private bool abandonedAtExit;
+    private long evidenceOrder;
 
     internal PlaybackLog(string path, Action<string> warn, int maxBytes = CapacityBytes, TimeSpan? writeRetry = null,
-        int pendingLimit = 4096)
+        int pendingLimit = 4096, bool wholeMatches = false)
     {
         this.path = path;
         this.warn = warn;
         this.maxBytes = maxBytes;
         this.writeRetry = writeRetry ?? TimeSpan.FromSeconds(2);
         this.pendingLimit = pendingLimit;
+        if (wholeMatches)
+            archive = new MatchLogArchive(path, maxBytes, warn, fileAppend);
     }
 
-    internal void Enqueue(string message)
+    internal void Enqueue(string message) => EnqueueMessage(SingleLine(message));
+
+    internal void EnqueueEvidence(Guid match, double second, string kind, object data) =>
+        EnqueueMessage(EvidencePrefix, match, second, kind, data);
+
+    internal IDisposable TrackMatchActivity(Guid match)
     {
-        var line = $"{DateTimeOffset.UtcNow:O}{TimestampSeparator}{SingleLine(message)}";
+        lock (submissionGate)
+            matchActivities[match] = matchActivities.GetValueOrDefault(match) + 1;
+        return new MatchActivity(() => FinishActivity(match));
+    }
+
+    internal void FinishMatch(Guid match, double second, bool complete, string reason)
+    {
         lock (submissionGate)
         {
-            if (Volatile.Read(ref pendingCount) < pendingLimit)
+            if (matchActivities.ContainsKey(match))
+                pendingMatchEnds[match] = (second, complete, reason);
+            else
+                EnqueueMessage(EvidencePrefix, match, second, "match-end", new { complete, reason }, complete);
+        }
+    }
+
+    private void FinishActivity(Guid match)
+    {
+        lock (submissionGate)
+        {
+            if (matchActivities[match] > 1)
+                matchActivities[match]--;
+            else
+            {
+                matchActivities.Remove(match);
+                if (pendingMatchEnds.Remove(match, out var end))
+                    FinishMatch(match, end.Second, end.Complete, end.Reason);
+            }
+        }
+    }
+
+    private sealed class MatchActivity : IDisposable
+    {
+        private Action onClose;
+        internal MatchActivity(Action close) => onClose = close;
+        public void Dispose() => Interlocked.Exchange(ref onClose, null)?.Invoke();
+    }
+
+    internal void EnqueueMatchText(Guid match, string message) => EnqueueMessage(SingleLine(message), match);
+
+    private void EnqueueMessage(string message, Guid match = default, double second = 0, string kind = null, object data = null,
+        bool? complete = null)
+    {
+        var utc = DateTimeOffset.UtcNow;
+        lock (submissionGate)
+        {
+            if (complete.HasValue && !queuedMatchEnds.Add(match))
+                return;
+            if (complete.HasValue || pendingCount < pendingLimit)
             {
                 QueueDropNotice();
-                QueueLine(line);
+                var evidence = kind == null && match == Guid.Empty ? null :
+                    new Evidence(match, ++evidenceOrder, second, kind, data, complete);
+                QueueLine($"{utc:O}{TimestampSeparator}{message}", evidence: evidence, countsTowardLimit: !complete.HasValue);
             }
+            else if (archive != null && match != Guid.Empty)
+                droppedMatchEntries[match] = droppedMatchEntries.GetValueOrDefault(match) + 1;
             else
                 dropped++;
         }
         StartDrain();
+    }
+
+    private void WriteEvidence(string prefix, Evidence evidence)
+    {
+        if (evidence.Kind == null)
+        {
+            Write(prefix, match: evidence.Match);
+            return;
+        }
+        var record = new JsonObject
+        {
+            ["version"] = 1, ["match"] = evidence.Match, ["order"] = evidence.Order,
+            ["second"] = evidence.Second, ["kind"] = evidence.Kind,
+        };
+        try
+        {
+            record["data"] = JsonSerializer.SerializeToNode(evidence.Data, EvidenceJson);
+            var complete = evidence.Complete;
+            if (archive != null && complete == true && !archive.CanFinish(evidence.Match))
+            {
+                complete = false;
+                record["data"]["complete"] = false;
+                record["data"]["reason"] = "比赛日志缺少起止记录或部分内容";
+            }
+            RemovePrivateEvidence(record);
+            Write(prefix + record.ToJsonString(EvidenceJson), alreadyFiltered: true,
+                match: evidence.Match, complete: complete, gap: evidence.Kind == "capture-gap", kind: evidence.Kind);
+        }
+        catch (Exception error) when (error is JsonException or NotSupportedException or ArgumentException or InvalidOperationException)
+        {
+            // Keep the field and ordering gap attached to the match without writing the failed payload.
+            record.Remove("data");
+            record["error"] = error.GetType().Name;
+            if (!double.IsFinite(evidence.Second))
+                record.Remove("second");
+            Write(prefix + record.ToJsonString(EvidenceJson), alreadyFiltered: true,
+                match: evidence.Match, complete: evidence.Complete.HasValue ? false : null, gap: true, kind: evidence.Kind);
+        }
     }
 
     internal static string NewExportFileName() => $"解说诊断-{DateTime.Now:yyyy-MM-dd-HHmmss-fff}-{Guid.NewGuid().ToString("N")[..8]}.log";
@@ -80,12 +198,25 @@ internal sealed class PlaybackLog
         if (Path.GetFileName(requestedName) != requestedName || !requestedName.EndsWith(".log", StringComparison.OrdinalIgnoreCase))
             throw new ArgumentException("诊断日志文件名无效。", nameof(fileName));
         var request = new TaskCompletionSource<string[]>(TaskCreationOptions.RunContinuationsAsynchronously);
+        LinkedListNode<QueuedRecord> snapshot;
         lock (submissionGate)
         {
-            QueueDropNotice();
-            pending.Enqueue((null, request, 0));
+            if (pendingSnapshots >= PendingSnapshotLimit)
+                throw new IOException("已有诊断日志正在等待导出，请在写入恢复后再试。");
+            var newGapNotices = droppedMatchEntries.Count + (dropped > 0 ? 1 : 0);
+            var sealedOnly = newGapNotices > 0 && queuedGapNotices + newGapNotices > pendingLimit;
+            if (!sealedOnly)
+                QueueDropNotice();
+            pendingSnapshots++;
+            snapshot = pending.AddLast(new QueuedRecord(null, request, 0, null, false, SealedOnly: sealedOnly));
         }
         StartDrain();
+        if (snapshot.Value.SealedOnly ||
+            await Task.WhenAny(request.Task, Task.Delay(TimeSpan.FromSeconds(SnapshotWaitSeconds))).ConfigureAwait(false) != request.Task)
+        {
+            await Task.Run(() => ReadSnapshot(request, sealedOnly: true)).ConfigureAwait(false);
+            RemovePending(snapshot);
+        }
         var source = await request.Task.ConfigureAwait(false);
         return await Task.Run(() => SaveExport(directory, requestedName, source)).ConfigureAwait(false);
     }
@@ -96,120 +227,207 @@ internal sealed class PlaybackLog
             _ = Task.Run(Drain);
     }
 
-    private void Drain()
+    private async Task Drain()
     {
+        var writeBlocked = false;
         try
         {
             do
             {
-                while (pending.TryDequeue(out var item))
+                while (FirstPending() is { } node)
                 {
+                    var item = node.Value;
                     if (item.Snapshot != null)
                     {
-                        ReadSnapshot(item.Snapshot);
+                        ReadSnapshot(item.Snapshot, item.SealedOnly);
+                        RemovePending(node);
                         continue;
                     }
-                    Interlocked.Decrement(ref pendingCount);
-                    Write(item.Message, includeMetadata: true, item.Entries);
+
+                    try
+                    {
+                        lock (fileGate)
+                        {
+                            if (item.Evidence != null)
+                                WriteEvidence(item.Message, item.Evidence);
+                            else
+                                Write(item.Message);
+                        }
+                        writeBlocked = false;
+                    }
+                    catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+                    {
+                        if (!writeBlocked)
+                        {
+                            warn($"{DateTimeOffset.Now:O} 无法写入播报日志，步骤 {item.Evidence?.Kind ?? "文字记录"}，" +
+                                $"{error.GetType().Name}，系统错误码 {error.HResult & 0xffff}。");
+                            writeBlocked = true;
+                        }
+                        if (writeRetry > TimeSpan.Zero && !shutdownRetry.IsCancellationRequested)
+                        {
+                            try { await Task.Delay(writeRetry, shutdownRetry.Token).ConfigureAwait(false); }
+                            catch (OperationCanceledException) { }
+                            continue;
+                        }
+                        abandonedAtExit |= shutdownRetry.IsCancellationRequested;
+                        lock (fileGate)
+                        {
+                            if (archive != null && item.Evidence is { } evidence && evidence.Match != Guid.Empty)
+                                archive.MarkWriteFailure(evidence.Match, item.Entries);
+                            else
+                                unwritten += item.Entries;
+                        }
+                    }
+
+                    RemovePending(node);
                 }
                 lock (submissionGate)
                     QueueDropNotice();
-            } while (!pending.IsEmpty);
+            } while (FirstPending() != null);
         }
         finally
         {
             Volatile.Write(ref draining, 0);
-            lock (submissionGate)
-                QueueDropNotice();
-            if (!pending.IsEmpty)
+            if (FirstPending() != null)
                 StartDrain();
         }
     }
 
-    private void QueueLine(string line, int entries = 1)
+    private LinkedListNode<QueuedRecord> FirstPending()
     {
-        Interlocked.Increment(ref pendingCount);
-        pending.Enqueue((line, null, entries));
+        lock (submissionGate)
+            return pending.First;
+    }
+
+    private void RemovePending(LinkedListNode<QueuedRecord> node)
+    {
+        lock (submissionGate)
+        {
+            if (node.List == null)
+                return;
+            pending.Remove(node);
+            if (node.Value.Snapshot != null)
+                pendingSnapshots--;
+            if (node.Value.CountsTowardLimit)
+                pendingCount--;
+            if (node.Value.GapNotice)
+                queuedGapNotices--;
+            if (node.Value.Evidence is { Complete: not null } terminal)
+                queuedMatchEnds.Remove(terminal.Match);
+        }
+    }
+
+    private void QueueLine(string line, int entries = 1, Evidence evidence = null, bool countsTowardLimit = false,
+        bool gapNotice = false)
+    {
+        if (countsTowardLimit)
+            pendingCount++;
+        if (gapNotice)
+            queuedGapNotices++;
+        pending.AddLast(new QueuedRecord(line, null, entries, evidence, countsTowardLimit, gapNotice));
     }
 
     private void QueueDropNotice()
     {
-        if (dropped == 0)
-            return;
-        QueueLine($"日志暂存已满，遗漏 {dropped} 条记录。", dropped);
-        dropped = 0;
+        if (dropped > 0)
+        {
+            QueueLine($"日志暂存已满，遗漏 {dropped} 条记录。", dropped, gapNotice: true);
+            dropped = 0;
+        }
+        foreach (var (match, count) in droppedMatchEntries)
+        {
+            var evidence = new Evidence(match, ++evidenceOrder, 0, "capture-gap", new { count, reason = "日志暂存已满" });
+            QueueLine($"{DateTimeOffset.UtcNow:O}{TimestampSeparator}{EvidencePrefix}", entries: count, evidence: evidence, gapNotice: true);
+        }
+        droppedMatchEntries.Clear();
     }
 
-    private void ReadSnapshot(TaskCompletionSource<string[]> completion)
+    private void ReadSnapshot(TaskCompletionSource<string[]> completion, bool sealedOnly = false)
     {
         try
         {
             lock (fileGate)
             {
-                // Verify access with the read itself. File.Exists would hide permission failures.
+                // Until this request completes, the writer cannot move past its position in the queue.
+                if (completion.Task.IsCompleted)
+                    return;
                 string[] lines;
-                try { lines = File.ReadAllLines(path); }
-                catch (FileNotFoundException) { lines = Array.Empty<string>(); }
+                if (sealedOnly)
+                {
+                    lines = (archive?.ReadSnapshot(sealedOnly: true) ?? Enumerable.Empty<string>())
+                        .Prepend("当前日志写入受阻，尚未写完，此次只导出已封存的比赛。").ToArray();
+                }
+                else
+                {
+                    // Verify access with the read itself. File.Exists would hide permission failures.
+                    try { lines = File.ReadAllLines(path); }
+                    catch (FileNotFoundException) { lines = Array.Empty<string>(); }
+                    if (archive != null)
+                        lines = lines.Concat(archive.ReadSnapshot()).ToArray();
+                }
                 if (unwritten > 0)
                     lines = lines.Append($"当前日志写入受阻，已知遗漏 {unwritten} 条记录。").ToArray();
-                completion.SetResult(lines);
+                completion.TrySetResult(lines);
             }
         }
         catch (Exception error)
         {
-            completion.SetException(error);
+            completion.TrySetException(error);
         }
     }
 
-    internal bool TryFlush(TimeSpan timeout) =>
-        SpinWait.SpinUntil(() => pending.IsEmpty && Volatile.Read(ref draining) == 0, timeout);
-
-    internal void Write(string message) => Write(message, includeMetadata: false);
-
-    private void Write(string message, bool includeMetadata, int entries = 1)
+    internal bool TryFlush(TimeSpan timeout, bool exiting = false)
     {
-        lock (fileGate)
+        if (exiting)
+            shutdownRetry.CancelAfter(TimeSpan.FromTicks(timeout.Ticks / 2));
+        var drained = SpinWait.SpinUntil(() => Volatile.Read(ref draining) == 0 && FirstPending() == null, timeout);
+        if (exiting && drained)
         {
-            if (DateTimeOffset.UtcNow < retryAt)
-            {
-                unwritten += entries;
-                return;
-            }
-            try
-            {
-                var safe = includeMetadata ? WithoutPrivateFields(message) : message;
-                if (unwritten > 0)
-                {
-                    Append($"日志恢复，写入故障期间遗漏 {unwritten} 条记录。", includeMetadata);
-                    unwritten = 0;
-                }
-                Append(safe, includeMetadata);
-            }
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
-            {
-                var firstFailure = unwritten == 0;
-                unwritten += entries;
-                retryAt = DateTimeOffset.UtcNow + writeRetry;
-                if (firstFailure)
-                    warn("无法写入本场播报日志，解说继续运行。");
-            }
+            lock (fileGate)
+                archive?.ReleaseActiveMatches();
         }
+        return drained && (!exiting || !abandonedAtExit);
     }
 
-    private void Append(string message, bool includeMetadata)
+    private void Write(string message, bool alreadyFiltered = false,
+        Guid match = default, bool? complete = null, bool gap = false, string kind = null)
+    {
+        var whole = archive != null && match != Guid.Empty;
+        if (whole && archive.IsSealed(match))
+            return;
+        if (whole && gap)
+            archive.MarkGap(match);
+        archive?.FlushIndex();
+        var safe = alreadyFiltered ? message : WithoutPrivateFields(message);
+        if (unwritten > 0)
+        {
+            Append($"日志恢复，写入故障期间遗漏 {unwritten} 条记录。");
+            unwritten = 0;
+        }
+        if (whole)
+        {
+            if (!archive.Append(match, safe, kind, complete))
+                Append($"{DateTimeOffset.UtcNow:O}{TimestampSeparator}比赛日志已封存，跳过迟到记录，场次 {match:N}。");
+        }
+        else
+            Append(safe);
+    }
+
+    private void Append(string message)
     {
         var line = message + Environment.NewLine;
         var lineBytes = Encoding.UTF8.GetByteCount(line);
         if (lineBytes > maxBytes)
             return;
+        fileAppend.Repair(path);
         var file = new FileInfo(path);
         if (file.Exists && file.Length + lineBytes > maxBytes)
-            KeepRecentLines(line, lineBytes, includeMetadata);
+            KeepRecentLines(line, lineBytes);
         else
-            File.AppendAllText(path, line);
+            fileAppend.Write(path, line);
     }
 
-    private void KeepRecentLines(string line, int lineBytes, bool includeMetadata)
+    private void KeepRecentLines(string line, int lineBytes)
     {
         var temporary = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(path)), Path.GetRandomFileName());
         var existing = File.ReadAllLines(path);
@@ -218,7 +436,7 @@ internal sealed class PlaybackLog
         while (start > 0 && ByteCount(existing[start - 1]) <= keepBytes)
             keepBytes -= ByteCount(existing[--start]);
 
-        var headers = includeMetadata && start > 0
+        var headers = start > 0
             ? HeadersForRetainedMatches(existing, start, line)
             : Array.Empty<string>();
         var metadataBudget = Math.Min(keepBytes + maxBytes / 5, maxBytes - lineBytes);
@@ -242,7 +460,7 @@ internal sealed class PlaybackLog
                 }
                 if (currentFixture != null) compacted.WriteLine(currentFixture);
                 foreach (var previous in existing.Skip(start))
-                    if (!includeMetadata || previous != Rollover) compacted.WriteLine(previous);
+                    if (previous != Rollover) compacted.WriteLine(previous);
                 compacted.Write(line);
             }
             File.Move(temporary, path, overwrite: true);
@@ -286,8 +504,51 @@ internal sealed class PlaybackLog
 
     private static int ByteCount(string line) => Encoding.UTF8.GetByteCount(line) + Environment.NewLine.Length;
 
+    internal static string ShareableText(string text) => text == null ? null :
+        text.Contains("［已隐藏］", StringComparison.Ordinal) || PrivateField.IsMatch(text) ? "未取得（含隐私字段）" : text;
+
+    private static void RemovePrivateEvidence(JsonNode value)
+    {
+        if (value is JsonObject fields)
+        {
+            foreach (var (name, child) in fields.ToArray())
+            {
+                if (PrivateProperty.IsMatch(name))
+                    fields[name] = "未取得（含隐私字段）";
+                else if (child is JsonValue scalar && scalar.TryGetValue<string>(out var text))
+                    fields[name] = ShareableText(text);
+                else
+                    RemovePrivateEvidence(child);
+            }
+        }
+        else if (value is JsonArray values)
+        {
+            for (var i = 0; i < values.Count; i++)
+                if (values[i] is JsonValue scalar && scalar.TryGetValue<string>(out var text))
+                    values[i] = ShareableText(text);
+                else
+                    RemovePrivateEvidence(values[i]);
+        }
+    }
+
     private static string WithoutPrivateFields(string record)
     {
+        var offset = record.IndexOf(TimestampSeparator, StringComparison.Ordinal) + TimestampSeparator.Length;
+        if (offset >= TimestampSeparator.Length && record.AsSpan(offset).StartsWith(EvidencePrefix.AsSpan(), StringComparison.Ordinal))
+        {
+            var payload = offset + EvidencePrefix.Length;
+            try
+            {
+                var evidence = JsonNode.Parse(record[payload..]);
+                if (evidence is JsonObject)
+                {
+                    RemovePrivateEvidence(evidence);
+                    return record[..payload] + evidence.ToJsonString(EvidenceJson);
+                }
+            }
+            catch (JsonException) { }
+            return record[..offset] + "重放证据无法读取，已省略。";
+        }
         if (!record.Contains("［已隐藏］", StringComparison.Ordinal) && !PrivateField.IsMatch(record))
             return record;
         var separator = record.IndexOf(TimestampSeparator, StringComparison.Ordinal);
@@ -313,7 +574,9 @@ internal sealed class PlaybackLog
             if (separator > 0 && DateTimeOffset.TryParseExact(timestamp, "O", null,
                     System.Globalization.DateTimeStyles.None, out _))
                 lines.Add(WithoutPrivateFields(line));
-            else if (line == Rollover || line.StartsWith("日志恢复，", StringComparison.Ordinal) ||
+            else if (line == Rollover || line.StartsWith("比赛日志状态：", StringComparison.Ordinal) ||
+                line.StartsWith("整场日志", StringComparison.Ordinal) || line.StartsWith("比赛日志写入缺口：", StringComparison.Ordinal) ||
+                line.StartsWith("日志恢复，", StringComparison.Ordinal) ||
                 line.StartsWith("日志暂存已满，", StringComparison.Ordinal) ||
                 line.StartsWith("当前日志写入受阻，", StringComparison.Ordinal) ||
                 LegacyEvent.IsMatch(line) || LegacyState.IsMatch(line) || LegacyMetadata.IsMatch(line))
@@ -369,4 +632,36 @@ internal sealed class PlaybackLog
     }
 
     private static string SingleLine(string message) => message.Replace('\r', ' ').Replace('\n', ' ').Replace('\t', ' ');
+}
+
+internal sealed class LogFileAppend
+{
+    private readonly Dictionary<string, long> interruptedAppends = new();
+
+    internal void Repair(string path)
+    {
+        if (!interruptedAppends.TryGetValue(path, out var length))
+            return;
+        using var file = File.Open(path, FileMode.Open, FileAccess.Write, FileShare.Read | FileShare.Delete);
+        file.SetLength(length);
+        interruptedAppends.Remove(path);
+    }
+
+    internal void Write(string path, string line)
+    {
+        Repair(path);
+        var bytes = Encoding.UTF8.GetBytes(line);
+        using var file = new FileStream(path, FileMode.OpenOrCreate, FileAccess.Write, FileShare.Read | FileShare.Delete, bufferSize: 1);
+        var length = file.Seek(0, SeekOrigin.End);
+        try
+        {
+            file.Write(bytes);
+        }
+        catch (IOException)
+        {
+            // Remove any partially written bytes before retrying or sealing this file.
+            interruptedAppends[path] = length;
+            throw;
+        }
+    }
 }

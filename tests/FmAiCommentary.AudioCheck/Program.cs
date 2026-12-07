@@ -19,6 +19,13 @@ if (args.SequenceEqual(new[] { "--check-cache-prompt-order" }))
     return;
 }
 
+if (args.Length > 0 && args[0] == "--match-log-replay")
+{
+    Console.OutputEncoding = Encoding.UTF8;
+    Environment.ExitCode = MatchLogReplayCommand.Run(args[1..], Console.Out, Console.Error);
+    return;
+}
+
 if (args.Length == 1 && args[0] is "--cache-replay-samples" or "--cache-replay-samples-optimized" or "--cache-replay-native-background" or "--cache-replay-fixture-switch")
 {
     await CacheReplaySamples.Run(args[0] != "--cache-replay-samples",
@@ -31,6 +38,18 @@ if (args.Length == 2 && args[0] is "--check-cache-replay-replies" or "--check-ca
 {
     await CacheReplaySamples.CheckReplies(args[1], args[0] == "--check-cache-background-preservation",
         fixtureSwitch: args[0] == "--check-cache-fixture-switch-replies");
+    return;
+}
+
+if (args.SequenceEqual(new[] { "--check-match-log-diagnosis" }))
+{
+    await MatchLogDiagnosisCheck.Run();
+    return;
+}
+
+if (args.SequenceEqual(new[] { "--check-match-log-replay" }))
+{
+    await MatchLogReplayCheck.Run();
     return;
 }
 
@@ -1157,9 +1176,9 @@ match.Observe(new MatchSnapshot(4000, 0, 0, MatchMode.Highlights,
     new[] { new MatchSignal(1, 4000, "EventRefereeCallsPlayerOver") }), 0, false, _ => true);
 var sendingOff = match.Observe(new MatchSnapshot(4001, 0, 0, MatchMode.Highlights,
     new[] { new MatchSignal(2, 4001, "EventSentOffForProfessionalFoul") }), 1, true, _ => true);
-if (sendingOff.Next?.Scene != CommentaryScene.RefereeRedAfterWarning || !sendingOff.StopCurrent ||
+if (sendingOff.Next?.Scene != CommentaryScene.RefereeRedAfterWarning || sendingOff.StopCurrent ||
     sendingOff.Next.AudioPosition != "redcard/early")
-    throw new InvalidDataException("The early sending-off did not stop the preceding commentary or preserve its audio position.");
+    throw new InvalidDataException("The early sending-off must select a replacement without stopping the current clip before it is playable.");
 if (match.Observe(new MatchSnapshot(4002, 0, 0, MatchMode.Highlights,
     new[] { new MatchSignal(3, 4002, "EventPassShortForward") }), 4.99, false, _ => true).Next != null ||
     match.Observe(new MatchSnapshot(4003, 0, 0, MatchMode.Highlights,
@@ -1580,8 +1599,9 @@ for (var i = 0; i < 8; i++)
 }
 var brokenMove = new MatchSnapshot(990, 0, 0, MatchMode.Highlights,
     new[] { new MatchSignal(8, 990, "EventGoodIntercept", team: "Away") });
-if (match.Observe(brokenMove, 7.5, true, _ => true).Next?.Scene != CommentaryScene.PassInterceptedSequence)
-    throw new InvalidDataException("A pass sequence continued after an interception broke the move.");
+var interception = match.Observe(brokenMove, 7.5, true, _ => true);
+if (interception.Next != null || interception.StopCurrent || interception.FadeCurrent)
+    throw new InvalidDataException("An ordinary interception must let the already started pass sequence finish.");
 
 var stoppageCases = new[]
 {
@@ -2156,9 +2176,9 @@ ObserveKick("EventTakePenalty", 30001, "Home");
 var scoredWhilePreparing = new MatchSnapshot(30002, 1, 1, MatchMode.Idle,
     new[] { new MatchSignal(2, 30002, "EventShootoutScored") });
 var resultHold = match.Observe(scoredWhilePreparing, 30002, true, _ => true);
-if (resultHold.Next != null || !resultHold.StopCurrent ||
-    match.Observe(scoredWhilePreparing, 30002.19, false, _ => true).Next != null ||
-    match.Observe(scoredWhilePreparing, 30002.2, false, _ => true).Next?.Scene != CommentaryScene.ShootoutScored ||
+if (resultHold.Next != null || resultHold.StopCurrent ||
+    match.Observe(scoredWhilePreparing, 30002.19, true, _ => true).Next != null ||
+    match.Observe(scoredWhilePreparing, 30002.2, true, _ => true).Next?.Scene != CommentaryScene.ShootoutScored ||
     match.Observe(new MatchSnapshot(30002, 1, 1, MatchMode.Idle,
             new[] { new MatchSignal(3, 30002, "EventShootoutScoredComment") }), 30002.21, false, _ => true)
         .Next != null ||
@@ -2170,7 +2190,7 @@ ObserveKick("EventTakePenalty", 30001, "Home");
 match.Observe(scoredWhilePreparing, 30002, true, _ => true);
 var confirmedWinner = new MatchSnapshot(30003, 1, 1, MatchMode.Idle,
     new[] { new MatchSignal(4, 30003, "EventWinTheShootout") });
-if (match.Observe(confirmedWinner, 30002.1, false, _ => true).Next?.Scene != CommentaryScene.ShootoutWon ||
+if (match.Observe(confirmedWinner, 30002.1, true, _ => true).Next?.Scene != CommentaryScene.ShootoutWon ||
     match.Observe(confirmedWinner, 30002.5, false, _ => true).Next != null)
     throw new InvalidDataException("A finished shootout replayed an earlier result after the winner.");
 match.Reset();
@@ -3543,7 +3563,9 @@ using (var draftHttp = new System.Net.Http.HttpClient(new TestHttpHandler(async 
         !prompt[outputAt..].Contains("把【场景描述】中给出的关键动作和有辨识度的细节写进正文", StringComparison.Ordinal) ||
         prompt.Contains("当前镜头", StringComparison.Ordinal) ||
         prompt.Contains("ImportantChallenge", StringComparison.Ordinal) ||
-        previousAt >= 0 && (previousAt <= sceneAt || outputAt <= previousAt))
+        previousAt >= 0 ||
+        prompt.Contains("这一下拼得真凶！", StringComparison.Ordinal) ||
+        prompt.Contains("双方都没让，这球争得够激烈！", StringComparison.Ordinal))
         throw new InvalidDataException("The writer must receive the same delivery template and the requested scene.");
     capturedWritingPrompts.Add(prompt);
     var response = System.Text.Json.JsonSerializer.Serialize(new
@@ -3562,9 +3584,11 @@ using (var draftHttp = new System.Net.Http.HttpClient(new TestHttpHandler(async 
     };
 })))
 {
-    var line = await AdaptiveLineWriter.WriteAsync(new TextModelClient(draftHttp), draftProfile,
-        CommentaryScene.ImportantChallenge, "importantchallenge", default,
+    var task = new AdaptiveWritingTask(CommentaryScene.ImportantChallenge, "importantchallenge", 1,
         new[] { "这一下拼得真凶！", "双方都没让，这球争得够激烈！" });
+    var drafts = await AdaptiveLineWriter.WriteAsync(new TextModelClient(draftHttp), draftProfile,
+        new[] { task }, default, immediate: true);
+    var line = drafts.Single().Single();
     if (line.Text != "这一下抢得漂亮！" || line.Delivery.Speed != 1.12 || line.Position != "importantchallenge")
         throw new InvalidDataException("A structured model reply must reach the requested recording position.");
     var writer = new TextModelClient(draftHttp);
@@ -3575,13 +3599,11 @@ using (var draftHttp = new System.Net.Http.HttpClient(new TestHttpHandler(async 
     if (!capturedWritingPrompts[0].Contains("普通镜头：") || !capturedWritingPrompts[1].Contains("精彩镜头：") ||
         !capturedWritingPrompts[2].Contains("精彩镜头：") || !capturedWritingPrompts[3].Contains("普通镜头：") ||
         !capturedWritingPrompts[0].Contains("争夺球权", StringComparison.Ordinal) ||
-        !capturedWritingPrompts[0].Contains("【已有台词】\n\n- 这一下拼得真凶！", StringComparison.Ordinal) ||
-        capturedWritingPrompts.Skip(1).Any(prompt => prompt.Contains("【已有台词】", StringComparison.Ordinal)) ||
         !capturedWritingPrompts[1].Contains("进球已确认", StringComparison.Ordinal) ||
         !capturedWritingPrompts[2].Contains("击中了横梁", StringComparison.Ordinal) ||
         !capturedWritingPrompts[3].Contains("把球传向球门前", StringComparison.Ordinal) ||
         !capturedWritingPrompts[4].Contains("把球交给队友，随即向前跑，队友把球回给他", StringComparison.Ordinal))
-        throw new InvalidDataException("The captured prompt must contain the facts for its scene and only attach existing lines when supplied.");
+        throw new InvalidDataException("The captured prompt must contain the facts for its scene.");
 }
 var goalLinePrompts = new List<string>();
 using (var goalLineHttp = new System.Net.Http.HttpClient(new TestHttpHandler(async request =>
@@ -3611,7 +3633,7 @@ using (var goalLineHttp = new System.Net.Http.HttpClient(new TestHttpHandler(asy
 }
 if (args.Contains("--prompt-samples", StringComparer.Ordinal))
 {
-    var titles = new[] { "关键对抗（有旧台词）", "确认进球", "射门中横梁", "共用传中", "二过一", "门线复核开始", "门线复核等待", "门线复核进球无效" };
+    var titles = new[] { "关键对抗", "确认进球", "射门中横梁", "共用传中", "二过一", "门线复核开始", "门线复核等待", "门线复核进球无效" };
     Console.WriteLine("BEGIN WRITING PROMPTS");
     foreach (var (title, prompt) in titles.Zip(capturedWritingPrompts.Concat(goalLinePrompts)))
         Console.WriteLine($"## {title}\n\n```text\n{prompt}\n```\n");
@@ -3735,7 +3757,7 @@ try
         throw new InvalidDataException("The second missing event must update the same entry without scheduling a second draft.");
     var liveCache = new BaseVoiceCache(modelChainFolder.FullName);
     var newAudio = await AdaptiveRecordingCheck.DraftAsync(liveCache, selectedSignature, pending.Value,
-        (item, known, token) => AdaptiveLineWriter.WriteAsync(writer, draftProfile, item.Scene, item.Position, token, known),
+        (item, _, token) => AdaptiveLineWriter.WriteAsync(writer, draftProfile, item.Scene, item.Position, token),
         (line, token) => voiceClient.SynthesizeAsync(doubaoProfile, line.Text, token, line.Direction, line.Delivery), default);
     var committed = liveCache.TryCommitAdaptive(selectedSignature, newAudio, null, default);
     chainLock.PublishRecording(selectedSignature, newAudio.Line, committed);
@@ -4617,10 +4639,11 @@ if (!FixtureDisplayNames.TryMerge(ref boundFixture, partialFixture) ||
     if (skippedLineup.Next != null || skippedLineup.StopCurrent || skippedLineup.FadeCurrent ||
         idleDecision.Next != null || idleDecision.StopCurrent || idleDecision.FadeCurrent)
         throw new InvalidDataException("Skipping the lineup and starting play must let the spoken introduction finish.");
-    if (protectedOpening.Observe(betweenOpeningHighlights, 16, true, _ => true).Next != null ||
-        protectedOpening.Observe(betweenOpeningHighlights, 17, false, _ => true).Next?.Scene != CommentaryScene.Kickoff ||
+    var expiredOpening = protectedOpening.Observe(betweenOpeningHighlights, 16, true, _ => true);
+    if (expiredOpening.Next != null || expiredOpening.StopCurrent || expiredOpening.FadeCurrent ||
+        protectedOpening.Observe(betweenOpeningHighlights, 17, false, _ => true).Next?.Scene == CommentaryScene.Kickoff ||
         protectedOpening.Observe(kickoff, 18, false, _ => true).Next?.Scene == CommentaryScene.Kickoff)
-        throw new InvalidDataException("Kickoff must play once after the opening introduction.");
+        throw new InvalidDataException("An expired kickoff must not play or cut the opening introduction.");
 
     protectedOpening.Reset();
     introduction = protectedOpening.Observe(lineups, 0, false, _ => true).Next;
@@ -4711,40 +4734,51 @@ if (signoffOnly?.Scene != CommentaryScene.FullTimeChampionsLeagueSignoff ||
 Console.WriteLine("Playback routing: verified game input through matching decoded audio for crosses, lead context and closing.");
 
 await PlaybackLogExportCheck.Run();
+await MatchLogReplayCheck.Run();
+await MatchLogDiagnosisCheck.Run();
 
 var loggingDirectory = Directory.CreateTempSubdirectory("fm-ai-log-check-");
 var logPath = Path.Combine(loggingDirectory.FullName, "probe.log");
 try
 {
     var logWarnings = new List<string>();
-    var blockedLog = new PlaybackLog(loggingDirectory.FullName, logWarnings.Add);
-    blockedLog.Write("插件已加载");
-    blockedLog.Write("已开播");
-    if (logWarnings.Count != 1)
+    var blockedLog = new PlaybackLog(loggingDirectory.FullName, logWarnings.Add, writeRetry: TimeSpan.Zero);
+    blockedLog.Enqueue("插件已加载");
+    blockedLog.Enqueue("已开播");
+    if (!blockedLog.TryFlush(TimeSpan.FromSeconds(3)) || logWarnings.Count != 1)
         throw new InvalidDataException("An unavailable playback log should report one warning without interrupting playback.");
     var workingLog = new PlaybackLog(logPath, logWarnings.Add);
-    workingLog.Write("插件已加载，第一次");
-    workingLog.Write("已开播");
-    workingLog.Write("相邻同句已拦截");
+    workingLog.Enqueue("插件已加载，第一次");
+    workingLog.Enqueue("已开播");
+    workingLog.Enqueue("相邻同句已拦截");
+    if (!workingLog.TryFlush(TimeSpan.FromSeconds(3)))
+        throw new InvalidDataException("The first session must finish writing.");
     var reopenedLog = new PlaybackLog(logPath, logWarnings.Add);
-    reopenedLog.Write("插件已加载，第二次");
-    reopenedLog.Write("已开播");
+    reopenedLog.Enqueue("插件已加载，第二次");
+    reopenedLog.Enqueue("已开播");
     var expectedLog = new[] { "插件已加载，第一次", "已开播", "相邻同句已拦截", "插件已加载，第二次", "已开播" };
-    if (!File.ReadAllLines(logPath).SequenceEqual(expectedLog) || logWarnings.Count != 1)
+    string[] ReadMessages() => File.ReadLines(logPath).Select(line =>
+    {
+        var separator = line.IndexOf(" | ", StringComparison.Ordinal);
+        return separator < 0 ? line : line[(separator + 3)..];
+    }).ToArray();
+    if (!reopenedLog.TryFlush(TimeSpan.FromSeconds(3)) || !ReadMessages().SequenceEqual(expectedLog) || logWarnings.Count != 1)
         throw new InvalidDataException("The shared log must preserve playback and blocked repeats across sessions.");
 
     var oldLines = new[] { new string('旧', 45), "已开播：球员名", "相邻同句已拦截：跳过" };
-    var cappedBytes = System.Text.Encoding.UTF8.GetByteCount(string.Join(Environment.NewLine, oldLines) + Environment.NewLine);
+    var timestamp = $"{DateTimeOffset.UtcNow:O} | ";
+    var cappedBytes = oldLines.Sum(line => System.Text.Encoding.UTF8.GetByteCount(timestamp + line + Environment.NewLine));
     File.Delete(logPath);
     var cappedLog = new PlaybackLog(logPath, logWarnings.Add, cappedBytes);
     foreach (var line in oldLines)
-        cappedLog.Write(line);
-    if (!File.ReadAllLines(logPath).SequenceEqual(oldLines))
+        cappedLog.Enqueue(line);
+    if (!cappedLog.TryFlush(TimeSpan.FromSeconds(3)) || !ReadMessages().SequenceEqual(oldLines))
         throw new InvalidDataException("A full log should retain all entries until the next write would exceed the limit.");
-    new PlaybackLog(logPath, logWarnings.Add, cappedBytes).Write("插件已加载，另一次");
-    var recentLines = new[] { oldLines[1], oldLines[2], "插件已加载，另一次" };
-    if (new FileInfo(logPath).Length > cappedBytes ||
-        !File.ReadAllLines(logPath).SequenceEqual(recentLines) || logWarnings.Count != 1)
+    var rolloverLog = new PlaybackLog(logPath, logWarnings.Add, cappedBytes);
+    rolloverLog.Enqueue("插件已加载，另一次");
+    var recentLines = new[] { "较早日志已按容量上限淘汰。", oldLines[1], oldLines[2], "插件已加载，另一次" };
+    if (!rolloverLog.TryFlush(TimeSpan.FromSeconds(3)) || new FileInfo(logPath).Length > cappedBytes ||
+        !ReadMessages().SequenceEqual(recentLines) || logWarnings.Count != 1)
         throw new InvalidDataException("Trimming a shared log after reopening must preserve recent, complete UTF-8 lines.");
 }
 finally

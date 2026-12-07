@@ -107,6 +107,11 @@ internal sealed class TacticalPreparation
 
     internal bool TryStartWriting(MatchCommentary match, MatchSnapshot frame, double now, int statisticsRevision,
         Func<(CommentaryCue Cue, string OriginalText)?, CancellationToken, Func<string>, Func<bool>, Task<LiveLine>> write,
+        double? followUpSeconds = null) => TryStartWriting(match, frame, now, statisticsRevision,
+            (_, topic, token, explain, finish) => write(topic, token, explain, finish), followUpSeconds);
+
+    internal bool TryStartWriting(MatchCommentary match, MatchSnapshot frame, double now, int statisticsRevision,
+        Func<CommentaryCue, (CommentaryCue Cue, string OriginalText)?, CancellationToken, Func<string>, Func<bool>, Task<LiveLine>> write,
         double? followUpSeconds = null)
     {
         var whole = wholeOffered;
@@ -153,7 +158,7 @@ internal sealed class TacticalPreparation
         followUpDiagnostic = writingTopic == null ? null : writingDiagnostic;
         ReportDiagnostic?.Invoke(writingDiagnostic, now, "开始写词", phase);
         var request = writingRequest = new WritingRequest();
-        writing = write(topic, request.Stop.Token, () => Volatile.Read(ref request.Reason), () => request.FinishSentRequest);
+        writing = write(writingDiagnostic, topic, request.Stop.Token, () => Volatile.Read(ref request.Reason), () => request.FinishSentRequest);
         return true;
     }
 
@@ -181,6 +186,7 @@ internal sealed class TacticalPreparation
         var line = writing.IsCompletedSuccessfully ? writing.Result : null;
         var topic = writingTopic;
         var diagnostic = writingDiagnostic;
+        diagnostic.DiagnosticText = line?.Text;
         var detail = FormattableString.Invariant($"{WritingResult()}，耗时 {now - writingStarted:F3} 秒");
         ReportDiagnostic?.Invoke(diagnostic, now, line == null ? "未播放" : "写词返回", detail);
         CancelWriting();
@@ -226,7 +232,11 @@ internal sealed class TacticalPreparation
     internal void CancelWriting(string reason = null, bool finishSentRequest = false)
     {
         if (reason != null && writingDiagnostic != null)
+        {
+            if (writing is { IsCompletedSuccessfully: true })
+                writingDiagnostic.DiagnosticText = writing.Result?.Text;
             ReportDiagnostic?.Invoke(writingDiagnostic, null, "未播放", $"{reason}，{WritingResult()}");
+        }
         if (writing is { IsCompleted: false } pending)
             _ = pending.ContinueWith(task => _ = task.Exception, TaskContinuationOptions.OnlyOnFaulted);
         else
@@ -277,7 +287,7 @@ internal sealed class TacticalPreparation
         (CommentaryCue Source, LiveLine Line)? rejectedDraft = null;
         var followUpSpeech = Speech is { Started: false, Cue.TacticalTopic: not null };
         readiness = Speech is { Started: false } waiting
-            ? LiveSpeechTransition.Inspect(waiting, now, permitted,
+            ? LiveSpeechTransition.Inspect(waiting, permitted,
                 keepTiming && !playing && !snapshot.FastForwarding && snapshot.Mode != MatchMode.Replay)
             : null;
         if (followUp is { } active)

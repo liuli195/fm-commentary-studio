@@ -56,14 +56,28 @@ internal sealed class LiveSpeechAudio : IDisposable
     }
 
     internal CommentaryCue Cue { get; }
-    internal double RequestedAt { get; }
     internal LiveLine Line { get; }
     internal Task<byte[]> Response { get; }
     internal SpeechRequestUsage? Dispatched { get; private set; }
     internal bool Started { get; set; }
     internal bool Deferred { get; set; }
     private double? firstSoundMs;
+    private readonly Func<bool> replayReady;
     internal double? FirstSoundMs { get { lock (sync) return firstSoundMs; } }
+    internal int? LeadingSoundSample
+    {
+        get { lock (sync) return firstSound < 0 ? null : firstSound - leadingSamplesSkipped; }
+    }
+    internal double? PlayableSeconds
+    {
+        get
+        {
+            lock (sync)
+                return Response.IsCompletedSuccessfully
+                    ? Math.Max(0, written - leadingSamplesSkipped) / (double)DoubaoSpeechClient.SampleRate : null;
+        }
+    }
+
     internal bool ReadinessReported { get; set; }
     internal string DiagnosticCancellation { get; set; }
     internal bool HasPlayedAll(int playerPosition)
@@ -79,6 +93,8 @@ internal sealed class LiveSpeechAudio : IDisposable
     {
         get
         {
+            if (replayReady != null)
+                return replayReady();
             lock (sync)
                 return firstSound >= 0 && (written - firstSound >= StartupBufferSamples ||
                     Response.IsCompletedSuccessfully);
@@ -91,11 +107,18 @@ internal sealed class LiveSpeechAudio : IDisposable
             read = leadingSamplesSkipped = Math.Max(0, firstSound - DoubaoSpeechClient.SampleRate / 100);
     }
 
-    internal LiveSpeechAudio(DoubaoSpeechClient speech, ModelChoice voice, CommentaryCue cue, LiveLine line,
-        bool capture = false, Func<int, bool> allowDispatch = null, double? requestedAt = null, Action<int> onUndispatched = null)
+    internal LiveSpeechAudio(CommentaryCue cue, Task<byte[]> response, Func<bool> isReady)
     {
         Cue = cue;
-        RequestedAt = requestedAt ?? cue.QueuedAt;
+        Line = cue.LiveLine;
+        Response = response;
+        replayReady = isReady;
+    }
+
+    internal LiveSpeechAudio(DoubaoSpeechClient speech, ModelChoice voice, CommentaryCue cue, LiveLine line,
+        bool capture = false, Func<int, bool> allowDispatch = null, Action<int> onUndispatched = null)
+    {
+        Cue = cue;
         Line = line;
         if (capture)
         {
@@ -125,7 +148,7 @@ internal sealed class LiveSpeechAudio : IDisposable
                 if (written == samples.Length)
                     throw new VoiceServiceException(VoiceServiceFailure.InvalidAudio);
                 var sample = (short)(lowByte | value << 8);
-                if (firstSound < 0 && Math.Abs((int)sample) >= 100)
+                if (firstSound < 0 && Math.Abs((int)sample) >= WavePcm.AudibleSampleThreshold16Bit)
                 {
                     firstSound = written;
                     firstSoundMs = elapsed.Elapsed.TotalMilliseconds;

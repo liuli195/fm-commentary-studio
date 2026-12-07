@@ -57,7 +57,7 @@
 ## 本机文件
 
 - `config.json` 保存个人设置和密钥，分享配置前请去掉密钥。
-- `routineCommentaryIntervalSeconds` 是日常解说最短间隔，默认 18 秒。`stateOfPlayIntervalSeconds` 是走势解说最短间隔，默认 25 秒。`tacticalAnalysisIntervalSeconds` 是智能解说实际开口之间的最短间隔，默认 25 秒，单独计时。旧配置可在最外层手动添加这些设置，数值支持小数，填 0 取消对应的最短等待。保存后重新打开 F8 设置面板，或重启游戏，即可生效。
+- `routineCommentaryIntervalSeconds` 是日常解说最短间隔，新装默认 18 秒。`stateOfPlayIntervalSeconds` 是走势解说最短间隔，新装默认 18 秒。`tacticalAnalysisIntervalSeconds` 是智能解说实际开口之间的最短间隔，新装默认 26 秒。三项独立计时。旧配置可在最外层手动添加这些设置，数值支持小数，填 0 取消对应的最短等待。保存后重新打开 F8 设置面板，或重启游戏，即可生效。
 - `tacticalAnalysisMaxBillableCharacters`（智能解说单句上限）默认 100 个计费字符，`matchStreamingBudgetCharacters`（单场实时配音上限）默认 1,000 个。两者都由配置文件设置，常用汉字按两个计费字符估算，中文标点按一个。超过单句上限会跳过该句配音。单场上限填 0 即关闭实时配音。保存后重新打开设置面板或重启游戏生效。
 - `usage`（本机用量记录）按日期保存比赛和请求编号、归属及计数。升级请保留，原记录仍计入统计。
 - `voice-cache` 保存已生成的打底和通用变体录音。旧版本的名称录音可留作备份。

@@ -16,6 +16,13 @@
     <Compile Include="../../src/FmAiCommentary.Game/LiveSpeechAudio.cs" Link="LiveSpeechAudio.cs" />
     <Compile Include="../../src/FmAiCommentary.Game/LiveSpeechTransition.cs" Link="LiveSpeechTransition.cs" />
     <Compile Include="../../src/FmAiCommentary.Game/PlaybackTimeline.cs" Link="PlaybackTimeline.cs" />
+    <Compile Include="../../src/FmAiCommentary.Game/MatchReplayEvidence.cs" Link="MatchReplayEvidence.cs" />
+    <Compile Include="../../src/FmAiCommentary.Game/MatchLogContinuity.cs" Link="MatchLogContinuity.cs" />
+    <Compile Include="../../src/FmAiCommentary.Game/MatchLogReplay.cs" Link="MatchLogReplay.cs" />
+    <Compile Include="../../src/FmAiCommentary.Game/MatchLogReplayCommand.cs" Link="MatchLogReplayCommand.cs" />
+    <Compile Include="../../src/FmAiCommentary.Game/MatchLogWritingTape.cs" Link="MatchLogWritingTape.cs" />
+    <Compile Include="../../src/FmAiCommentary.Game/MatchLogDiagnosis.cs" Link="MatchLogDiagnosis.cs" />
+    <Compile Include="../../src/FmAiCommentary.Game/MatchLogClaims.cs" Link="MatchLogClaims.cs" />
     <Compile Include="../../src/FmAiCommentary.Game/GoalScoreContext.cs" Link="GoalScoreContext.cs" />
     <Compile Include="../../src/FmAiCommentary.Game/MatchFlowContext.cs" Link="MatchFlowContext.cs" />
     <Compile Include="../../src/FmAiCommentary.Game/ResponsesProtocol.cs" Link="ResponsesProtocol.cs" />
@@ -36,6 +43,7 @@
     <Compile Include="../../src/FmAiCommentary.Game/RecordingCatalog.cs" Link="RecordingCatalog.cs" />
     <Compile Include="../../src/FmAiCommentary.Game/UsageLedger.cs" Link="UsageLedger.cs" />
     <Compile Include="../../src/FmAiCommentary.Game/PlaybackLog.cs" Link="PlaybackLog.cs" />
+    <Compile Include="../../src/FmAiCommentary.Game/MatchLogArchive.cs" Link="MatchLogArchive.cs" />
     <Compile Include="../../src/FmAiCommentary.Game/PlaybackRepetition.cs" Link="PlaybackRepetition.cs" />
     <Compile Include="../../src/FmAiCommentary.Game/RepetitionStore.cs" Link="RepetitionStore.cs" />
     <Compile Include="../../src/FmAiCommentary.Game/MissingAudio.cs" Link="MissingAudio.cs" />
