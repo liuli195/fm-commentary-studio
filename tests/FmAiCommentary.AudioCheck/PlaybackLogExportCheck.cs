@@ -297,7 +297,8 @@ internal static class PlaybackLogExportCheck
             "file:" + recordingId == history.GetProperty("sentence").GetString() &&
             recordingId == play.GetProperty("line").GetString() &&
             inventory.Clips[1].Name == failureRow.RootElement.GetProperty("data").GetProperty("line").GetString() &&
-            output.All(line => !line.Contains(played, StringComparison.Ordinal)),
+            inventory.Clips.All(clip => clip.Name.StartsWith("recording-", StringComparison.Ordinal) &&
+                clip.Name.Length == "recording-".Length + 64 && clip.Name["recording-".Length..].All(Uri.IsHexDigit)),
             "An exported Windows recording and its selection history must share a unique non-path identity.");
     }
 
