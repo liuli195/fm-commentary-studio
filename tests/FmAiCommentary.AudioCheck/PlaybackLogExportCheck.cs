@@ -130,6 +130,8 @@ internal static class PlaybackLogExportCheck
             await CheckExportedCommentaryText(root, chosen);
             await CheckWholeMatches(root, chosen);
             await CheckOverload(root, chosen);
+            await CheckTemporaryWriteLock(root, chosen);
+            await CheckRetryLoss(root, chosen);
             var broken = Path.Combine(root, "broken.log");
             Directory.CreateDirectory(broken);
             var warnings = new List<string>();
@@ -456,6 +458,85 @@ internal static class PlaybackLogExportCheck
             recoveredSnapshot.Contains("recovered-frame"), "A recovered disk fault must leave a durable match-specific gap.");
     }
 
+    private static async Task CheckTemporaryWriteLock(string root, string target)
+    {
+        var path = Path.Combine(root, "temporary-lock.log");
+        using var failed = new ManualResetEventSlim();
+        string warning = null;
+        var log = new PlaybackLog(path, message => { warning = message; failed.Set(); },
+            writeRetry: TimeSpan.FromMilliseconds(50), wholeMatches: true);
+        var match = Guid.NewGuid();
+        log.EnqueueEvidence(match, 0, "match-start", new { });
+        Check(log.TryFlush(TimeSpan.FromSeconds(3)), "The match must be open before imposing a write lock.");
+        var open = Path.Combine(path + ".matches", $"{match:N}.open.log");
+        using (File.Open(open, FileMode.Open, FileAccess.Read, FileShare.None))
+        {
+            log.EnqueueEvidence(match, 1, "frame", new { marker = "first-locked" });
+            Check(failed.Wait(TimeSpan.FromSeconds(3)), "The temporary storage fault must be observed.");
+            log.EnqueueEvidence(match, 2, "note", new { marker = "second-locked" });
+            log.FinishMatch(match, 3, complete: true, reason: "比赛结束");
+        }
+
+        Check(log.TryFlush(TimeSpan.FromSeconds(3)), "After unlocking, the writer must retry without another message.");
+        var sealedPath = Path.Combine(path + ".matches", $"{match:N}.complete.log");
+        Check(File.Exists(sealedPath), "A recovered write must still allow the match to seal complete.");
+        var direct = File.ReadAllLines(sealedPath);
+        var exported = File.ReadLines(await log.ExportAsync(target)).Where(line => line.Contains(PlaybackLog.EvidencePrefix));
+        Check(direct.SequenceEqual(exported) && direct.Length == 4 && direct[1].Contains("first-locked") &&
+            direct[2].Contains("second-locked") && direct[3].Contains("match-end"),
+            "Retry must preserve the original record order exactly once in both the archive and the export.");
+        Check(warning.Contains("frame") && warning.Contains("IOException") &&
+            (!OperatingSystem.IsWindows() || warning.Contains("系统错误码 32")) &&
+            !warning.Contains(path), "The warning must identify where and why the write failed without exposing a local path.");
+    }
+
+    private static async Task CheckRetryLoss(string root, string target)
+    {
+        var path = Path.Combine(root, "retry-overflow.log");
+        using var failed = new ManualResetEventSlim();
+        var log = new PlaybackLog(path, _ => failed.Set(), writeRetry: TimeSpan.FromMilliseconds(30),
+            pendingLimit: 2, wholeMatches: true);
+        var match = Guid.NewGuid();
+        log.EnqueueEvidence(match, 0, "match-start", new { });
+        Check(log.TryFlush(TimeSpan.FromSeconds(3)), "The match must begin before blocking writes.");
+        var open = Path.Combine(path + ".matches", $"{match:N}.open.log");
+        using (File.Open(open, FileMode.Open, FileAccess.Read, FileShare.None))
+        {
+            log.EnqueueEvidence(match, 1, "frame", new { marker = "head" });
+            Check(failed.Wait(TimeSpan.FromSeconds(3)), "The queued head must try to write.");
+            log.EnqueueEvidence(match, 2, "note", new { marker = "second" });
+            log.EnqueueEvidence(match, 3, "note", new { marker = "too-many" });
+            log.FinishMatch(match, 4, complete: true, reason: "比赛结束");
+        }
+        var snapshot = File.ReadAllText(await log.ExportAsync(target));
+        Check(snapshot.Contains($"比赛日志状态：未完成，场次 {match:N}") &&
+            snapshot.Contains("\"kind\":\"capture-gap\",\"data\":{\"count\":1") &&
+            snapshot.Contains("head") && snapshot.Contains("second") && !snapshot.Contains("too-many") &&
+            snapshot.Contains("\"kind\":\"match-end\""),
+            "Only the excess entry should be lost, and its gap and the final marker must both be retained.");
+
+        path = Path.Combine(root, "retry-shutdown.log");
+        failed.Reset();
+        log = new PlaybackLog(path, _ => failed.Set(), wholeMatches: true);
+        match = Guid.NewGuid();
+        log.EnqueueEvidence(match, 0, "match-start", new { });
+        Check(log.TryFlush(TimeSpan.FromSeconds(3)), "The shutdown fixture must begin before blocking writes.");
+        open = Path.Combine(path + ".matches", $"{match:N}.open.log");
+        using (File.Open(open, FileMode.Open, FileAccess.Read, FileShare.None))
+        {
+            log.EnqueueEvidence(match, 1, "frame", new { });
+            Check(failed.Wait(TimeSpan.FromSeconds(3)), "The shutdown fixture must observe the failing write.");
+            log.FinishMatch(match, 2, complete: true, reason: "比赛结束");
+            Check(!log.TryFlush(TimeSpan.FromSeconds(1), exiting: true),
+                "Shutdown must report real losses in the queue even after it drained.");
+        }
+        var restarted = new PlaybackLog(path, _ => { }, wholeMatches: true);
+        var afterExit = File.ReadAllText(await restarted.ExportAsync(target));
+        Check(afterExit.Contains($"比赛日志状态：未完成，场次 {match:N}") &&
+            afterExit.Contains("写入故障遗漏 2 条") && !afterExit.Contains("\"complete\":true"),
+            "A shutdown under a persistent fault must leave both the frame and final marker accounted for.");
+    }
+
     private static async Task CheckOverload(string root, string target)
     {
         var blocked = Path.Combine(root, "blocked.log");
@@ -463,7 +544,7 @@ internal static class PlaybackLogExportCheck
         using var entered = new ManualResetEventSlim();
         using var release = new ManualResetEventSlim();
         var log = new PlaybackLog(blocked, _ => { entered.Set(); release.Wait(TimeSpan.FromSeconds(3)); },
-            writeRetry: TimeSpan.Zero, pendingLimit: 2);
+            writeRetry: TimeSpan.Zero, pendingLimit: 3);
         log.Enqueue("首次受阻");
         Check(entered.Wait(TimeSpan.FromSeconds(3)), "The writer must hold the write failure while building the queue backlog.");
         Task<string> export;

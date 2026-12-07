@@ -12,6 +12,7 @@ internal sealed class MatchLogArchive
     private readonly string indexPath;
     private readonly int maxBytes;
     private readonly Action<string> warn;
+    private readonly LogFileAppend fileAppend;
     private readonly HashSet<Guid> active = new();
     private readonly HashSet<Guid> incomplete = new();
     private readonly HashSet<Guid> started = new();
@@ -21,12 +22,13 @@ internal sealed class MatchLogArchive
     private readonly Dictionary<Guid, (string Kind, int Count)> pendingIndex = new();
     private bool indexLoaded;
 
-    internal MatchLogArchive(string legacyPath, int maxBytes, Action<string> warn)
+    internal MatchLogArchive(string legacyPath, int maxBytes, Action<string> warn, LogFileAppend fileAppend)
     {
         directory = Path.GetFullPath(legacyPath) + ".matches";
         indexPath = directory + ".index";
         this.maxBytes = maxBytes;
         this.warn = warn;
+        this.fileAppend = fileAppend;
     }
 
     internal void MarkGap(Guid match) => incomplete.Add(match);
@@ -163,7 +165,7 @@ internal sealed class MatchLogArchive
         if (complete.HasValue)
             Publish(pending, FileFor(match, complete.Value ? "complete" : "incomplete"), entry);
         else
-            File.AppendAllText(pending, entry);
+            fileAppend.Write(pending, entry);
         if (writeGaps.Remove(match))
             RecordIndex("gap", match);
         if (kind == "match-start")
@@ -187,6 +189,7 @@ internal sealed class MatchLogArchive
 
     private void Publish(string pending, string finished, string entry)
     {
+        fileAppend.Repair(pending);
         var temporary = Path.Combine(directory, Path.GetRandomFileName() + ".new");
         try
         {

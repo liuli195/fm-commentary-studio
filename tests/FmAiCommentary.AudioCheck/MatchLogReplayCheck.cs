@@ -34,9 +34,26 @@ internal static class MatchLogReplayCheck
                 signalIndex = 1, line = "clip-1", text = "比赛开始。" });
             writer.EnqueueEvidence(match, 2.5, "cue", new { action = "结束", cue = 81L, scene = "Kickoff",
                 signalIndex = 1, detail = "播完" });
+            if (!writer.TryFlush(TimeSpan.FromSeconds(3)))
+                throw new InvalidDataException("The live fixture must be saved before opening it.");
+            var livePath = Path.Combine(folder.FullName, "source.log.matches", $"{match:N}.open.log");
+            using (var liveWriter = File.Open(livePath, FileMode.Append, FileAccess.Write, FileShare.Read))
+            {
+                var originalLength = liveWriter.Length;
+                liveWriter.Write(Encoding.UTF8.GetBytes("重放证据：{"));
+                liveWriter.Flush();
+                var live = MatchLogReplay.Read(livePath);
+                if (live.IntegrityOf(match).Status != "进行中" || live.Issues.Count != 0 || live.Original(match).Length != 2)
+                    throw new InvalidDataException("A log being written must replay complete lines and show it is still open.");
+                liveWriter.SetLength(originalLength);
+            }
             writer.FinishMatch(match, 4, complete: true, reason: "测试完成");
             var file = await writer.ExportAsync(folder.FullName);
             var source = MatchLogReplay.Read(file);
+            var sealedWhileOpening = MatchLogReplay.Read(livePath);
+            if (sealedWhileOpening.IntegrityOf(match).Status != "完整" ||
+                !sealedWhileOpening.Original(match).SequenceEqual(source.Original(match)))
+                throw new InvalidDataException("A live path sealed just before opening must resolve to the finished match.");
             var restored = source.Original(match);
             var replay = source.Run(match);
             if (restored.Length != 2 || restored.Any(item => item.Text != "比赛开始。") ||

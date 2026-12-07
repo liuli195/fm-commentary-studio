@@ -4738,34 +4738,43 @@ var logPath = Path.Combine(loggingDirectory.FullName, "probe.log");
 try
 {
     var logWarnings = new List<string>();
-    var blockedLog = new PlaybackLog(loggingDirectory.FullName, logWarnings.Add);
-    blockedLog.Write("插件已加载");
-    blockedLog.Write("已开播");
-    if (logWarnings.Count != 1)
+    var blockedLog = new PlaybackLog(loggingDirectory.FullName, logWarnings.Add, writeRetry: TimeSpan.Zero);
+    blockedLog.Enqueue("插件已加载");
+    blockedLog.Enqueue("已开播");
+    if (!blockedLog.TryFlush(TimeSpan.FromSeconds(3)) || logWarnings.Count != 1)
         throw new InvalidDataException("An unavailable playback log should report one warning without interrupting playback.");
     var workingLog = new PlaybackLog(logPath, logWarnings.Add);
-    workingLog.Write("插件已加载，第一次");
-    workingLog.Write("已开播");
-    workingLog.Write("相邻同句已拦截");
+    workingLog.Enqueue("插件已加载，第一次");
+    workingLog.Enqueue("已开播");
+    workingLog.Enqueue("相邻同句已拦截");
+    if (!workingLog.TryFlush(TimeSpan.FromSeconds(3)))
+        throw new InvalidDataException("The first session must finish writing.");
     var reopenedLog = new PlaybackLog(logPath, logWarnings.Add);
-    reopenedLog.Write("插件已加载，第二次");
-    reopenedLog.Write("已开播");
+    reopenedLog.Enqueue("插件已加载，第二次");
+    reopenedLog.Enqueue("已开播");
     var expectedLog = new[] { "插件已加载，第一次", "已开播", "相邻同句已拦截", "插件已加载，第二次", "已开播" };
-    if (!File.ReadAllLines(logPath).SequenceEqual(expectedLog) || logWarnings.Count != 1)
+    string[] ReadMessages() => File.ReadLines(logPath).Select(line =>
+    {
+        var separator = line.IndexOf(" | ", StringComparison.Ordinal);
+        return separator < 0 ? line : line[(separator + 3)..];
+    }).ToArray();
+    if (!reopenedLog.TryFlush(TimeSpan.FromSeconds(3)) || !ReadMessages().SequenceEqual(expectedLog) || logWarnings.Count != 1)
         throw new InvalidDataException("The shared log must preserve playback and blocked repeats across sessions.");
 
     var oldLines = new[] { new string('旧', 45), "已开播：球员名", "相邻同句已拦截：跳过" };
-    var cappedBytes = System.Text.Encoding.UTF8.GetByteCount(string.Join(Environment.NewLine, oldLines) + Environment.NewLine);
+    var timestamp = $"{DateTimeOffset.UtcNow:O} | ";
+    var cappedBytes = oldLines.Sum(line => System.Text.Encoding.UTF8.GetByteCount(timestamp + line + Environment.NewLine));
     File.Delete(logPath);
     var cappedLog = new PlaybackLog(logPath, logWarnings.Add, cappedBytes);
     foreach (var line in oldLines)
-        cappedLog.Write(line);
-    if (!File.ReadAllLines(logPath).SequenceEqual(oldLines))
+        cappedLog.Enqueue(line);
+    if (!cappedLog.TryFlush(TimeSpan.FromSeconds(3)) || !ReadMessages().SequenceEqual(oldLines))
         throw new InvalidDataException("A full log should retain all entries until the next write would exceed the limit.");
-    new PlaybackLog(logPath, logWarnings.Add, cappedBytes).Write("插件已加载，另一次");
-    var recentLines = new[] { oldLines[1], oldLines[2], "插件已加载，另一次" };
-    if (new FileInfo(logPath).Length > cappedBytes ||
-        !File.ReadAllLines(logPath).SequenceEqual(recentLines) || logWarnings.Count != 1)
+    var rolloverLog = new PlaybackLog(logPath, logWarnings.Add, cappedBytes);
+    rolloverLog.Enqueue("插件已加载，另一次");
+    var recentLines = new[] { "较早日志已按容量上限淘汰。", oldLines[1], oldLines[2], "插件已加载，另一次" };
+    if (!rolloverLog.TryFlush(TimeSpan.FromSeconds(3)) || new FileInfo(logPath).Length > cappedBytes ||
+        !ReadMessages().SequenceEqual(recentLines) || logWarnings.Count != 1)
         throw new InvalidDataException("Trimming a shared log after reopening must preserve recent, complete UTF-8 lines.");
 }
 finally

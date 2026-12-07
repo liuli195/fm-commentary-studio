@@ -33,9 +33,44 @@ internal sealed class MatchLogReplay
     internal static MatchLogReplay Read(string file)
     {
         var replay = new MatchLogReplay();
-        foreach (var line in File.ReadLines(file))
+        var name = Path.GetFileName(file);
+        const string openSuffix = ".open.log";
+        var match = Guid.Empty;
+        var live = name.EndsWith(openSuffix, StringComparison.OrdinalIgnoreCase) &&
+            Guid.TryParseExact(name[..^openSuffix.Length], "N", out match);
+        var (openedFile, isStillOpen) = OpenLog(file, live);
+        using var stream = openedFile;
+        using var reader = new StreamReader(stream);
+        if (isStillOpen)
+            replay.statuses[match] = "进行中";
+        string line = null;
+        while (reader.ReadLine() is { } next)
+        {
+            if (line != null)
+                replay.ReadLine(line);
+            line = next;
+        }
+        // The stream position is the end we actually read, even if the game appends again now.
+        if (line != null && (!isStillOpen || stream.Seek(-1, SeekOrigin.Current) >= 0 && stream.ReadByte() == '\n'))
             replay.ReadLine(line);
         return replay;
+    }
+
+    private static (FileStream File, bool IsStillOpen) OpenLog(string file, bool live)
+    {
+        const FileShare sharing = FileShare.ReadWrite | FileShare.Delete;
+        try { return (File.Open(file, FileMode.Open, FileAccess.Read, sharing), live); }
+        catch (FileNotFoundException) when (live)
+        {
+            // The game can publish the finished archive between listing and opening the live file.
+            var stem = file[..^".open.log".Length];
+            foreach (var suffix in new[] { ".complete.log", ".incomplete.log" })
+            {
+                try { return (File.Open(stem + suffix, FileMode.Open, FileAccess.Read, sharing), false); }
+                catch (FileNotFoundException) { }
+            }
+            throw;
+        }
     }
 
     private void ReadLine(string line)

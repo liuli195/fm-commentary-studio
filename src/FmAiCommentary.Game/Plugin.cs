@@ -2996,7 +2996,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
             if (!saved) Record("退出时部分用量未能保存，请检查磁盘空间和插件目录权限。");
             if (pending > 0) Record($"退出时仍有 {pending} 笔写词或背景搜索请求没有结束记录。");
         }
-        if (playbackLog?.TryFlush(TimeSpan.FromMilliseconds(350)) == false)
+        if (playbackLog?.TryFlush(TimeSpan.FromMilliseconds(350), exiting: true) == false)
             warnPlaybackLog?.Invoke("游戏退出前未能写完诊断日志，最后几条记录可能缺失。");
     }
 
