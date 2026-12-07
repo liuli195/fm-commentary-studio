@@ -64,9 +64,9 @@ internal sealed class PlaybackLog
     private readonly object submissionGate = new();
     private sealed record Evidence(Guid Match, long Order, double Second, string Kind, object Data, bool? Complete = null);
     private sealed record QueuedRecord(string Message, TaskCompletionSource<string[]> Snapshot, int Entries,
-        Evidence Evidence, bool CountsTowardLimit);
+        Evidence Evidence, bool CountsTowardLimit, bool GapNotice = false, bool SealedOnly = false);
     private readonly LinkedList<QueuedRecord> pending = new();
-    private int pendingCount, dropped, draining, pendingSnapshots;
+    private int pendingCount, dropped, draining, pendingSnapshots, queuedGapNotices;
     private bool abandonedAtExit;
     private long evidenceOrder;
 
@@ -203,14 +203,18 @@ internal sealed class PlaybackLog
         {
             if (pendingSnapshots >= PendingSnapshotLimit)
                 throw new IOException("已有诊断日志正在等待导出，请在写入恢复后再试。");
-            QueueDropNotice();
+            var newGapNotices = droppedMatchEntries.Count + (dropped > 0 ? 1 : 0);
+            var sealedOnly = newGapNotices > 0 && queuedGapNotices + newGapNotices > pendingLimit;
+            if (!sealedOnly)
+                QueueDropNotice();
             pendingSnapshots++;
-            snapshot = pending.AddLast(new QueuedRecord(null, request, 0, null, false));
+            snapshot = pending.AddLast(new QueuedRecord(null, request, 0, null, false, SealedOnly: sealedOnly));
         }
         StartDrain();
-        if (await Task.WhenAny(request.Task, Task.Delay(TimeSpan.FromSeconds(SnapshotWaitSeconds))).ConfigureAwait(false) != request.Task)
+        if (snapshot.Value.SealedOnly ||
+            await Task.WhenAny(request.Task, Task.Delay(TimeSpan.FromSeconds(SnapshotWaitSeconds))).ConfigureAwait(false) != request.Task)
         {
-            ReadSnapshot(request, sealedOnly: true);
+            await Task.Run(() => ReadSnapshot(request, sealedOnly: true)).ConfigureAwait(false);
             RemovePending(snapshot);
         }
         var source = await request.Task.ConfigureAwait(false);
@@ -235,7 +239,7 @@ internal sealed class PlaybackLog
                     var item = node.Value;
                     if (item.Snapshot != null)
                     {
-                        ReadSnapshot(item.Snapshot);
+                        ReadSnapshot(item.Snapshot, item.SealedOnly);
                         RemovePending(node);
                         continue;
                     }
@@ -306,29 +310,34 @@ internal sealed class PlaybackLog
                 pendingSnapshots--;
             if (node.Value.CountsTowardLimit)
                 pendingCount--;
+            if (node.Value.GapNotice)
+                queuedGapNotices--;
             if (node.Value.Evidence is { Complete: not null } terminal)
                 queuedMatchEnds.Remove(terminal.Match);
         }
     }
 
-    private void QueueLine(string line, int entries = 1, Evidence evidence = null, bool countsTowardLimit = false)
+    private void QueueLine(string line, int entries = 1, Evidence evidence = null, bool countsTowardLimit = false,
+        bool gapNotice = false)
     {
         if (countsTowardLimit)
             pendingCount++;
-        pending.AddLast(new QueuedRecord(line, null, entries, evidence, countsTowardLimit));
+        if (gapNotice)
+            queuedGapNotices++;
+        pending.AddLast(new QueuedRecord(line, null, entries, evidence, countsTowardLimit, gapNotice));
     }
 
     private void QueueDropNotice()
     {
         if (dropped > 0)
         {
-            QueueLine($"日志暂存已满，遗漏 {dropped} 条记录。", dropped);
+            QueueLine($"日志暂存已满，遗漏 {dropped} 条记录。", dropped, gapNotice: true);
             dropped = 0;
         }
         foreach (var (match, count) in droppedMatchEntries)
         {
             var evidence = new Evidence(match, ++evidenceOrder, 0, "capture-gap", new { count, reason = "日志暂存已满" });
-            QueueLine($"{DateTimeOffset.UtcNow:O}{TimestampSeparator}{EvidencePrefix}", entries: count, evidence: evidence);
+            QueueLine($"{DateTimeOffset.UtcNow:O}{TimestampSeparator}{EvidencePrefix}", entries: count, evidence: evidence, gapNotice: true);
         }
         droppedMatchEntries.Clear();
     }

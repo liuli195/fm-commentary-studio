@@ -170,9 +170,25 @@ internal sealed class MatchLogArchive
     internal void ReleaseActiveMatches()
     {
         foreach (var owner in active.Values)
-            owner.Dispose();
+            owner?.Dispose();
         active.Clear();
     }
+
+    private FileStream TryMarkActive(Guid match)
+    {
+        try
+        {
+            return new FileStream(CaptureMarker(directory, match), FileMode.OpenOrCreate,
+                FileAccess.Write, FileShare.Read | FileShare.Delete, bufferSize: 1, FileOptions.DeleteOnClose);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            warn("无法记录比赛日志的运行状态，比赛记录仍会继续写入。");
+            return null;
+        }
+    }
+
+    private static string CaptureMarker(string directory, Guid match) => Path.Combine(directory, $"{match:N}.active");
 
     internal static bool IsBeingCaptured(string openPath, Guid match)
     {
@@ -180,7 +196,7 @@ internal sealed class MatchLogArchive
         // The separate marker lets readers check ownership without taking a restrictive handle on the log.
         try
         {
-            using var handle = File.Open(Path.Combine(directory, $"{match:N}.active"), FileMode.Open,
+            using var handle = File.Open(CaptureMarker(directory, match), FileMode.Open,
                 FileAccess.Read, FileShare.Read | FileShare.Delete);
             return false;
         }
@@ -188,7 +204,10 @@ internal sealed class MatchLogArchive
         {
             return true;
         }
-        catch (FileNotFoundException) { return false; }
+        catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException or UnauthorizedAccessException)
+        {
+            return false;
+        }
     }
 
     internal static IEnumerable<string> ReadLogLines(FileStream stream, bool open)
@@ -230,8 +249,7 @@ internal sealed class MatchLogArchive
 
         var pending = FileFor(match, "open");
         if (!active.ContainsKey(match))
-            active.Add(match, new FileStream(Path.Combine(directory, $"{match:N}.active"), FileMode.OpenOrCreate,
-                FileAccess.Write, FileShare.Read | FileShare.Delete, bufferSize: 1, FileOptions.DeleteOnClose));
+            active.Add(match, TryMarkActive(match));
         var lost = writeGaps.GetValueOrDefault(match);
         var prefix = lost == 0 ? "" :
             $"{DateTimeOffset.UtcNow:O} | 比赛日志写入缺口：场次 {match:N}，写入故障遗漏 {lost} 条。{Environment.NewLine}";
@@ -249,7 +267,7 @@ internal sealed class MatchLogArchive
         if (complete.HasValue)
         {
             if (active.Remove(match, out var owner))
-                owner.Dispose();
+                owner?.Dispose();
             started.Remove(match);
             observed.Remove(match);
             incomplete.Remove(match);
@@ -306,7 +324,7 @@ internal sealed class MatchLogArchive
             if (sealedOnly && entry.State == "open")
                 continue;
             var status = entry.State == "complete" ? "完整" :
-                entry.State == "open" && active.ContainsKey(entry.Match) && !incomplete.Contains(entry.Match) ? "进行中" : "未完成";
+                entry.State == "open" && active.GetValueOrDefault(entry.Match) != null && !incomplete.Contains(entry.Match) ? "进行中" : "未完成";
             yield return $"比赛日志状态：{status}，场次 {entry.Match:N}";
             if (entry.File.Length > maxBytes)
                 yield return $"整场日志容量：场次 {entry.Match:N}，{entry.File.Length} 字节，单场超过目标并完整保留现有记录。";

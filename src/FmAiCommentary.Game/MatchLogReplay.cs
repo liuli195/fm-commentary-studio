@@ -35,15 +35,19 @@ internal sealed class MatchLogReplay
         var replay = new MatchLogReplay();
         var live = MatchLogArchive.TryParseName(file, out var match, out var state) && state == "open";
         var (openedFile, isStillOpen) = OpenLog(file, live, match);
-        using var stream = openedFile;
+        using var initialFile = openedFile;
+        var capturing = isStillOpen && MatchLogArchive.IsBeingCaptured(file, match);
+        // Publication happens before the writer releases ownership. Recheck if it sealed after our open.
+        using var finishedFile = isStillOpen && !capturing ? TryOpenFinished(file, match) : null;
+        isStillOpen &= finishedFile == null;
         if (isStillOpen)
         {
             var lost = MatchLogArchive.ReadPendingWriteGap(file, match);
-            replay.statuses[match] = lost == 0 && MatchLogArchive.IsBeingCaptured(file, match) ? "进行中" : "未完成";
+            replay.statuses[match] = lost == 0 && capturing ? "进行中" : "未完成";
             if (lost > 0)
                 replay.ReadLine(MatchLogArchive.GapLine(match, lost));
         }
-        foreach (var line in MatchLogArchive.ReadLogLines(stream, isStillOpen))
+        foreach (var line in MatchLogArchive.ReadLogLines(finishedFile ?? initialFile, isStillOpen))
             replay.ReadLine(line);
         return replay;
     }
@@ -54,14 +58,21 @@ internal sealed class MatchLogReplay
         catch (Exception error) when (live && error is FileNotFoundException or UnauthorizedAccessException)
         {
             // The game can publish the finished archive between listing and opening the live file.
-            var directory = Path.GetDirectoryName(file) ?? "";
-            foreach (var state in new[] { "complete", "incomplete" })
-            {
-                try { return (MatchLogArchive.OpenSharedRead(MatchLogArchive.PathFor(directory, match, state)), false); }
-                catch (FileNotFoundException) { }
-            }
+            if (TryOpenFinished(file, match) is { } finished)
+                return (finished, false);
             throw;
         }
+    }
+
+    private static FileStream TryOpenFinished(string file, Guid match)
+    {
+        var directory = Path.GetDirectoryName(file) ?? "";
+        foreach (var state in new[] { "complete", "incomplete" })
+        {
+            try { return MatchLogArchive.OpenSharedRead(MatchLogArchive.PathFor(directory, match, state)); }
+            catch (FileNotFoundException) { }
+        }
+        return null;
     }
 
     private void ReadLine(string line)

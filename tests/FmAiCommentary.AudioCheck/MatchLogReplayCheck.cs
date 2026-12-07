@@ -87,6 +87,7 @@ internal static class MatchLogReplayCheck
             await MatchLogContinuityCheck.Run(writer, folder.FullName);
             await CheckSeparateProcess(folder.FullName, file, match);
             await CheckUnsealedFile(folder.FullName);
+            await CheckUnavailableCaptureMarker(folder.FullName);
             Console.WriteLine("整场文字重放检查通过。");
         }
         finally
@@ -108,12 +109,13 @@ internal static class MatchLogReplayCheck
         if (!writer.TryFlush(TimeSpan.FromSeconds(3)))
             throw new InvalidDataException("The unsealed fixture must be ready.");
         var open = Path.Combine(path + ".matches", $"{match:N}.open.log");
-        File.AppendAllText(open, $"{DateTimeOffset.UtcNow:O} | {PlaybackLog.EvidencePrefix}{{");
+        var tornRow = $"{DateTimeOffset.UtcNow:O} | {PlaybackLog.EvidencePrefix}{{";
+        File.AppendAllText(open, tornRow);
 
         var direct = MatchLogReplay.Read(open);
         var export = await writer.ExportAsync(target);
         if (direct.IntegrityOf(match).Status != "进行中" || direct.Issues.Count != 0 ||
-            File.ReadAllText(export).Contains("重放证据无法读取"))
+            File.ReadLines(export).Any(line => line == tornRow || line.Contains("重放证据无法读取")))
             throw new InvalidDataException("Direct replay and export must both skip a torn live row.");
         if (!writer.TryFlush(TimeSpan.FromSeconds(3), exiting: true))
             throw new InvalidDataException("The writer must release its ownership marker on exit.");
@@ -123,8 +125,23 @@ internal static class MatchLogReplayCheck
         var afterExit = await restarted.ExportAsync(target);
         if (direct.IntegrityOf(match).Status != "未完成" ||
             MatchLogReplay.Read(afterExit).IntegrityOf(match).Status != direct.IntegrityOf(match).Status ||
-            File.ReadAllText(afterExit).Contains("重放证据无法读取"))
+            File.ReadLines(afterExit).Any(line => line == tornRow || line.Contains("重放证据无法读取")))
             throw new InvalidDataException("An unsealed log without a running owner must show incomplete in both reading paths.");
+    }
+
+    private static async Task CheckUnavailableCaptureMarker(string target)
+    {
+        var path = Path.Combine(target, "capture-marker-blocked.log");
+        var match = Guid.NewGuid();
+        Directory.CreateDirectory(Path.Combine(path + ".matches", $"{match:N}.active"));
+        var warned = false;
+        var writer = new PlaybackLog(path, message => warned |= message.Contains("运行状态"), wholeMatches: true);
+        writer.EnqueueEvidence(match, 0, "match-start", new { });
+        writer.EnqueueEvidence(match, 1, "frame", new { });
+        writer.FinishMatch(match, 2, true, "测试结束");
+        var snapshot = File.ReadAllText(await writer.ExportAsync(target));
+        if (!warned || !snapshot.Contains($"比赛日志状态：完整，场次 {match:N}"))
+            throw new InvalidDataException("An unavailable ownership marker must not block the actual match log.");
     }
 
     private static async Task CheckTacticalReplay(PlaybackLog writer, string target, bool failedDuringPlayback)

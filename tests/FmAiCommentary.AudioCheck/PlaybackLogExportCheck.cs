@@ -554,11 +554,12 @@ internal static class PlaybackLogExportCheck
     {
         var path = Path.Combine(root, "blocked-export.log");
         using var failed = new ManualResetEventSlim();
-        var log = new PlaybackLog(path, _ => failed.Set(), wholeMatches: true);
+        var log = new PlaybackLog(path, _ => failed.Set(), pendingLimit: 3, wholeMatches: true);
         var earlier = Guid.NewGuid();
         log.EnqueueEvidence(earlier, 0, "match-start", new { });
         log.EnqueueEvidence(earlier, 1, "frame", new { });
         log.FinishMatch(earlier, 2, complete: true, reason: "比赛结束");
+        Check(log.TryFlush(TimeSpan.FromSeconds(3)), "The earlier match must finish before this fixture.");
         var current = Guid.NewGuid();
         log.EnqueueEvidence(current, 0, "match-start", new { });
         Check(log.TryFlush(TimeSpan.FromSeconds(3)), "The first archive and second open file must be ready.");
@@ -567,7 +568,14 @@ internal static class PlaybackLogExportCheck
         {
             log.EnqueueEvidence(current, 3, "note", new { marker = "still-pending" });
             Check(failed.Wait(TimeSpan.FromSeconds(3)), "The second match must be waiting to write.");
-            var exports = Enumerable.Range(0, 8).Select(_ => log.ExportAsync(target)).ToArray();
+            log.EnqueueEvidence(current, 4, "note", new { });
+            log.EnqueueEvidence(current, 5, "note", new { });
+            var exports = new Task<string>[8];
+            for (var i = 0; i < exports.Length; i++)
+            {
+                log.EnqueueEvidence(current, 6 + i, "note", new { marker = "overflowed" });
+                exports[i] = log.ExportAsync(target);
+            }
             log.Enqueue("点击后不应出现在导出内容");
             var firstExports = await Task.WhenAll(exports);
             var snapshot = File.ReadAllText(await log.ExportAsync(target));
@@ -578,6 +586,9 @@ internal static class PlaybackLogExportCheck
         }
         Check(log.TryFlush(TimeSpan.FromSeconds(3)) && File.ReadAllText(open).Contains("still-pending"),
             "Taking a partial export must not abandon pending writes.");
+        var gaps = MatchLogReplay.Read(open).Evidence(current).Where(entry => entry.Kind == "capture-gap").ToArray();
+        Check(gaps.Length <= 4 && gaps.Sum(entry => entry.Data.GetProperty("count").GetInt32()) == 8,
+            "Repeated partial exports must keep gap notices bounded without losing the dropped entry counts.");
     }
 
     private static async Task CheckOverload(string root, string target)
