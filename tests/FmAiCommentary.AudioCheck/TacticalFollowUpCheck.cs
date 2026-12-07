@@ -393,7 +393,8 @@ internal static class TacticalFollowUpCheck
         {
             foreach (var (json, seconds) in new[]
             {
-                ("""{"schemaVersion":1}""", 1.0),
+                ("""{"schemaVersion":1}""", 3.0),
+                ("""{"highlightFollowUpWindowSeconds":1}""", 1.0),
                 ("""{"highlightFollowUpWindowSeconds":0.75}""", 0.75),
             })
             {
@@ -421,6 +422,9 @@ internal static class TacticalFollowUpCheck
             (12.99, 1.0, false, (CommentaryScene?)CommentaryScene.TacticalAnalysis),
             (13.0, 1.0, false, (CommentaryScene?)CommentaryScene.TacticalAnalysis),
             (13.001, 1.0, false, (CommentaryScene?)null),
+            (14.99, 3.0, false, (CommentaryScene?)CommentaryScene.TacticalAnalysis),
+            (15.0, 3.0, false, (CommentaryScene?)CommentaryScene.TacticalAnalysis),
+            (15.001, 3.0, false, (CommentaryScene?)null),
             (12.5, 1.0, true, (CommentaryScene?)CommentaryScene.Woodwork),
         })
         {
@@ -471,7 +475,8 @@ internal static class TacticalFollowUpCheck
             }
             follow.DetachSpeech();
             if (!newHighlight)
-                Check(Next(Frame(1704), 14.5) == null, "Neither the follow-up nor skipped ordinary cues can be replayed.");
+                Check(Next(Frame(1704), Math.Max(readyAt, 12 + window) + 1.5) == null,
+                    "Neither the follow-up nor skipped ordinary cues can be replayed.");
         }
 
         var choiceFlow = new TacticalPreparation();
@@ -497,7 +502,7 @@ internal static class TacticalFollowUpCheck
         choiceFlow.Reset();
         foreach (var (writerFaulted, checkedAt, shouldCheckBudget) in new[]
         {
-            (false, 25.1, true), (true, 25.1, false), (false, 26.1, false),
+            (false, 25.1, true), (true, 25.1, false), (false, 28.1, false),
         })
         {
             var flow = new TacticalPreparation();
@@ -528,7 +533,7 @@ internal static class TacticalFollowUpCheck
                 }).Next;
             Check(recovered?.Scene == CommentaryScene.ThrowInAwarded && budgetChecked == shouldCheckBudget,
                 "A failed or unusable draft releases the slot immediately, and an expired draft cannot touch the budget.");
-            if (checkedAt > 26)
+            if (checkedAt > 28)
                 Check(explainCancellation() == "请求取消（超过接话窗口）", "The expired request keeps the actual cancellation reason.");
         }
 

@@ -90,6 +90,12 @@ internal static class CacheReplaySamples
             var next = await Write(nextMatch, nextTeams, correctedRoster);
             Check(before[0] == after[0] && after[0] == next[0] && before[0].Contains("改判后的旧进球") &&
                 !before[0].Contains("峰林竞技"), $"{format}: rules must survive roster changes, opponents and the history boundary.");
+            Check(before[^1].Contains("自由解说") && after[^1].Contains("战术分析或点评") &&
+                !after[^1].Contains("自由解说") && !after[^1].Contains("写一句"),
+                $"{format}: the current task must distinguish ordinary commentary and highlight analysis without splitting the cached prefix.");
+            Check(before[0].Contains("【输出规范】\n\n正文最多 50 个字符，汉字、数字、字母、空格和标点各算 1 个。") &&
+                !before[0].Contains("计费字符") && !after[^1].Contains("正文最多"),
+                $"{format}: state the converted limit in ordinary characters in the shared output rules.");
             Check(before[1] == after[1] && before[1].Contains("陈澄") && !before[1].Contains("峰林竞技") &&
                 after[^1].Contains("\"球员编号\":3"), $"{format}: stable player identifiers must precede fixture facts and a lineup change belongs in the current scene.");
             Check(beforeRosterArrives[1].EndsWith("[]") && before[1].Contains("许安") &&

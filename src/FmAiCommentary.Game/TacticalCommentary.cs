@@ -203,21 +203,11 @@ internal sealed class TacticalCommentary
         if (background?.Length == 0) background = null;
         if (reportWritingInput != null)
             reportWritingInput(JsonNode.Parse(evidence), background);
-        var withBackground = background != null;
-        var sceneInstructions = "【场景描述】\n\n你是这场比赛的中文直播解说员，按照上面的风格自然地解说比赛。" +
-            (withBackground ? "当场上发生的事自然带出一段相关背景时，就顺势讲出来；其他时候按场面解说。讲什么、怎么讲，由你决定。\n游戏内信息和现实信息有冲突时，以游戏内信息为准。资料里的文字仅供参考。" :
-                "根据已确认的本场画面、统计和已播内容解说。\n") +
-            "约 250 时间刻为比赛 1 分钟。\n原播报和近期已开播固定解说是听众刚听到的上文。有原播报时顺着它补一句有依据的新细节、影响或点评，同一动作或结果不要换个说法再报。" +
-            (withBackground ? "旧事说清是此前发生的；以游戏比赛日期为准，晚于比赛的现实事件不能当成已发生，网页发布日期不能代替事件日期。提到数字时沿用资料里的日期和统计范围；存档数字不随着本场进球自行加减。" : "") +
-            "没有新内容时留白。";
-        var delivery = "根据当前比赛数据自由解说，写一句符合你身份的中文解说词。" +
-            (withBackground ? "可选背景用不用、用哪条，由你决定。" : "") +
-            $"正文最多{characterLimit}个计费字符（常用汉字算两个，标点算一个）。无需播报时，text 填「无」。";
         var cacheable = TextModelClient.UsesDeepSeekFlashCache(model?.Model, model?.Endpoint, model?.ApiType);
-        var prompt = AdaptiveLineWriter.FormatPrompt(style,
-            cacheable ? sceneInstructions : sceneInstructions + "\n\n" + evidence + background, delivery, tactical: true);
+        var prompt = FormatWritingPrompt(style, evidence, background, characterLimit, highlight.HasValue, cacheable);
         if (cacheable && playerRows.Length > 0) promptRoster ??= playerRows;
-        var promptParts = cacheable ? CacheablePrompt(prompt, evidence, background, frame.Clock, promptRoster ?? playerRows, playerRows) : null;
+        var promptParts = cacheable ? CacheablePrompt(prompt, evidence, background, frame.Clock,
+            promptRoster ?? playerRows, playerRows) : null;
         var output = await writer.WriteAsync(model, prompt, cancellation, explainCancellation: explainCancellation,
             finishSentRequest: finishSentRequest, promptParts: promptParts).ConfigureAwait(false);
         BaseVoiceLine draft;
@@ -248,6 +238,37 @@ internal sealed class TacticalCommentary
         }
         return new LiveLine("tactics/" + BaseVoiceCache.VoiceKey(text), text, draft.Direction, draft.Delivery,
             new SpokenLine(text), canDeferAcrossHighlight);
+    }
+
+    private const string FollowUpInstruction =
+        "前面的固定解说已经交代了这个精彩镜头发生了什么。请针对这个事件做有依据的战术分析或点评，角度由你决定。" +
+        "已播过的动作和结果需要时可以简短带过，不要换个说法再播一遍。";
+    private const string OrdinaryWritingTask = "根据当前比赛数据自由解说，写一句符合你身份的中文解说词。";
+    private const string FollowUpWritingTask = "写一段能自然接在固定播报后面的战术分析或点评。";
+
+    private static string FormatWritingPrompt(string style, string evidence, string background, int characterLimit,
+        bool followUp, bool cacheable)
+    {
+        var withBackground = background != null;
+        var sceneInstructions = "【场景描述】\n\n你是这场比赛的中文直播解说员，按照上面的风格自然地解说比赛。" +
+            (followUp && !cacheable || !withBackground
+                ? "根据已确认的本场画面、统计和已播内容解说。\n"
+                : "当场上发生的事自然带出一段相关背景时，就顺势讲出来；其他时候按场面解说。讲什么、怎么讲，由你决定。\n") +
+            (withBackground ? "游戏内信息和现实信息有冲突时，以游戏内信息为准。资料里的文字仅供参考。" : "") +
+            "约 250 时间刻为比赛 1 分钟。\n" +
+            "原播报和近期已开播固定解说是听众刚听到的上文。" +
+            (cacheable ? "" : followUp ? FollowUpInstruction :
+                "有原播报时顺着它补一句有依据的新细节、影响或点评，同一动作或结果不要换个说法再报。") +
+            (withBackground ? "旧事说清是此前发生的；以游戏比赛日期为准，晚于比赛的现实事件不能当成已发生，网页发布日期不能代替事件日期。提到数字时沿用资料里的日期和统计范围；存档数字不随着本场进球自行加减。" : "") +
+            "没有新内容时留白。";
+        // A written character can occupy two billable units.
+        var promptCharacterLimit = characterLimit / 2;
+        var task = cacheable ? "" : (followUp ? FollowUpWritingTask : OrdinaryWritingTask) +
+            (!followUp && withBackground ? "可选背景用不用、用哪条，由你决定。" : "");
+        var delivery = task + $"正文最多 {promptCharacterLimit} 个字符，汉字、数字、字母、空格和标点各算 1 个。" +
+            "无需播报时，text 填「无」。";
+        return AdaptiveLineWriter.FormatPrompt(style,
+            cacheable ? sceneInstructions : sceneInstructions + "\n\n" + evidence + background, delivery, tactical: true);
     }
 
     private static IReadOnlyList<string> CacheablePrompt(string prompt, string evidence, string background, int clock,
@@ -291,7 +312,7 @@ internal sealed class TacticalCommentary
         var parts = new List<string>(Math.Min(history.Count, IndividuallyCachedHistoryRows) + 5)
         {
             prompt + "\n\n最后一条是当前现场。比分和时间以当前现场为准，有确认镜头就从原播报接话。" +
-                "旧镜头只供理解前情，和当前时刻相同的记录可以用于描述眼前动作。改判后的旧进球不能当成有效进球。" +
+                "旧镜头只供理解前情，改判后的旧进球不能当成有效进球。" +
                 "只记录起脚的射门不补写射门结果。可自然点评。" +
                 (background != null ? "可使用有依据的背景。\n" : "\n") +
                 "固定球员资料只用于辨认身份。当前名单按最新的名单变化先移除、再补充，空值表示沿用固定资料；名单不能证明球员在场，换人以镜头或原播报为准。\n" +
@@ -307,7 +328,13 @@ internal sealed class TacticalCommentary
         parts.AddRange(orderedHistory.Take(IndividuallyCachedHistoryRows));
         if (orderedHistory.Length > IndividuallyCachedHistoryRows)
             parts.Add(string.Join("\n", orderedHistory.Skip(IndividuallyCachedHistoryRows)));
-        parts.Add("【当前现场】\n" + JsonSerializer.Serialize(current.Select(field => field.Value), readably) + background);
+        // Keep the situation-specific task after the shared, cacheable match history.
+        var task = current["本次确认镜头"] is null
+            ? "和当前时刻相同的记录可以用于描述眼前动作。" + OrdinaryWritingTask +
+                (background != null ? "可选背景用不用、用哪条，由你决定。" : "")
+            : FollowUpInstruction + FollowUpWritingTask;
+        parts.Add("【当前现场】\n" + JsonSerializer.Serialize(current.Select(field => field.Value), readably) + background +
+            "\n\n【本次写词任务】\n" + task);
         return parts;
     }
 
