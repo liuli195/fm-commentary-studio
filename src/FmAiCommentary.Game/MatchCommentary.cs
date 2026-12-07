@@ -3288,7 +3288,7 @@ internal sealed class MatchCommentary
         _ => null,
     };
 
-    private static CommentaryScene AlignSaveWithDescription(CommentaryScene scene, string text)
+    internal static CommentaryScene AlignSaveWithDescription(CommentaryScene scene, string text)
     {
         if (scene is not (CommentaryScene.ShotSaved or CommentaryScene.ShotSaveSequence or CommentaryScene.HeldSave or
             CommentaryScene.TippedSave or CommentaryScene.ParriedSave or CommentaryScene.KeeperSpill or CommentaryScene.BlockedShot or

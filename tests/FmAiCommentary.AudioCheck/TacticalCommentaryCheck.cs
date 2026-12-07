@@ -20,13 +20,16 @@ internal static class TacticalCommentaryCheck
                 new MatchSignal(9, 1893, "EventRestartGoalKick", team: "Away"),
                 new MatchSignal(10, 1896, "EventTakeGoalKick", team: "Away"),
                 new MatchSignal(11, 1897, "EventGoalkeeperParryUsingHands", team: "Home"),
-                new MatchSignal(12, 1898, "EventGoalkeeperHeld", team: "Home"),
+                new MatchSignal(12, 1898, "EventGoalkeeperHeld", "The goalkeeper held it", team: "Home"),
                 new MatchSignal(13, 1899, "EventHeaderOver", team: "Away"),
+                new MatchSignal(14, 1899, "EventGoodSaveHeld", "The goalkeeper spilled it", team: "Home"),
+                new MatchSignal(15, 1899, "EventGoodSaveHeld", team: "Home"),
             }));
         data.ObserveTrend(new CommentaryCue(CommentaryScene.RepeatedChances, "sample", 1885, 0) { Team = "Home" });
         var responseText = "巴塞罗那可以让亚马尔更早接球。";
         var speed = 1.12;
         var expectCurrentStatistics = true;
+        var verifiedInitialEvents = false;
         (int Clock, int AwayGoals)? expectedHistory = null;
         int? expectedEarlierSegment = 500;
         var withBackground = true;
@@ -73,7 +76,8 @@ internal static class TacticalCommentaryCheck
                 throw new InvalidDataException("Optional prose must include available material without source numbers.");
             using var matchData = System.Text.Json.JsonDocument.Parse(prompt[(factsAt + 2)..(optional < 0 ? rulesAt : optional)]);
             var events = matchData.RootElement.GetProperty("精彩画面观察");
-            if (!events[0].TryGetProperty("事件编号", out var shotIndex) || shotIndex.GetInt32() != 7 ||
+            if (!verifiedInitialEvents && (events.GetArrayLength() != 9 ||
+                !events[0].TryGetProperty("事件编号", out var shotIndex) || shotIndex.GetInt32() != 7 ||
                 events[0].GetProperty("比赛时间").GetString() != "07:31" ||
                 events[0].GetProperty("球队").GetString() != "巴塞罗那" ||
                 events[0].GetProperty("球队角色").GetString() != "射门方" ||
@@ -89,8 +93,11 @@ internal static class TacticalCommentaryCheck
                 events[4].GetProperty("动作").GetString() != "门将挡出射门" ||
                 events[5].GetProperty("动作").GetString() != "门将抱住射门来球" ||
                 events[6].GetProperty("动作").GetString() != "头球射门" ||
-                events[6].GetProperty("结果").GetString() != "高出")
+                events[6].GetProperty("结果").GetString() != "高出" ||
+                events[7].GetProperty("动作").GetString() != "门将扑救后脱手" ||
+                events[8].GetProperty("动作").GetString() != "门将扑救"))
                 throw new InvalidDataException("Observed actions must carry their own time, team role, actor and known result.");
+            verifiedInitialEvents = true;
             if ((matchData.RootElement.GetProperty("本次确认镜头").ValueKind == System.Text.Json.JsonValueKind.Object) != highlight.HasValue)
                 throw new InvalidDataException("Confirmed highlights must be passed in the match data.");
             var board = matchData.RootElement.GetProperty("完整统计看板");

@@ -142,11 +142,12 @@ internal sealed class TacticalCommentary
         {
             "EventGoalieCatchBall" => ("接球方", "门将抱住球", (string)null),
             "EventGoalkeeperPunch" or "EventKeeperPunchesBallAway" => ("解围方", "门将用拳击球解围", null),
-            "EventGoalkeeperParry" or "EventGoalkeeperParryUsingHands" => ("扑救方", "门将挡出射门", null),
-            "EventGoodSaveHeld" or "EventGoalkeeperHeld" => ("扑救方", "门将抱住射门来球", null),
-            "EventGoalkeeperTippedWide" or "EventGoodSaveTippedWide" or "EventGreatSaveTippedWide" =>
-                ("扑救方", "门将托偏射门", null),
-            "EventGoalkeeperTippedOver" => ("扑救方", "门将把射门托过横梁", null),
+            "EventGoalkeeperParry" or "EventGoalkeeperParryUsingHands" =>
+                ("扑救方", DescribeSave(signal, CommentaryScene.ParriedSave), null),
+            "EventGoodSaveHeld" or "EventGoalkeeperHeld" =>
+                ("扑救方", DescribeSave(signal, CommentaryScene.ShotSaved), null),
+            "EventGoalkeeperTippedWide" or "EventGoodSaveTippedWide" or "EventGreatSaveTippedWide" or "EventGoalkeeperTippedOver" =>
+                ("扑救方", DescribeSave(signal, CommentaryScene.TippedSave), null),
             "EventRestartGoalKick" => ("获判方", "获得球门球", null),
             "EventRestartThrowIn" => ("获判方", "获得界外球", null),
             "EventRestartCorner" => ("获判方", "获得角球", null),
@@ -198,6 +199,16 @@ internal sealed class TacticalCommentary
                 ? incoming.Select(player => player.Name).Where(name => !string.IsNullOrWhiteSpace(name)).ToArray() : null,
         };
     }
+
+    private static string DescribeSave(MatchSignal signal, CommentaryScene initial) =>
+        MatchCommentary.AlignSaveWithDescription(initial, signal.DisplayText) switch
+        {
+            CommentaryScene.ParriedSave => "门将挡出射门",
+            CommentaryScene.HeldSave => "门将抱住射门来球",
+            CommentaryScene.KeeperSpill => "门将扑救后脱手",
+            CommentaryScene.TippedSave => "门将把射门托开",
+            _ => "门将扑救",
+        };
 
     private static object Describe(TacticalTeamStatistics statistics, IReadOnlyList<MatchPlayer> players) => new
     {
