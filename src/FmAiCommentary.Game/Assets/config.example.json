@@ -12,9 +12,7 @@
   "crossMatchWindow": 6,
   "crossMatchRepeatRatio": 1.0,
   "crossMatchRotationGap": 1,
-  "backgroundSearch": {
-    "enabled": true
-  },
+  "experimentalMatchBackgroundEnabled": false,
   "activeTextModel": "",
   "activeVoiceProfile": "",
   "personalVoices": {},

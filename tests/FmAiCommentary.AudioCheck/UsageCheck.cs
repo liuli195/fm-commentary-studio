@@ -613,6 +613,11 @@ internal static class UsageCheck
         ledger.ObserveMatch(42, 0, 0, 0, MatchMode.Highlights, true);
         if ((await ledger.ReadAsync(0)).Matches != 2)
             throw new Exception("确认载入后同编号重踢应在明确开球时另记一场。");
+
+        var loadedGeneration = history.Generation;
+        if (!history.Observe(false, true) || history.Generation != loadedGeneration + 1 ||
+            history.Observe(false, true) || history.Generation != loadedGeneration + 1)
+            throw new Exception("无存档路径时首次返回主菜单也必须清空上一个生涯的比赛资料。");
     }
 
     private static async Task CheckConnectionRequestsAndRecovery(string directory, DateTime now)

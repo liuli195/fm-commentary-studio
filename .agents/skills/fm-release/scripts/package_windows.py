@@ -93,8 +93,8 @@ def check_defaults(game: Path) -> Path:
         item["apiKey"] or item["endpoint"] or item["model"] for item in config["textModels"]
     ) or config["voiceTranscriptEndpoint"] or config["starterLibraryKey"] or config["libraryStyle"]:
         raise ValueError("程序内的默认配置含个人配音音色、写词服务或密钥。")
-    if config.get("backgroundSearch") != {"enabled": True}:
-        raise ValueError("默认配置必须开启联网搜索。")
+    if config.get("experimentalMatchBackgroundEnabled") is not False or "backgroundSearch" in config:
+        raise ValueError("默认配置必须只提供一个场外背景实验开关，并将它关闭。")
     return loader_config
 
 

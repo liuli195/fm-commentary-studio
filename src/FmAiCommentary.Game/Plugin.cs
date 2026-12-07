@@ -151,7 +151,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
     private BackgroundScope backgroundScope;
     private readonly string backgroundSession = Guid.NewGuid().ToString("N");
     private long observedSaveGeneration;
-    private float nextHistoryPrepare;
+    private float nextMatchContextRead;
     private bool tacticalOpportunity;
     private readonly TacticalPreparation tacticalPreparation = new();
     private IntPtr playbackController;
@@ -214,9 +214,6 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         var engineVersion = Application.unityVersion;
         var loaderVersion = typeof(Paths).Assembly.GetName().Version;
         Record(FormattableString.Invariant($"插件开始加载：{DateTimeOffset.UtcNow:O}，插件 {Plugin.CurrentVersion}，加载器 {loaderVersion}，应用版本 {applicationVersion ?? "未取得"}，引擎 {engineVersion ?? "未取得"}"));
-        savedHistory = new SaveHistoryReader(directory);
-        try { SaveLoadObserver.Install(savedCareer, Record); }
-        catch (Exception) { Record("无法确认存档来源，智能解说继续使用比赛画面。"); }
         repetitionStore = new RepetitionStore(Path.Combine(directory, "repetition-history"));
         starterDirectory = Path.Combine(directory, "starter-drafts");
         lastReadyStarters = ReadLastStarterProfile();
@@ -250,8 +247,6 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
             if (usage.Diagnostic != null && usage.ResponseStatus is int status)
                 Record($"豆包错误：{usage.RequestId}，{type}，服务状态 {status}");
         }, usageLedger.BeginSpeech);
-        background = new MatchBackground(Path.Combine(directory, "background"),
-            new BackgroundSearchClient(speechHttp, usageLedger.BeginBackgroundSearch), Record);
         adaptiveWriter = new TextModelClient(speechHttp, usageLedger.BeginText, Record);
         voiceLock = new MatchVoiceLock(recordings, baseVoiceCache.RememberLastVoice);
         readingPreviousVoice = Task.Run(ReadPreviousStarters);
@@ -268,6 +263,16 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         tacticalPreparation.ReportDiagnostic = NotePlayback;
         configPath = Path.Combine(directory, "config.json");
         LoadConfiguration();
+        var useExperimentalBackground = configuration?.ExperimentalMatchBackgroundEnabled == true;
+        Record($"场外背景（实验功能）：{(useExperimentalBackground ? "开启" : "关闭")}，修改配置后重启游戏生效。");
+        if (useExperimentalBackground)
+        {
+            savedHistory = new SaveHistoryReader(directory);
+            background = new MatchBackground(Path.Combine(directory, "background"),
+                new BackgroundSearchClient(speechHttp, usageLedger.BeginBackgroundSearch), Record);
+        }
+        try { SaveLoadObserver.Install(savedCareer, Record, useExperimentalBackground); }
+        catch (Exception) { Record("无法监听读档状态，智能解说继续使用比赛画面。"); }
         var audioRoot = Path.Combine(directory, "audio");
         foreach (var scene in Enum.GetValues<CommentaryScene>())
         {
@@ -887,9 +892,9 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
             observedSaveGeneration = savedCareer.Generation;
             namesFixture = 0;
             matchDate.Reset();
-            savedHistory.Reset();
+            savedHistory?.Reset();
             backgroundScope = null;
-            background.Prepare(null, configuration?.BackgroundSearch);
+            background?.Prepare(null, configuration?.BackgroundSearch);
             DiscardUnplayedAnalysis();
         }
     }
@@ -960,7 +965,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
                     commentary.Reset();
                 }
                 PrepareMatchNames(now);
-                PrepareSavedHistory(matchController, now);
+                ObserveMatchContext(matchController, now);
                 RecordFixture(matchId);
             }
             if (lineup)
@@ -1035,7 +1040,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
             Record($"现场比分：{frame.HomeGoals} 比 {frame.AwayGoals}，比赛时刻 {frame.CurrentTimeSlice}，{gameMode}，场次 {playbackTimeline.Match:N}");
         }
         PrepareMatchNames(now);
-        PrepareSavedHistory(matchController, now);
+        ObserveMatchContext(matchController, now);
         RecordFixture(matchId);
         playbackController = matchController?.Pointer ?? IntPtr.Zero;
         if (tacticalBudget == null && configuration != null)
@@ -1134,10 +1139,10 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         tacticalInput = null;
         tacticalStatisticsReader.Reset();
         matchDate.Reset();
-        savedHistory.Reset();
+        savedHistory?.Reset();
         backgroundScope = null;
-        background.Prepare(null, configuration?.BackgroundSearch);
-        nextHistoryPrepare = 0;
+        background?.Prepare(null, configuration?.BackgroundSearch);
+        nextMatchContextRead = 0;
         tacticalBudget = null;
         playbackController = IntPtr.Zero;
         nextTacticalStatisticsRead = 0;
@@ -1340,8 +1345,9 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
                     if (topic is { } item)
                         Record($"智能解说写词：精彩镜头，事件 {item.Cue.SignalIndex}，比赛时刻 {item.Cue.Clock}");
                     var scope = backgroundScope;
-                    var materials = tactics.BackgroundAtOpening(background, scope, snapshot, topic?.Cue, phase, roster, scope?.Saved);
-                    Record($"智能解说写词资料：比赛时刻 {snapshot.Clock}，可选背景 {materials.Render(configuration.MatchBackgroundMaxCharacters).EnumerateRunes().Count()} 字。");
+                    var materials = background == null ? null :
+                        tactics.BackgroundAtOpening(background, scope, snapshot, topic?.Cue, phase, roster, scope?.Saved);
+                    Record($"智能解说写词资料：比赛时刻 {snapshot.Clock}，可选背景 {materials?.Render(configuration.MatchBackgroundMaxCharacters).EnumerateRunes().Count() ?? 0} 字。");
                     var draft = await tactics.WriteAsync(adaptiveWriter, writer, snapshot, phase, fixtureText, roster,
                         token, configuration.CommentaryStyle, topic, configuration.TacticalAnalysisMaxCharacters,
                         matchDate.Date, materials, explainCancellation, finishSentRequest, configuration.MatchBackgroundMaxCharacters).ConfigureAwait(false);
@@ -2084,16 +2090,13 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
     }
 
     [HideFromIl2Cpp]
-    private void PrepareSavedHistory(MatchPlaybackController matchController, float now)
+    private void ObserveMatchContext(MatchPlaybackController matchController, float now)
     {
-        if (savedCareer.Pending || now < nextHistoryPrepare)
+        if (savedCareer.Pending || now < nextMatchContextRead)
             return;
-        nextHistoryPrepare = now + 1f;
+        nextMatchContextRead = now + 1f;
         try
         {
-            var file = savedCareer.CurrentFile;
-            if (savedCareer.IsSaving) savedHistory.PauseForSave();
-            else savedHistory.Prepare(file, roster, savedCareer.PreviousSavedVersion);
             var bindings = tacticalStatisticsReader.CacheFor(matchController)?.m_bindings;
             if (bindings == null && ReadGameState() is GameState.GameWorld or GameState.Match)
             {
@@ -2104,13 +2107,21 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
                 if (sources.Length == 1) bindings = sources[0];
             }
             matchDate.Observe(bindings, this);
+        }
+        catch (Exception) { matchDate.Reset(); }
+
+        if (background == null) return;
+        try
+        {
+            var file = savedCareer.CurrentFile;
+            if (savedCareer.IsSaving) savedHistory.PauseForSave();
+            else savedHistory.Prepare(file, roster, savedCareer.PreviousSavedVersion);
             savedHistory.ReportStatus(file, roster.Length, matchDate.Date, Record);
             backgroundScope = CreateBackgroundScope(file);
             background.Prepare(backgroundScope, configuration?.BackgroundSearch);
         }
         catch (Exception)
         {
-            matchDate.Reset();
             backgroundScope = null;
             background.Prepare(null, configuration?.BackgroundSearch);
         }

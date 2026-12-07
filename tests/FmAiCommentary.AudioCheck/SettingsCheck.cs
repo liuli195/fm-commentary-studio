@@ -21,9 +21,12 @@ internal static class SettingsCheck
             var first = PluginConfiguration.Load(path);
             var stored = JsonNode.Parse(File.ReadAllText(path));
             Check(first.CommentaryStyle.Length > 100 && first.TacticalAnalysisMaxCharacters == 100 &&
-                first.MatchStreamingBudgetCharacters == 1000 && stored["backgroundSearch"]["enabled"].GetValue<bool>(),
-                "First launch must write complete settings, both limits, search and an editable style.");
+                first.MatchStreamingBudgetCharacters == 1000 &&
+                stored["experimentalMatchBackgroundEnabled"] is JsonValue experiment && !experiment.GetValue<bool>() &&
+                !stored.AsObject().ContainsKey("backgroundSearch"),
+                "First launch must write complete settings, both limits, an experiment off by default and an editable style.");
 
+            CheckExperimentalBackgroundSettings(path, first);
             Check((string)stored["reasoningEffort"] == "OFF", "First launch must write OFF in the actual configuration.");
             File.WriteAllText(path, """{"schemaVersion":2,"routineCommentaryIntervalSeconds":31}""");
             var upgraded = PluginConfiguration.Load(path);
@@ -81,6 +84,28 @@ internal static class SettingsCheck
             Console.WriteLine("Settings: first launch, old libraries, editing, read-only recovery and billable text passed.");
         }
         finally { temp.Delete(true); }
+    }
+
+    private static void CheckExperimentalBackgroundSettings(string path, PluginConfiguration first)
+    {
+        var existing = first.Edit();
+        existing.Remove("experimentalMatchBackgroundEnabled");
+        existing["backgroundSearch"] = new JsonObject { ["enabled"] = true };
+        existing["routineCommentaryIntervalSeconds"] = 31;
+        var oldContents = existing.ToJsonString();
+        File.WriteAllText(path, oldContents);
+        var upgraded = PluginConfiguration.Load(path);
+        Check(!upgraded.ExperimentalMatchBackgroundEnabled && upgraded.RoutineCommentaryIntervalSeconds == 31 &&
+            File.ReadAllText(path) == oldContents, "The old search switch must not opt players into the experiment or overwrite their settings.");
+        existing["experimentalMatchBackgroundEnabled"] = true;
+        File.WriteAllText(path, existing.ToJsonString());
+        Check(PluginConfiguration.Load(path).ExperimentalMatchBackgroundEnabled, "Explicit opt-in did not load.");
+        existing["experimentalMatchBackgroundEnabled"] = false;
+        File.WriteAllText(path, existing.ToJsonString());
+        Check(!PluginConfiguration.Load(path).ExperimentalMatchBackgroundEnabled, "Explicit opt-out did not load.");
+        existing["experimentalMatchBackgroundEnabled"] = "true";
+        File.WriteAllText(path, existing.ToJsonString());
+        RejectConfiguration(path, "experimentalMatchBackgroundEnabled", "A non-boolean setting enabled the experiment.");
     }
 
     private static async Task CheckReasoningRequests(string path)
@@ -617,7 +642,7 @@ internal static class SettingsCheck
         var config = PluginConfiguration.Load(path);
         Check(config.SelectedTextModel.ApiKey == "" && config.CommentaryStyle == (string.IsNullOrEmpty(oldStyle) ? PluginConfiguration.DefaultStyle : oldStyle) &&
             config.StarterLibraryKey == oldDraftKey && config.SelectedVoice.VoiceSignature == originalVoice &&
-            config.SelectedTextModel.Id == "two" && config.BackgroundSearch == null && config.MatchStreamingBudgetCharacters == 0 &&
+            config.SelectedTextModel.Id == "two" && !config.ExperimentalMatchBackgroundEnabled && config.MatchStreamingBudgetCharacters == 0 &&
             config.RoutineCommentaryIntervalSeconds == 0, "Upgrade lost partial drafts, a voice, selection, zero or disabled setting.");
         var before = File.ReadAllText(path);
         var draft = PluginConfiguration.EditServices(config);
