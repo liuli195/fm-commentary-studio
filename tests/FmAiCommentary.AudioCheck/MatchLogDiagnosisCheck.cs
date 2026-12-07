@@ -149,10 +149,7 @@ internal static class MatchLogDiagnosisCheck
                 if (otherScoreFrame)
                 {
                     writer.EnqueueEvidence(match, start, "highlight", new { start = id + 1, end = id + 1, mode = "Highlight" });
-                    writer.EnqueueEvidence(match, start, "frame", scene with
-                    {
-                        Frame = scene.Frame with { Signals = Array.Empty<MatchReplaySignal>() },
-                    });
+                    writer.EnqueueEvidence(match, start, "frame", scene);
                 }
                 if (soundTo is double observed)
                     writer.EnqueueEvidence(match, observed, "audible", new { cue = id, observed = true, notBefore = soundFrom });

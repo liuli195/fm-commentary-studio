@@ -242,8 +242,9 @@ internal sealed class MatchLogDiagnosis
             return false;
         var signal = action.Signal.Index;
         var camera = frame.Highlight?.Data;
-        return frame.State.Signals?.Any(observed => observed.Index == signal) == true ||
-            camera?.Int("start") is int from && camera?.Int("end") is int to && signal >= from && signal <= to;
+        if (camera?.Int("start") is int from && camera?.Int("end") is int to && from >= 0 && to >= from)
+            return signal >= from && signal <= to;
+        return frame.State.Signals?.Any(observed => observed.Index == signal) == true;
     }
 
     private (Frame Before, Frame After)? VisualAction(int clock, MatchMode mode, int? signal, double beforeSound)
