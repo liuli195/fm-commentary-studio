@@ -20,6 +20,7 @@ internal sealed class MatchLogReplay
     private readonly Dictionary<Guid, string> statuses = new();
     private readonly Dictionary<Guid, MatchLogIntegrity> integrity = new();
     private readonly Dictionary<Guid, List<string>> writeGaps = new();
+    private readonly HashSet<Guid> damagedMatches = new();
     private readonly List<MatchLogPlayback> legacy = new();
     private readonly HashSet<string> issues = new(StringComparer.Ordinal);
     private static readonly Regex Status = new(@"^比赛日志状态：(?<status>[^，]+)，场次 (?<id>[a-f0-9]{32})", RegexOptions.CultureInvariant);
@@ -60,18 +61,22 @@ internal sealed class MatchLogReplay
                 legacy.Add(new MatchLogPlayback(time, match.Groups["kind"].Value, match.Groups["scene"].Value, null, null, null, line));
             return;
         }
+        Guid? affectedMatch = null;
         try
         {
             using var document = JsonDocument.Parse(line[(marker + PlaybackLog.EvidencePrefix.Length)..]);
             var value = document.RootElement;
+            var match = value.GetProperty("match").GetGuid();
+            affectedMatch = match;
             if (value.GetProperty("version").GetInt32() != 1)
             {
+                damagedMatches.Add(match);
                 issues.Add("日志包含不支持的记录版本。");
                 return;
             }
-            var match = value.GetProperty("match").GetGuid();
             if (!value.TryGetProperty("data", out var data) || data.ValueKind != JsonValueKind.Object)
             {
+                damagedMatches.Add(match);
                 issues.Add($"场次 {match:N} 有无法读取的证据字段。");
                 return;
             }
@@ -82,6 +87,8 @@ internal sealed class MatchLogReplay
         }
         catch (Exception error) when (error is JsonException or InvalidOperationException or FormatException or KeyNotFoundException)
         {
+            if (affectedMatch.HasValue)
+                damagedMatches.Add(affectedMatch.Value);
             issues.Add("日志包含无法读取的证据行。");
         }
     }
@@ -113,9 +120,11 @@ internal sealed class MatchLogReplay
             .Concat(records.Where(record => record.Kind == "capture-gap")
                 .Select(record => record.Data.String("reason") ?? "部分比赛记录未能保存。"))
             .Distinct().ToArray();
-        var reason = gaps.Length > 0 ? string.Join(" ", gaps) : continuity.IncompleteReason ?? recordedReason;
+        var damaged = damagedMatches.Contains(match);
+        var reason = gaps.Length > 0 ? string.Join(" ", gaps) : damaged ? "本场有无法读取的证据记录。" :
+            continuity.IncompleteReason ?? recordedReason;
         var status = recorded;
-        if (recorded == "完整" && (gaps.Length > 0 || continuity.IncompleteReason != null))
+        if (recorded == "完整" && (gaps.Length > 0 || damaged || continuity.IncompleteReason != null))
             status = "未完成";
         else if (recorded == "未完成" && gaps.Length == 0 && issues.Count == 0 &&
             recordedReason == MatchLogContinuity.LegacyRewind && continuity.IncompleteReason == null &&
