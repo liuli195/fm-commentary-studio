@@ -139,7 +139,7 @@ internal sealed class LiveSpeechAudio : IDisposable
                 if (written == samples.Length)
                     throw new VoiceServiceException(VoiceServiceFailure.InvalidAudio);
                 var sample = (short)(lowByte | value << 8);
-                if (firstSound < 0 && Math.Abs((int)sample) >= 100)
+                if (firstSound < 0 && Math.Abs((int)sample) >= WavePcm.AudibleSampleThreshold16Bit)
                 {
                     firstSound = written;
                     firstSoundMs = elapsed.Elapsed.TotalMilliseconds;

@@ -10,6 +10,7 @@ public sealed partial class MatchPlaybackProbe
     private readonly Dictionary<RecordingCatalog, int> evidenceCatalogs = new();
     private PluginConfiguration evidenceConfiguration;
     private bool evidenceMatchStarted;
+    private (Guid Match, long Generation)? selectionHistoryRecorded;
     private int? audibleSample;
     private double? audioBeforeSound;
     private (int? Start, int? End, int? EndClock, string Mode, int? ReplayClock)? previousHighlightEvidence;
@@ -75,6 +76,12 @@ public sealed partial class MatchPlaybackProbe
     {
         if (playbackTimeline.Current is not { } cue)
             return;
+        if (audioBeforeSound.HasValue)
+            playbackLog.EnqueueEvidence(cue.DiagnosticMatch ?? playbackTimeline.Match, now, "audible", new
+            {
+                cue = cue.DiagnosticId, observed = false,
+                reason = audibleSample.HasValue ? "播放器未观测到首段有声" : "未取得首段样本位置",
+            });
         RecordCueEvidence(cue, now, "结束", outcome);
         Record(playbackTimeline.End(now, DateTimeOffset.UtcNow, outcome));
         audibleSample = null;
@@ -93,15 +100,16 @@ public sealed partial class MatchPlaybackProbe
         }
         playbackLog.EnqueueEvidence(cue.DiagnosticMatch ?? playbackTimeline.Match, now, "audible", new
         {
-            cue = cue.DiagnosticId, notBefore = audioBeforeSound, firstSample = first,
+            cue = cue.DiagnosticId, observed = true, notBefore = audioBeforeSound, firstSample = first,
             observedSample = speaker.timeSamples, source = "player-position",
         });
         audibleSample = null;
+        audioBeforeSound = null;
     }
 
     private static int? FirstAudibleSample(WavePcm pcm)
     {
-        var index = Array.FindIndex(pcm.Samples, value => Math.Abs(value) >= 100f / 32768f);
+        var index = Array.FindIndex(pcm.Samples, value => Math.Abs(value) >= WavePcm.AudibleSampleThreshold16Bit / 32768f);
         return index < 0 ? null : index / pcm.Channels;
     }
 
@@ -116,13 +124,11 @@ public sealed partial class MatchPlaybackProbe
             voiceLock.UseSelectionSeed(selectionSeed);
             playbackLog.EnqueueEvidence(match, now, "match-start", new { selectionSeed, fixture = voiceLock.MatchId });
         }
-        playbackLog.EnqueueEvidence(match, now, "frame", new
-        {
-            frame = MatchReplayFrame.From(snapshot, keepTacticalTiming),
-            rawMode = reportedPlayback?.Mode.ToString(), speed = reportedPlayback?.Speed,
-            matchDate = matchDate.Date, fixture = fixtureText,
-            tacticalCanRequest = tacticalBudget?.CanRequest == true, tacticalOpportunity,
-        });
+        var budget = tacticalBudget?.ReadState();
+        playbackLog.EnqueueEvidence(match, now, "frame", new MatchReplayObservation(
+            MatchReplayFrame.From(snapshot, keepTacticalTiming), reportedPlayback?.Mode.ToString(),
+            reportedPlayback?.Speed, matchDate.Date, fixtureText, budget?.CanRequest == true, tacticalOpportunity,
+            budget?.Used, budget?.Limit));
         if (configuration != null && !ReferenceEquals(configuration, evidenceConfiguration))
         {
             evidenceConfiguration = configuration;
@@ -137,6 +143,19 @@ public sealed partial class MatchPlaybackProbe
     }
 
     [HideFromIl2Cpp]
+    private void CaptureSelectionHistory(double now)
+    {
+        var key = (playbackTimeline.Match, repetitionGeneration);
+        if (selectionHistoryRecorded == key)
+            return;
+        selectionHistoryRecorded = key;
+        playbackLog.EnqueueEvidence(key.Match, now, "selection-history", new
+        {
+            history = repetition.Export(), repetition.CrossMatchWindow,
+        });
+    }
+
+    [HideFromIl2Cpp]
     private RecordingCatalog ReplayCatalog(CommentaryCue cue, float now)
     {
         var catalog = voiceLock.ForCue(cue, requestedVoiceSignature);
@@ -146,7 +165,7 @@ public sealed partial class MatchPlaybackProbe
             evidenceCatalogs.Add(catalog, id);
             playbackLog.EnqueueEvidence(playbackTimeline.Match, now, "catalog", new
             {
-                id, inventory = catalog.ReplayInventory(), history = repetition.Export(),
+                id, inventory = catalog.ReplayInventory(),
             });
         }
         return catalog;

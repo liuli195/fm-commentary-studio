@@ -1078,7 +1078,10 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
                 var priorRevision = tactics.StatisticsRevision;
                 tactics.ObserveStatistics(statistics);
                 if (tactics.StatisticsRevision != priorRevision)
-                    playbackLog.EnqueueEvidence(playbackTimeline.Match, now, "statistics", statistics);
+                    playbackLog.EnqueueEvidence(playbackTimeline.Match, now, "statistics", new
+                    {
+                        statistics.Clock, statistics.HomeGoals, statistics.AwayGoals, statistics.Home, statistics.Away, statistics.PlayerRatings,
+                    });
             }
         }
         var wasFinished = commentary.HasFinished;
@@ -1310,6 +1313,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         {
             var activeRecordings = ReplayCatalog(next, now);
             ObserveRepetitionVoice();
+            CaptureSelectionHistory(now);
             if (!Play(next, activeRecordings, now, snapshot.Mode))
                 commentary.MarkPlaybackFailed(speaker != null && speaker.isPlaying);
         }
@@ -1367,7 +1371,10 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
                         token, configuration.CommentaryStyle, topic, configuration.TacticalAnalysisMaxCharacters,
                         matchDate.Date, materials, explainCancellation, finishSentRequest, configuration.MatchBackgroundMaxCharacters,
                         (facts, context) => playbackLog.EnqueueEvidence(writingCue.DiagnosticMatch ?? playbackTimeline.Match,
-                            now, "writing-input", new { cue = writingCue.DiagnosticId, facts, context })).ConfigureAwait(false);
+                            now, "writing-input", new { cue = writingCue.DiagnosticId, facts, context }),
+                        (text, reason) => playbackLog.EnqueueEvidence(writingCue.DiagnosticMatch ?? playbackTimeline.Match,
+                            now + elapsed.Elapsed.TotalSeconds, "writing-rejected", new { cue = writingCue.DiagnosticId, text, reason }))
+                        .ConfigureAwait(false);
                     playbackLog.EnqueueEvidence(writingCue.DiagnosticMatch ?? playbackTimeline.Match, now + elapsed.Elapsed.TotalSeconds,
                         "writing-return", new { cue = writingCue.DiagnosticId, text = draft?.Text,
                             line = draft?.Id, delivery = draft?.Delivery, canDefer = draft?.CanDeferAcrossHighlight });

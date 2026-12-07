@@ -13,6 +13,11 @@ internal sealed class MatchStreamingBudget
         get { lock (gate) return !stopped && Used < Limit; }
     }
 
+    internal (int Used, int Limit, bool CanRequest) ReadState()
+    {
+        lock (gate) return (Used, Limit, !stopped && Used < Limit);
+    }
+
     internal MatchStreamingBudget(decimal yuan) => SetLimit((int)decimal.Floor(yuan / YuanPerCharacter));
     internal MatchStreamingBudget(int characters) => SetLimit(characters);
 

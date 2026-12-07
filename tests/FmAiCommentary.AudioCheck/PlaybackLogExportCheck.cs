@@ -165,10 +165,18 @@ internal static class PlaybackLogExportCheck
         var signal = new MatchSignal(37, 1241, "EventGoalkeeperTippedWide", @"密钥: fake-frame-secret C:\Players\local",
             "客队", playerText: "门将陈明", playerId: 12);
         var frame = new MatchSnapshot(1242, 1, 0, MatchMode.Highlights, new[] { signal }, "虚构联赛");
-        log.EnqueueEvidence(timeline.Match, 3, "frame", MatchReplayFrame.From(frame, true));
+        var liveFrame = new MatchReplayObservation(MatchReplayFrame.From(frame, true), "Highlight", 1, "2027-02-10",
+            new FixtureDisplayNames("主队", "客队", "虚构联赛"), true, false);
+        log.EnqueueEvidence(timeline.Match, 3, "frame", liveFrame);
+        log.EnqueueEvidence(timeline.Match, 3.1, "schema-check", new { measurement = double.NaN });
         log.Enqueue(timeline.Begin(cue, 4, now, "智能解说"));
         log.Enqueue(timeline.End(6, now.AddSeconds(2), "播完"));
-        var fixedCue = new CommentaryCue(CommentaryScene.ShotSaved, "EventGreatSave", 1300, 7) { SignalIndex = 38 };
+        var match = new MatchCommentary();
+        var fixedFrame = new MatchSnapshot(1300, 0, 0, MatchMode.Highlights,
+            new[] { new MatchSignal(38, 1300, "EventGreatSave") });
+        var fixedCue = match.Observe(fixedFrame, 7, false, _ => true).Next;
+        Check(fixedCue?.SignalIndex == 38, "The game rule must select the fixture's save commentary.");
+        match.MarkPlaybackStarted(fixedCue, 7);
         log.Enqueue(timeline.Begin(fixedCue, 7, now.AddSeconds(3), "重点", recordingText: "门将把球抱住了。"));
         var resultPath = await log.ExportAsync(target);
         var result = File.ReadAllText(resultPath);
@@ -176,15 +184,17 @@ internal static class PlaybackLogExportCheck
             result.Contains("门将把球抱住了。") && result.Contains(fixedCue.DiagnosticReference),
             "The exported match must contain the original spoken words and identify the commentary without a recording.");
         var item = File.ReadLines(resultPath)
-            .Single(line => line.Contains("重放证据：", StringComparison.Ordinal));
+            .Single(line => line.Contains("重放证据：", StringComparison.Ordinal) && line.Contains("\"kind\":\"frame\"", StringComparison.Ordinal));
+        Check(result.Contains("\"kind\":\"schema-check\"") && result.Contains("\"error\""),
+            "Malformed diagnostic payloads must be recorded as missing without interrupting later playback evidence.");
         using var evidence = JsonDocument.Parse(item[(item.IndexOf("重放证据：", StringComparison.Ordinal) + "重放证据：".Length)..]);
         var record = evidence.RootElement;
-        var observed = record.GetProperty("data").GetProperty("signals")[0];
+        var observed = record.GetProperty("data").GetProperty("frame").GetProperty("signals")[0];
         Check(record.GetProperty("match").GetGuid() == timeline.Match && record.GetProperty("second").GetDouble() == 3 &&
             observed.GetProperty("index").GetInt32() == 37 && observed.GetProperty("playerText").GetString() == "门将陈明" &&
             !result.Contains("fake-frame-secret", StringComparison.Ordinal),
             "A single export must carry match observations and preserve adjacent evidence when a private value is omitted.");
-        var restored = record.GetProperty("data").Deserialize<MatchReplayFrame>(PlaybackLog.EvidenceJson).ToSnapshot();
+        var restored = record.GetProperty("data").Deserialize<MatchReplayObservation>(PlaybackLog.EvidenceJson).Frame.ToSnapshot();
         Check(restored.HomeGoals == 1 && restored.Clock == 1242 && restored.Mode == MatchMode.Highlights &&
             restored.Signals.Single().PlayerId == 12 && restored.Signals.Single().Team == "客队",
             "Exported match evidence alone must rebuild inputs to the real match selector.");

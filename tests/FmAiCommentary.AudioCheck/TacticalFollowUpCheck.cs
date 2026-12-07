@@ -45,7 +45,7 @@ internal static class TacticalFollowUpCheck
         try
         {
             var diagnostics = new PlaybackLog(diagnosticPath, _ => { });
-            foreach (var scenario in new[] { "写词留白", "写词仍未完成", "回放", "快进", "重点播报接管" })
+            foreach (var scenario in new[] { "写词留白", "写词失败", "写词仍未完成", "回放", "快进", "重点播报接管" })
             {
                 var diagnosticTimeline = new PlaybackTimeline();
                 var samplePreparation = new TacticalPreparation
@@ -66,9 +66,10 @@ internal static class TacticalFollowUpCheck
                 var draft = new TaskCompletionSource<LiveLine>();
                 Check(samplePreparation.TryStartWriting(sampleMatch, incident, 30, 0, (_, _) => draft.Task, followUpSeconds: 0),
                     "The confirmed goal must start the follow-up.");
-                if (scenario == "写词留白")
+                if (scenario is "写词留白" or "写词失败")
                 {
-                    draft.SetResult(null);
+                    if (scenario == "写词失败") draft.SetException(new InvalidOperationException("测试写词失败"));
+                    else draft.SetResult(null);
                     samplePreparation.AdvanceWriting(sampleMatch, incident, 31, 0,
                         _ => throw new InvalidOperationException("An empty draft cannot reach speech."), _ => { });
                 }
@@ -98,7 +99,9 @@ internal static class TacticalFollowUpCheck
                 samplePreparation.Observe(sampleMatch, Frame(18307, home: 1), 33.7, true, _ => true, _ => true,
                     true, true, out _);
                 Check(diagnostics.TryFlush(TimeSpan.FromSeconds(3)), "The production log must finish writing during shutdown.");
-                var entries = System.IO.File.ReadAllLines(diagnosticPath).Where(item => item.Contains($"场次 {diagnosticTimeline.Match:N}")).ToArray();
+                var export = await diagnostics.ExportAsync(diagnosticDirectory.FullName, $"诊断-{scenario}.log");
+                var entries = System.IO.File.ReadAllLines(export).Where(item => item.Contains($"场次 {diagnosticTimeline.Match:N}")).ToArray();
+                System.IO.File.Delete(export);
                 var expected = scenario is "快进" or "回放" ? "没有适用的播放时机" : scenario;
                 Check(entries.Count(item => item.Contains("未播放") && item.Contains("原候选") && item.Contains("事件 1445")) == 1 &&
                     entries.Any(item => item.Contains(expected) && item.Contains("事件 1445")),

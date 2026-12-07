@@ -158,7 +158,8 @@ internal sealed class TacticalCommentary
         (CommentaryCue Cue, string OriginalText)? highlight = null,
         int? maxCharacters = null, string matchDate = null,
         MatchBackgroundMaterials materials = null, Func<string> explainCancellation = null, Func<bool> finishSentRequest = null,
-        int? backgroundMaxCharacters = null, Action<JsonNode, string> reportWritingInput = null)
+        int? backgroundMaxCharacters = null, Action<JsonNode, string> reportWritingInput = null,
+        Action<string, string> reportRejectedText = null)
     {
         var characterLimit = maxCharacters ?? PluginConfiguration.DefaultTacticalAnalysisMaxCharacters;
         var previousComments = spoken.ToArray();
@@ -220,10 +221,15 @@ internal sealed class TacticalCommentary
             finishSentRequest: finishSentRequest, promptParts: promptParts).ConfigureAwait(false);
         var draft = AdaptiveLineWriter.Parse(CommentaryScene.TacticalAnalysis, "tactics", output, out var canDeferAcrossHighlight, characterLimit);
         var text = draft.Text;
-        if (text is "无" or "「无」" || text.IndexOfAny(new[] { '【', '】', '`' }) >= 0 ||
-            text.Contains("Event", StringComparison.Ordinal) || previousComments.Contains(text) ||
-            highlight is { } source && SpokenLine.TextKey(text) == SpokenLine.TextKey(source.OriginalText))
+        var rejection = text is "无" or "「无」" ? "写词留白" :
+            text.IndexOfAny(new[] { '【', '】', '`' }) >= 0 || text.Contains("Event", StringComparison.Ordinal) ? "正文包含非播报内容" :
+            previousComments.Contains(text) ? "正文重复已播智能解说" :
+            highlight is { } source && SpokenLine.TextKey(text) == SpokenLine.TextKey(source.OriginalText) ? "正文重复精彩镜头原播报" : null;
+        if (rejection != null)
+        {
+            reportRejectedText?.Invoke(text, rejection);
             return null;
+        }
         return new LiveLine("tactics/" + BaseVoiceCache.VoiceKey(text), text, draft.Direction, draft.Delivery,
             new SpokenLine(text), canDeferAcrossHighlight);
     }

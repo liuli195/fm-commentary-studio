@@ -55,7 +55,8 @@ internal sealed class PlaybackLog
     private DateTimeOffset retryAt;
     private int unwritten;
     private readonly object submissionGate = new();
-    private readonly ConcurrentQueue<(string Message, TaskCompletionSource<string[]> Snapshot, int Entries)> pending = new();
+    private sealed record Evidence(Guid Match, long Order, double Second, string Kind, object Data);
+    private readonly ConcurrentQueue<(string Message, TaskCompletionSource<string[]> Snapshot, int Entries, Evidence Evidence)> pending = new();
     private int pendingCount, dropped, draining;
     private long evidenceOrder;
 
@@ -69,16 +70,12 @@ internal sealed class PlaybackLog
         this.pendingLimit = pendingLimit;
     }
 
-    internal void Enqueue(string message) => EnqueueMessage(SingleLine(message), evidence: false);
+    internal void Enqueue(string message) => EnqueueMessage(SingleLine(message));
 
-    internal void EnqueueEvidence(Guid match, double second, string kind, object data)
-    {
-        var payload = JsonSerializer.SerializeToNode(data, EvidenceJson);
-        EnqueueMessage(EvidencePrefix, evidence: true, match, second, kind, payload);
-    }
+    internal void EnqueueEvidence(Guid match, double second, string kind, object data) =>
+        EnqueueMessage(EvidencePrefix, match, second, kind, data);
 
-    private void EnqueueMessage(string message, bool evidence, Guid match = default, double second = 0,
-        string kind = null, JsonNode payload = null)
+    private void EnqueueMessage(string message, Guid match = default, double second = 0, string kind = null, object data = null)
     {
         var utc = DateTimeOffset.UtcNow;
         lock (submissionGate)
@@ -86,22 +83,37 @@ internal sealed class PlaybackLog
             if (Volatile.Read(ref pendingCount) < pendingLimit)
             {
                 QueueDropNotice();
-                if (evidence)
-                {
-                    var record = new JsonObject
-                    {
-                        ["version"] = 1, ["match"] = match, ["order"] = ++evidenceOrder,
-                        ["second"] = second, ["kind"] = kind, ["data"] = payload,
-                    };
-                    RemovePrivateEvidence(record);
-                    message += record.ToJsonString(EvidenceJson);
-                }
-                QueueLine($"{utc:O}{TimestampSeparator}{message}");
+                var evidence = kind == null ? null : new Evidence(match, ++evidenceOrder, second, kind, data);
+                QueueLine($"{utc:O}{TimestampSeparator}{message}", evidence: evidence);
             }
             else
                 dropped++;
         }
         StartDrain();
+    }
+
+    private void WriteEvidence(string prefix, Evidence evidence)
+    {
+        var record = new JsonObject
+        {
+            ["version"] = 1, ["match"] = evidence.Match, ["order"] = evidence.Order,
+            ["second"] = evidence.Second, ["kind"] = evidence.Kind,
+        };
+        try
+        {
+            record["data"] = JsonSerializer.SerializeToNode(evidence.Data, EvidenceJson);
+            RemovePrivateEvidence(record);
+            Write(prefix + record.ToJsonString(EvidenceJson), includeMetadata: true, alreadyFiltered: true);
+        }
+        catch (Exception error) when (error is JsonException or NotSupportedException or ArgumentException or InvalidOperationException)
+        {
+            // Keep the field and ordering gap attached to the match without writing the failed payload.
+            record.Remove("data");
+            record["error"] = error.GetType().Name;
+            if (!double.IsFinite(evidence.Second))
+                record.Remove("second");
+            Write(prefix + record.ToJsonString(EvidenceJson), includeMetadata: true, alreadyFiltered: true);
+        }
     }
 
     internal static string NewExportFileName() => $"解说诊断-{DateTime.Now:yyyy-MM-dd-HHmmss-fff}-{Guid.NewGuid().ToString("N")[..8]}.log";
@@ -115,7 +127,7 @@ internal sealed class PlaybackLog
         lock (submissionGate)
         {
             QueueDropNotice();
-            pending.Enqueue((null, request, 0));
+            pending.Enqueue((null, request, 0, null));
         }
         StartDrain();
         var source = await request.Task.ConfigureAwait(false);
@@ -142,7 +154,10 @@ internal sealed class PlaybackLog
                         continue;
                     }
                     Interlocked.Decrement(ref pendingCount);
-                    Write(item.Message, includeMetadata: true, item.Entries);
+                    if (item.Evidence != null)
+                        WriteEvidence(item.Message, item.Evidence);
+                    else
+                        Write(item.Message, includeMetadata: true, item.Entries);
                 }
                 lock (submissionGate)
                     QueueDropNotice();
@@ -158,10 +173,10 @@ internal sealed class PlaybackLog
         }
     }
 
-    private void QueueLine(string line, int entries = 1)
+    private void QueueLine(string line, int entries = 1, Evidence evidence = null)
     {
         Interlocked.Increment(ref pendingCount);
-        pending.Enqueue((line, null, entries));
+        pending.Enqueue((line, null, entries, evidence));
     }
 
     private void QueueDropNotice()
@@ -198,7 +213,7 @@ internal sealed class PlaybackLog
 
     internal void Write(string message) => Write(message, includeMetadata: false);
 
-    private void Write(string message, bool includeMetadata, int entries = 1)
+    private void Write(string message, bool includeMetadata, int entries = 1, bool alreadyFiltered = false)
     {
         lock (fileGate)
         {
@@ -209,7 +224,7 @@ internal sealed class PlaybackLog
             }
             try
             {
-                var safe = includeMetadata ? WithoutPrivateFields(message) : message;
+                var safe = includeMetadata && !alreadyFiltered ? WithoutPrivateFields(message) : message;
                 if (unwritten > 0)
                 {
                     Append($"日志恢复，写入故障期间遗漏 {unwritten} 条记录。", includeMetadata);
