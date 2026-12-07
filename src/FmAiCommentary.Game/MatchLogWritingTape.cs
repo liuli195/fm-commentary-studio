@@ -35,10 +35,7 @@ internal sealed class MatchLogWritingTape
                 var result = sameCue.FirstOrDefault(record => record.Kind == "writing-return");
                 var rejection = result == null ? sameCue.LastOrDefault(record => record.Kind == "writing-rejected" &&
                     record.Data.String("reason") == "正文超过计费字数上限") : null;
-                if (rejection != null)
-                    result = sameCue.FirstOrDefault(record => record.Order > rejection.Order && HasAction(record, "未播放") &&
-                        record.Data.String("detail")?.StartsWith("写词失败或取消", StringComparison.Ordinal) == true) ?? rejection;
-                return new Recording(start, result, rejection?.Data.String("reason"),
+                return new Recording(start, result ?? rejection, rejection?.Data.String("reason"),
                     sameCue.FirstOrDefault(record => HasAction(record, "请求")),
                     sameCue.FirstOrDefault(record => HasAction(record, "声音就绪")),
                     sameCue.FirstOrDefault(record => record.Kind == "voice-result"));

@@ -159,7 +159,7 @@ internal static class MatchLogReplayCheck
         }
         WriteFrame(8.25, clock + 1, Array.Empty<MatchSignal>());
         if (rejected)
-            writer.EnqueueEvidence(match, 8.5, "cue", new { cue, action = "未播放", detail = "写词失败或取消，写词失败（InvalidDataException）" });
+            writer.EnqueueEvidence(match, 8.5, "cue", new { cue, action = "未播放", detail = "写词失败（InvalidDataException），耗时 0.500 秒" });
         WriteFrame(8.5, clock + 2, Array.Empty<MatchSignal>());
         WriteFrame(9, clock + 3, Array.Empty<MatchSignal>());
         writer.FinishMatch(match, 11, complete: true, reason: "测试完成");
@@ -167,7 +167,7 @@ internal static class MatchLogReplayCheck
         var replay = source.Run(match);
         var tactical = replay.Playback.Where(item => item.Scene == "TacticalAnalysis").ToArray();
         if (!replay.Complete || (rejected
-                ? tactical.Length != 1 || tactical[0].Kind != "未播放" || tactical[0].Second != 8.5 ||
+                ? tactical.Length != 1 || tactical[0].Kind != "未播放" || tactical[0].Second != 8.25 ||
                     !tactical[0].Reason.Contains("写词失败（InvalidDataException）", StringComparison.Ordinal)
                 : !tactical.Any(item => item.Kind == "开播" && item.Text == analysis)))
             throw new InvalidDataException("Replay must use the trend queued after the frame and retain the recorded writing outcome.");
