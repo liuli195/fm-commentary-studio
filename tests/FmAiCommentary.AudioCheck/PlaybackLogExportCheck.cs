@@ -171,6 +171,7 @@ internal static class PlaybackLogExportCheck
         log.EnqueueEvidence(timeline.Match, 3.1, "schema-check", new { measurement = double.NaN });
         log.Enqueue(timeline.Begin(cue, 4, now, "智能解说"));
         log.Enqueue(timeline.End(6, now.AddSeconds(2), "播完"));
+        PlaybackTimeline.RecordWritingRejection(log, timeline.Match, 48, 6.5, "差一点就进了。", "正文重复精彩镜头原播报");
         var match = new MatchCommentary();
         var fixedFrame = new MatchSnapshot(1300, 0, 0, MatchMode.Highlights,
             new[] { new MatchSignal(38, 1300, "EventGreatSave") });
@@ -180,6 +181,13 @@ internal static class PlaybackLogExportCheck
         log.Enqueue(timeline.Begin(fixedCue, 7, now.AddSeconds(3), "重点", recordingText: "门将把球抱住了。"));
         var resultPath = await log.ExportAsync(target);
         var result = File.ReadAllText(resultPath);
+        using var rejected = JsonDocument.Parse(File.ReadLines(resultPath)
+            .Single(line => line.Contains("\"kind\":\"writing-rejected\"")).Split(PlaybackLog.EvidencePrefix, 2)[1]);
+        var rejection = rejected.RootElement.GetProperty("data");
+        Check(rejection.GetProperty("cue").GetInt64() == 48 &&
+            rejection.GetProperty("text").GetString() == "差一点就进了。" &&
+            rejection.GetProperty("reason").GetString() == "正文重复精彩镜头原播报",
+            "The export must preserve the rejected text and its reason on the same candidate.");
         Check(result.Contains(words) && result.Contains(cue.DiagnosticReference) &&
             result.Contains("门将把球抱住了。") && result.Contains(fixedCue.DiagnosticReference),
             "The exported match must contain the original spoken words and identify the commentary without a recording.");

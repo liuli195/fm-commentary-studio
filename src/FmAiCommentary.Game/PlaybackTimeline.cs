@@ -44,6 +44,9 @@ internal sealed class PlaybackTimeline
             Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(key)))[..16];
     }
 
+    internal static void RecordWritingRejection(PlaybackLog log, Guid match, long cue, double second, string text, string reason) =>
+        log.EnqueueEvidence(match, second, "writing-rejected", new { cue, text, reason });
+
     internal void RecordCueEvidence(PlaybackLog log, CommentaryCue cue, double now, string action, string detail,
         RecordingSelection recording = null, CommentaryCue replacement = null, int? catalog = null,
         double? audioSeconds = null, int? playerSample = null)

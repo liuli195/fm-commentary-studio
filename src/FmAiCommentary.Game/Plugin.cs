@@ -1261,6 +1261,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         var wasDeferred = waiting?.Deferred == true;
         var followUpDeadline = tacticalPreparation.FollowUpDeadline;
         var immediateFollowUp = originalEndedThisFrame && tacticalPreparation.FollowUpHasNoWait;
+        CaptureSelectionHistory(now);
         var decisionBudget = tacticalBudget?.ReadState();
         if (decisionBudget.HasValue)
             playbackLog.EnqueueEvidence(playbackTimeline.Match, now, "decision-budget", new
@@ -1378,8 +1379,9 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
                         matchDate.Date, materials, explainCancellation, finishSentRequest, configuration.MatchBackgroundMaxCharacters,
                         (facts, context) => playbackLog.EnqueueEvidence(writingCue.DiagnosticMatch ?? playbackTimeline.Match,
                             now, "writing-input", new { cue = writingCue.DiagnosticId, facts, context }),
-                        (text, reason) => playbackLog.EnqueueEvidence(writingCue.DiagnosticMatch ?? playbackTimeline.Match,
-                            now + elapsed.Elapsed.TotalSeconds, "writing-rejected", new { cue = writingCue.DiagnosticId, text, reason }))
+                        (text, reason) => PlaybackTimeline.RecordWritingRejection(playbackLog,
+                            writingCue.DiagnosticMatch ?? playbackTimeline.Match, writingCue.DiagnosticId,
+                            now + elapsed.Elapsed.TotalSeconds, text, reason))
                         .ConfigureAwait(false);
                     playbackLog.EnqueueEvidence(writingCue.DiagnosticMatch ?? playbackTimeline.Match, now + elapsed.Elapsed.TotalSeconds,
                         "writing-return", new { cue = writingCue.DiagnosticId, text = draft?.Text,

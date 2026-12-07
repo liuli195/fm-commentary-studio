@@ -170,9 +170,7 @@ internal static class AdaptiveLineWriter
             !root.TryGetProperty("parameters", out var parameters) || parameters.ValueKind != JsonValueKind.Object ||
             !UniqueFields(parameters, 3))
             throw InvalidResult();
-        var text = statement.GetString().Trim();
-        if (text.StartsWith("{球员}", StringComparison.Ordinal))
-            text = text["{球员}".Length..].TrimStart();
+        var text = NormalizeDraftText(statement.GetString());
         var direction = cue.GetString().Trim();
         var silent = scene == CommentaryScene.TacticalAnalysis && text is "无" or "「无」";
         if (!SingleLine(text, textLimit) ||
@@ -196,6 +194,12 @@ internal static class AdaptiveLineWriter
         if (!delivery.IsValid)
             throw InvalidResult();
         return new BaseVoiceLine(scene, text, position, direction, delivery);
+    }
+
+    internal static string NormalizeDraftText(string statement)
+    {
+        var text = statement.Trim();
+        return text.StartsWith("{球员}", StringComparison.Ordinal) ? text["{球员}".Length..].TrimStart() : text;
     }
 
     private static bool UniqueFields(JsonElement element, int maximum)

@@ -230,7 +230,8 @@ internal sealed class TacticalCommentary
         }
         catch (InvalidDataException)
         {
-            var reason = candidateText != null && DoubaoSpeechClient.EstimateBillableCharacters(candidateText) > characterLimit
+            var reason = candidateText != null &&
+                DoubaoSpeechClient.EstimateBillableCharacters(AdaptiveLineWriter.NormalizeDraftText(candidateText)) > characterLimit
                 ? "正文超过计费字数上限" : "写词格式或配音参数无效";
             reportRejectedText?.Invoke(candidateText, reason);
             throw;

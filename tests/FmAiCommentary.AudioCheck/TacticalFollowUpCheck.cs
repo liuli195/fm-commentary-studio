@@ -105,7 +105,7 @@ internal static class TacticalFollowUpCheck
                 var evidence = exported.Where(item => item.Contains(PlaybackLog.EvidencePrefix)).ToArray();
                 System.IO.File.Delete(export);
                 Check(evidence.Any(item => item.Contains(diagnosticTimeline.Match.ToString("D")) &&
-                    item.Contains("\"originalCue\":") && item.Contains("\"action\":\"未播放\"")),
+                    item.Contains($"\"originalCue\":{confirmed.DiagnosticId},") && item.Contains("\"action\":\"未播放\"")),
                     $"Exported structured evidence must retain the rejected follow-up in the {scenario} case.");
                 var expected = scenario is "快进" or "回放" ? "没有适用的播放时机" : scenario;
                 Check(entries.Count(item => item.Contains("未播放") && item.Contains("原候选") && item.Contains("事件 1445")) == 1 &&
