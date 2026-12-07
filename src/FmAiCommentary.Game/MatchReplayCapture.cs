@@ -11,6 +11,7 @@ public sealed partial class MatchPlaybackProbe
     private PluginConfiguration evidenceConfiguration;
     private bool evidenceMatchStarted;
     private bool evidenceSawOpening;
+    private bool evidenceAtFullTime;
     private bool evidenceLiveRewind;
     private bool evidenceMatchSealed;
     private readonly Queue<(Guid Match, float Second, string IncompleteReason)> matchesToFinish = new();
@@ -132,6 +133,7 @@ public sealed partial class MatchPlaybackProbe
                 plugin = Plugin.CurrentVersion, game = reportedGameVersion,
             });
         }
+        evidenceAtFullTime |= snapshot.AtFullTime;
         var budget = tacticalBudget?.ReadState();
         playbackLog.EnqueueEvidence(match, now, "frame", new MatchReplayObservation(
             MatchReplayFrame.From(snapshot, keepTacticalTiming), reportedPlayback?.Mode.ToString(),

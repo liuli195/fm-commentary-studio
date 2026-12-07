@@ -438,7 +438,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
                         ResetMatchAfterExit();
                 }
             }
-            if (diagnosticFrame?.AtFullTime == true && commentary.HasFinished && !commentary.HasPendingClosing &&
+            if (evidenceAtFullTime && commentary.HasFinished && !commentary.HasPendingClosing &&
                 playbackTimeline.Current == null && liveSpeech == null && !tacticalPreparation.IsWriting)
                 FinishReplayEvidence(now);
             FlushMatchFinishes();
@@ -1021,16 +1021,16 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         lastFrameFastForwarding = fastForwarding;
         var keepTacticalTiming = !jumped &&
             MatchCommentary.CanUseTacticalPlaybackSpeed(mode, gameSpeed, normalHighlightSpeed);
+        if (mode != MatchMode.Replay && frame.CurrentTimeSlice < lastLiveClock)
+        {
+            evidenceLiveRewind = true;
+            playbackLog.EnqueueEvidence(playbackTimeline.Match, now, "clock-rewind", new
+            {
+                from = lastLiveClock, to = frame.CurrentTimeSlice,
+            });
+        }
         if (jumped)
         {
-            if (mode != MatchMode.Replay && frame.CurrentTimeSlice < lastLiveClock)
-            {
-                evidenceLiveRewind = true;
-                playbackLog.EnqueueEvidence(playbackTimeline.Match, now, "clock-rewind", new
-                {
-                    from = lastLiveClock, to = frame.CurrentTimeSlice,
-                });
-            }
             if (liveSpeech is { Started: true })
                 EndLiveSpeech("比赛跳转");
             else if (mode != MatchMode.Replay && frame.CurrentTimeSlice < lastLiveClock &&
@@ -1199,6 +1199,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         evidenceConfiguration = null;
         evidenceMatchStarted = false;
         evidenceSawOpening = false;
+        evidenceAtFullTime = false;
         evidenceLiveRewind = false;
         evidenceMatchSealed = false;
         previousHighlightEvidence = null;

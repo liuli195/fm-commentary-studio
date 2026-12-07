@@ -339,6 +339,7 @@ internal static class PlaybackLogExportCheck
         var reopened = new PlaybackLog(path, _ => { }, maxBytes: 2400, wholeMatches: true);
         var afterRestart = File.ReadAllText(await reopened.ExportAsync(target));
         Check(afterRestart.Contains("比赛日志状态：未完成") && afterRestart.Contains("unfinished-match") &&
+            afterRestart.Contains($"整场日志清理：已清理 1 场，场次 {first:N}") &&
             Enumerable.Range(0, 6).All(i => afterRestart.Contains($"second-match-{i}", StringComparison.Ordinal)),
             "After restart an abandoned match is incomplete and the last complete match stays available.");
 
@@ -366,10 +367,28 @@ internal static class PlaybackLogExportCheck
             activities.EnqueueEvidence(waiting, 91, "writing-return", new { marker = "returned-before-seal" });
         }
         activities.EnqueueEvidence(waiting, 92, "frame", new { marker = "late-after-seal" });
+        activities.EnqueueEvidence(waiting, 92.1, "frame", new { invalidLate = double.NaN });
         var frozen = File.ReadAllText(await activities.ExportAsync(target));
         Check(frozen.Contains($"比赛日志状态：完整，场次 {waiting:N}") &&
             frozen.Contains("returned-before-seal") && !frozen.Contains("late-after-seal"),
             "Finish must wait for known work and prevent later changes to a sealed match.");
+
+        var immutablePath = Path.Combine(root, "immutable.log");
+        var immutable = new PlaybackLog(immutablePath, _ => { }, wholeMatches: true);
+        var lockedMatch = Guid.NewGuid();
+        immutable.EnqueueEvidence(lockedMatch, 0, "match-start", new { });
+        immutable.EnqueueEvidence(lockedMatch, 45, "frame", new { });
+        Check(immutable.TryFlush(TimeSpan.FromSeconds(3)), "The open source must exist before testing publication.");
+        var openPath = Path.Combine(immutablePath + ".matches", $"{lockedMatch:N}.open.log");
+        using (File.Open(openPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+        {
+            immutable.FinishMatch(lockedMatch, 90, complete: true, reason: "比赛结束");
+            var sealedMatch = File.ReadAllLines(await immutable.ExportAsync(target));
+            Check(sealedMatch.Count(line => line.StartsWith("比赛日志状态：")) == 1 &&
+                sealedMatch.Any(line => line.Contains($"比赛日志状态：完整，场次 {lockedMatch:N}")) &&
+                sealedMatch.Any(line => line.Contains("\"complete\":true")),
+                "An old open file held by a reader must not create a second, contradictory exported match.");
+        }
 
         var diskFile = Path.Combine(root, "disk-failure.log");
         var blockedArchivePath = diskFile + ".matches";
@@ -378,6 +397,10 @@ internal static class PlaybackLogExportCheck
         var failure = Guid.NewGuid();
         failed.EnqueueEvidence(failure, 1, "frame", new { marker = "failed-frame" });
         Check(failed.TryFlush(TimeSpan.FromSeconds(3)), "The actual disk fault must be observed.");
+        var restartedFailure = new PlaybackLog(diskFile, _ => { }, writeRetry: TimeSpan.Zero, wholeMatches: true);
+        var noBody = File.ReadAllText(await restartedFailure.ExportAsync(target));
+        Check(noBody.Contains($"比赛日志写入缺口：场次 {failure:N}，没有可读正文，写入故障遗漏 1 条"),
+            "Restart must preserve the identity of a match that could not write any evidence.");
         File.Delete(blockedArchivePath);
         failed.EnqueueEvidence(failure, 2, "frame", new { marker = "recovered-frame" });
         failed.FinishMatch(failure, 90, complete: true, reason: "比赛结束");

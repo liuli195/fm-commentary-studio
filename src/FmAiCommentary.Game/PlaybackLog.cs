@@ -294,6 +294,8 @@ internal sealed class PlaybackLog
         lock (fileGate)
         {
             var whole = archive != null && match != Guid.Empty;
+            if (whole && archive.IsSealed(match))
+                return;
             if (whole && gap)
                 archive.MarkGap(match);
             if (DateTimeOffset.UtcNow < retryAt)
