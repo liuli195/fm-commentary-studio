@@ -62,7 +62,7 @@ internal sealed class PlaybackTimeline
             shotIndex = cue.ShotAttempt?.Index, shotClock = cue.ShotAttempt?.Clock,
             cue.Team, cue.Player, replay = cue.ReplayOf, action, detail,
             text = cue.LiveLine?.Text ?? recording?.Clip.Text ?? cue.DiagnosticText,
-            line = cue.LiveLine?.Id ?? recording?.Clip.Name,
+            line = cue.LiveLine?.Id ?? ReplayRecordingIdentity.For(recording?.Clip.Name),
             position = recording?.Position ?? cue.AudioPosition,
             catalog, audioSeconds, playerSample, counted,
         });

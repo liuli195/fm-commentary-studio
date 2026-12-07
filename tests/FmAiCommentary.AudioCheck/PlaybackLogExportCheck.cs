@@ -228,6 +228,7 @@ internal static class PlaybackLogExportCheck
             .Single(line => line.Contains("\"action\":\"开播\"")).Split(PlaybackLog.EvidencePrefix, 2)[1]);
         Check(started.RootElement.GetProperty("data").GetProperty("counted").GetBoolean(),
             "The opening evidence must say whether it was counted for later recording choices.");
+        await CheckShareableRecordingIdentity(root, target);
         Check(result.Contains(words) && result.Contains(cue.DiagnosticReference) &&
             result.Contains("门将把球抱住了。") && result.Contains(fixedCue.DiagnosticReference),
             "The exported match must contain the original spoken words and identify the commentary without a recording.");
@@ -246,6 +247,29 @@ internal static class PlaybackLogExportCheck
         Check(restored.HomeGoals == 1 && restored.Clock == 1242 && restored.Mode == MatchMode.Highlights &&
             restored.Signals.Single().PlayerId == 12 && restored.Signals.Single().Team == "客队",
             "Exported match evidence alone must rebuild inputs to the real match selector.");
+    }
+
+    private static async Task CheckShareableRecordingIdentity(string root, string target)
+    {
+        var catalog = new RecordingCatalog(new Random(1));
+        using var samples = new MemoryStream(new byte[64]);
+        using var wave = new MemoryStream(WavePcm.WrapMono16(samples, 24000));
+        var pcm = WavePcm.Read(wave);
+        const string played = @"greatsave.wav";
+        const string next = @"greatsave.wav";
+        catalog.Add(CommentaryScene.ShotSaved, played, pcm);
+        catalog.Add(CommentaryScene.ShotSaved, next, pcm);
+        catalog.MarkPlayed(new RecordingSelection(new Recording(played, pcm), "shotsaved"));
+        var log = new PlaybackLog(Path.Combine(root, "recording-ids.log"), _ => { });
+        var match = Guid.NewGuid();
+        log.EnqueueEvidence(match, 1, "catalog", catalog.ReplayInventory());
+        var line = File.ReadLines(await log.ExportAsync(target)).Single(item => item.Contains(PlaybackLog.EvidencePrefix));
+        using var document = JsonDocument.Parse(line.Split(PlaybackLog.EvidencePrefix, 2)[1]);
+        var inventory = document.RootElement.GetProperty("data").Deserialize<RecordingReplayInventory>(PlaybackLog.EvidenceJson);
+        Check(inventory.Clips.Select(clip => clip.Name).Distinct().Count() == 2 &&
+            inventory.Clips[0].Name == inventory.Recent.Single() &&
+            ReplayRecordingIdentity.SpeechKey("file:" + played) == "file:" + inventory.Clips[0].Name &&
+            !line.Contains(played, StringComparison.Ordinal), "An exported Windows recording and its selection history must share a unique non-path identity.");
     }
 
     private static async Task CheckOverload(string root, string target)

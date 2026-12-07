@@ -136,9 +136,16 @@ public sealed partial class MatchPlaybackProbe
         if (selectionHistoryRecorded == key)
             return;
         selectionHistoryRecorded = key;
+        var history = repetition.Export();
         playbackLog.EnqueueEvidence(key.Match, now, "selection-history", new
         {
-            history = repetition.Export(), current = repetition.CurrentReplayPlays(), repetition.CrossMatchWindow,
+            history = history with
+            {
+                Matches = Array.ConvertAll(history.Matches, items => Array.ConvertAll(items, ReplayRecordingIdentity.Play)),
+                PendingDemand = null,
+            },
+            current = Array.ConvertAll(repetition.CurrentReplayPlays(), ReplayRecordingIdentity.Play),
+            repetition.CrossMatchWindow,
         });
     }
 

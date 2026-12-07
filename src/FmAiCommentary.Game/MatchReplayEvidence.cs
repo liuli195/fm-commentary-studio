@@ -1,6 +1,24 @@
+using System;
 using System.Linq;
+using System.Security.Cryptography;
+using System.Text;
 
 namespace FmAiCommentary;
+
+internal static class ReplayRecordingIdentity
+{
+    internal static string For(string name) => name == null ? null :
+        "recording-" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(name.ToUpperInvariant())));
+
+    internal static string SpeechKey(string key) => key?.StartsWith("file:", StringComparison.Ordinal) == true
+        ? "file:" + For(key["file:".Length..]) : key;
+
+    internal static RepetitionPlay Play(RepetitionPlay play) => play with
+    {
+        Statement = play.Position == "live/tactics" ? play.Statement : For(play.Statement),
+        Sentence = SpeechKey(play.Sentence),
+    };
+}
 
 internal sealed record RecordingReplayClip(string Position, string Name, string Text, bool Adaptive,
     string SupersededStarter, double Seconds);
