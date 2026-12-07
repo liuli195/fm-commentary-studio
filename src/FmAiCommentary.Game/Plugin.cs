@@ -2067,7 +2067,8 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
     [HideFromIl2Cpp]
     private bool StartPlayback(AudioClip clip, float now, double? followUpDeadline = null, CommentaryCue replacement = null)
     {
-        if (followUpDeadline is double deadline && Time.realtimeSinceStartupAsDouble > deadline)
+        bool MissedDeadline() => followUpDeadline is double deadline && Time.realtimeSinceStartupAsDouble > deadline;
+        if (MissedDeadline())
         {
             Destroy(clip);
             return false;
@@ -2093,7 +2094,8 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         candidate.clip = clip;
         // Confirm that the new source can start without cutting the old source or overlapping its sound.
         candidate.volume = interrupted == null ? 1f : 0f;
-        candidate.Play();
+        if (!MissedDeadline())
+            candidate.Play();
         if (!candidate.isPlaying)
         {
             candidate.clip = null;
@@ -2113,8 +2115,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
                 RecordCueEvidence(interrupted, now, "接管", "改播候选", replacement: replacement);
                 NotePlayback(interrupted, now, "被接管", replacement.DiagnosticReference);
                 Record($"打断：{playingClip?.name}，改播 {clip.name}");
-                if (MatchCommentary.IsImportantHighlightTakeover(replacement))
-                    reason = $"比赛事件接管，{replacement.DiagnosticReference}";
+                reason = PlaybackTimeline.TakeoverOutcome(replacement);
             }
             EndBeforePlayback(now, reason);
             Destroy(previous);

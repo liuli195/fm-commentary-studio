@@ -219,20 +219,35 @@ internal static class MatchLogReplayCheck
         Frame(1, 0, new MatchSignal(1, 0, "EventKickOff"));
         Frame(2, 360, new MatchSignal(2, 360, "EventRestartCorner", team: "Home"));
         Frame(3, 370, new MatchSignal(3, 370, "EventShotHitsPost", team: "Away"));
-        if (!usableRecording)
+        if (usableRecording)
+        {
+            writer.EnqueueEvidence(match, 1, "cue", new { cue = 1L, action = "开播", scene = "Kickoff",
+                signalIndex = 1, text = "比赛开始。", line = "opening" });
+            writer.EnqueueEvidence(match, 3, "cue", new { cue = 1L, action = "接管",
+                replacementCue = 3L, replacementSignal = 3, replacementHighlight = true });
+            writer.EnqueueEvidence(match, 3, "cue", new { cue = 1L, action = "结束", scene = "Kickoff",
+                signalIndex = 1, detail = "比赛事件接管" });
+            writer.EnqueueEvidence(match, 3, "cue", new { cue = 3L, action = "开播", scene = "Woodwork",
+                signalIndex = 3, text = "球打在门柱上。", line = "post" });
+            writer.EnqueueEvidence(match, 4, "cue", new { cue = 3L, action = "结束", scene = "Woodwork",
+                signalIndex = 3, detail = "播完" });
+        }
+        else
             writer.EnqueueEvidence(match, 3, "device-failure", new { reason = "无法创建录音",
                 signal = 3, clock = 370, source = "EventShotHitsPost", scene = "Woodwork", line = "post", startingPlayer = false });
         Frame(8, 400);
         writer.FinishMatch(match, 10, complete: true, reason: "测试完成");
 
-        var playback = MatchLogReplay.Read(await writer.ExportAsync(target)).Run(match).Playback;
+        var input = MatchLogReplay.Read(await writer.ExportAsync(target));
+        var playback = input.Run(match).Playback;
         var end = playback.Single(item => item.Scene == "Kickoff" && item.Kind == "结束");
         if (playback.Any(item => item.Scene == "CornerAwarded" && item.Kind == "开播" && item.Second < 3))
             throw new InvalidDataException("A routine corner must not take over an ongoing sentence.");
         if (usableRecording)
         {
             if (end.Second != 3 || end.Reason != "比赛事件接管" ||
-                !playback.Any(item => item.Scene == "Woodwork" && item.Kind == "开播" && item.Second == 3))
+                MatchLogReplayCommand.Compare(input.Original(match),
+                    playback.Where(item => item.Scene is "Kickoff" or "Woodwork")).Length != 0)
                 throw new InvalidDataException("A ready important highlight must take over immediately.");
         }
         else if (end.Second != 8 || end.Reason != "播完" ||

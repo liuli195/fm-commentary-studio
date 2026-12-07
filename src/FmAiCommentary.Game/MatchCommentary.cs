@@ -585,7 +585,13 @@ internal sealed class MatchCommentary
         (frame.Mode != MatchMode.Idle ||
             (frame.Clock == tacticalIntervalClock
                 ? cue.TacticalContext?.Phase == TacticalContentPhase(frame)
-                : !frame.Signals.Any(signal => MatchSignal.IsHalftimeResult(signal.Code) || signal.Code == "EventHalfTimeExtraTime")));
+                : !IsEnteringInterval(frame)));
+
+    private bool IsEnteringInterval(MatchSnapshot frame) =>
+        !shootout.Started && frame.Signals.Any(signal => !seen.Contains((signal.Index, signal.Clock, signal.Code)) &&
+            (signal.Code == "EventHalfTimeExtraTime" ? !extraTimeIntervalReached :
+                !finalWhistleClaimed && !secondHalfKickoffClock.HasValue && !tacticalIntervalClock.HasValue &&
+                MatchSignal.IsHalftimeResult(signal.Code)));
 
     internal bool HasTacticalHighlight(double now) => goalUnderReview || penaltyUnderReview || WaitingForGoalDetails(now) ||
         pending.Any(other => BroadcastTier(other.Scene) == 2 && !HasExpired(other, now)) ||

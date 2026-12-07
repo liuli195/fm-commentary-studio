@@ -493,7 +493,7 @@ internal sealed class MatchLogRuleRunner
             match.MarkPlaybackFailed(playing.HasValue);
             return;
         }
-        End(second, "比赛事件接管");
+        End(second, PlaybackTimeline.TakeoverOutcome(cue));
         var counted = frame.Mode != MatchMode.Replay || !match.HasFinished;
         catalog.MarkPlayed(selection);
         if (counted)
@@ -512,7 +512,7 @@ internal sealed class MatchLogRuleRunner
 
     private void PlayLive(CommentaryCue cue, double second)
     {
-        End(second, "比赛事件接管");
+        End(second, PlaybackTimeline.TakeoverOutcome(cue));
         var line = cue.LiveLine;
         tactical.Speech.Started = true;
         observations.MarkSpoken(line);

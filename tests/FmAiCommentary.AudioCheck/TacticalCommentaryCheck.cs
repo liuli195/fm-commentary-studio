@@ -295,6 +295,20 @@ internal static class TacticalCommentaryCheck
             new[] { new MatchSignal(4, 12000, "EventHalfTimeWhistle") });
         if (fastMatch.CanContinueTactical(startedCue, halftime, normalTacticalTiming: true))
             throw new InvalidDataException("The first confirmed halftime frame must preserve the existing tactical playback transition.");
+        var intervalMatch = new MatchCommentary();
+        intervalMatch.Observe(halftime, 3, false, _ => true);
+        var restart = new MatchSnapshot(12001, 0, 1, MatchMode.Highlights,
+            new[] { new MatchSignal(5, 12001, "EventKickOff") });
+        intervalMatch.Observe(restart, 4, false, _ => true);
+        var secondHalf = new MatchSnapshot(12600, 0, 1, MatchMode.Highlights, Array.Empty<MatchSignal>());
+        intervalMatch.QueueTactical(line, secondHalf, "下半场", 5);
+        var secondHalfCue = intervalMatch.Observe(secondHalf, 6, false, _ => true).Next
+            ?? throw new InvalidDataException("The next tactical sentence must be ready after halftime.");
+        intervalMatch.MarkPlaybackStarted(secondHalfCue, 6);
+        var staleInterval = new MatchSnapshot(12601, 0, 1, MatchMode.Idle,
+            new[] { new MatchSignal(6, 12000, "EventHalfTimeWhistle") });
+        if (!intervalMatch.CanContinueTactical(secondHalfCue, staleInterval, normalTacticalTiming: true))
+            throw new InvalidDataException("A late halftime notification must not stop a second-half sentence.");
         var fastHighlight = new MatchSnapshot(1920, 0, 1, MatchMode.Highlights,
             new[] { new MatchSignal(3, 1920, "EventShotHitsPost") }) { FastForwarding = true };
         var duringFastForward = fastMatch.Observe(fastHighlight, 2.2, true, _ => true);

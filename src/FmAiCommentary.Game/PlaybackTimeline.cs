@@ -5,6 +5,9 @@ namespace FmAiCommentary;
 
 internal sealed class PlaybackTimeline
 {
+    internal static string TakeoverOutcome(CommentaryCue cue) =>
+        MatchCommentary.IsImportantHighlightTakeover(cue) ? "比赛事件接管" : InterruptedOutcome;
+
     internal const float FadeSeconds = 0.4f;
     internal const string InterruptedOutcome = "中断";
     internal const string VoiceStoppedOutcome = "播中停止";
