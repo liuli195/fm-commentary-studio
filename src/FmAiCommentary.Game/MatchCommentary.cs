@@ -301,6 +301,7 @@ internal sealed class CommentaryCue
     internal CommentaryScene? RecordingScene { get; init; }
     internal HashSet<string> FailedRecordings { get; set; }
     internal LiveLine LiveLine { get; init; }
+    internal string DiagnosticText { get; set; }
     internal CommentaryCue TacticalTopic { get; init; }
     internal (string Phase, int Home, int Away)? FollowUpContext { get; set; }
     internal double PlaybackDelay { get; set; }

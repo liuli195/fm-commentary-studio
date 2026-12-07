@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using FmAiCommentary;
@@ -124,6 +125,7 @@ internal static class PlaybackLogExportCheck
             Check(quietExport.Contains("较早日志已按容量上限淘汰") && quietExport.Contains("北京对阵天津") &&
                 quietExport.Contains("比赛恢复"), "Background-only rotation must keep context for the currently observed match.");
 
+            await CheckExportedCommentaryText(root, chosen);
             await CheckOverload(root, chosen);
             var broken = Path.Combine(root, "broken.log");
             Directory.CreateDirectory(broken);
@@ -148,6 +150,44 @@ internal static class PlaybackLogExportCheck
                 Directory.Delete(directory);
             Directory.Delete(root);
         }
+    }
+
+    private static async Task CheckExportedCommentaryText(string root, string target)
+    {
+        var log = new PlaybackLog(Path.Combine(root, "spoken.log"), _ => { });
+        var timeline = new PlaybackTimeline();
+        var now = new DateTimeOffset(2026, 12, 7, 8, 0, 0, TimeSpan.Zero);
+        var words = "门将抢先一步，伸手把球拨出了底线！";
+        var cue = new CommentaryCue(CommentaryScene.TacticalAnalysis, "tactics", 1241, 3)
+        {
+            LiveLine = new LiveLine("line-1", words, "", default, new SpokenLine(SpokenLine.TextKey(words)))
+        };
+        var signal = new MatchSignal(37, 1241, "EventGoalkeeperTippedWide", @"密钥: fake-frame-secret C:\Players\local",
+            "客队", playerText: "门将陈明", playerId: 12);
+        var frame = new MatchSnapshot(1242, 1, 0, MatchMode.Highlights, new[] { signal }, "虚构联赛");
+        log.EnqueueEvidence(timeline.Match, 3, "frame", MatchReplayFrame.From(frame, true));
+        log.Enqueue(timeline.Begin(cue, 4, now, "智能解说"));
+        log.Enqueue(timeline.End(6, now.AddSeconds(2), "播完"));
+        var fixedCue = new CommentaryCue(CommentaryScene.ShotSaved, "EventGreatSave", 1300, 7) { SignalIndex = 38 };
+        log.Enqueue(timeline.Begin(fixedCue, 7, now.AddSeconds(3), "重点", recordingText: "门将把球抱住了。"));
+        var resultPath = await log.ExportAsync(target);
+        var result = File.ReadAllText(resultPath);
+        Check(result.Contains(words) && result.Contains(cue.DiagnosticReference) &&
+            result.Contains("门将把球抱住了。") && result.Contains(fixedCue.DiagnosticReference),
+            "The exported match must contain the original spoken words and identify the commentary without a recording.");
+        var item = File.ReadLines(resultPath)
+            .Single(line => line.Contains("重放证据：", StringComparison.Ordinal));
+        using var evidence = JsonDocument.Parse(item[(item.IndexOf("重放证据：", StringComparison.Ordinal) + "重放证据：".Length)..]);
+        var record = evidence.RootElement;
+        var observed = record.GetProperty("data").GetProperty("signals")[0];
+        Check(record.GetProperty("match").GetGuid() == timeline.Match && record.GetProperty("second").GetDouble() == 3 &&
+            observed.GetProperty("index").GetInt32() == 37 && observed.GetProperty("playerText").GetString() == "门将陈明" &&
+            !result.Contains("fake-frame-secret", StringComparison.Ordinal),
+            "A single export must carry match observations and preserve adjacent evidence when a private value is omitted.");
+        var restored = record.GetProperty("data").Deserialize<MatchReplayFrame>(PlaybackLog.EvidenceJson).ToSnapshot();
+        Check(restored.HomeGoals == 1 && restored.Clock == 1242 && restored.Mode == MatchMode.Highlights &&
+            restored.Signals.Single().PlayerId == 12 && restored.Signals.Single().Team == "客队",
+            "Exported match evidence alone must rebuild inputs to the real match selector.");
     }
 
     private static async Task CheckOverload(string root, string target)

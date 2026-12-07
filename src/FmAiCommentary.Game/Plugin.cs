@@ -387,6 +387,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         try
         {
             var now = Time.unscaledTime;
+            ObserveAudiblePlayback(now);
             originalEndedThisFrame = false;
             if (speaker != null && !speaker.isPlaying && liveSpeech?.Started != true)
             {
@@ -395,9 +396,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
                     Time.realtimeSinceStartupAsDouble, fadeStarted < 0f);
                 if (originalEndedThisFrame)
                     nextPoll = now;
-                var ended = playbackTimeline.End(now, DateTimeOffset.UtcNow, fadeStarted < 0f ? "播完" : "淡出");
-                if (ended != null)
-                    Record(ended);
+                RecordPlaybackEnd(now, fadeStarted < 0f ? "播完" : "淡出");
             }
             try
             {
@@ -1076,10 +1075,14 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
             nextTacticalStatisticsRead = now + 0.5f;
             if (tacticalStatisticsReader.Read(snapshot, matchView.m_controller) is { } statistics)
             {
+                var priorRevision = tactics.StatisticsRevision;
                 tactics.ObserveStatistics(statistics);
+                if (tactics.StatisticsRevision != priorRevision)
+                    playbackLog.EnqueueEvidence(playbackTimeline.Match, now, "statistics", statistics);
             }
         }
         var wasFinished = commentary.HasFinished;
+        CaptureNativeHighlight(frame, now);
         ObservePlayback(snapshot, now, keepTacticalTiming);
         if (mode != MatchMode.Replay && frame.CurrentTimeSlice >= 22500 && !wasFinished && commentary.HasFinished)
             usageLedger.ConfirmFullTime(matchId, frame.HomeGoals, frame.AwayGoals);
@@ -1176,6 +1179,10 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         reportedFixture = null;
         diagnosticFrame = null;
         playbackTimeline.NextMatch();
+        evidenceCatalogs.Clear();
+        evidenceConfiguration = null;
+        evidenceMatchStarted = false;
+        previousHighlightEvidence = null;
         reportedSignals.Clear();
         reportedScorers.Clear();
         roster = Array.Empty<MatchPlayer>();
@@ -1228,6 +1235,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
     private void ObservePlayback(MatchSnapshot snapshot, float now, bool keepTacticalTiming = true)
     {
         diagnosticFrame = snapshot;
+        CaptureReplayInputs(snapshot, now, keepTacticalTiming);
         var statisticsRevision = tactics.CurrentStatisticsRevision(snapshot);
         if (!keepTacticalTiming || snapshot.Mode == MatchMode.Replay)
             tacticalPreparation.ForgetHighlight("进入回放或失去正常播放时机");
@@ -1251,7 +1259,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         var followUpDeadline = tacticalPreparation.FollowUpDeadline;
         var immediateFollowUp = originalEndedThisFrame && tacticalPreparation.FollowUpHasNoWait;
         var decision = tacticalPreparation.Observe(commentary, snapshot, now, playing,
-            cue => voiceLock.ForCue(cue, requestedVoiceSignature).HasRecording(cue),
+            cue => ReplayCatalog(cue, now).HasRecording(cue),
             line => CanUseLiveSentence(line) && !recentCommentary.WouldRepeat(line.Speech, now),
             keepTacticalTiming, tacticalBudget?.CanRequest == true, out var readiness, CanPrepareTacticalLine,
             followUpNow: immediateFollowUp ? followUpDeadline : Time.realtimeSinceStartupAsDouble,
@@ -1261,7 +1269,11 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         if (liveSpeech is { Started: true })
         {
             if (decision.StopCurrent || decision.FadeCurrent)
+            {
+                if (decision.Next is { } replacement && playbackTimeline.Current is { } current)
+                    RecordCueEvidence(current, now, "接管", "比赛事件接管", replacement: replacement);
                 EndLiveSpeech(decision.Next is { } takeover ? $"比赛事件接管，{takeover.DiagnosticReference}" : "比赛事件接管");
+            }
             else if (decision.Next == null)
                 AdvanceLiveSpeech(now);
         }
@@ -1288,13 +1300,15 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         }
         if (decision.StopCurrent && speaker != null && speaker.isPlaying && liveSpeech is not { Started: true })
         {
+            if (decision.Next is { } takeover && playbackTimeline.Current is { } current)
+                RecordCueEvidence(current, now, "接管", "比赛事件接管", replacement: takeover);
             StopPlayback(now, decision.Next is { } replacement ? $"比赛事件接管，{replacement.DiagnosticReference}" : "比赛信号停止当前播报");
         }
         if (decision.FadeCurrent && fadeStarted < 0f && liveSpeech is not { Started: true })
             Fade(now);
         if (decision.Next is { } next)
         {
-            var activeRecordings = voiceLock.ForCue(next, requestedVoiceSignature);
+            var activeRecordings = ReplayCatalog(next, now);
             ObserveRepetitionVoice();
             if (!Play(next, activeRecordings, now, snapshot.Mode))
                 commentary.MarkPlaybackFailed(speaker != null && speaker.isPlaying);
@@ -1340,8 +1354,9 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
             maxCharacters: configuration.TacticalAnalysisMaxCharacters);
         if (configuration.SelectedTextModel is { } writer &&
             tacticalPreparation.TryStartWriting(commentary, snapshot, now, input.StatisticsRevision,
-                async (topic, token, explainCancellation, finishSentRequest) =>
+                async (writingCue, topic, token, explainCancellation, finishSentRequest) =>
                 {
+                    var elapsed = System.Diagnostics.Stopwatch.StartNew();
                     if (topic is { } item)
                         Record($"智能解说写词：精彩镜头，事件 {item.Cue.SignalIndex}，比赛时刻 {item.Cue.Clock}");
                     var scope = backgroundScope;
@@ -1350,7 +1365,12 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
                     Record($"智能解说写词资料：比赛时刻 {snapshot.Clock}，可选背景 {materials?.Render(configuration.MatchBackgroundMaxCharacters).EnumerateRunes().Count() ?? 0} 字。");
                     var draft = await tactics.WriteAsync(adaptiveWriter, writer, snapshot, phase, fixtureText, roster,
                         token, configuration.CommentaryStyle, topic, configuration.TacticalAnalysisMaxCharacters,
-                        matchDate.Date, materials, explainCancellation, finishSentRequest, configuration.MatchBackgroundMaxCharacters).ConfigureAwait(false);
+                        matchDate.Date, materials, explainCancellation, finishSentRequest, configuration.MatchBackgroundMaxCharacters,
+                        (facts, context) => playbackLog.EnqueueEvidence(writingCue.DiagnosticMatch ?? playbackTimeline.Match,
+                            now, "writing-input", new { cue = writingCue.DiagnosticId, facts, context })).ConfigureAwait(false);
+                    playbackLog.EnqueueEvidence(writingCue.DiagnosticMatch ?? playbackTimeline.Match, now + elapsed.Elapsed.TotalSeconds,
+                        "writing-return", new { cue = writingCue.DiagnosticId, text = draft?.Text,
+                            line = draft?.Id, delivery = draft?.Delivery, canDefer = draft?.CanDeferAcrossHighlight });
                     Record(draft == null ? $"智能解说写词结果：比赛时刻 {snapshot.Clock}，未形成可播台词。" :
                         $"智能解说写词结果：比赛时刻 {snapshot.Clock}，台词 {draft.Id}。");
                     return draft;
@@ -1372,10 +1392,9 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
             onUndispatched: characters => tacticalPreparation.ReleaseUnsentSpeech(line.Speech, budget, characters));
         nextPoll = Math.Min(nextPoll, now + 0.05f);
         if (audio.Dispatched is { } usage)
-            Record(playbackTimeline.Note(cue, now, DateTimeOffset.UtcNow, "配音已发出",
-                $"请求 {usage.RequestId}，{line.Id}，{usage.Characters} 估算计费字符"));
+            NotePlayback(cue, now, "配音已发出", $"请求 {usage.RequestId}，{line.Id}，{usage.Characters} 估算计费字符");
         Record($"流式请求：{line.Id}，{cue.Source}，{cue.Clock}");
-        Record(playbackTimeline.Note(cue, now, DateTimeOffset.UtcNow, "请求", "等待声音"));
+        NotePlayback(cue, now, "请求", "等待声音");
         return audio;
     }
 
@@ -1854,6 +1873,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         tactics.MarkSpoken(audio.Line);
         repetition.Played("live/tactics", audio.Line.Id, audio.Line.Speech);
         CommitStartedPlayback(audio.Cue, audio.Line.Speech, now, true);
+        audibleSample = audio.LeadingSoundSample;
         NotePlayback(audio.Cue, now, "流式开播", FormattableString.Invariant($"台词 {audio.Line.Id}，入队后 {now - audio.Cue.QueuedAt:F3} 秒，首段有声 {audio.FirstSoundMs:F0} 毫秒，请求 {audio.Dispatched?.RequestId}"));
     }
 
@@ -1884,8 +1904,16 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
             TaskStatus.Canceled => "取消",
             _ => "仍在接收",
         };
+        var now = Time.unscaledTime;
+        playbackLog.EnqueueEvidence(audio.Cue.DiagnosticMatch ?? playbackTimeline.Match, now, "voice-result", new
+        {
+            cue = audio.Cue.DiagnosticId, started = audio.Started, reason, response,
+            playerSample = playerPosition, samples = counts.ReceivedSamples,
+            firstSoundMs = audio.FirstSoundMs, firstPlayableSample = audio.LeadingSoundSample,
+            playableSeconds = audio.PlayableSeconds, sampleRate,
+        });
         if (audio.Started && speaker != null)
-            StopPlayback(Time.unscaledTime, reason);
+            StopPlayback(now, reason);
         audio.Dispose();
         livePcmReader = null;
         var firstGap = counts.FirstGap is int first
@@ -1924,7 +1952,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         fadeStarted = now;
         Record("离开当前播放时机，开始淡出。");
         if (playbackTimeline.Current != null)
-            Record(playbackTimeline.Note(playbackTimeline.Current, now, DateTimeOffset.UtcNow, "淡出", ""));
+            NotePlayback(playbackTimeline.Current, now, "淡出", "离开当前播放时机");
     }
 
     [HideFromIl2Cpp]
@@ -1980,10 +2008,13 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         }
 
         NotePlayback(cue, now, "交给播放器", $"录音 {name}");
+        if (playbackTimeline.Current is { } interrupted && speaker != null && speaker.isPlaying)
+        {
+            RecordCueEvidence(interrupted, now, "接管", "改播候选", replacement: cue);
+            NotePlayback(interrupted, now, "被接管", cue.DiagnosticReference);
+        }
         if (liveSpeech is { Started: true })
             EndLiveSpeech($"更新的精彩事件接管，{cue.DiagnosticReference}");
-        if (playbackTimeline.Current is { } interrupted && speaker != null && speaker.isPlaying)
-            NotePlayback(interrupted, now, "被接管", cue.DiagnosticReference);
         if (StartPlayback(clip, now))
         {
             playingSelection = selection;
@@ -2046,9 +2077,8 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
     private void StopPlayback(float now, string outcome = "中断")
     {
         tacticalPreparation.EndOriginal(playbackTimeline.Current, now, natural: false);
-        var ended = playbackTimeline.End(now, DateTimeOffset.UtcNow, outcome);
-        if (ended != null)
-            Record(ended);
+        ObserveAudiblePlayback(now);
+        RecordPlaybackEnd(now, outcome);
         if (speaker != null && playingClip != null)
         {
             speaker.Stop();
@@ -2070,8 +2100,12 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         var context = frame == null ? "当前画面未取得" :
             $"当前比赛时刻 {frame.Clock}，模式 {frame.Mode}，快进 {frame.FastForwarding}，{commentary.HighlightForDiagnostics}";
         var sentence = PlaybackTimeline.SentenceFingerprint(cue.LiveLine?.Text, speech);
-        Record(playbackTimeline.Begin(cue, now, DateTimeOffset.UtcNow, MatchCommentary.RoutinePlaybackGroup(cue),
-            $"{context}，台词指纹 {sentence}，录音 {recording?.Clip.Name ?? "实时配音"}"));
+        var group = MatchCommentary.RoutinePlaybackGroup(cue);
+        Record(playbackTimeline.Begin(cue, now, DateTimeOffset.UtcNow, group,
+            $"{context}，台词指纹 {sentence}，录音 {recording?.Clip.Name ?? "实时配音"}", recording?.Clip.Text));
+        RecordCueEvidence(cue, now, "开播", group, recording);
+        audibleSample = recording == null ? null : FirstAudibleSample(recording.Clip.Audio);
+        audioBeforeSound = now;
         recentCommentary.MarkStarted(speech);
         commentary.MarkPlaybackStarted(cue, now, recording);
         if (statisticsChanged)
@@ -2967,8 +3001,12 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
     }
 
     [HideFromIl2Cpp]
-    private void NotePlayback(CommentaryCue cue, double? time, string action, string detail) =>
-        Record(playbackTimeline.Note(cue, time ?? Time.unscaledTime, DateTimeOffset.UtcNow, action, detail));
+    private void NotePlayback(CommentaryCue cue, double? time, string action, string detail)
+    {
+        var now = time ?? Time.unscaledTime;
+        Record(playbackTimeline.Note(cue, now, DateTimeOffset.UtcNow, action, detail));
+        RecordCueEvidence(cue, now, action, detail);
+    }
 
     private void Record(string message) => playbackLog.Enqueue(message);
 }

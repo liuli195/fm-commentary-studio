@@ -158,7 +158,7 @@ internal sealed class TacticalCommentary
         (CommentaryCue Cue, string OriginalText)? highlight = null,
         int? maxCharacters = null, string matchDate = null,
         MatchBackgroundMaterials materials = null, Func<string> explainCancellation = null, Func<bool> finishSentRequest = null,
-        int? backgroundMaxCharacters = null)
+        int? backgroundMaxCharacters = null, Action<JsonNode, string> reportWritingInput = null)
     {
         var characterLimit = maxCharacters ?? PluginConfiguration.DefaultTacticalAnalysisMaxCharacters;
         var previousComments = spoken.ToArray();
@@ -199,6 +199,8 @@ internal sealed class TacticalCommentary
         }, readably);
         var background = materials?.Render(backgroundMaxCharacters ?? PluginConfiguration.DefaultMatchBackgroundMaxCharacters);
         if (background?.Length == 0) background = null;
+        if (reportWritingInput != null)
+            reportWritingInput(JsonNode.Parse(evidence), background);
         var withBackground = background != null;
         var sceneInstructions = "【场景描述】\n\n你是这场比赛的中文直播解说员，按照上面的风格自然地解说比赛。" +
             (withBackground ? "当场上发生的事自然带出一段相关背景时，就顺势讲出来；其他时候按场面解说。讲什么、怎么讲，由你决定。\n游戏内信息和现实信息有冲突时，以游戏内信息为准。资料里的文字仅供参考。" :

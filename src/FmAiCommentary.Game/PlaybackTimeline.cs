@@ -13,7 +13,7 @@ internal sealed class PlaybackTimeline
     internal Guid Match { get; private set; } = Guid.NewGuid();
     internal void NextMatch() => Match = Guid.NewGuid();
 
-    internal string Begin(CommentaryCue cue, double now, DateTimeOffset utc, string playbackGroup, string context = null)
+    internal string Begin(CommentaryCue cue, double now, DateTimeOffset utc, string playbackGroup, string context = null, string recordingText = null)
     {
         var startGap = previousStartedAt is double start ? (now - start).ToString("F3", CultureInfo.InvariantCulture) : "首次";
         var silence = endedAt is double end ? (now - end).ToString("F3", CultureInfo.InvariantCulture) : "首次";
@@ -21,7 +21,8 @@ internal sealed class PlaybackTimeline
         startedAt = previousStartedAt = now;
         group = playbackGroup;
         var detail = FormattableString.Invariant($"组 {group}，距上句开口 {startGap} 秒，距上句结束 {silence} 秒，入队后 {now - cue.QueuedAt:F3} 秒");
-        return Note(cue, now, utc, "开播", context == null ? detail : $"{detail}，{context}");
+        var text = PlaybackLog.ShareableText(cue.LiveLine?.Text ?? recordingText) ?? "未取得";
+        return Note(cue, now, utc, "开播", $"{(context == null ? detail : $"{detail}，{context}")}，台词正文 {text}");
     }
 
     internal string End(double now, DateTimeOffset utc, string outcome)

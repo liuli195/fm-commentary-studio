@@ -64,6 +64,20 @@ internal sealed class LiveSpeechAudio : IDisposable
     internal bool Deferred { get; set; }
     private double? firstSoundMs;
     internal double? FirstSoundMs { get { lock (sync) return firstSoundMs; } }
+    internal int? LeadingSoundSample
+    {
+        get { lock (sync) return firstSound < 0 ? null : firstSound - leadingSamplesSkipped; }
+    }
+    internal double? PlayableSeconds
+    {
+        get
+        {
+            lock (sync)
+                return Response.IsCompletedSuccessfully
+                    ? Math.Max(0, written - leadingSamplesSkipped) / (double)DoubaoSpeechClient.SampleRate : null;
+        }
+    }
+
     internal bool ReadinessReported { get; set; }
     internal string DiagnosticCancellation { get; set; }
     internal bool HasPlayedAll(int playerPosition)

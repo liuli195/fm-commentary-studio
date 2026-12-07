@@ -1,0 +1,45 @@
+using System.Linq;
+
+namespace FmAiCommentary;
+
+internal sealed record RecordingReplayClip(string Position, string Name, string Text, bool Adaptive,
+    string SupersededStarter, double Seconds);
+internal sealed record RecordingReplayInventory(bool ShareStarterRecordings, RecordingReplayClip[] Clips,
+    string[] Recent, System.Collections.Generic.Dictionary<string, string[]> PositionHistory);
+
+internal sealed record MatchReplaySignal(int Index, int Clock, string Code, string DisplayText, string Team,
+    bool NativePenaltyContext, bool NativeSendingOff, bool NativeFreeKickTaken, bool NativeCornerTaken,
+    bool NativeAnyGoal, string PlayerText, int PlayerId, MatchPlayer[] IncomingPlayers)
+{
+    internal static MatchReplaySignal From(MatchSignal signal) => new(signal.Index, signal.Clock, signal.Code,
+        signal.DisplayText, signal.Team, signal.NativePenaltyContext, signal.NativeSendingOff,
+        signal.NativeFreeKickTaken, signal.NativeCornerTaken, signal.NativeAnyGoal, signal.PlayerText,
+        signal.PlayerId, signal.IncomingPlayers);
+
+    internal MatchSignal ToSignal() => new(Index, Clock, Code, DisplayText, Team, NativePenaltyContext,
+        NativeSendingOff, NativeFreeKickTaken, NativeCornerTaken, NativeAnyGoal, PlayerText, IncomingPlayers, PlayerId);
+}
+
+internal sealed record MatchReplayFrame(int Clock, int HomeGoals, int AwayGoals, MatchMode Mode,
+    MatchReplaySignal[] Signals, string Competition, bool FastForwarding, bool KeepTacticalTiming, bool LineupVisible,
+    bool TrophyShowing, bool AtFullTime, bool AggregatePending, int? AggregateHome, int? AggregateAway,
+    long? MatchId, int? Season, long? CompetitionId, string Weather, LeagueFixture? League)
+{
+    internal static MatchReplayFrame From(MatchSnapshot snapshot, bool keepTacticalTiming) => new(
+        snapshot.Clock, snapshot.HomeGoals, snapshot.AwayGoals, snapshot.Mode,
+        snapshot.Signals.Select(MatchReplaySignal.From).ToArray(), snapshot.Competition,
+        snapshot.FastForwarding, keepTacticalTiming, snapshot.LineupVisible, snapshot.TrophyShowing,
+        snapshot.AtFullTime, snapshot.AggregatePending, snapshot.Aggregate?.Home, snapshot.Aggregate?.Away,
+        snapshot.Identity?.Match, snapshot.Identity?.Season, snapshot.Identity?.Competition, snapshot.Weather, snapshot.League);
+
+    internal MatchSnapshot ToSnapshot() => new(Clock, HomeGoals, AwayGoals, Mode,
+        Signals.Select(signal => signal.ToSignal()).ToArray(), Competition, LineupVisible, TrophyShowing,
+        AggregateHome is int home && AggregateAway is int away ? (home, away) : null, Weather, League)
+        {
+            FastForwarding = FastForwarding,
+            AtFullTime = AtFullTime,
+            AggregatePending = AggregatePending,
+            Identity = MatchId is long match && Season is int season && CompetitionId is long competition
+                ? (match, season, competition) : null,
+        };
+}

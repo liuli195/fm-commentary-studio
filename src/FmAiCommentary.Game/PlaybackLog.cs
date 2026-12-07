@@ -4,6 +4,9 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text;
+using System.Text.Encodings.Web;
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
@@ -15,6 +18,15 @@ internal sealed class PlaybackLog
     internal const int CapacityBytes = 32 * 1024 * 1024;
     private const string Rollover = "较早日志已按容量上限淘汰。";
     private const string TimestampSeparator = " | ";
+    internal const string EvidencePrefix = "重放证据：";
+    internal static readonly JsonSerializerOptions EvidenceJson = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+    };
+    private static readonly Regex PrivateProperty = new(
+        @"^(?:authorization|bearer|api[-_ ]?key|access[-_ ]?token|client[-_ ]?secret|密钥|令牌)$",
+        RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
     private static readonly Regex PrivateField = new(
         @"(?i)://|\\|[a-z]:/|/(?:users|home|tmp|mnt|var|private)/|(?:authorization|bearer|api[-_ ]?key|access[-_ ]?token|client[-_ ]?secret)\s*[""':=： ]|(?:密钥|令牌)\s*[:=：]",
         RegexOptions.CultureInvariant);
@@ -45,6 +57,7 @@ internal sealed class PlaybackLog
     private readonly object submissionGate = new();
     private readonly ConcurrentQueue<(string Message, TaskCompletionSource<string[]> Snapshot, int Entries)> pending = new();
     private int pendingCount, dropped, draining;
+    private long evidenceOrder;
 
     internal PlaybackLog(string path, Action<string> warn, int maxBytes = CapacityBytes, TimeSpan? writeRetry = null,
         int pendingLimit = 4096)
@@ -56,15 +69,34 @@ internal sealed class PlaybackLog
         this.pendingLimit = pendingLimit;
     }
 
-    internal void Enqueue(string message)
+    internal void Enqueue(string message) => EnqueueMessage(SingleLine(message), evidence: false);
+
+    internal void EnqueueEvidence(Guid match, double second, string kind, object data)
     {
-        var line = $"{DateTimeOffset.UtcNow:O}{TimestampSeparator}{SingleLine(message)}";
+        var payload = JsonSerializer.SerializeToNode(data, EvidenceJson);
+        EnqueueMessage(EvidencePrefix, evidence: true, match, second, kind, payload);
+    }
+
+    private void EnqueueMessage(string message, bool evidence, Guid match = default, double second = 0,
+        string kind = null, JsonNode payload = null)
+    {
+        var utc = DateTimeOffset.UtcNow;
         lock (submissionGate)
         {
             if (Volatile.Read(ref pendingCount) < pendingLimit)
             {
                 QueueDropNotice();
-                QueueLine(line);
+                if (evidence)
+                {
+                    var record = new JsonObject
+                    {
+                        ["version"] = 1, ["match"] = match, ["order"] = ++evidenceOrder,
+                        ["second"] = second, ["kind"] = kind, ["data"] = payload,
+                    };
+                    RemovePrivateEvidence(record);
+                    message += record.ToJsonString(EvidenceJson);
+                }
+                QueueLine($"{utc:O}{TimestampSeparator}{message}");
             }
             else
                 dropped++;
@@ -286,8 +318,51 @@ internal sealed class PlaybackLog
 
     private static int ByteCount(string line) => Encoding.UTF8.GetByteCount(line) + Environment.NewLine.Length;
 
+    internal static string ShareableText(string text) => text == null ? null :
+        text.Contains("［已隐藏］", StringComparison.Ordinal) || PrivateField.IsMatch(text) ? "未取得（含隐私字段）" : text;
+
+    private static void RemovePrivateEvidence(JsonNode value)
+    {
+        if (value is JsonObject fields)
+        {
+            foreach (var (name, child) in fields.ToArray())
+            {
+                if (PrivateProperty.IsMatch(name))
+                    fields[name] = "未取得（含隐私字段）";
+                else if (child is JsonValue scalar && scalar.TryGetValue<string>(out var text))
+                    fields[name] = ShareableText(text);
+                else
+                    RemovePrivateEvidence(child);
+            }
+        }
+        else if (value is JsonArray values)
+        {
+            for (var i = 0; i < values.Count; i++)
+                if (values[i] is JsonValue scalar && scalar.TryGetValue<string>(out var text))
+                    values[i] = ShareableText(text);
+                else
+                    RemovePrivateEvidence(values[i]);
+        }
+    }
+
     private static string WithoutPrivateFields(string record)
     {
+        var offset = record.IndexOf(TimestampSeparator, StringComparison.Ordinal) + TimestampSeparator.Length;
+        if (offset >= TimestampSeparator.Length && record.AsSpan(offset).StartsWith(EvidencePrefix.AsSpan(), StringComparison.Ordinal))
+        {
+            var payload = offset + EvidencePrefix.Length;
+            try
+            {
+                var evidence = JsonNode.Parse(record[payload..]);
+                if (evidence is JsonObject)
+                {
+                    RemovePrivateEvidence(evidence);
+                    return record[..payload] + evidence.ToJsonString(EvidenceJson);
+                }
+            }
+            catch (JsonException) { }
+            return record[..offset] + "重放证据无法读取，已省略。";
+        }
         if (!record.Contains("［已隐藏］", StringComparison.Ordinal) && !PrivateField.IsMatch(record))
             return record;
         var separator = record.IndexOf(TimestampSeparator, StringComparison.Ordinal);
