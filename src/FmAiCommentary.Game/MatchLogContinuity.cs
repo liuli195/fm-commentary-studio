@@ -15,7 +15,7 @@ internal sealed class MatchLogContinuity
     internal const string ReplayDidNotResume = "回放后未接回直播";
 
     private readonly record struct View(int Clock, MatchMode Mode, string RawMode, double? Speed, long? MatchId,
-        int Home, int Away, int? FirstEvent, int? LastEvent, double Second)
+        int Home, int Away, int? FirstEvent, int? LastEvent, bool FastForwarding, double Second)
     {
         internal bool SameMatch(View other) => !MatchId.HasValue || !other.MatchId.HasValue || MatchId == other.MatchId;
 
@@ -24,7 +24,11 @@ internal sealed class MatchLogContinuity
 
         internal bool SameScore(View other) => Home == other.Home && Away == other.Away;
 
+        internal bool SamePosition(View other) => Clock == other.Clock && SamePlayback(other) && SameScore(other) &&
+            FirstEvent == other.FirstEvent && LastEvent == other.LastEvent;
+
         internal bool Resumes(View anchor) => SameMatch(anchor) && Clock >= anchor.Clock &&
+            !MatchCommentary.IsPlaybackClockJump(anchor.Clock, Clock, FastForwarding || anchor.FastForwarding) &&
             !(LastEvent.HasValue && anchor.LastEvent.HasValue && LastEvent < anchor.LastEvent);
     }
 
@@ -54,7 +58,7 @@ internal sealed class MatchLogContinuity
             }
 
         var view = new View(frame.Clock, frame.Mode, observation.RawMode, observation.Speed, frame.MatchId,
-            frame.HomeGoals, frame.AwayGoals, first, last, second);
+            frame.HomeGoals, frame.AwayGoals, first, last, frame.FastForwarding, second);
         if (frame.Mode == MatchMode.Replay)
         {
             if (rewind is { } dip && lastLive is { } before)
@@ -80,8 +84,10 @@ internal sealed class MatchLogContinuity
         {
             if (rewind is { } dip)
             {
+                if (view.SamePosition(dip))
+                    return;
                 var normal = (long)previous.Clock - dip.Clock == 1 && previous.SamePlayback(dip) &&
-                    dip.SamePlayback(view) && previous.SameScore(dip) && dip.SameScore(view) &&
+                    dip.SamePlayback(view) && previous.SameScore(dip) && view.Home >= dip.Home && view.Away >= dip.Away &&
                     previous.FirstEvent.HasValue && previous.FirstEvent == dip.FirstEvent &&
                     previous.LastEvent == dip.LastEvent && view.LastEvent.HasValue && view.Resumes(previous);
 

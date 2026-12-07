@@ -91,7 +91,7 @@ internal sealed class MatchLogDiagnosis
         .FirstOrDefault(entry => entry.Data.String("action") == "结束" && entry.Order > opening.Order);
 
     private static bool FinishedNaturally(MatchLogEntry ending) =>
-        ending?.Data.Bool("naturalEnd") ?? ending?.Data.String("detail") == "播完";
+        ending?.Data.EndedNaturally() == true;
 
     private bool HeardInFull(MatchLogEntry opening, MatchLogEntry sound) =>
         IsAudible(sound) && FinishedNaturally(Ending(opening));

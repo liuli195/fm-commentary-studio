@@ -149,7 +149,7 @@ internal sealed class MatchLogReplay
                 open.Add(cue);
             else if (data.String("action") == "结束" && open.Remove(cue))
                 closingFinished |= Enum.TryParse<CommentaryScene>(data.String("scene"), out var scene) &&
-                    MatchClosing.IsSignoff(scene) && (data.Bool("naturalEnd") ?? data.String("detail") == "播完");
+                    MatchClosing.IsSignoff(scene) && data.EndedNaturally();
         }
         return closingFinished && open.Count == 0;
     }
@@ -207,6 +207,8 @@ internal static class MatchLogFields
         json.TryGetProperty(key, out var value) && value.ValueKind == JsonValueKind.Number && value.TryGetDouble(out var result) ? result : null;
     internal static bool? Bool(this JsonElement json, string key) =>
         json.TryGetProperty(key, out var value) && value.ValueKind is JsonValueKind.True or JsonValueKind.False ? value.GetBoolean() : null;
+    internal static bool EndedNaturally(this JsonElement data) => data.Bool("naturalEnd") ?? data.String("detail") == "播完";
+
     internal static T Read<T>(this JsonElement json) => json.Deserialize<T>(PlaybackLog.EvidenceJson);
 }
 

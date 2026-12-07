@@ -13,10 +13,16 @@ internal static class MatchLogContinuityCheck
     {
         var bounce = await Check("完整", "时钟短暂回摆", legacyReason: LegacyRewind,
             (101, 10, "Highlight"), (100, 10, "Highlight"), (102, 11, "Highlight"));
+        await Check("完整", "时钟短暂回摆", null,
+            (101, 10, "Highlight"), (100, 10, "Highlight"), (100, 10, "Highlight"), (102, 11, "Highlight"));
         await Check("完整", null, null,
             (100, 10, "Highlight"), (450, 40, "BetweenHighlightsFast"), (900, 80, "Highlight"));
         await Check("完整", null, null,
             (100, 10, "Highlight"), (10, 1, "Replay"), (8, 1, "ReplaySlowMo"), (105, 11, "BetweenHighlightsFast"));
+        await Check("完整", null, null,
+            (100, 10, "Highlight"), (10, 1, "Replay"), (900, 80, "BetweenHighlightsFast"));
+        await Check("未完成", "回放后未接回直播", null,
+            (100, 10, "Highlight"), (10, 1, "Replay"), (900, 80, "Highlight"), (901, 81, "Highlight"));
         await Check("未完成", "直播回退重播", null,
             (80, 8, "Highlight"), (90, 9, "Highlight"), (100, 10, "Highlight"),
             (80, 8, "Highlight"), (90, 9, "Highlight"), (102, 11, "Highlight"));
