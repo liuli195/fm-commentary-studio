@@ -9,7 +9,7 @@ internal static class MatchLogClaims
     private const string ScoreNumber = "[0-9零〇一二两三四五六七八九十]+";
     private static readonly Regex Score = new($@"(?:^|[，。！；])\s*(?:现在|目前|场上|最终)?(?:的)?比分\s*(?:是|为|来到|变成|定格在|[：:])\s*(?<home>{ScoreNumber})\s*[比:：]\s*(?<away>{ScoreNumber})(?![0-9零〇一二两三四五六七八九十])",
         RegexOptions.CultureInvariant);
-    private static readonly Regex ContextDependent = new(@"(?:如果|假如|要是|以为|差点|险些|刚才|此前|一度|上次|回想|上一场|曾经|还以为|有望|可能|似乎|但[^。！？]*(?:无效|取消|不算|吹掉))",
+    private static readonly Regex ContextDependent = new(@"(?:如果|假如|要是|以为|差点|险些|刚才|此前|一度|上次|回想|上一场|曾经|还以为|有望|可能|似乎|慢镜头[^。！？]*(?:实际|原来)|(?:实际|原来)[^。！？]*(?:没进|边网|偏出)|但[^。！？]*(?:无效|取消|不算|吹掉))",
         RegexOptions.CultureInvariant);
     private static readonly Regex Level = new(@"^(?:比分扳平了|比分被扳平了|扳平了比分|他们扳平了|扳平了)(?:[，。！!]|$)",
         RegexOptions.CultureInvariant);
@@ -34,7 +34,10 @@ internal static class MatchLogClaims
         var level = Level.IsMatch(text);
         var confirms = Outcome(signal?.Code);
         var revoked = Disallowed.IsMatch(text);
-        var says = Allowed.IsMatch(text) ? "进球有效" : revoked ? "进球无效" : Scored.IsMatch(text) ? "进球" :
+        var allowed = Allowed.IsMatch(text);
+        if (allowed && revoked)
+            return Pending("同一句先后给出不同判罚，需要核对完整语境。");
+        var says = allowed ? "进球有效" : revoked ? "进球无效" : Scored.IsMatch(text) ? "进球" :
             NoGoal.IsMatch(text) ? "没进" : Wide.IsMatch(text) ? "射偏" : Held.IsMatch(text) ? "门将抱住球" :
             Save.IsMatch(text) ? "扑救" : null;
         if (!score.Success && !level && says == null)

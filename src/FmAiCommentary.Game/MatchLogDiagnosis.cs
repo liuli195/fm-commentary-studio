@@ -22,7 +22,9 @@ internal sealed class MatchLogDiagnosis
 
     private static readonly Regex LevelParaphrases = new(@"^(?:他们)?(?:(?:把)?比分(?:被)?(?:扳平了|追平了)|(?:扳平了|追平了)比分)$",
         RegexOptions.CultureInvariant);
-    private static readonly string[] Filler = { "啊", "唉", "哎", "哦", "哎呀", "好家伙" };
+    private static readonly Regex NewAction = new(@"(?:出了底线|出了边线|门将抱住|门将扑出|裁判吹停|裁判判罚|起脚射门|完成解围|换下|换上)",
+        RegexOptions.CultureInvariant);
+    private static readonly string[] Filler = { "啊", "唉", "哎", "哦", "哎呀", "好家伙", "真可惜", "太可惜了" };
     private static readonly string[] Topics = { "比分", "射门", "门将", "守门员", "扑救", "角球", "越位", "点球", "传中", "任意球", "黄牌", "红牌" };
 
     private sealed record Frame(MatchLogEntry Entry, MatchReplayObservation Observation, MatchLogEntry Highlight)
@@ -109,10 +111,9 @@ internal sealed class MatchLogDiagnosis
 
         var first = Clauses(left);
         var next = Clauses(right);
-        if (first.Length == 0 || next.Length == 0)
-            return;
-        var exact = SpokenLine.TextKey(left) == SpokenLine.TextKey(right);
-        if (exact || first.SequenceEqual(next))
+        var earlierText = SpokenLine.TextKey(left);
+        var exact = earlierText != null && earlierText == SpokenLine.TextKey(right);
+        if (exact || first.Length > 0 && first.SequenceEqual(next))
         {
             var bothFinished = HeardInFull(earlier, firstSound) && HeardInFull(later, nextSound);
             Add("重复", later, evidence, bothFinished
@@ -133,7 +134,8 @@ internal sealed class MatchLogDiagnosis
         .Select(SpokenLine.TextKey).Where(key => key != null).ToArray();
 
     private static bool AddsFullClause(string[] earlier, string[] later) =>
-        later.Length > earlier.Length && later.Take(earlier.Length).SequenceEqual(earlier);
+        earlier.Length > 0 && later.Length > earlier.Length && later.Take(earlier.Length).SequenceEqual(earlier) &&
+        later.Skip(earlier.Length).Any(clause => NewAction.IsMatch(clause));
 
     private static bool SharesUnclearWording(string[] earlier, string[] later) =>
         earlier.Intersect(later).Any() ||
@@ -159,9 +161,14 @@ internal sealed class MatchLogDiagnosis
             Add("异常打断", opening, evidence, reason == null ? "缺少播完或中途停止的记录。" : "中途停止，未能核实此前是否有声。");
             return;
         }
-        if (takeover?.Data.Bool("replacementHighlight") == true && replacement?.Data.String("action") == "开播" &&
-            IsAudible(Audible(replacement)))
+        if (takeover?.Data.Bool("replacementHighlight") == true && replacement?.Data.String("action") == "开播")
+        {
+            var newSound = Audible(replacement);
+            if (!IsAudible(newSound))
+                Add("异常打断", opening, evidence.Concat(References(newSound)).ToArray(),
+                    "已经截停，精彩接管已启动播放器，是否实际出声仍有疑问。");
             return;
+        }
         Add("异常打断", opening, evidence, $"解说有声后提前结束。记录原因为「{reason}」。",
             IsImportant(opening) ? "严重" : "一般");
     }
@@ -202,16 +209,41 @@ internal sealed class MatchLogDiagnosis
             Add("解说错误", opening, evidence, "缺少实际播报的台词正文。");
             return;
         }
-        var scoreFrame = replay ? action?.Reported : frames.LastOrDefault(frame => frame.State.Mode != MatchMode.Replay &&
-            frame.Entry.Order <= (sound?.Order ?? opening.Order) && frame.Entry.Second <= (sound?.Second ?? opening.Second));
-        var score = scoreFrame == null ? null : ReadScore(scoreFrame.Entry);
+        var scoreFrames = ScoreFrames(opening, sound, action, replay ? replayEvent.Int("clock") : null);
+        var score = scoreFrames.FirstOrDefault() is { } scoreFrame ? ReadScore(scoreFrame.Entry) : null;
+        if (scoreFrames.Any(frame => ReadScore(frame.Entry) != score))
+            score = null;
         var result = MatchLogClaims.Check(text, action?.Signal, score);
         if (result == null)
             return;
         var heard = HeardInFull(opening, sound);
-        var factEvidence = evidence.Concat(References(scoreFrame?.Entry, Ending(opening))).DistinctBy(item => item.Order).ToArray();
+        var factEvidence = evidence.Concat(References(Ending(opening))).Concat(scoreFrames.Select(frame => AsReference(frame.Entry))).DistinctBy(item => item.Order).ToArray();
         Add("解说错误", opening, factEvidence, heard ? result.Reason : $"未核实台词中的说法已经播出。{result.Reason}",
             heard && result.Conflict ? "严重" : null);
+    }
+
+    private Frame[] ScoreFrames(MatchLogEntry opening, MatchLogEntry sound, ActionFrame action, int? replayClock)
+    {
+        var first = sound?.Data.Number("notBefore") ?? opening.Second;
+        var end = sound ?? opening;
+        var eligible = frames.Where(frame => frame.Entry.Order <= end.Order && frame.Entry.Second <= end.Second).ToArray();
+        var startingIndex = Array.FindLastIndex(eligible, frame => frame.Entry.Second <= first);
+        if (startingIndex < 0)
+            return Array.Empty<Frame>();
+        var window = eligible[startingIndex..];
+        return window.All(frame => IsSameScene(frame, action, replayClock)) ? window : Array.Empty<Frame>();
+    }
+
+    private static bool IsSameScene(Frame frame, ActionFrame action, int? replayClock)
+    {
+        if (replayClock.HasValue)
+            return frame.State.Mode == MatchMode.Replay && frame.Highlight?.Data.Int("replayClock") == replayClock;
+        if (frame.State.Mode == MatchMode.Replay || action == null)
+            return false;
+        var signal = action.Signal.Index;
+        var camera = frame.Highlight?.Data;
+        return frame.State.Signals?.Any(observed => observed.Index == signal) == true ||
+            camera?.Int("start") is int from && camera?.Int("end") is int to && signal >= from && signal <= to;
     }
 
     private (Frame Before, Frame After)? VisualAction(int clock, MatchMode mode, int? signal, double beforeSound)

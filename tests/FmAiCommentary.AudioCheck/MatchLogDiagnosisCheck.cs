@@ -39,7 +39,14 @@ internal static class MatchLogDiagnosisCheck
             AddLine(22, 65, 2200, 63, "任意球。", 65, 65, beforeOffset: 0, highlightAfterFirstFrame: true);
             AddLine(23, 68, 2300, 67.2, "比分扳平了。", 68, 68, code: "EventGoalScored", homeAfter: 0);
             AddLine(24, 71, 2400, 70.2, "他们把比分追平了。", 71, 71, code: "EventGoalScored", homeAfter: 0);
-            writer.FinishMatch(match, 73, complete: true, reason: "测试完成");
+            AddLine(25, 74, 2500, 73.2, "好家伙！", 74, 74);
+            AddLine(26, 77, 2600, 76.2, "好家伙。", 77, 77);
+            AddLine(27, 80, 2700, 79.2, "进球有效！不过越位在先，进球无效。", 80, 80, code: "EventVarResultRefIsNotGoalOffside");
+            AddLine(28, 83, 2800, 82.2, "比分是一比零。", 83, 83, code: "EventGoalScored", replayHome: 1);
+            AddLine(29, 86, 2900, 85.2, "比分是二比一。", 86, 86, otherScoreFrame: true);
+            AddLine(30, 89, 3000, 88.2, "打偏了。", 89, 89);
+            AddLine(31, 92, 3100, 91.2, "打偏了，真可惜。", 92, 92);
+            writer.FinishMatch(match, 94, complete: true, reason: "测试完成");
             var path = await writer.ExportAsync(folder.FullName);
             using var output = new StringWriter();
             using var error = new StringWriter();
@@ -70,7 +77,7 @@ internal static class MatchLogDiagnosisCheck
             Require(12, "异常打断", "一般");
             Require(13, "异常打断", null);
             Require(14, "重复", "待确认");
-            Require(15, "异常打断", "一般");
+            Require(15, "异常打断", "待确认");
             Require(16, "延时", "待确认");
             Require(17, "解说错误", null);
             Require(18, "解说错误", null);
@@ -80,6 +87,11 @@ internal static class MatchLogDiagnosisCheck
             Require(21, "解说错误", "待确认");
             Require(22, "延时", "待确认");
             Require(24, "重复", "轻微");
+            Require(26, "重复", "轻微");
+            Require(27, "解说错误", "待确认");
+            Require(28, "解说错误", null);
+            Require(29, "解说错误", "待确认");
+            Require(31, "重复", "轻微");
             var combined = problems.Single(problem => problem.GetProperty("line").GetProperty("cue").GetInt64() == 9);
             if (combined.GetProperty("status").GetString() != "待确认" ||
                 combined.GetProperty("severity").ValueKind != JsonValueKind.Null ||
@@ -96,7 +108,8 @@ internal static class MatchLogDiagnosisCheck
                 double? soundFrom, double? soundTo, string ending = "播完", bool? takeover = null, double beforeOffset = 0.1,
                 bool replacementFailed = false, bool naturalEnd = false,
                 bool replacementSilent = false, bool otherHighlight = false, string code = "EventShotWide",
-                int? homeAfter = null, bool scoreMissing = false, bool highlightAfterFirstFrame = false)
+                int? homeAfter = null, bool scoreMissing = false, bool highlightAfterFirstFrame = false,
+                int? replayHome = null, bool otherScoreFrame = false)
             {
                 var signal = new MatchSignal(id, clock, code, team: "Home");
                 var at = sceneAt ?? start;
@@ -121,9 +134,26 @@ internal static class MatchLogDiagnosisCheck
                 }
                 else
                     writer.EnqueueEvidence(match, at, "frame", scene);
-                writer.EnqueueEvidence(match, start, "cue", new { action = "开播", cue = id, scene = "ShotMissSequence", clock, signalIndex = id, text });
+                if (replayHome is int displayed)
+                {
+                    writer.EnqueueEvidence(match, start, "highlight", new { mode = "Replay", replayClock = clock, clock });
+                    writer.EnqueueEvidence(match, start, "frame", scene with
+                    {
+                        Frame = scene.Frame with { Mode = MatchMode.Replay, HomeGoals = displayed },
+                    });
+                }
+                writer.EnqueueEvidence(match, start, "cue", new { action = "开播", cue = id, scene = "ShotMissSequence",
+                    clock, signalIndex = id, text, replay = replayHome.HasValue ? new ReplayEvent(id, clock) : (ReplayEvent?)null });
                 if (homeAfter is int home)
                     writer.EnqueueEvidence(match, start, "frame", scene with { Frame = scene.Frame with { HomeGoals = home } });
+                if (otherScoreFrame)
+                {
+                    writer.EnqueueEvidence(match, start, "highlight", new { start = id + 1, end = id + 1, mode = "Highlight" });
+                    writer.EnqueueEvidence(match, start, "frame", scene with
+                    {
+                        Frame = scene.Frame with { Signals = Array.Empty<MatchReplaySignal>() },
+                    });
+                }
                 if (soundTo is double observed)
                     writer.EnqueueEvidence(match, observed, "audible", new { cue = id, observed = true, notBefore = soundFrom });
                 else
