@@ -19,6 +19,13 @@ if (args.SequenceEqual(new[] { "--check-cache-prompt-order" }))
     return;
 }
 
+if (args.Length > 0 && args[0] == "--match-log-replay")
+{
+    Console.OutputEncoding = Encoding.UTF8;
+    Environment.ExitCode = MatchLogReplayCommand.Run(args[1..], Console.Out, Console.Error);
+    return;
+}
+
 if (args.Length == 1 && args[0] is "--cache-replay-samples" or "--cache-replay-samples-optimized" or "--cache-replay-native-background" or "--cache-replay-fixture-switch")
 {
     await CacheReplaySamples.Run(args[0] != "--cache-replay-samples",
@@ -31,6 +38,12 @@ if (args.Length == 2 && args[0] is "--check-cache-replay-replies" or "--check-ca
 {
     await CacheReplaySamples.CheckReplies(args[1], args[0] == "--check-cache-background-preservation",
         fixtureSwitch: args[0] == "--check-cache-fixture-switch-replies");
+    return;
+}
+
+if (args.SequenceEqual(new[] { "--check-match-log-replay" }))
+{
+    await MatchLogReplayCheck.Run();
     return;
 }
 

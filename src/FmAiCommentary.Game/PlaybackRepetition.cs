@@ -216,6 +216,13 @@ internal sealed class PlaybackRepetition
 
     internal RepetitionPlay[] CurrentReplayPlays() => current.ToArray();
 
+    internal void RestoreReplayHistory(RepetitionState history, RepetitionPlay[] plays, int window)
+    {
+        CrossMatchWindow = window;
+        Restore(history);
+        current = new List<RepetitionPlay>(plays);
+    }
+
     internal RepetitionState Export() => new(FinishedTotal,
         sentenceMatches.Select(match => match.ToArray()).ToArray(),
         new Dictionary<string, long>(rotationMatches, StringComparer.Ordinal),

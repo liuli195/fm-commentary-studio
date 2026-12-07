@@ -51,10 +51,11 @@ internal sealed class PlaybackTimeline
         RecordingSelection recording = null, CommentaryCue replacement = null, int? catalog = null,
         double? audioSeconds = null, int? playerSample = null, bool? counted = null)
     {
+        var topic = cue.TacticalTopic ?? cue;
         log.EnqueueEvidence(cue.DiagnosticMatch ?? Match, now, "cue", new
         {
             cue = cue.DiagnosticId, scene = cue.Scene.ToString(), cue.Clock, cue.QueuedAt,
-            cue.Source, signalIndex = cue.DiagnosticEventIndex ?? (cue.SignalIndex >= 0 ? cue.SignalIndex : null),
+            cue.Source, signalIndex = topic.DiagnosticEventIndex ?? (topic.SignalIndex >= 0 ? topic.SignalIndex : topic.ReplayOf?.Index),
             originalCue = cue.TacticalTopic?.DiagnosticId ?? cue.ReplacedDiagnosticId,
             replacementCue = replacement?.DiagnosticId,
             replacementSignal = replacement?.SignalIndex,

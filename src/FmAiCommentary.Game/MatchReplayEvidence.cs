@@ -24,7 +24,8 @@ internal sealed record RecordingReplayClip(string Position, string Name, string 
     string SupersededStarter, double Seconds, string ComparisonKey);
 internal sealed record RecordingReplayInventory(bool ShareStarterRecordings, RecordingReplayClip[] Clips,
     string[] Recent, System.Collections.Generic.Dictionary<string, string[]> PositionHistory,
-    string[] RecentComparisonKeys, System.Collections.Generic.Dictionary<string, string[]> PositionComparisonKeys);
+    string[] RecentComparisonKeys, System.Collections.Generic.Dictionary<string, string[]> PositionComparisonKeys,
+    string[] Positions = null);
 
 internal sealed record MatchReplaySignal(int Index, int Clock, string Code, string DisplayText, string Team,
     bool NativePenaltyContext, bool NativeSendingOff, bool NativeFreeKickTaken, bool NativeCornerTaken,

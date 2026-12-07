@@ -63,6 +63,7 @@ internal sealed class LiveSpeechAudio : IDisposable
     internal bool Started { get; set; }
     internal bool Deferred { get; set; }
     private double? firstSoundMs;
+    private readonly Func<bool> replayReady;
     internal double? FirstSoundMs { get { lock (sync) return firstSoundMs; } }
     internal int? LeadingSoundSample
     {
@@ -93,6 +94,8 @@ internal sealed class LiveSpeechAudio : IDisposable
     {
         get
         {
+            if (replayReady != null)
+                return replayReady();
             lock (sync)
                 return firstSound >= 0 && (written - firstSound >= StartupBufferSamples ||
                     Response.IsCompletedSuccessfully);
@@ -103,6 +106,15 @@ internal sealed class LiveSpeechAudio : IDisposable
     {
         lock (sync)
             read = leadingSamplesSkipped = Math.Max(0, firstSound - DoubaoSpeechClient.SampleRate / 100);
+    }
+
+    internal LiveSpeechAudio(CommentaryCue cue, double requestedAt, Task<byte[]> response, Func<bool> isReady)
+    {
+        Cue = cue;
+        Line = cue.LiveLine;
+        RequestedAt = requestedAt;
+        Response = response;
+        replayReady = isReady;
     }
 
     internal LiveSpeechAudio(DoubaoSpeechClient speech, ModelChoice voice, CommentaryCue cue, LiveLine line,

@@ -12,15 +12,19 @@ internal sealed class Recording
     internal string SupersededStarter { get; }
     internal string SpeechKey { get; }
     internal string Text { get; }
+    internal double? Seconds { get; }
+    internal string RecentKey { get; }
 
     internal Recording(string name, WavePcm audio, bool adaptive = false,
-        string supersededStarter = null, string text = null)
+        string supersededStarter = null, string text = null, double? seconds = null, string recentKey = null)
     {
         Name = name;
         Audio = audio;
         Adaptive = adaptive;
         SupersededStarter = supersededStarter;
         Text = text;
+        Seconds = seconds ?? (audio == null ? null : (double)audio.Samples.Length / audio.Channels / audio.SampleRate);
+        RecentKey = recentKey ?? name;
         SpeechKey = SpokenLine.TextKey(text) ?? "file:" + name;
     }
 }
@@ -135,7 +139,22 @@ internal sealed class RecordingCatalog
         return new RecordingReplayInventory(shareStarterRecordings, clips, recent.Select(ReplayRecordingIdentity.For).ToArray(),
             positionHistory.ToDictionary(pair => pair.Key, pair => pair.Value.Select(ReplayRecordingIdentity.For).ToArray()),
             recent.Select(KeyFor).ToArray(),
-            positionHistory.ToDictionary(pair => pair.Key, pair => pair.Value.Select(KeyFor).ToArray()));
+            positionHistory.ToDictionary(pair => pair.Key, pair => pair.Value.Select(KeyFor).ToArray()), byPosition.Keys.ToArray());
+    }
+
+    internal static RecordingCatalog FromReplay(RecordingReplayInventory inventory, Random random)
+    {
+        var catalog = new RecordingCatalog(random, inventory.ShareStarterRecordings);
+        foreach (var position in inventory.Positions ?? Array.Empty<string>())
+            catalog.RegisterPosition(position);
+        foreach (var clip in inventory.Clips)
+            catalog.Add(default, new Recording(clip.Name, null, clip.Adaptive, clip.SupersededStarter,
+                clip.Text, clip.Seconds, clip.ComparisonKey), clip.Position);
+        foreach (var name in inventory.RecentComparisonKeys)
+            catalog.recent.Enqueue(name);
+        foreach (var (position, keys) in inventory.PositionComparisonKeys)
+            catalog.positionHistory.Add(position, new Queue<string>(keys));
+        return catalog;
     }
 
     internal void RegisterPosition(string position)
@@ -262,7 +281,7 @@ internal sealed class RecordingCatalog
             yield return GeneralSavePosition;
     }
 
-    internal void MarkPlayed(RecordingSelection selection) => RememberPlayed(selection.Position, selection.Clip.Name);
+    internal void MarkPlayed(RecordingSelection selection) => RememberPlayed(selection.Position, selection.Clip.RecentKey);
 
     private void RememberPlayed(string position, string name)
     {
@@ -308,11 +327,11 @@ internal sealed class RecordingCatalog
         var avoid = new HashSet<string>(recent, StringComparer.OrdinalIgnoreCase);
         if (positionHistory.TryGetValue(selectedPosition, out var recentInScene))
             avoid.UnionWith(recentInScene);
-        var candidates = recordings.FindAll(recording => !avoid.Contains(recording.Name));
+        var candidates = recordings.FindAll(recording => !avoid.Contains(recording.RecentKey));
         if (candidates.Count == 0 && recordings.Count > 1)
         {
             var last = recentInScene?.LastOrDefault();
-            candidates = recordings.FindAll(recording => !string.Equals(recording.Name, last, StringComparison.OrdinalIgnoreCase));
+            candidates = recordings.FindAll(recording => !string.Equals(recording.RecentKey, last, StringComparison.OrdinalIgnoreCase));
         }
         if (candidates.Count == 0)
             candidates = recordings;
