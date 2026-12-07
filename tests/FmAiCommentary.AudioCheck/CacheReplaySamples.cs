@@ -56,6 +56,8 @@ internal static class CacheReplaySamples
                 i == 255 ? "EventGoal" : "EventDefaultShot", team: "Home", playerText: "陈澄", playerId: 1)).ToArray();
             var kickoff = new MatchSnapshot(2600, 1, 0, MatchMode.Highlights, signals);
             tactical.Observe(kickoff);
+            tactical.MarkFixedSpoken(new CommentaryCue(CommentaryScene.Goal, "EventGoal", 2550, 0), "固定录音样例。");
+            tactical.MarkSpoken("智能实播样例。");
             tactical.ObserveStatistics(new(2600, 1, 0, new Dictionary<string, double> { ["shots"] = 255 },
                 new Dictionary<string, double> { ["shots"] = 0 }));
 
@@ -93,6 +95,9 @@ internal static class CacheReplaySamples
             Check(before[^1].Contains("自由解说") && after[^1].Contains("战术分析或点评") &&
                 !after[^1].Contains("自由解说") && !after[^1].Contains("写一句"),
                 $"{format}: the current task must distinguish ordinary commentary and highlight analysis without splitting the cached prefix.");
+            Check(before[^1].Contains("{\"对应事件时间刻\":2550,\"对应事件时间\":\"10:12\",\"台词\":\"固定录音样例。\"}") &&
+                before[^1].Contains("{\"时间刻\":2600,\"比赛时间\":\"10:24\",\"台词\":\"智能实播样例。\"}"),
+                $"{format}: distinguish the fixed clip's event time from the latest live observation at commentary playback.");
             Check(before[0].Contains("【输出规范】\n\n正文最多 50 个字符，汉字、数字、字母、空格和标点各算 1 个。") &&
                 !before[0].Contains("计费字符") && !after[^1].Contains("正文最多"),
                 $"{format}: state the converted limit in ordinary characters in the shared output rules.");

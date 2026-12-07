@@ -9,14 +9,20 @@ internal static class TacticalCommentaryCheck
 {
     internal static async Task Run(ModelChoice testVoice, string speechResponse)
     {
-        var frame = new MatchSnapshot(1900, 0, 1, MatchMode.Highlights,
+        var shot = new MatchSignal(7, 1880, "EventDefaultShot", team: "Home", playerText: "亚马尔");
+        var frame = new MatchSnapshot(1900, 0, 1, MatchMode.Highlights, new[] { shot });
+        var data = new TacticalCommentary();
+        data.Observe(new MatchSnapshot(1900, 0, 1, MatchMode.Highlights,
             new[]
             {
-                new MatchSignal(7, 1880, "EventDefaultShot", team: "Home", playerText: "亚马尔"),
+                shot,
                 new MatchSignal(8, 1890, "EventGoalieCatchBall", team: "Away"),
-            });
-        var data = new TacticalCommentary();
-        data.Observe(frame);
+                new MatchSignal(9, 1893, "EventRestartGoalKick", team: "Away"),
+                new MatchSignal(10, 1896, "EventTakeGoalKick", team: "Away"),
+                new MatchSignal(11, 1897, "EventGoalkeeperParryUsingHands", team: "Home"),
+                new MatchSignal(12, 1898, "EventGoalkeeperHeld", team: "Home"),
+                new MatchSignal(13, 1899, "EventHeaderOver", team: "Away"),
+            }));
         data.ObserveTrend(new CommentaryCue(CommentaryScene.RepeatedChances, "sample", 1885, 0) { Team = "Home" });
         var responseText = "巴塞罗那可以让亚马尔更早接球。";
         var speed = 1.12;
@@ -76,7 +82,14 @@ internal static class TacticalCommentaryCheck
                 events[1].GetProperty("球队").GetString() != "瓦伦西亚" ||
                 events[1].GetProperty("球队角色").GetString() != "接球方" ||
                 events[1].GetProperty("球员").ValueKind != System.Text.Json.JsonValueKind.Null ||
-                events[1].GetProperty("动作").GetString() != "门将抱住球")
+                events[1].GetProperty("动作").GetString() != "门将抱住球" ||
+                events[2].GetProperty("动作").GetString() != "获得球门球" ||
+                events[2].GetProperty("球队角色").GetString() != "获判方" ||
+                events[3].GetProperty("动作").GetString() != "开出球门球" ||
+                events[4].GetProperty("动作").GetString() != "门将挡出射门" ||
+                events[5].GetProperty("动作").GetString() != "门将抱住射门来球" ||
+                events[6].GetProperty("动作").GetString() != "头球射门" ||
+                events[6].GetProperty("结果").GetString() != "高出")
                 throw new InvalidDataException("Observed actions must carry their own time, team role, actor and known result.");
             if ((matchData.RootElement.GetProperty("本次确认镜头").ValueKind == System.Text.Json.JsonValueKind.Object) != highlight.HasValue)
                 throw new InvalidDataException("Confirmed highlights must be passed in the match data.");
