@@ -53,7 +53,7 @@ internal sealed class MatchLogArchive
         {
             try
             {
-                var entries = File.Exists(indexPath) ? File.ReadAllLines(indexPath) : Array.Empty<string>();
+                var entries = ReadIndexLines();
                 foreach (var entry in entries)
                 {
                     var parts = entry.Split(' ');
@@ -104,8 +104,23 @@ internal sealed class MatchLogArchive
             return;
         try
         {
-            File.AppendAllLines(indexPath, pendingIndex.Select(entry =>
-                $"{entry.Value.Kind} {entry.Key:N} {entry.Value.Count}"));
+            var existing = ReadIndexLines();
+            var temporary = indexPath + $".{Guid.NewGuid():N}.new";
+            try
+            {
+                using (var output = new FileStream(temporary, FileMode.CreateNew))
+                {
+                    using var writer = new StreamWriter(output, new UTF8Encoding(false), bufferSize: 1024, leaveOpen: true);
+                    foreach (var entry in existing)
+                        writer.WriteLine(entry);
+                    foreach (var (match, entry) in pendingIndex)
+                        writer.WriteLine($"{entry.Kind} {match:N} {entry.Count}");
+                    writer.Flush();
+                    output.Flush(flushToDisk: true);
+                }
+                File.Move(temporary, indexPath, overwrite: true);
+            }
+            finally { File.Delete(temporary); }
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
@@ -115,6 +130,13 @@ internal sealed class MatchLogArchive
         foreach (var entry in pendingIndex.Where(entry => entry.Value.Kind == "retired"))
             DeleteRetiredFile(entry.Key);
         pendingIndex.Clear();
+    }
+
+    private string[] ReadIndexLines()
+    {
+        try { return File.ReadAllLines(indexPath); }
+        catch (FileNotFoundException) { return Array.Empty<string>(); }
+        catch (DirectoryNotFoundException) { return Array.Empty<string>(); }
     }
 
     private void DeleteRetiredFile(Guid match)

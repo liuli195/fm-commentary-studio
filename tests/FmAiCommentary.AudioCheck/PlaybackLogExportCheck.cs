@@ -349,7 +349,8 @@ internal static class PlaybackLogExportCheck
         var newMatch = Guid.NewGuid();
         var retirementIndex = retirementPath + ".matches.index";
         var pendingRemoval = Path.Combine(retirementPath + ".matches", $"{oldMatch:N}.retired.log");
-        using (File.Open(retirementIndex, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None))
+        File.WriteAllText(retirementIndex, "retired broken-partial-line");
+        using (File.Open(retirementIndex, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
         {
             Run(retirement, oldMatch, "retired-match");
             Run(retirement, newMatch, "kept-match");
@@ -361,6 +362,10 @@ internal static class PlaybackLogExportCheck
         Check(recoveredRetirement.Contains($"整场日志清理：已清理 1 场，场次 {oldMatch:N}") &&
             !recoveredRetirement.Contains("retired-match-0") && !File.Exists(pendingRemoval),
             "Restart must recover and persist a whole-match removal delayed by an index fault.");
+        var rereadRetirement = new PlaybackLog(retirementPath, _ => { }, maxBytes: 2400, wholeMatches: true);
+        Check(File.ReadAllText(await rereadRetirement.ExportAsync(target))
+            .Contains($"整场日志清理：已清理 1 场，场次 {oldMatch:N}"),
+            "A partial index line must not absorb a recovered retirement when it is read on a later restart.");
 
         var missingCapture = new PlaybackLog(Path.Combine(root, "missing-capture.log"), _ => { }, wholeMatches: true);
         var damagedMatch = Guid.NewGuid();
