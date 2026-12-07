@@ -567,10 +567,11 @@ internal static class PlaybackLogExportCheck
         {
             log.EnqueueEvidence(current, 3, "note", new { marker = "still-pending" });
             Check(failed.Wait(TimeSpan.FromSeconds(3)), "The second match must be waiting to write.");
-            var export = log.ExportAsync(target);
+            var exports = Enumerable.Range(0, 8).Select(_ => log.ExportAsync(target)).ToArray();
             log.Enqueue("点击后不应出现在导出内容");
-            var snapshot = File.ReadAllText(await export);
-            Check(snapshot.Contains($"比赛日志状态：完整，场次 {earlier:N}") &&
+            var firstExports = await Task.WhenAll(exports);
+            var snapshot = File.ReadAllText(await log.ExportAsync(target));
+            Check(firstExports.All(File.Exists) && snapshot.Contains($"比赛日志状态：完整，场次 {earlier:N}") &&
                 snapshot.Contains("尚未写完") && !snapshot.Contains("still-pending") &&
                 !snapshot.Contains("点击后不应出现在导出内容"),
                 "F8 must still export sealed matches and label the incomplete snapshot if the writer remains blocked.");

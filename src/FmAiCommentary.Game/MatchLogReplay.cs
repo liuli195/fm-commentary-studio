@@ -36,23 +36,14 @@ internal sealed class MatchLogReplay
         var live = MatchLogArchive.TryParseName(file, out var match, out var state) && state == "open";
         var (openedFile, isStillOpen) = OpenLog(file, live, match);
         using var stream = openedFile;
-        using var reader = new StreamReader(stream);
         if (isStillOpen)
         {
-            replay.statuses[match] = "进行中";
             var lost = MatchLogArchive.ReadPendingWriteGap(file, match);
+            replay.statuses[match] = lost == 0 && MatchLogArchive.IsBeingCaptured(file, match) ? "进行中" : "未完成";
             if (lost > 0)
                 replay.ReadLine(MatchLogArchive.GapLine(match, lost));
         }
-        string line = null;
-        while (reader.ReadLine() is { } next)
-        {
-            if (line != null)
-                replay.ReadLine(line);
-            line = next;
-        }
-        // The stream position is the end we actually read, even if the game appends again now.
-        if (line != null && (!isStillOpen || stream.Seek(-1, SeekOrigin.Current) >= 0 && stream.ReadByte() == '\n'))
+        foreach (var line in MatchLogArchive.ReadLogLines(stream, isStillOpen))
             replay.ReadLine(line);
         return replay;
     }

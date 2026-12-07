@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -64,7 +63,9 @@ internal sealed class PlaybackLog
     private int unwritten;
     private readonly object submissionGate = new();
     private sealed record Evidence(Guid Match, long Order, double Second, string Kind, object Data, bool? Complete = null);
-    private readonly ConcurrentQueue<(string Message, TaskCompletionSource<string[]> Snapshot, int Entries, Evidence Evidence, bool CountsTowardLimit)> pending = new();
+    private sealed record QueuedRecord(string Message, TaskCompletionSource<string[]> Snapshot, int Entries,
+        Evidence Evidence, bool CountsTowardLimit);
+    private readonly LinkedList<QueuedRecord> pending = new();
     private int pendingCount, dropped, draining, pendingSnapshots;
     private bool abandonedAtExit;
     private long evidenceOrder;
@@ -136,7 +137,7 @@ internal sealed class PlaybackLog
         {
             if (complete.HasValue && !queuedMatchEnds.Add(match))
                 return;
-            if (complete.HasValue || Volatile.Read(ref pendingCount) < pendingLimit)
+            if (complete.HasValue || pendingCount < pendingLimit)
             {
                 QueueDropNotice();
                 var evidence = kind == null && match == Guid.Empty ? null :
@@ -197,17 +198,21 @@ internal sealed class PlaybackLog
         if (Path.GetFileName(requestedName) != requestedName || !requestedName.EndsWith(".log", StringComparison.OrdinalIgnoreCase))
             throw new ArgumentException("诊断日志文件名无效。", nameof(fileName));
         var request = new TaskCompletionSource<string[]>(TaskCreationOptions.RunContinuationsAsynchronously);
+        LinkedListNode<QueuedRecord> snapshot;
         lock (submissionGate)
         {
-            if (Volatile.Read(ref pendingSnapshots) >= PendingSnapshotLimit)
+            if (pendingSnapshots >= PendingSnapshotLimit)
                 throw new IOException("已有诊断日志正在等待导出，请在写入恢复后再试。");
             QueueDropNotice();
-            Interlocked.Increment(ref pendingSnapshots);
-            pending.Enqueue((null, request, 0, null, false));
+            pendingSnapshots++;
+            snapshot = pending.AddLast(new QueuedRecord(null, request, 0, null, false));
         }
         StartDrain();
         if (await Task.WhenAny(request.Task, Task.Delay(TimeSpan.FromSeconds(SnapshotWaitSeconds))).ConfigureAwait(false) != request.Task)
+        {
             ReadSnapshot(request, sealedOnly: true);
+            RemovePending(snapshot);
+        }
         var source = await request.Task.ConfigureAwait(false);
         return await Task.Run(() => SaveExport(directory, requestedName, source)).ConfigureAwait(false);
     }
@@ -225,14 +230,13 @@ internal sealed class PlaybackLog
         {
             do
             {
-                while (pending.TryPeek(out var item))
+                while (FirstPending() is { } node)
                 {
+                    var item = node.Value;
                     if (item.Snapshot != null)
                     {
-                        if (!item.Snapshot.Task.IsCompleted)
-                            ReadSnapshot(item.Snapshot);
-                        pending.TryDequeue(out _);
-                        Interlocked.Decrement(ref pendingSnapshots);
+                        ReadSnapshot(item.Snapshot);
+                        RemovePending(node);
                         continue;
                     }
 
@@ -271,32 +275,47 @@ internal sealed class PlaybackLog
                         }
                     }
 
-                    pending.TryDequeue(out _);
-                    if (item.Evidence is { Complete: not null } terminal)
-                    {
-                        lock (submissionGate)
-                            queuedMatchEnds.Remove(terminal.Match);
-                    }
-                    if (item.CountsTowardLimit)
-                        Interlocked.Decrement(ref pendingCount);
+                    RemovePending(node);
                 }
                 lock (submissionGate)
                     QueueDropNotice();
-            } while (!pending.IsEmpty);
+            } while (FirstPending() != null);
         }
         finally
         {
             Volatile.Write(ref draining, 0);
-            if (!pending.IsEmpty)
+            if (FirstPending() != null)
                 StartDrain();
+        }
+    }
+
+    private LinkedListNode<QueuedRecord> FirstPending()
+    {
+        lock (submissionGate)
+            return pending.First;
+    }
+
+    private void RemovePending(LinkedListNode<QueuedRecord> node)
+    {
+        lock (submissionGate)
+        {
+            if (node.List == null)
+                return;
+            pending.Remove(node);
+            if (node.Value.Snapshot != null)
+                pendingSnapshots--;
+            if (node.Value.CountsTowardLimit)
+                pendingCount--;
+            if (node.Value.Evidence is { Complete: not null } terminal)
+                queuedMatchEnds.Remove(terminal.Match);
         }
     }
 
     private void QueueLine(string line, int entries = 1, Evidence evidence = null, bool countsTowardLimit = false)
     {
         if (countsTowardLimit)
-            Interlocked.Increment(ref pendingCount);
-        pending.Enqueue((line, null, entries, evidence, countsTowardLimit));
+            pendingCount++;
+        pending.AddLast(new QueuedRecord(line, null, entries, evidence, countsTowardLimit));
     }
 
     private void QueueDropNotice()
@@ -352,8 +371,13 @@ internal sealed class PlaybackLog
     {
         if (exiting)
             shutdownRetry.CancelAfter(TimeSpan.FromTicks(timeout.Ticks / 2));
-        return SpinWait.SpinUntil(() => pending.IsEmpty && Volatile.Read(ref draining) == 0, timeout) &&
-            (!exiting || !abandonedAtExit);
+        var drained = SpinWait.SpinUntil(() => Volatile.Read(ref draining) == 0 && FirstPending() == null, timeout);
+        if (exiting && drained)
+        {
+            lock (fileGate)
+                archive?.ReleaseActiveMatches();
+        }
+        return drained && (!exiting || !abandonedAtExit);
     }
 
     private void Write(string message, bool alreadyFiltered = false,

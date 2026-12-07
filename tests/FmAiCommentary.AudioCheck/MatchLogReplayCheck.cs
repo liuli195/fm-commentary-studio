@@ -86,6 +86,7 @@ internal static class MatchLogReplayCheck
             await CheckChangedRule(writer, folder.FullName);
             await MatchLogContinuityCheck.Run(writer, folder.FullName);
             await CheckSeparateProcess(folder.FullName, file, match);
+            await CheckUnsealedFile(folder.FullName);
             Console.WriteLine("整场文字重放检查通过。");
         }
         finally
@@ -96,6 +97,34 @@ internal static class MatchLogReplayCheck
                 child.Delete();
             folder.Delete();
         }
+    }
+
+    private static async Task CheckUnsealedFile(string target)
+    {
+        var path = Path.Combine(target, "unsealed.log");
+        var writer = new PlaybackLog(path, _ => { }, wholeMatches: true);
+        var match = Guid.NewGuid();
+        writer.EnqueueEvidence(match, 0, "match-start", new { });
+        if (!writer.TryFlush(TimeSpan.FromSeconds(3)))
+            throw new InvalidDataException("The unsealed fixture must be ready.");
+        var open = Path.Combine(path + ".matches", $"{match:N}.open.log");
+        File.AppendAllText(open, $"{DateTimeOffset.UtcNow:O} | {PlaybackLog.EvidencePrefix}{{");
+
+        var direct = MatchLogReplay.Read(open);
+        var export = await writer.ExportAsync(target);
+        if (direct.IntegrityOf(match).Status != "进行中" || direct.Issues.Count != 0 ||
+            File.ReadAllText(export).Contains("重放证据无法读取"))
+            throw new InvalidDataException("Direct replay and export must both skip a torn live row.");
+        if (!writer.TryFlush(TimeSpan.FromSeconds(3), exiting: true))
+            throw new InvalidDataException("The writer must release its ownership marker on exit.");
+
+        direct = MatchLogReplay.Read(open);
+        var restarted = new PlaybackLog(path, _ => { }, wholeMatches: true);
+        var afterExit = await restarted.ExportAsync(target);
+        if (direct.IntegrityOf(match).Status != "未完成" ||
+            MatchLogReplay.Read(afterExit).IntegrityOf(match).Status != direct.IntegrityOf(match).Status ||
+            File.ReadAllText(afterExit).Contains("重放证据无法读取"))
+            throw new InvalidDataException("An unsealed log without a running owner must show incomplete in both reading paths.");
     }
 
     private static async Task CheckTacticalReplay(PlaybackLog writer, string target, bool failedDuringPlayback)

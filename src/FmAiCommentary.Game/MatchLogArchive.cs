@@ -13,7 +13,7 @@ internal sealed class MatchLogArchive
     private readonly int maxBytes;
     private readonly Action<string> warn;
     private readonly LogFileAppend fileAppend;
-    private readonly HashSet<Guid> active = new();
+    private readonly Dictionary<Guid, FileStream> active = new();
     private readonly HashSet<Guid> incomplete = new();
     private readonly HashSet<Guid> started = new();
     private readonly HashSet<Guid> observed = new();
@@ -167,6 +167,45 @@ internal sealed class MatchLogArchive
         return count;
     }
 
+    internal void ReleaseActiveMatches()
+    {
+        foreach (var owner in active.Values)
+            owner.Dispose();
+        active.Clear();
+    }
+
+    internal static bool IsBeingCaptured(string openPath, Guid match)
+    {
+        var directory = Path.GetDirectoryName(Path.GetFullPath(openPath));
+        // The separate marker lets readers check ownership without taking a restrictive handle on the log.
+        try
+        {
+            using var handle = File.Open(Path.Combine(directory, $"{match:N}.active"), FileMode.Open,
+                FileAccess.Read, FileShare.Read | FileShare.Delete);
+            return false;
+        }
+        catch (IOException error) when (OperatingSystem.IsWindows() && (error.HResult & 0xffff) == 32)
+        {
+            return true;
+        }
+        catch (FileNotFoundException) { return false; }
+    }
+
+    internal static IEnumerable<string> ReadLogLines(FileStream stream, bool open)
+    {
+        using var reader = new StreamReader(stream, leaveOpen: true);
+        string line = null;
+        while (reader.ReadLine() is { } next)
+        {
+            if (line != null)
+                yield return line;
+            line = next;
+        }
+        // Use the end we actually read. The writer may already have appended to the file since then.
+        if (line != null && (!open || stream.Seek(-1, SeekOrigin.Current) >= 0 && stream.ReadByte() == '\n'))
+            yield return line;
+    }
+
     internal static FileStream OpenSharedRead(string path) =>
         File.Open(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
 
@@ -190,7 +229,9 @@ internal sealed class MatchLogArchive
         Directory.CreateDirectory(directory);
 
         var pending = FileFor(match, "open");
-        active.Add(match);
+        if (!active.ContainsKey(match))
+            active.Add(match, new FileStream(Path.Combine(directory, $"{match:N}.active"), FileMode.OpenOrCreate,
+                FileAccess.Write, FileShare.Read | FileShare.Delete, bufferSize: 1, FileOptions.DeleteOnClose));
         var lost = writeGaps.GetValueOrDefault(match);
         var prefix = lost == 0 ? "" :
             $"{DateTimeOffset.UtcNow:O} | 比赛日志写入缺口：场次 {match:N}，写入故障遗漏 {lost} 条。{Environment.NewLine}";
@@ -207,7 +248,8 @@ internal sealed class MatchLogArchive
             observed.Add(match);
         if (complete.HasValue)
         {
-            active.Remove(match);
+            if (active.Remove(match, out var owner))
+                owner.Dispose();
             started.Remove(match);
             observed.Remove(match);
             incomplete.Remove(match);
@@ -264,13 +306,14 @@ internal sealed class MatchLogArchive
             if (sealedOnly && entry.State == "open")
                 continue;
             var status = entry.State == "complete" ? "完整" :
-                entry.State == "open" && active.Contains(entry.Match) && !incomplete.Contains(entry.Match) ? "进行中" : "未完成";
+                entry.State == "open" && active.ContainsKey(entry.Match) && !incomplete.Contains(entry.Match) ? "进行中" : "未完成";
             yield return $"比赛日志状态：{status}，场次 {entry.Match:N}";
             if (entry.File.Length > maxBytes)
                 yield return $"整场日志容量：场次 {entry.Match:N}，{entry.File.Length} 字节，单场超过目标并完整保留现有记录。";
             if (writeGaps.TryGetValue(entry.Match, out var lost))
                 yield return GapLine(entry.Match, lost);
-            foreach (var line in File.ReadLines(entry.File.FullName))
+            using var file = OpenSharedRead(entry.File.FullName);
+            foreach (var line in ReadLogLines(file, entry.State == "open"))
                 yield return line;
         }
     }
@@ -309,7 +352,7 @@ internal sealed class MatchLogArchive
         var files = MatchFiles().ToArray();
         var total = files.Sum(entry => entry.File.Length);
         // Historic text logs retain their previous retention policy. Only self-contained matches share this budget.
-        var sealedMatches = files.Where(entry => entry.State != "open" || !active.Contains(entry.Match))
+        var sealedMatches = files.Where(entry => entry.State != "open" || !active.ContainsKey(entry.Match))
             .OrderBy(entry => entry.File.CreationTimeUtc).ThenBy(entry => entry.File.Name).ToArray();
         var latestComplete = newestComplete ?? sealedMatches.LastOrDefault(entry => entry.State == "complete").Match;
         var latestSealed = sealedMatches.LastOrDefault().Match;
