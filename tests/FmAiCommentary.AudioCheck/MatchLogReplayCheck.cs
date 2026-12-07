@@ -106,17 +106,21 @@ internal static class MatchLogReplayCheck
         {
             cue = 8L, playableSeconds = failedDuringPlayback ? (double?)null : 0.7,
             response = failedDuringPlayback ? "失败" : "已收完",
+            reason = failedDuringPlayback ? PlaybackTimeline.VoiceStoppedOutcome : "播完", started = true,
         });
+        if (failedDuringPlayback)
+            writer.EnqueueEvidence(match, 31, "cue", new { cue = 8L, action = "结束", scene = "TacticalAnalysis",
+                signalIndex = 1445, detail = PlaybackTimeline.VoiceStoppedOutcome });
         writer.FinishMatch(match, 33, complete: true, reason: "测试完成");
         var source = MatchLogReplay.Read(await writer.ExportAsync(target));
         var replay = source.Run(match);
         var started = replay.Playback.Where(item => item.Kind == "开播").ToArray();
         if (started.Length != 2 || started[0].Text != "裁判确认进球有效。" ||
-            started[1].Text != "这个进球让他们取得领先。" || started[1].Signal != source.Original(match).Single().Signal ||
+            started[1].Text != "这个进球让他们取得领先。" || started[1].Signal != source.Original(match).Single(item => item.Kind == "开播").Signal ||
             started[1].Signal != 1445 || started[1].Second < 30.5)
             throw new InvalidDataException("Recorded writing and speech delays must feed the same follow-up rule after the original clip.");
         var ending = replay.Playback.Last(item => item.Kind == "结束");
-        if (failedDuringPlayback ? Math.Abs(ending.Second - 31) > 0.0001 || ending.Reason != "流式配音中途失败" :
+        if (failedDuringPlayback ? Math.Abs(ending.Second - 31) > 0.0001 || ending.Reason != source.Original(match).Single(item => item.Kind == "结束").Reason :
             !replay.Complete || ending.Reason != "播完")
             throw new InvalidDataException("A recorded voice service failure must release playback at the failure, without reporting natural completion.");
     }
@@ -179,15 +183,23 @@ internal static class MatchLogReplayCheck
             MatchReplayFrame.From(goal, true), "Highlight", 1, null, null, false, false));
         writer.EnqueueEvidence(match, 2, "frame", new MatchReplayObservation(
             MatchReplayFrame.From(goal, true), "Highlight", 1, null, null, false, false));
+        writer.EnqueueEvidence(match, 1, "cue", new { action = "开播", cue = 90L, scene = "Kickoff",
+            signalIndex = 1, text = "比赛开始。" });
+        var startingPlayer = expectedEnd == 2;
+        writer.EnqueueEvidence(match, expectedEnd, "cue", new { action = "结束", cue = 90L, scene = "Kickoff",
+            signalIndex = 1, detail = startingPlayer ? PlaybackTimeline.InterruptedOutcome : "播完" });
         writer.EnqueueEvidence(match, 2, "device-failure", new
         {
-            signal = 2, clock = 250, source = "EventGoalScored", scene = "Goal", line = "goal", reason,
+            signal = 2, clock = 250, source = "EventGoalScored", scene = "Goal", line = "goal", reason, startingPlayer,
         });
+
+        writer.EnqueueEvidence(match, 2, "cue", new { action = "开播失败", cue = 91L, scene = "Goal",
+            signalIndex = 2, text = "球进了！", detail = reason });
         writer.FinishMatch(match, 5, complete: true, reason: "测试完成");
         var input = MatchLogReplay.Read(await writer.ExportAsync(target));
         var playback = input.Run(match).Playback;
         if (playback.SingleOrDefault(item => item.Kind == "开播失败")?.Reason != reason ||
-            playback.Single(item => item.Kind == "结束" && item.Scene == "Kickoff").Second != expectedEnd)
+            MatchLogReplayCommand.Compare(input.Original(match), playback).Length != 0)
             throw new InvalidDataException("The previous clip stops only when the device fails after attempting to switch audio. " + JsonSerializer.Serialize(playback));
     }
 

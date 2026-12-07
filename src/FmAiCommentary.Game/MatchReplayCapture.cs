@@ -54,7 +54,8 @@ public sealed partial class MatchPlaybackProbe
     }
 
     [HideFromIl2Cpp]
-    private void NoteRecordingPlayback(CommentaryCue cue, double now, string action, string reason, RecordingSelection recording)
+    private void NoteRecordingPlayback(CommentaryCue cue, double now, string action, string reason, RecordingSelection recording,
+        bool startingPlayer = false)
     {
         var line = playbackTimeline.Note(cue, now, DateTimeOffset.UtcNow, action, $"录音 {recording.Clip.Name}，{reason}");
         playbackLog.EnqueueMatchText(cue.DiagnosticMatch ?? playbackTimeline.Match, line);
@@ -63,7 +64,7 @@ public sealed partial class MatchPlaybackProbe
             playbackLog.EnqueueEvidence(cue.DiagnosticMatch ?? playbackTimeline.Match, now, "device-failure", new
             {
                 cue.Clock, cue.Source, scene = cue.Scene.ToString(), signal = cue.ReplaySignalIndex,
-                line = ReplayRecordingIdentity.For(recording.Clip.Name), reason,
+                line = ReplayRecordingIdentity.For(recording.Clip.Name), reason, startingPlayer,
             });
     }
 

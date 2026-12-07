@@ -1842,7 +1842,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         if (audio.Started)
         {
             if (audio.Response.IsFaulted || audio.Response.IsCanceled || speaker == null || !speaker.isPlaying)
-                EndLiveSpeech("播中停止");
+                EndLiveSpeech(PlaybackTimeline.VoiceStoppedOutcome);
             else if (audio.HasPlayedAll(speaker.timeSamples))
                 EndLiveSpeech("播完");
             return;
@@ -2069,7 +2069,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
                 Record($"实播录音用途：{recordingScene}，{selection.Position}，{cue.Clock}");
             return true;
         }
-        NoteRecordingPlayback(cue, now, "开播失败", "播放器未启动", selection);
+        NoteRecordingPlayback(cue, now, "开播失败", "播放器未启动", selection, startingPlayer: true);
         commentary.RetryFailedRecording(cue, name, activeRecordings, now);
         return false;
     }
@@ -2107,7 +2107,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
     }
 
     [HideFromIl2Cpp]
-    private void StopPlayback(float now, string outcome = "中断")
+    private void StopPlayback(float now, string outcome = PlaybackTimeline.InterruptedOutcome)
     {
         tacticalPreparation.EndOriginal(playbackTimeline.Current, now, natural: false);
         ObserveAudiblePlayback(now);

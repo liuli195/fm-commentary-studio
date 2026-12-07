@@ -340,8 +340,8 @@ internal sealed class MatchLogRuleRunner
         {
             failedAttempts.Add(recordedFailure.Order);
             var reason = recordedFailure.Data.String("reason");
-            if (reason == "播放器未启动")
-                End(second, "比赛事件接管");
+            if (recordedFailure.Data.Bool("startingPlayer") ?? reason == "播放器未启动")
+                End(second, PlaybackTimeline.InterruptedOutcome);
             Report(cue, second, "开播失败", clip.Name, clip.Text, reason);
             match.RetryFailedRecording(cue, clip.Name, catalog, second);
             match.MarkPlaybackFailed(playing.HasValue);
@@ -407,7 +407,7 @@ internal sealed class MatchLogRuleRunner
     {
         if (playing is { } active && active.Cue.LiveLine != null &&
             writing.FailureTime(active.Cue) is double second && second <= through && second <= active.End)
-            End(second, "流式配音中途失败");
+            End(second, PlaybackTimeline.VoiceStoppedOutcome);
     }
 
     internal MatchLogResult Finish()
