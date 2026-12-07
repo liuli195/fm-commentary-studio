@@ -40,6 +40,10 @@ internal sealed record MatchReplaySignal(int Index, int Clock, string Code, stri
         NativeSendingOff, NativeFreeKickTaken, NativeCornerTaken, NativeAnyGoal, PlayerText, IncomingPlayers, PlayerId);
 }
 
+internal sealed record MatchReplayRules(string Plugin, double RoutineCommentaryIntervalSeconds,
+    double StateOfPlayIntervalSeconds, double TacticalAnalysisIntervalSeconds, double HighlightFollowUpWindowSeconds,
+    int SentencePlaysPerMatch, int TacticalAnalysisMaxCharacters, int CrossMatchWindow);
+
 internal sealed record MatchReplayObservation(MatchReplayFrame Frame, string RawMode, double? Speed,
     string MatchDate, FixtureDisplayNames? Fixture, bool TacticalCanRequest, bool TacticalOpportunity,
     int? TacticalBudgetUsed = null, int? TacticalBudgetLimit = null);

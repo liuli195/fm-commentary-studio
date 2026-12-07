@@ -59,6 +59,12 @@ public sealed partial class MatchPlaybackProbe
         var line = playbackTimeline.Note(cue, now, DateTimeOffset.UtcNow, action, $"录音 {recording.Clip.Name}，{reason}");
         playbackLog.EnqueueMatchText(cue.DiagnosticMatch ?? playbackTimeline.Match, line);
         RecordCueEvidence(cue, now, action, reason, recording);
+        if (action == "开播失败")
+            playbackLog.EnqueueEvidence(cue.DiagnosticMatch ?? playbackTimeline.Match, now, "device-failure", new
+            {
+                cue.Clock, cue.Source, scene = cue.Scene.ToString(), signal = cue.ReplaySignalIndex,
+                line = ReplayRecordingIdentity.For(recording.Clip.Name), reason,
+            });
     }
 
     [HideFromIl2Cpp]
@@ -142,13 +148,10 @@ public sealed partial class MatchPlaybackProbe
         if (configuration != null && !ReferenceEquals(configuration, evidenceConfiguration))
         {
             evidenceConfiguration = configuration;
-            playbackLog.EnqueueEvidence(match, now, "rules", new
-            {
-                plugin = Plugin.CurrentVersion, configuration.RoutineCommentaryIntervalSeconds,
-                configuration.StateOfPlayIntervalSeconds, configuration.TacticalAnalysisIntervalSeconds,
-                configuration.HighlightFollowUpWindowSeconds, configuration.SentencePlaysPerMatch,
-                configuration.TacticalAnalysisMaxCharacters, repetition.CrossMatchWindow,
-            });
+            playbackLog.EnqueueEvidence(match, now, "rules", new MatchReplayRules(Plugin.CurrentVersion,
+                configuration.RoutineCommentaryIntervalSeconds, configuration.StateOfPlayIntervalSeconds,
+                configuration.TacticalAnalysisIntervalSeconds, configuration.HighlightFollowUpWindowSeconds,
+                configuration.SentencePlaysPerMatch, configuration.TacticalAnalysisMaxCharacters, repetition.CrossMatchWindow));
         }
     }
 

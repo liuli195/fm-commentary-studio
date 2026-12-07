@@ -43,7 +43,6 @@ public sealed class Plugin : BasePlugin
 
 public sealed partial class MatchPlaybackProbe : MonoBehaviour
 {
-    private const float FadeDuration = 0.4f;
     private const string AdaptiveCapacityMessage = "语音库空间不足，部分补录暂缓。腾出空间后重新载入配置即可重试。";
     private MatchCommentary commentary;
     private readonly RecordingCatalog recordings = new(new System.Random());
@@ -1831,8 +1830,8 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
             fadeStarted = -1f;
             return;
         }
-        speaker.volume = Mathf.Clamp01(1f - ((now - fadeStarted) / FadeDuration));
-        if (now - fadeStarted >= FadeDuration)
+        speaker.volume = Mathf.Clamp01(1f - ((now - fadeStarted) / PlaybackTimeline.FadeSeconds));
+        if (now - fadeStarted >= PlaybackTimeline.FadeSeconds)
             StopPlayback(now);
     }
 

@@ -5,6 +5,7 @@ namespace FmAiCommentary;
 
 internal sealed class PlaybackTimeline
 {
+    internal const float FadeSeconds = 0.4f;
     private double? startedAt;
     private double? previousStartedAt;
     private double? endedAt;
@@ -51,11 +52,10 @@ internal sealed class PlaybackTimeline
         RecordingSelection recording = null, CommentaryCue replacement = null, int? catalog = null,
         double? audioSeconds = null, int? playerSample = null, bool? counted = null)
     {
-        var topic = cue.TacticalTopic ?? cue;
         log.EnqueueEvidence(cue.DiagnosticMatch ?? Match, now, "cue", new
         {
             cue = cue.DiagnosticId, scene = cue.Scene.ToString(), cue.Clock, cue.QueuedAt,
-            cue.Source, signalIndex = topic.DiagnosticEventIndex ?? (topic.SignalIndex >= 0 ? topic.SignalIndex : topic.ReplayOf?.Index),
+            cue.Source, signalIndex = cue.ReplaySignalIndex,
             originalCue = cue.TacticalTopic?.DiagnosticId ?? cue.ReplacedDiagnosticId,
             replacementCue = replacement?.DiagnosticId,
             replacementSignal = replacement?.SignalIndex,

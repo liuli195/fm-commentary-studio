@@ -18,8 +18,7 @@ internal static class MatchLogReplayCheck
             var match = Guid.NewGuid();
             var writer = new PlaybackLog(Path.Combine(folder.FullName, "source.log"), _ => { }, wholeMatches: true);
             writer.EnqueueEvidence(match, 0, "match-start", new { selectionSeed = 11, openingObserved = true });
-            writer.EnqueueEvidence(match, 0, "rules", new { routineCommentaryIntervalSeconds = 18,
-                stateOfPlayCommentaryIntervalSeconds = 25, tacticalAnalysisIntervalSeconds = 25, sentencePlaysPerMatch = 2 });
+            writer.EnqueueEvidence(match, 0, "rules", new MatchReplayRules("测试", 18, 7, 25, 1, 2, 160, 6));
             var frame = new MatchSnapshot(0, 0, 0, MatchMode.Highlights,
                 new[] { new MatchSignal(1, 0, "EventKickOff") });
             writer.EnqueueEvidence(match, 1, "frame", new MatchReplayObservation(
@@ -33,18 +32,31 @@ internal static class MatchLogReplayCheck
             });
             writer.EnqueueEvidence(match, 1, "cue", new { action = "开播", cue = 81L, scene = "Kickoff",
                 signalIndex = 1, line = "clip-1", text = "比赛开始。" });
+            writer.EnqueueEvidence(match, 2.5, "cue", new { action = "结束", cue = 81L, scene = "Kickoff",
+                signalIndex = 1, detail = "播完" });
             writer.FinishMatch(match, 4, complete: true, reason: "测试完成");
             var file = await writer.ExportAsync(folder.FullName);
             var source = MatchLogReplay.Read(file);
             var restored = source.Original(match);
             var replay = source.Run(match);
-            if (restored.Single().Text != "比赛开始。" ||
+            if (restored.Length != 2 || restored.Any(item => item.Text != "比赛开始。") ||
                 replay.Playback.All(item => item.Kind != "开播" || item.Text != "比赛开始。" || item.Signal != 1) ||
                 replay.Playback.All(item => item.Kind != "结束" || item.Second != 2.5))
                 throw new InvalidDataException("A single exported match must drive the actual kickoff selection with virtual audio.");
             if (!replay.Playback.SequenceEqual(source.Run(match).Playback))
                 throw new InvalidDataException("Replaying the same evidence again must give the same schedule.");
-            await CheckTacticalReplay(writer, folder.FullName);
+            if (MatchLogReplayCommand.Compare(restored, replay.Playback).Length != 0)
+                throw new InvalidDataException("Ordinary endings must use the original opening words for comparison.");
+            var oldFormat = Path.Combine(folder.FullName, "old-format.log");
+            File.WriteAllText(oldFormat, "2026-12-07T00:00:01.0000000Z | 播放时序：2026-12-07T00:00:01Z，运行秒 1.000，开播，Kickoff，EventKickOff");
+            using var oldOutput = new StringWriter();
+            if (MatchLogReplayCommand.Run(new[] { oldFormat }, oldOutput, TextWriter.Null) != 0 ||
+                !oldOutput.ToString().Contains("Kickoff", StringComparison.Ordinal))
+                throw new InvalidDataException("Historical diagnostic playback remains available with explicit limitations.");
+            await CheckTacticalReplay(writer, folder.FullName, failedDuringPlayback: false);
+            await CheckTacticalReplay(writer, folder.FullName, failedDuringPlayback: true);
+            await CheckReplayFade(writer, folder.FullName);
+            await CheckChangedRule(writer, folder.FullName);
             await CheckSeparateProcess(folder.FullName, file, match);
             Console.WriteLine("整场文字重放检查通过。");
         }
@@ -58,12 +70,11 @@ internal static class MatchLogReplayCheck
         }
     }
 
-    private static async Task CheckTacticalReplay(PlaybackLog writer, string target)
+    private static async Task CheckTacticalReplay(PlaybackLog writer, string target, bool failedDuringPlayback)
     {
         var match = Guid.NewGuid();
         writer.EnqueueEvidence(match, 0, "match-start", new { selectionSeed = 4, openingObserved = true });
-        writer.EnqueueEvidence(match, 0, "rules", new { tacticalAnalysisIntervalSeconds = 0,
-            highlightFollowUpWindowSeconds = 1, sentencePlaysPerMatch = 2 });
+        writer.EnqueueEvidence(match, 0, "rules", new MatchReplayRules("测试", 18, 7, 0, 1, 2, 160, 6));
         writer.EnqueueEvidence(match, 0, "catalog", new
         {
             id = 1,
@@ -87,13 +98,77 @@ internal static class MatchLogReplayCheck
             if (second == 30.4)
                 writer.EnqueueEvidence(match, second, "cue", new { cue = 8L, action = "声音就绪" });
         }
-        writer.EnqueueEvidence(match, 32, "voice-result", new { cue = 8L, playableSeconds = 0.7, response = "已收完" });
+        writer.EnqueueEvidence(match, 30.6, "cue", new { cue = 8L, action = "开播", scene = "TacticalAnalysis",
+            signalIndex = 1445, line = "live-8", text = "这个进球让他们取得领先。" });
+        writer.EnqueueEvidence(match, failedDuringPlayback ? 31 : 32, "voice-result", new
+        {
+            cue = 8L, playableSeconds = failedDuringPlayback ? (double?)null : 0.7,
+            response = failedDuringPlayback ? "失败" : "已收完",
+        });
         writer.FinishMatch(match, 33, complete: true, reason: "测试完成");
-        var replay = MatchLogReplay.Read(await writer.ExportAsync(target)).Run(match);
+        var source = MatchLogReplay.Read(await writer.ExportAsync(target));
+        var replay = source.Run(match);
         var started = replay.Playback.Where(item => item.Kind == "开播").ToArray();
         if (started.Length != 2 || started[0].Text != "裁判确认进球有效。" ||
-            started[1].Text != "这个进球让他们取得领先。" || started[1].Second < 30.5 || !replay.Complete)
+            started[1].Text != "这个进球让他们取得领先。" || started[1].Signal != source.Original(match).Single().Signal ||
+            started[1].Signal != 1445 || started[1].Second < 30.5)
             throw new InvalidDataException("Recorded writing and speech delays must feed the same follow-up rule after the original clip.");
+        var ending = replay.Playback.Last(item => item.Kind == "结束");
+        if (failedDuringPlayback ? ending.Second != 31 || ending.Reason != "流式配音中途失败" :
+            !replay.Complete || ending.Reason != "播完")
+            throw new InvalidDataException("A recorded voice service failure must release playback at the failure, without reporting natural completion.");
+    }
+
+    private static async Task CheckReplayFade(PlaybackLog writer, string target)
+    {
+        var match = Guid.NewGuid();
+        writer.EnqueueEvidence(match, 0, "match-start", new { selectionSeed = 11, openingObserved = true });
+        writer.EnqueueEvidence(match, 0, "rules", new MatchReplayRules("测试", 18, 7, 25, 1, 2, 160, 6));
+        writer.EnqueueEvidence(match, 1, "catalog", new
+        {
+            inventory = new RecordingReplayInventory(false,
+                new[] { new RecordingReplayClip("kickoff", "clip", "比赛开始。", false, null, 3, "clip") },
+                Array.Empty<string>(), new(), Array.Empty<string>(), new()),
+        });
+        var kickoff = new MatchSnapshot(0, 0, 0, MatchMode.Highlights, new[] { new MatchSignal(1, 0, "EventKickOff") });
+        var replayFrame = new MatchSnapshot(400, 0, 0, MatchMode.Replay, Array.Empty<MatchSignal>());
+        writer.EnqueueEvidence(match, 1, "frame", new MatchReplayObservation(
+            MatchReplayFrame.From(kickoff, true), "Highlight", 1, null, null, false, false));
+        writer.EnqueueEvidence(match, 2, "frame", new MatchReplayObservation(
+            MatchReplayFrame.From(replayFrame, false), "Replay", 1, null, null, false, false));
+        writer.EnqueueEvidence(match, 2.5, "frame", new MatchReplayObservation(
+            MatchReplayFrame.From(replayFrame, false), "Replay", 1, null, null, false, false));
+        writer.FinishMatch(match, 4, complete: true, reason: "测试完成");
+        var replay = MatchLogReplay.Read(await writer.ExportAsync(target)).Run(match);
+        var ended = replay.Playback.Single(item => item.Kind == "结束");
+        if (Math.Abs(ended.Second - (2 + (double)PlaybackTimeline.FadeSeconds)) > 0.0001 || ended.Reason != "淡出")
+            throw new InvalidDataException("Entering the replay must fade a fixed line without releasing its channel early.");
+    }
+
+    private static async Task CheckChangedRule(PlaybackLog writer, string target)
+    {
+        var match = Guid.NewGuid();
+        writer.EnqueueEvidence(match, 0, "match-start", new { selectionSeed = 1, openingObserved = true });
+        writer.EnqueueEvidence(match, 0, "rules", new MatchReplayRules("测试", 0, 7, 25, 1, 2, 160, 6));
+        writer.EnqueueEvidence(match, 0, "catalog", new
+        {
+            inventory = new RecordingReplayInventory(false,
+                new[] { new RecordingReplayClip("shortpass", "pass", "横传找到了队友。", false, null, 0.4, "pass") },
+                Array.Empty<string>(), new(), Array.Empty<string>(), new()),
+        });
+        foreach (var i in new[] { 0, 1 })
+        {
+            var clock = 1200 + 100 * i;
+            var frame = new MatchSnapshot(clock, 0, 0, MatchMode.Highlights,
+                new[] { new MatchSignal(i + 1, clock, "EventAttemptPassFloor") });
+            writer.EnqueueEvidence(match, 10 + i * 2, "frame", new MatchReplayObservation(
+                MatchReplayFrame.From(frame, true), "Highlight", 1, null, null, false, false));
+        }
+        writer.FinishMatch(match, 20, complete: true, reason: "测试完成");
+        var source = MatchLogReplay.Read(await writer.ExportAsync(target));
+        if (source.Run(match).Playback.Count(item => item.Kind == "开播") != 2 ||
+            source.Run(match, routineIntervalOverride: 10).Playback.Count(item => item.Kind == "开播") != 1)
+            throw new InvalidDataException("The same external input must produce a real change when the active playback rule changes.");
     }
 
     private static async Task CheckSeparateProcess(string target, string file, Guid match)

@@ -70,7 +70,8 @@ internal sealed class MatchLogWritingTape
         var completion = new TaskCompletionSource<byte[]>();
         var ready = source.Ready == null ? (double?)null : second + Math.Max(0, source.Ready.Second - source.Request.Second);
         var end = second + Math.Max(0, source.End.Second - source.Request.Second);
-        voices.Add(new Voice(source.End, end, completion));
+        if (source.End.Data.String("response") is "已收完" or "失败" or "取消")
+            voices.Add(new Voice(source.End, end, completion));
         durations[cue.DiagnosticId] = source.End.Data.Number("playableSeconds");
         return new LiveSpeechAudio(cue, second, completion.Task, () => ready is double at && now >= at);
     }

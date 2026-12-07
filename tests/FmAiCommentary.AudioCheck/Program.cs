@@ -4724,6 +4724,7 @@ if (signoffOnly?.Scene != CommentaryScene.FullTimeChampionsLeagueSignoff ||
 Console.WriteLine("Playback routing: verified game input through matching decoded audio for crosses, lead context and closing.");
 
 await PlaybackLogExportCheck.Run();
+await MatchLogReplayCheck.Run();
 
 var loggingDirectory = Directory.CreateTempSubdirectory("fm-ai-log-check-");
 var logPath = Path.Combine(loggingDirectory.FullName, "probe.log");

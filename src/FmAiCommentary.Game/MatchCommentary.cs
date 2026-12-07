@@ -290,6 +290,15 @@ internal sealed class CommentaryCue
             return original == null ? $"候选 {DiagnosticId}，{incident}" : $"候选 {DiagnosticId}，{incident}，原候选 {original}";
         }
     }
+    internal int? ReplaySignalIndex
+    {
+        get
+        {
+            var origin = TacticalTopic ?? this;
+            return origin.DiagnosticEventIndex ?? (origin.SignalIndex >= 0 ? origin.SignalIndex : origin.ReplayOf?.Index);
+        }
+    }
+
     internal CommentaryScene Scene { get; }
     internal string Source { get; }
     internal int Clock { get; }

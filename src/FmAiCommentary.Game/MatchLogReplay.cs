@@ -79,16 +79,35 @@ internal sealed class MatchLogReplay
     internal string StatusOf(Guid match) => statuses.GetValueOrDefault(match) ?? "完整状态未取得";
     internal MatchLogEntry[] Evidence(Guid match) => entries.Where(entry => entry.Match == match).OrderBy(entry => entry.Order).ToArray();
 
-    internal MatchLogPlayback[] Original(Guid match) => Evidence(match).Where(entry => entry.Kind == "cue")
-        .Select(entry => new MatchLogPlayback(entry.Second, entry.Data.String("action"), entry.Data.String("scene"),
-            entry.Data.Int("signalIndex"), entry.Data.String("line"), entry.Data.String("text"), entry.Data.String("detail"),
-            entry.Data.Bool("counted"), entry.Data.Long("cue")))
-        .Where(play => play.Kind is "开播" or "结束" or "接管" or "未播放" or "开播失败").ToArray();
+    internal MatchLogPlayback[] Original(Guid match)
+    {
+        var openings = new Dictionary<long, MatchLogPlayback>();
+        var playback = new List<MatchLogPlayback>();
+        foreach (var entry in Evidence(match).Where(entry => entry.Kind == "cue"))
+        {
+            var play = new MatchLogPlayback(entry.Second, entry.Data.String("action"), entry.Data.String("scene"),
+                entry.Data.Int("signalIndex"), entry.Data.String("line"), entry.Data.String("text"), entry.Data.String("detail"),
+                entry.Data.Bool("counted"), entry.Data.Long("cue"));
+            if (play.Cue is long cue)
+            {
+                if (play.Kind == "开播")
+                {
+                    openings[cue] = play;
+                    play = play with { Reason = null };
+                }
+                else if ((play.Kind is "结束" or "接管") && openings.TryGetValue(cue, out var started))
+                    play = play with { Text = play.Text ?? started.Text, Line = play.Line ?? started.Line };
+            }
+            if (play.Kind is "开播" or "结束" or "接管" or "未播放" or "开播失败")
+                playback.Add(play);
+        }
+        return playback.ToArray();
+    }
 
-    internal MatchLogResult Run(Guid match)
+    internal MatchLogResult Run(Guid match, double? routineIntervalOverride = null)
     {
         var records = Evidence(match);
-        var runner = new MatchLogRuleRunner(records);
+        var runner = new MatchLogRuleRunner(records, routineIntervalOverride);
         foreach (var frame in records.Where(item => item.Kind == "frame"))
             runner.Step(frame);
         var result = runner.Finish();
@@ -127,6 +146,7 @@ internal sealed class MatchLogRuleRunner
     private readonly RecentCommentary recent = new();
     private readonly PlaybackRepetition repetition = new();
     private readonly Random random;
+    private readonly double? routineIntervalOverride;
     private readonly List<MatchLogPlayback> output = new();
     private readonly HashSet<string> missing = new();
     private readonly MatchLogEntry[] inputs;
@@ -137,18 +157,22 @@ internal sealed class MatchLogRuleRunner
     private int limit = int.MaxValue;
     private int frames;
     private double observedClock;
+    private double? fadeEnds;
     private (CommentaryCue Cue, string Line, string Text, double End)? playing;
 
-    internal MatchLogRuleRunner(MatchLogEntry[] entries)
+    internal MatchLogRuleRunner(MatchLogEntry[] entries, double? routineIntervalOverride)
     {
+        this.routineIntervalOverride = routineIntervalOverride;
         var seed = entries.FirstOrDefault(entry => entry.Kind == "match-start")?.Data.Int("selectionSeed");
         if (!seed.HasValue)
             missing.Add("缺少本场选音起点。");
         random = new Random(seed ?? 0);
         inputs = entries.Where(entry => entry.Kind is "catalog" or "rules" or "selection-history" or "statistics" or "decision-budget")
             .OrderBy(entry => entry.Second).ThenBy(entry => entry.Order).ToArray();
-        failures = entries.Where(entry => entry.Kind == "cue" && entry.Data.String("action") == "开播失败" &&
-            entry.Data.String("line") != null).ToArray();
+        failures = entries.Where(entry => entry.Kind == "device-failure").ToArray();
+        if (failures.Length == 0 && entries.Any(entry => entry.Kind == "cue" &&
+            entry.Data.String("action") == "开播失败" && entry.Data.String("line") != null))
+            missing.Add("旧日志仅有提示播放失败的结果，缺少可独立模拟的设备失败输入。");
         writing = new MatchLogWritingTape(entries, missing);
         match = new MatchCommentary((cue, reason) => Report(cue, observedClock, "未播放", reason: reason),
             reportTrendQueued: observations.ObserveTrend, reportHighlightQueued: tactical.OfferHighlight);
@@ -169,12 +193,12 @@ internal sealed class MatchLogRuleRunner
             var data = entry.Data;
             if (entry.Kind == "rules")
             {
-                match.SetPlaybackIntervals(data.Number("routineCommentaryIntervalSeconds") ?? PluginConfiguration.DefaultRoutineInterval,
-                    data.Number("stateOfPlayCommentaryIntervalSeconds") ?? PluginConfiguration.DefaultStateOfPlayInterval,
-                    data.Number("tacticalAnalysisIntervalSeconds") ?? PluginConfiguration.DefaultTacticalAnalysisInterval);
-                limit = data.Int("sentencePlaysPerMatch") ?? limit;
-                followUpWindow = data.Number("highlightFollowUpWindowSeconds") ?? followUpWindow;
-                tacticalMax = data.Int("tacticalAnalysisMaxCharacters") ?? tacticalMax;
+                var rules = data.Read<MatchReplayRules>();
+                match.SetPlaybackIntervals(routineIntervalOverride ?? rules.RoutineCommentaryIntervalSeconds,
+                    rules.StateOfPlayIntervalSeconds, rules.TacticalAnalysisIntervalSeconds);
+                limit = rules.SentencePlaysPerMatch;
+                followUpWindow = rules.HighlightFollowUpWindowSeconds;
+                tacticalMax = rules.TacticalAnalysisMaxCharacters;
             }
             else if (entry.Kind == "selection-history" && data.TryGetProperty("history", out var history))
             {
@@ -214,27 +238,56 @@ internal sealed class MatchLogRuleRunner
             tactical.CancelFollowUp("比赛跳转");
             previousTacticalInput = null;
         }
-        if (playing is { } old && old.End <= entry.Second)
-            End(old.End, "播完");
-        if (!observation.Frame.KeepTacticalTiming || frame.Mode == MatchMode.Replay)
+        var originalEnded = false;
+        if (playing is { } old && Math.Min(old.End, fadeEnds ?? old.End) is var stopAt && stopAt <= entry.Second)
+            originalEnded = End(stopAt, fadeEnds.HasValue ? "淡出" : "播完");
+        var keepTiming = observation.Frame.KeepTacticalTiming;
+        if (!keepTiming || frame.Mode == MatchMode.Replay)
             tactical.ForgetHighlight("进入回放或失去正常播放时机");
+        if (!keepTiming)
+            match.DiscardTactics(keepAnalysis: true);
+        if (tactical.Speech is { Started: true } interrupted &&
+            (interrupted.Response.IsFaulted || interrupted.Response.IsCanceled))
+            End(entry.Second, "流式配音中途失败");
+        if (tactical.Speech is { } held && (held.Started
+                ? !match.CanContinueTactical(held.Cue, frame, keepTiming)
+                : !match.TacticalContentApplies(held.Cue, frame, observations.CurrentStatisticsRevision(frame))))
+            EndInvalidSpeech(held, entry.Second, "智能解说资料已过时");
         var allowed = decisionBudget is { } budget && budget.Time == entry.Second ? budget.Allowed : observation.TacticalCanRequest;
+        var deadline = tactical.FollowUpDeadline;
         var decision = tactical.Observe(match, frame, entry.Second, playing.HasValue, CanPlay,
-            line => CanPrepare(line) && !recent.WouldRepeat(line.Speech, entry.Second), observation.Frame.KeepTacticalTiming,
-            allowed, out var readiness, CanPrepare);
-        if (decision.StopCurrent || decision.FadeCurrent)
+            line => CanPrepare(line) && !recent.WouldRepeat(line.Speech, entry.Second), keepTiming,
+            allowed, out var readiness, CanPrepare,
+            followUpNow: originalEnded && tactical.FollowUpHasNoWait ? deadline : null);
+        if (tactical.Speech is { Started: false } considered && match.TacticalLineObsolete(considered.Cue, entry.Second, decision.Next))
+            EndInvalidSpeech(considered, entry.Second, "智能解说资料已过时");
+        if (decision.StopCurrent || decision.FadeCurrent && playing?.Cue.LiveLine != null)
             End(entry.Second, decision.Next == null ? "比赛状态变化" : "比赛事件接管");
+        else if (decision.FadeCurrent && playing.HasValue)
+            fadeEnds ??= entry.Second + PlaybackTimeline.FadeSeconds;
         if (decision.Next is { LiveLine: not null } live && ReferenceEquals(tactical.Speech?.Cue, live))
             PlayLive(live, entry.Second);
         else if (decision.Next is { } cue && recordings != null)
             Play(cue, frame, entry.Second);
-        if (tactical.Speech is { Started: false } waiting && readiness is LiveSpeechReadiness.Unavailable or
-            LiveSpeechReadiness.Expired or LiveSpeechReadiness.Repeated)
+        if (tactical.Speech is { Started: false } waiting)
         {
-            Report(waiting.Cue, entry.Second, "未播放", text: waiting.Cue.LiveLine.Text, reason: readiness.ToString());
-            tactical.DetachSpeech()?.Dispose();
+            if (readiness is LiveSpeechReadiness.Unavailable or LiveSpeechReadiness.Expired or LiveSpeechReadiness.Repeated)
+                EndInvalidSpeech(waiting, entry.Second, readiness.ToString());
+            else if (decision.Next != null || playing.HasValue || !keepTiming || !match.CanStartPreparedTactical(waiting.Cue, entry.Second))
+                waiting.Deferred = true;
         }
         UpdateTactics(frame, observation, entry.Second, allowed);
+    }
+
+    private void EndInvalidSpeech(LiveSpeechAudio speech, double second, string reason)
+    {
+        if (speech.Started)
+            End(second, reason);
+        else
+        {
+            Report(speech.Cue, second, "未播放", text: speech.Line.Text, reason: reason);
+            tactical.DetachSpeech()?.Dispose();
+        }
     }
 
     private bool CanPrepare(LiveLine line) => repetition.SentenceCount(line.Speech) < limit &&
@@ -281,12 +334,14 @@ internal sealed class MatchLogRuleRunner
             return;
         }
         var clip = selection.Clip;
-        var recordedFailure = failures.FirstOrDefault(item => item.Data.Int("signalIndex") == Signal(cue) &&
-            item.Data.String("line") == clip.Name && item.Second <= second && !failedAttempts.Contains(item.Order));
+        var recordedFailure = failures.FirstOrDefault(item => item.Data.Int("signal") == cue.ReplaySignalIndex &&
+            item.Data.Int("clock") == cue.Clock && item.Data.String("source") == cue.Source &&
+            item.Data.String("scene") == cue.Scene.ToString() && item.Data.String("line") == clip.Name &&
+            item.Second == second && !failedAttempts.Contains(item.Order));
         if (recordedFailure != null)
         {
             failedAttempts.Add(recordedFailure.Order);
-            Report(cue, second, "开播失败", clip.Name, clip.Text, recordedFailure.Data.String("detail"));
+            Report(cue, second, "开播失败", clip.Name, clip.Text, recordedFailure.Data.String("reason"));
             match.RetryFailedRecording(cue, clip.Name, catalog, second);
             match.MarkPlaybackFailed(playing.HasValue);
             return;
@@ -322,35 +377,40 @@ internal sealed class MatchLogRuleRunner
             playing = (cue, line.Id, line.Text, second + duration);
         else
         {
-            missing.Add($"比赛时刻 {cue.Clock} 缺少智能解说时长。");
-            tactical.DetachSpeech()?.Dispose();
+            missing.Add($"比赛时刻 {cue.Clock} 缺少完整的智能解说时长。");
+            playing = (cue, line.Id, line.Text, double.PositiveInfinity);
         }
     }
 
-    private void End(double second, string reason)
+    private bool End(double second, string reason)
     {
         if (playing is not { } old)
-            return;
+            return false;
         Report(old.Cue, second, "结束", old.Line, old.Text, reason);
+        var endedOriginal = false;
         if (old.Cue.LiveLine != null)
             tactical.DetachSpeech()?.Dispose();
         else
-            tactical.EndOriginal(old.Cue, second, natural: reason == "播完");
+            endedOriginal = tactical.EndOriginal(old.Cue, second, natural: reason == "播完");
         recent.MarkEnded(second);
         playing = null;
+        fadeEnds = null;
+        return endedOriginal && reason == "播完";
     }
-
-    private static int? Signal(CommentaryCue cue) =>
-        cue.DiagnosticEventIndex ?? (cue.SignalIndex >= 0 ? cue.SignalIndex : cue.ReplayOf?.Index);
 
     private void Report(CommentaryCue cue, double second, string stage, string line = null, string text = null,
         string reason = null, bool? counted = null) =>
-        output.Add(new MatchLogPlayback(second, stage, cue.Scene.ToString(), Signal(cue), line, text, reason, counted));
+        output.Add(new MatchLogPlayback(second, stage, cue.Scene.ToString(), cue.ReplaySignalIndex, line, text, reason, counted));
 
     internal MatchLogResult Finish()
     {
         if (playing is { } last)
-            End(last.End, "播完");
+        {
+            if (fadeEnds.HasValue || double.IsFinite(last.End))
+                End(Math.Min(last.End, fadeEnds ?? last.End), fadeEnds.HasValue ? "淡出" : "播完");
+            else
+                End(observedClock, "配音结束时刻未取得");
+        }
         if (frames == 0)
             missing.Add("缺少可重跑的比赛状态。");
         if (recordings == null)
