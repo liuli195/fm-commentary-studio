@@ -43,14 +43,18 @@ internal sealed class MatchLogContinuity
 
         private bool FollowsScore(View anchor)
         {
-            if (Home >= anchor.Home && Away >= anchor.Away)
+            var homeLost = Math.Max(0L, (long)anchor.Home - Home);
+            var awayLost = Math.Max(0L, (long)anchor.Away - Away);
+            if (homeLost == 0 && awayLost == 0)
                 return true;
-            foreach (var signal in Signals)
-                if (signal.Clock >= anchor.Clock && signal.Clock <= Clock &&
-                    (signal.Code is "EventGoalDisallowed" or "EventIllegalGoalScored" or "EventScoredIllegalPenalty" ||
-                     MatchSignal.ReviewEvent(signal.Code) == VideoReviewEvent.OffsideConfirmed || MatchSignal.IsGoalLineNoGoal(signal.Code)))
-                    return true;
-            return false;
+            var frameClock = Clock;
+            var reversals = Signals.Where(signal => signal.Clock >= anchor.Clock && signal.Clock <= frameClock &&
+                (signal.Code is "EventGoalDisallowed" or "EventIllegalGoalScored" or "EventScoredIllegalPenalty" ||
+                 MatchSignal.ReviewEvent(signal.Code) == VideoReviewEvent.OffsideConfirmed ||
+                 MatchSignal.IsGoalLineNoGoal(signal.Code))).DistinctBy(signal => signal.Index).ToArray();
+            var home = reversals.Count(signal => signal.Team == "Home");
+            var away = reversals.Count(signal => signal.Team == "Away");
+            return Math.Max(0, homeLost - home) + Math.Max(0, awayLost - away) <= reversals.Length - home - away;
         }
 
         internal bool Resumes(View anchor) => SameMatch(anchor) && Clock >= anchor.Clock && FollowsScore(anchor) &&
@@ -98,12 +102,14 @@ internal sealed class MatchLogContinuity
                 Add(RepeatedLivePlay, anchor, view);
             else if (!view.Resumes(anchor))
             {
-                if (!replayReturn.HasValue)
+                if (replayReturn is not { } firstReturn)
                 {
                     replayReturn = view;
                     return;
                 }
-                Add(ReplayDidNotResume, anchor, replayReturn.Value);
+                if (view.SamePosition(firstReturn))
+                    return;
+                Add(ReplayDidNotResume, anchor, firstReturn);
             }
             replayReturn = null;
         }

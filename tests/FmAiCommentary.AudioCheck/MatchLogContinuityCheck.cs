@@ -35,11 +35,17 @@ internal static class MatchLogContinuityCheck
         await Check("未完成", "直播回退重播", null,
             new(80, 8, "Highlight"), new(100, 10, "Highlight"), new(10, 1, "Replay"),
             new(80, 8, "Highlight"), new(110, 11, "Highlight"));
+        await Check("完整", null, null,
+            new(100, 10, "Highlight"), new(10, 1, "Replay"),
+            new(99, 10, "Highlight"), new(99, 10, "Highlight"), new(105, 11, "Highlight"));
         await Check("未完成", "回放后未接回直播", null,
             new(100, 10, "Highlight", Home: 1), new(10, 1, "Replay"),
             new(105, -1, "BetweenHighlightsFast"), new(110, -1, "BetweenHighlightsFast"));
         await Check("完整", null, null,
             new(100, 10, "Highlight", Home: 1), new(10, 1, "Replay"), new(105, 11, "Highlight", Code: "EventGoalDisallowed"));
+        await Check("未完成", "回放后未接回直播", null,
+            new(100, 10, "Highlight", Home: 5), new(10, 1, "Replay"),
+            new(105, 11, "Highlight", Home: 1, Code: "EventGoalDisallowed"), new(110, 12, "Highlight", Home: 1));
         await Check("未完成", "回放后未接回直播", null,
             new(100, 10, "Highlight"), new(10, 1, "Replay"), new(900, 80, "Highlight"), new(901, 81, "Highlight"));
         await Check("未完成", "直播回退重播", null,
@@ -71,10 +77,27 @@ internal static class MatchLogContinuityCheck
         File.Copy(sealedFastForward, damaged);
         var badEvidence = JsonSerializer.Serialize(new { version = 1, match = fastForward, data = "不是证据对象" });
         File.AppendAllText(damaged, PlaybackLog.EvidencePrefix + badEvidence + Environment.NewLine);
-        var assessment = MatchLogReplay.Read(damaged).IntegrityOf(fastForward);
-        if (assessment.Status != "未完成" || assessment.RecordedStatus != "完整" ||
-            assessment.Reason != "本场有无法读取的证据记录。")
-            throw new InvalidDataException("Unreadable evidence belonging to this match cannot keep a complete assessment.");
+        var badFrame = JsonSerializer.Serialize(new
+        {
+            version = 1, match = fastForward, kind = "frame",
+            data = new { frame = new { clock = "无法读取的时钟" } },
+        });
+        File.AppendAllText(damaged, PlaybackLog.EvidencePrefix + badFrame + Environment.NewLine);
+        File.AppendAllText(damaged, File.ReadAllText(archive));
+        using var combined = new StringWriter();
+        if (MatchLogReplayCommand.Run(new[] { damaged }, combined, TextWriter.Null) != 0)
+            throw new InvalidDataException("One malformed frame must not make the entire report unreadable.");
+        using var combinedReport = JsonDocument.Parse(combined.ToString());
+        var results = combinedReport.RootElement.GetProperty("matches").EnumerateArray().ToArray();
+        var assessment = results.Single(item => item.GetProperty("match").GetGuid() == fastForward).GetProperty("integrity");
+        var intact = results.Single(item => item.GetProperty("match").GetGuid() == bounce);
+        if (assessment.GetProperty("status").GetString() != "未完成" ||
+            assessment.GetProperty("recordedStatus").GetString() != "完整" ||
+            assessment.GetProperty("reason").GetString() != "本场有无法读取的证据记录。" ||
+            intact.GetProperty("status").GetString() != "完整" ||
+            intact.GetProperty("replay").GetProperty("missing").EnumerateArray().Any(item =>
+                item.GetString().Contains("无法读取", StringComparison.Ordinal)))
+            throw new InvalidDataException("Malformed evidence must affect only the owning match.");
 
         Task<Guid> Check(string status, string finding, string legacyReason,
             params View[] sequence) =>

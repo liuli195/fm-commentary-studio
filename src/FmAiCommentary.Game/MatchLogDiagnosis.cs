@@ -48,7 +48,7 @@ internal sealed class MatchLogDiagnosis
                 highlight = entry;
             if (entry.Kind != "frame")
                 continue;
-            var observation = entry.Data.Read<MatchReplayObservation>();
+            var observation = entry.Observation;
             if (observation?.Frame == null)
                 continue;
             var current = new Frame(entry, observation, highlight);

@@ -7,7 +7,8 @@ using System.Text.RegularExpressions;
 
 namespace FmAiCommentary;
 
-internal sealed record MatchLogEntry(Guid Match, long Order, double Second, string Kind, JsonElement Data, DateTimeOffset? RecordedAt);
+internal sealed record MatchLogEntry(Guid Match, long Order, double Second, string Kind, JsonElement Data, DateTimeOffset? RecordedAt,
+    MatchReplayObservation Observation = null);
 internal sealed record MatchLogPlayback(double Second, string Kind, string Scene, int? Signal, string Line, string Text,
     string Reason = null, bool? Counted = null, long? Cue = null);
 internal sealed record MatchLogIntegrity(string Status, string Reason, string RecordedStatus, string RecordedReason,
@@ -71,29 +72,36 @@ internal sealed class MatchLogReplay
             if (value.GetProperty("version").GetInt32() != 1)
             {
                 damagedMatches.Add(match);
-                issues.Add("日志包含不支持的记录版本。");
                 return;
             }
             if (!value.TryGetProperty("data", out var data) || data.ValueKind != JsonValueKind.Object)
             {
                 damagedMatches.Add(match);
-                issues.Add($"场次 {match:N} 有无法读取的证据字段。");
                 return;
             }
             var separator = line.IndexOf(" | ", StringComparison.Ordinal);
             var recordedAt = separator > 0 && DateTimeOffset.TryParse(line[..separator], out var time) ? (DateTimeOffset?)time : null;
+            var kind = value.GetProperty("kind").GetString();
+            var observation = kind == "frame" ? data.Read<MatchReplayObservation>() : null;
+            if (kind == "frame" && (observation?.Frame?.Signals == null ||
+                observation.Frame.Signals.Any(signal => signal?.Code == null)))
+            {
+                damagedMatches.Add(match);
+                return;
+            }
             entries.Add(new MatchLogEntry(match, value.GetProperty("order").GetInt64(),
-                value.GetProperty("second").GetDouble(), value.GetProperty("kind").GetString(), data.Clone(), recordedAt));
+                value.GetProperty("second").GetDouble(), kind, data.Clone(), recordedAt, observation));
         }
         catch (Exception error) when (error is JsonException or InvalidOperationException or FormatException or KeyNotFoundException)
         {
             if (affectedMatch.HasValue)
                 damagedMatches.Add(affectedMatch.Value);
-            issues.Add("日志包含无法读取的证据行。");
+            else
+                issues.Add("日志包含无法读取的证据行。");
         }
     }
 
-    internal Guid[] Matches => entries.Select(entry => entry.Match).Concat(statuses.Keys).Distinct().ToArray();
+    internal Guid[] Matches => entries.Select(entry => entry.Match).Concat(statuses.Keys).Concat(damagedMatches).Distinct().ToArray();
     internal IReadOnlyCollection<string> Issues => issues;
     internal IReadOnlyList<MatchLogPlayback> LegacyPlayback => legacy;
     internal MatchLogIntegrity IntegrityOf(Guid match)
@@ -105,7 +113,7 @@ internal sealed class MatchLogReplay
         var sawFullTime = false;
         foreach (var record in records.Where(record => record.Kind == "frame"))
         {
-            var observation = record.Data.Read<MatchReplayObservation>();
+            var observation = record.Observation;
             continuity.Observe(observation, record.Second);
             sawFullTime |= observation?.NativeFrame != false && observation?.Frame?.AtFullTime == true &&
                 observation.Frame.Mode != MatchMode.Replay;
@@ -124,7 +132,7 @@ internal sealed class MatchLogReplay
         var reason = gaps.Length > 0 ? string.Join(" ", gaps) : damaged ? "本场有无法读取的证据记录。" :
             continuity.IncompleteReason ?? recordedReason;
         var status = recorded;
-        if (recorded == "完整" && (gaps.Length > 0 || damaged || continuity.IncompleteReason != null))
+        if (damaged || recorded == "完整" && (gaps.Length > 0 || continuity.IncompleteReason != null))
             status = "未完成";
         else if (recorded == "未完成" && gaps.Length == 0 && issues.Count == 0 &&
             recordedReason == MatchLogContinuity.LegacyRewind && continuity.IncompleteReason == null &&
@@ -324,7 +332,7 @@ internal sealed class MatchLogRuleRunner
         ApplyInputs(entry.Second);
         EndFailedVoice(entry.Second);
         writing.Advance(entry.Second);
-        var observation = entry.Data.Read<MatchReplayObservation>();
+        var observation = entry.Observation;
         var frame = observation.Frame.ToSnapshot();
         if (observations.Observe(frame))
         {
