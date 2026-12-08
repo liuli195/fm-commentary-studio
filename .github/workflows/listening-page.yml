@@ -23,7 +23,7 @@ jobs:
         run: |
           base="https://github.com/${GITHUB_REPOSITORY}/releases/download/v0.3.0"
           mkdir -p docs/listen/media
-          for clip in 01-goalkeeper-save.mp3 02-cross-and-goal.mp3 03-opening-trends.mp3; do
+          for clip in 01-goalkeeper-save.mp3 rerecorded-02-named-save.mp3 rerecorded-03-named-teams.mp3; do
             curl --fail --location --retry 3 --max-time 30 --output "docs/listen/media/$clip" "$base/$clip"
           done
       - uses: actions/upload-pages-artifact@v4
