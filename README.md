@@ -10,17 +10,9 @@
 
 以下三段试听均使用通过豆包自定义复刻的黄健翔音色。
 
-### 门将扑救
-
-https://github.com/user-attachments/assets/a7d80eaa-ac7c-4ce6-a163-f44f680e1b65
-
-### 传中进球
-
-https://github.com/user-attachments/assets/6c8e1c56-8920-4a91-bd0f-43e151c0c3ba
-
-### 开场走势
-
-https://github.com/user-attachments/assets/49a6da77-767b-4e05-b1c2-d6c5e78b81fb
+- [门将扑救](https://github.com/liuli195/fm-commentary-studio/releases/download/v0.3.0/01-goalkeeper-save.mp3)
+- [传中进球](https://github.com/liuli195/fm-commentary-studio/releases/download/v0.3.0/02-cross-and-goal.mp3)
+- [开场走势](https://github.com/liuli195/fm-commentary-studio/releases/download/v0.3.0/03-opening-trends.mp3)
 
 ## 踢一场大概多少钱？
 
