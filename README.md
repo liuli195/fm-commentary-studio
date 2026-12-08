@@ -12,7 +12,7 @@
 
 ## 踢一场大概多少钱？
 
-**按 5 场完整比赛的用量折算，平均每场约 0.18～0.23 元。** 这 5 场用 DeepSeek Flash 写词、豆包语音合成 3.0 配音。第一次准备录音、主动重录和测试连接会另外产生用量。按 **F8 → 用量统计** 可以看自己的场均用量和每场明细。实际费用以两家服务商的账单为准。 [DeepSeek 价格](https://api-docs.deepseek.com/zh-cn/quick_start/pricing/) · [豆包语音 3.0 发布价格](https://d.youth.cn/newtech/202612/t20261201_16992660.htm)
+**按 5 场完整比赛的用量折算，平均每场约 0.18～0.23 元。** 这 5 场用 DeepSeek-V4.1-Flash 写词、Doubao-Seed-TTS-3.0 配音。第一次准备录音、主动重录和测试连接会另外产生用量。按 **F8 → 用量统计** 可以看自己的场均用量和每场明细。实际费用以两家服务商的账单为准。 [DeepSeek 价格](https://api-docs.deepseek.com/zh-cn/quick_start/pricing/) · [Doubao-Seed-TTS-3.0 发布价格](https://d.youth.cn/newtech/202612/t20261201_16992660.htm)
 
 ## 第一步：下载和安装
 
@@ -24,7 +24,7 @@
 
 ## 第二步：开通写词服务
 
-以 DeepSeek Flash（写解说词的模型）为例。先登录 DeepSeek 开放平台，查看账户余额，**余额不足就先充值**。有赠送余额时可以先用。然后创建一把访问密钥，回游戏的「服务设置」填这四项。 [DeepSeek 开放平台](https://platform.deepseek.com/) · [余额与扣费说明](https://api-docs.deepseek.com/zh-cn/quick_start/pricing/#扣费规则)
+以 DeepSeek-V4.1-Flash（写解说词的模型）为例。先登录 DeepSeek 开放平台，查看账户余额，**余额不足就先充值**。有赠送余额时可以先用。然后创建一把访问密钥，回游戏的「服务设置」填这四项。 [DeepSeek 开放平台](https://platform.deepseek.com/) · [余额与扣费说明](https://api-docs.deepseek.com/zh-cn/quick_start/pricing/#扣费规则)
 
 | 游戏里的选项 | 填什么 |
 |---|---|
@@ -38,13 +38,13 @@
 ## 第三步：注册豆包语音，拿到配音密钥
 
 1. 打开豆包语音控制台，注册或登录火山引擎账号。新账号按提示完成实名认证。 [豆包语音控制台](https://console.volcengine.com/speech/new/)
-2. 选「默认项目」，到「开通管理」开通「豆包语音合成大模型 3.0」。新用户有 2 万个免费计费字符试用。**按每场用满默认的 1,000 个实时配音字符算，约够 20 场。** 首次进游戏初始化也会用掉一部分额度，实际能听几场看剩余额度。** [开通与计费说明](https://docs.volcengine.com/docs/doubao-voice/quick-start-new-console?lang=zh) · [火山引擎充值说明](https://docs.volcengine.com/docs/billing-center/top-up?lang=en)
+2. 选「默认项目」，到「开通管理」开通「Doubao-Seed-TTS-3.0」。新用户有 2 万个免费计费字符试用。**按每场用满默认的 1,000 个实时配音字符算，约够 20 场。** 首次进游戏初始化也会用掉一部分额度，实际能听几场看剩余额度。** [开通与计费说明](https://docs.volcengine.com/docs/doubao-voice/quick-start-new-console?lang=zh) · [火山引擎充值说明](https://docs.volcengine.com/docs/billing-center/top-up?lang=en)
 3. 在同一个项目里打开「API Key 管理」（配音密钥管理），复制已有密钥，或创建一把新的。回游戏，把它填进「配音密钥」。 [默认项目的密钥管理页](https://console.volcengine.com/speech/new/setting/apikeys?projectName=default)
 4. 在游戏里的「解说音色」选择一个声音。点配音这边的「测试连接」。写词和配音都通过后，点「保存设置」。等开球、进球、扑救等场面用的录音准备好，就可以进比赛听解说了。
 
 ### 用自己设计或复刻的声音解说
 
-1. **先在豆包做音色。** 想设计一个新声音，用「音色设计」描述你想要的声线，比如“声音沉稳，进球时有激情的中文解说员”。想复刻自己的声音，用「声音复刻」录一段或上传录音。做好后，复制可用于豆包语音合成 3.0 的音色编号。 [豆包音色设计](https://docs.volcengine.com/docs/doubao-voice/seed-tts-3-0-voice-design-api?lang=en) · [豆包声音复刻](https://docs.volcengine.com/docs/doubao-voice/seed-tts-3-0-voice-cloning-register?lang=zh)
+1. **先在豆包做音色。** 想设计一个新声音，用「音色设计」描述你想要的声线，比如“声音沉稳，进球时有激情的中文解说员”。想复刻自己的声音，用「声音复刻」录一段或上传录音。做好后，复制可用于Doubao-Seed-TTS-3.0 的音色编号。 [豆包音色设计](https://docs.volcengine.com/docs/doubao-voice/seed-tts-3-0-voice-design-api?lang=en) · [豆包声音复刻](https://docs.volcengine.com/docs/doubao-voice/seed-tts-3-0-voice-cloning-register?lang=zh)
 2. **再到游戏里选这个声音。** 按 **F8 → 服务设置 → 解说音色**，粘贴编号，点「添加我的音色」，再从「我的音色」选中它。配音密钥用创建音色的同一个豆包项目里的密钥。点「测试连接」，通过后点「保存设置」。
 
 ## 从旧版升级
