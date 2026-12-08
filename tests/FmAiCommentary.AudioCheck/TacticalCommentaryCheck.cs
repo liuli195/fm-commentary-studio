@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Net.Http;
 using System.Threading.Tasks;
 using FmAiCommentary;
@@ -38,6 +39,8 @@ internal static class TacticalCommentaryCheck
             "示例赛事首次采用主客场赛制。", "示例赛事资料", "https://example.org/cup", new DateTime(2026, 10, 8, 0, 0, 0, DateTimeKind.Utc));
         string style = null;
         (CommentaryCue Cue, string OriginalText)? highlight = null;
+        const string original = "射门击中门柱。";
+        System.Text.Json.Nodes.JsonNode writingFacts = null;
         using var http = new HttpClient(new TestHttpHandler(async request =>
         {
             var payload = await request.Content.ReadAsStringAsync();
@@ -56,16 +59,17 @@ internal static class TacticalCommentaryCheck
             var factsAt = prompt.IndexOf("\n\n{", sceneAt, StringComparison.Ordinal);
             if (factsAt < sceneAt || factsAt >= rulesAt || !prompt.AsSpan(sceneAt, factsAt - sceneAt).StartsWith(sceneOpening, StringComparison.Ordinal))
                 throw new InvalidDataException("Ordinary and highlight requests must introduce the live commentator before the match data.");
-            var output = prompt[rulesAt..];
-            var scene = prompt[sceneAt..factsAt];
-            if (highlight.HasValue
-                ? !scene.Contains("战术分析或点评", StringComparison.Ordinal) ||
-                  !scene.Contains("不要换个说法再播一遍", StringComparison.Ordinal) ||
-                  !output.Contains("战术分析或点评", StringComparison.Ordinal) ||
-                  output.Contains("自由解说", StringComparison.Ordinal) || output.Contains("写一句", StringComparison.Ordinal)
-                : !output.Contains("根据当前比赛数据自由解说，写一句", StringComparison.Ordinal))
-                throw new InvalidDataException("Highlight follow-ups must request analysis without a one-sentence rule; ordinary commentary keeps its existing task.");
-            if (!output.Contains("正文最多 50 个字符，汉字、数字、字母、空格和标点各算 1 个。") || output.Contains("计费字符") ||
+            const string taskMarker = "\n\n【本次写词任务】\n";
+            var taskAt = prompt.IndexOf(taskMarker, rulesAt, StringComparison.Ordinal);
+            var expectedTask = highlight.HasValue
+                ? $"请针对这个精彩镜头写一段能自然接在「{original}」后面的战术分析或点评。不要用类似的解说台词复述已播台词的内容，要求已播台词+战术分析整段衔接流程自然。"
+                : "根据当前比赛数据和走势进行战术分析和点评，写一段符合解说风格的中文解说词。" +
+                    (withBackground ? "可选背景用不用、用哪条，由你决定。" : "");
+            if (taskAt < 0 || prompt[(taskAt + taskMarker.Length)..] != expectedTask ||
+                highlight.HasValue && prompt.Split(original, StringSplitOptions.None).Length != 2)
+                throw new InvalidDataException("Both requests must use the agreed task, with the fixed line appearing only in the highlight task.");
+            var output = prompt[rulesAt..taskAt];
+            if (!output.Contains("解说台词最多 95 个英文字符，标点符号算一个英文字符，1个汉字算2个英文字符。") ||
                 !output.Contains("text：") || !output.Contains("direction：") ||
                 !output.Contains("parameters：") || !output.Contains("canDeferAcrossHighlight：") || output.Contains("backgroundIds") ||
                 output.Contains("统计") || output.Contains("镜头或走势") || output.Contains("风格") || output.Contains("只用有依据") ||
@@ -150,6 +154,7 @@ internal static class TacticalCommentaryCheck
             new FixtureDisplayNames("巴塞罗那", "瓦伦西亚", "示例赛事"),
             new[] { new MatchPlayer(1, "Home", "亚马尔"), new MatchPlayer(2, "Away", "杜罗"), new MatchPlayer(3, "Home", "替补") }, style: style, highlight: highlight, matchDate: "2026-10-10",
             materials: withBackground ? new(savedSample.For("2026-10-10", new[] { new MatchPlayer(1, "Home", "亚马尔") }), new[] { realSample }) : null,
+            reportWritingInput: (facts, _) => writingFacts = facts,
             reportRejectedText: (text, reason) => rejection = (text, reason));
         data.ObserveStatistics(statistics with
         {
@@ -163,8 +168,13 @@ internal static class TacticalCommentaryCheck
         foreach (var selectedStyle in new[] { null, "测试解说风格" })
         {
             style = selectedStyle;
-            highlight = (new CommentaryCue(CommentaryScene.Woodwork, "EventShotHitsPost", 1900, 1) { Team = "Home", Player = "亚马尔" }, "射门击中门柱。");
+            var highlightCue = new CommentaryCue(CommentaryScene.Woodwork, "EventShotHitsPost", 1900, 1) { Team = "Home", Player = "亚马尔" };
+            highlight = (highlightCue, original);
+            data.MarkFixedSpoken(highlightCue, original);
             await Write();
+            if (writingFacts?["本次确认镜头"]?["原播报"]?.GetValue<string>() != original ||
+                !writingFacts["近期已开播固定解说"].AsArray().Any(entry => entry["台词"].GetValue<string>() == original))
+                throw new InvalidDataException("The match diagnostic must retain the full original evidence.");
             highlight = null;
             await Write();
         }
@@ -520,10 +530,12 @@ internal static class TacticalCommentaryCheck
 
             File.WriteAllText(path, """{"tacticalAnalysisMaxBillableCharacters":120}""");
             var local = PluginConfiguration.Load(path);
+            File.WriteAllText(path, """{"tacticalAnalysisMaxBillableCharacters":119}""");
+            var nonRound = PluginConfiguration.Load(path);
             foreach (var (configuration, expectedLimit, promptLimit, sendLimit) in new[]
             {
-                (legacy, 100, 50, 100), (local, 120, 60, 120), (configured, 182, 91, 182),
-                (shorter, 24, 12, 24), (configured, 182, 91, 24),
+                (legacy, 100, 95, 100), (local, 120, 114, 120), (local, 120, 114, 116), (nonRound, 119, 113, 119),
+                (configured, 182, 172, 182), (shorter, 24, 22, 24), (configured, 182, 172, 24),
             })
             {
                 var preparation = new TacticalPreparation();
@@ -538,9 +550,8 @@ internal static class TacticalCommentaryCheck
                     {
                         using var json = System.Text.Json.JsonDocument.Parse(await request.Content.ReadAsStringAsync());
                         var prompt = json.RootElement.GetProperty("messages")[0].GetProperty("content").GetString();
-                        if (!prompt.Contains($"正文最多 {promptLimit} 个字符", StringComparison.Ordinal) ||
-                            prompt.Contains("计费字符", StringComparison.Ordinal))
-                            throw new InvalidOperationException("The tactical request must express the converted limit in ordinary characters.");
+                        if (!prompt.Contains($"解说台词最多 {promptLimit} 个英文字符，标点符号算一个英文字符，1个汉字算2个英文字符。", StringComparison.Ordinal))
+                            throw new InvalidOperationException("The tactical writing prompt must reserve five percent of the configured length, rounding down.");
                         var jsonReply = System.Text.Json.JsonSerializer.Serialize(
                             new { choices = new[] { new { message = new { content = Reply(await responseText.Task) } } } });
                         return new HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = new StringContent(jsonReply) };
@@ -558,15 +569,17 @@ internal static class TacticalCommentaryCheck
 
                     preparation.OfferWhole();
                     Task<LiveLine> draft = null;
+                    string rejectionReason = null;
                     if (!preparation.TryStartWriting(match, frame, 1, 0, (_, token) =>
                         draft = new TacticalCommentary().WriteAsync(new TextModelClient(textHttp), model, frame,
-                            "上半场", null, Array.Empty<MatchPlayer>(), token, maxCharacters: configuration.TacticalAnalysisMaxCharacters)))
+                            "上半场", null, Array.Empty<MatchPlayer>(), token, maxCharacters: configuration.TacticalAnalysisMaxCharacters,
+                            reportRejectedText: (_, reason) => rejectionReason = reason)))
                         throw new InvalidDataException("The tactical request did not reach the writer.");
                     File.WriteAllText(path, $@"{{""tacticalAnalysisMaxBillableCharacters"":{sendLimit}}}");
                     var reloaded = PluginConfiguration.Load(path);
                     responseText.SetResult(text);
                     try { await draft; }
-                    catch (InvalidDataException) when (length > expectedLimit) { }
+                    catch (InvalidDataException) when (length > expectedLimit && rejectionReason == "正文超过计费字数上限") { }
                     var budget = new MatchStreamingBudget(0.15m);
                     preparation.AdvanceWriting(match, frame, 1.1, 0,
                         cue => new LiveSpeechAudio(new DoubaoSpeechClient(speechHttp), voice, cue, cue.LiveLine,
