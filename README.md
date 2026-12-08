@@ -26,7 +26,7 @@ https://github.com/user-attachments/assets/49a6da77-767b-4e05-b1c2-d6c5e78b81fb
 
 **按 5 场完整比赛的用量折算，平均每场约 0.18～0.23 元。** 这 5 场用 DeepSeek Flash 写词、豆包语音合成 3.0 配音。第一次准备录音、主动重录和测试连接会另外产生用量。按 **F8 → 用量统计** 可以看自己的场均用量和每场明细。实际费用以两家服务商的账单为准。 [DeepSeek 价格](https://api-docs.deepseek.com/zh-cn/quick_start/pricing/) · [豆包语音 3.0 发布价格](https://d.youth.cn/newtech/202612/t20261201_16992660.htm)
 
-## 下载和安装
+## 第一步：下载和安装
 
 **建议使用 Windows 11（64 位视窗系统）。** 《足球经理 27》的官方最低要求是更新齐全的 Windows 10 或 11（64 位视窗系统）。解说插件目前在 Windows 11 上验证过，Windows 10 还没有实测。具体游戏版本见下载页。 [游戏官方系统要求](https://store.steampowered.com/app/4530370/Football_Manager_27/#sysreq)
 
@@ -34,7 +34,7 @@ https://github.com/user-attachments/assets/49a6da77-767b-4e05-b1c2-d6c5e78b81fb
 2. 在 Steam（游戏平台）里打开游戏的「管理 → 浏览本地文件」，找到含 `fm.exe`（游戏启动程序）的目录。如果装了其他解说插件，先按它的说明停用。
 3. 把包里的文件解压到这个目录，让 `BepInEx`（游戏插件加载目录）和 `fm.exe` 放在一起。启动游戏，按 **F8** 打开「服务设置」。 [详细安装说明](docs/install-windows.md)
 
-## 第一步：开通写词服务
+## 第二步：开通写词服务
 
 以 DeepSeek Flash（写解说词的模型）为例。先登录 DeepSeek 开放平台，查看账户余额，**余额不足就先充值**。有赠送余额时可以先用。然后创建一把访问密钥，回游戏的「服务设置」填这四项。 [DeepSeek 开放平台](https://platform.deepseek.com/) · [余额与扣费说明](https://api-docs.deepseek.com/zh-cn/quick_start/pricing/#扣费规则)
 
@@ -47,7 +47,7 @@ https://github.com/user-attachments/assets/49a6da77-767b-4e05-b1c2-d6c5e78b81fb
 
 填完点写词这边的「测试连接」。已经有其他写词服务的玩家，可以用自己账号里的地址、模型名称和密钥。 [DeepSeek 官方填写示例](https://api-docs.deepseek.com/zh-cn/) · [其他服务的填写方法](docs/install-windows.md)
 
-## 注册豆包语音，拿到配音密钥
+## 第三步：注册豆包语音，拿到配音密钥
 
 1. 打开豆包语音控制台，注册或登录火山引擎账号。新账号按提示完成实名认证。 [豆包语音控制台](https://console.volcengine.com/speech/new/)
 2. 选「默认项目」，到「开通管理」开通「豆包语音合成大模型 3.0」。有试用额度可以先用。**额度用完后按用量收费，继续使用要给火山引擎账户充值，或购买语音用量包。** [开通与计费说明](https://docs.volcengine.com/docs/doubao-voice/quick-start-new-console?lang=zh) · [火山引擎充值说明](https://docs.volcengine.com/docs/billing-center/top-up?lang=en)
