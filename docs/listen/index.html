@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>比赛片段试听</title>
+  <style>
+    :root { color-scheme: light dark; }
+    body { margin: 0; font: 1rem/1.5 system-ui, sans-serif; }
+    main { max-width: 26rem; margin: 2.5rem auto; padding: 0 1rem; }
+    ul { list-style: none; margin: 0; padding: 0; }
+    li {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 1rem;
+      padding: 0.8rem 0;
+      border-bottom: 1px solid color-mix(in srgb, CanvasText 20%, Canvas);
+    }
+    button { min-width: 4.5rem; min-height: 2.75rem; font: inherit; cursor: pointer; }
+  </style>
+</head>
+<body>
+  <main>
+    <ul aria-label="比赛片段试听">
+      <li>
+        <span id="save-title">门将扑救</span>
+        <button type="button" id="save-play" aria-labelledby="save-play save-title">播放</button>
+        <audio preload="none" src="media/01-goalkeeper-save.mp3"></audio>
+      </li>
+      <li>
+        <span id="goal-title">传中进球</span>
+        <button type="button" id="goal-play" aria-labelledby="goal-play goal-title">播放</button>
+        <audio preload="none" src="media/02-cross-and-goal.mp3"></audio>
+      </li>
+      <li>
+        <span id="opening-title">开场走势</span>
+        <button type="button" id="opening-play" aria-labelledby="opening-play opening-title">播放</button>
+        <audio preload="none" src="media/03-opening-trends.mp3"></audio>
+      </li>
+    </ul>
+  </main>
+  <script>
+    for (const row of document.querySelectorAll('li')) {
+      const button = row.querySelector('button');
+      const audio = row.querySelector('audio');
+
+      audio.addEventListener('play', () => { button.textContent = '暂停'; });
+      audio.addEventListener('pause', () => { button.textContent = '播放'; });
+      audio.addEventListener('ended', () => { button.textContent = '播放'; });
+      audio.addEventListener('error', () => { button.textContent = '重试'; });
+
+      button.addEventListener('click', async () => {
+        if (!audio.paused) {
+          audio.pause();
+          return;
+        }
+        for (const playing of document.querySelectorAll('audio')) {
+          if (playing !== audio && !playing.paused) playing.pause();
+        }
+        if (audio.error) audio.load();
+        try {
+          await audio.play();
+        } catch (error) {
+          if (error.name !== 'AbortError') button.textContent = '重试';
+        }
+      });
+    }
+  </script>
+</body>
+</html>

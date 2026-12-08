@@ -1,0 +1,44 @@
+name: Publish listening page
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - docs/listen/**
+      - .github/workflows/listening-page.yml
+  workflow_dispatch:
+
+concurrency:
+  group: github-pages
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v5
+      - name: Fetch the three published audio samples
+        run: |
+          base="https://github.com/${GITHUB_REPOSITORY}/releases/download/v0.3.0"
+          mkdir -p docs/listen/media
+          for clip in 01-goalkeeper-save.mp3 02-cross-and-goal.mp3 03-opening-trends.mp3; do
+            curl --fail --location --retry 3 --max-time 30 --output "docs/listen/media/$clip" "$base/$clip"
+          done
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: docs/listen
+
+  publish:
+    needs: prepare
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/deploy-pages@v4
+        id: deploy

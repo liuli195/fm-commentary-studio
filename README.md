@@ -8,11 +8,7 @@
 
 ## 比赛片段试听
 
-以下三段试听均使用通过豆包自定义复刻的音色。
-
-- [门将扑救](https://github.com/liuli195/fm-commentary-studio/releases/download/v0.3.0/01-goalkeeper-save.mp3)
-- [传中进球](https://github.com/liuli195/fm-commentary-studio/releases/download/v0.3.0/02-cross-and-goal.mp3)
-- [开场走势](https://github.com/liuli195/fm-commentary-studio/releases/download/v0.3.0/03-opening-trends.mp3)
+[打开试听页](https://liuli195.github.io/fm-commentary-studio/)
 
 ## 踢一场大概多少钱？
 
