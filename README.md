@@ -1,38 +1,45 @@
 # FM AI解说员
 
-给《足球经理 27》的比赛加上中文语音解说。看到扑救、进球或终场，能听到对应的解说。比赛踢到关键处，还能听到对场上形势和战术的分析。
+给《足球经理 27》加上中文比赛解说。
 
-- **解说跟着比赛走。** 关键事件有中文播报。智能解说会结合场上情况，也可以参考当前存档里的背景。
-- **录好的解说能反复用。** 设好写词和配音服务后，插件会准备常用语音，之后可以继续用已有录音。
-- **在游戏里就能调。** 按 F8 可以换解说风格、测试服务和查看用量。
+- **智能解说，看着比赛现写现说。** 解说员会结合比分、比赛走势和刚发生的场面进行解说并进行战术分析。
+- **成本可控，解说丰富度和成本更平衡：** 第一次配好服务后，插件会先把部分场面会用到的解说固定录下来。以后遇到同类场面，就从录好的几句里挑一句来播。播放已有录音时，这一句就不用再花钱生成。
+- **声音和说话风格都能自己选。** 在游戏里按 **F8**，可以换声音、改风格，也可以保存几套写词设置，按需切换。
 
-适用环境为 Windows（视窗系统）64 位版《足球经理 27》。各版本支持的游戏版本见下载页。
+## 踢一场大概多少钱？
+
+**按 5 场完整比赛的用量折算，平均每场约 0.18～0.23 元。** 这 5 场用 DeepSeek Flash 写词、豆包语音合成 3.0 配音。第一次准备录音、主动重录和测试连接会另外产生用量。按 **F8 → 用量统计** 可以看自己的场均用量和每场明细。实际费用以两家服务商的账单为准。 [DeepSeek 价格](https://api-docs.deepseek.com/zh-cn/quick_start/pricing/) · [豆包语音 3.0 发布价格](https://d.youth.cn/newtech/202612/t20261201_16992660.htm)
 
 ## 下载和安装
 
-1. 退出游戏。到[版本下载页](https://github.com/liuli195/fm-commentary-studio/releases/latest)，下载文件名以 `-win-x64.zip` 结尾的安装包。游戏加载器和运行文件都在包里。
-2. 在 Steam（游戏平台）里打开游戏的「管理 → 浏览本地文件」。找到含 `fm.exe`（游戏启动程序）的目录。已经装了其他解说插件时，先按它的说明停用。
-3. 如果你改过游戏加载器的设置，先按[详细说明](docs/install-windows.md#升级)备份。把压缩包里的文件解压到这个目录，让 `BepInEx`（游戏插件加载目录）和 `fm.exe` 放在一起。正常启动游戏，第一次可能会慢一点。
+**建议使用 Windows 11（64 位视窗系统）。** 《足球经理 27》的官方最低要求是更新齐全的 Windows 10 或 11（64 位视窗系统）。解说插件目前在 Windows 11 上验证过，Windows 10 还没有实测。具体游戏版本见下载页。 [游戏官方系统要求](https://store.steampowered.com/app/4530370/Football_Manager_27/#sysreq)
 
-## 开始使用
+1. 退出游戏，下载文件名以 `-win-x64.zip` 结尾的完整安装包。 [下载最新版](https://github.com/liuli195/fm-commentary-studio/releases/latest)
+2. 在 Steam（游戏平台）里打开游戏的「管理 → 浏览本地文件」，找到含 `fm.exe`（游戏启动程序）的目录。如果装了其他解说插件，先按它的说明停用。
+3. 把包里的文件解压到这个目录，让 `BepInEx`（游戏插件加载目录）和 `fm.exe` 放在一起。启动游戏，按 **F8** 打开「服务设置」。 [详细安装说明](docs/install-windows.md)
 
-在游戏里按 **F8** 打开「服务设置」。写词和配音要分别填写。写词服务需要服务地址、模型名和访问密钥。配音用下面的豆包语音。
+## 第一步：开通写词服务
 
-### 注册豆包语音，拿到配音密钥
+以 DeepSeek Flash（写解说词的模型）为例。先登录 DeepSeek 开放平台，查看账户余额，**余额不足就先充值**。有赠送余额时可以先用。然后创建一把访问密钥，回游戏的「服务设置」填这四项。 [DeepSeek 开放平台](https://platform.deepseek.com/) · [余额与扣费说明](https://api-docs.deepseek.com/zh-cn/quick_start/pricing/#扣费规则)
 
-1. 打开[豆包语音首页（火山引擎新版控制台）](https://console.volcengine.com/speech/new/)。没有火山引擎账号就按页面提示注册，登录后完成实名认证。[官方注册和开通说明](https://docs.volcengine.com/docs/doubao-voice/quick-start-new-console?lang=zh)
-2. 在控制台选「默认项目」，进「开通管理」，开通「豆包语音合成大模型 3.0」。如果已有自己的项目，就在同一个项目里完成下面两步。
-3. 打开[密钥管理页](https://console.volcengine.com/speech/new/setting/apikeys?projectName=default)，复制现有的 API Key（配音服务密钥），或点「创建 API Key」新建一把再复制。用其他项目时，先切到那个项目。密钥只填进自己的游戏设置。
-4. 在[官方 3.0 音色列表](https://docs.volcengine.com/docs/doubao-voice/voice-list-3-0-1?lang=zh)试听，复制选中声音的音色编号。回到游戏的「服务设置」，填进「音色编号」和「配音密钥」。
+| 游戏里的选项 | 填什么 |
+|---|---|
+| 服务地址 | `https://api.deepseek.com/chat/completions` |
+| 模型名称 | `deepseek-flash` |
+| 接口类型 | 「OpenAI（聊天接口）」 |
+| 访问密钥 | 刚创建的 DeepSeek 密钥 |
 
-分别点写词和配音的「测试连接」，两项通过后点「保存设置」。插件会开始准备常用语音。在线写词和配音按你选的服务计费。
+填完点写词这边的「测试连接」。已经有其他写词服务的玩家，可以用自己账号里的地址、模型名称和密钥。 [DeepSeek 官方填写示例](https://api-docs.deepseek.com/zh-cn/) · [其他服务的填写方法](docs/install-windows.md)
 
-## 升级
+## 注册豆包语音，拿到配音密钥
 
-退出游戏，备份原来的解说目录。改过加载器设置的玩家，先按[详细安装和升级说明](docs/install-windows.md#升级)备份这两份设置。再把新版安装包解压到同一个游戏目录，按提示覆盖程序文件。已有解说设置、文稿和录音留在原位置。
+1. 打开豆包语音控制台，注册或登录火山引擎账号。新账号按提示完成实名认证。 [豆包语音控制台](https://console.volcengine.com/speech/new/)
+2. 选「默认项目」，到「开通管理」开通「豆包语音合成大模型 3.0」。有试用额度可以先用。**额度用完后按用量收费，继续使用要给火山引擎账户充值，或购买语音用量包。** [开通与计费说明](https://docs.volcengine.com/docs/doubao-voice/quick-start-new-console?lang=zh) · [火山引擎充值说明](https://docs.volcengine.com/docs/billing-center/top-up?lang=en)
+3. 在同一个项目里打开「API Key 管理」（配音密钥管理），复制已有密钥，或创建一把新的。回游戏，把它填进「配音密钥」。 [默认项目的密钥管理页](https://console.volcengine.com/speech/new/setting/apikeys?projectName=default)
+4. 在游戏里的「解说音色」选择一个声音。点配音这边的「测试连接」。写词和配音都通过后，点「保存设置」。等开球、进球、扑救等场面用的录音准备好，就可以进比赛听解说了。
 
-## 帮助
+## 从旧版升级
 
-- [详细安装、设置和排查说明](docs/install-windows.md)
-- [反馈问题](https://github.com/liuli195/fm-commentary-studio/issues)
-- [开发和验证说明](docs/development.md) · [项目许可证](LICENSE)
+先退出游戏，备份原来的解说目录，再把新版完整包解压到同一个游戏目录，按提示覆盖程序文件。原有设置、文稿、录音和用量记录可以继续使用。改过加载器设置的玩家，先按说明备份。 [详细升级说明](docs/install-windows.md#升级)
+
+[安装和排查](docs/install-windows.md) · [反馈问题](https://github.com/liuli195/fm-commentary-studio/issues) · [开发说明](docs/development.md) · [项目许可证](LICENSE)
