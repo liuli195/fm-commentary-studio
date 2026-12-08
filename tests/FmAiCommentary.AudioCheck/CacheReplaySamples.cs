@@ -83,6 +83,8 @@ internal static class CacheReplaySamples
                 new Dictionary<string, double> { ["shots"] = 0 }));
             var cue = new CommentaryCue(CommentaryScene.Goal, corrected.Code, current.Clock, 0) { Team = "Home", Player = "陈澄" };
             const string original = "裁判判定，陈澄进球无效。";
+            tactical.MarkFixedSpoken(cue, original);
+            tactical.MarkSpoken(original);
             var after = await Write(current, teams, nextRoster, (cue, original));
             var correctedRoster = new[] { roster[0], new MatchPlayer(4, "Away", "莫平") };
             var withRemoval = await Write(current, teams, correctedRoster, (cue, original));
@@ -92,14 +94,15 @@ internal static class CacheReplaySamples
             var next = await Write(nextMatch, nextTeams, correctedRoster);
             Check(before[0] == after[0] && after[0] == next[0] && before[0].Contains("改判后的旧进球") &&
                 !before[0].Contains("峰林竞技"), $"{format}: rules must survive roster changes, opponents and the history boundary.");
-            Check(before[^1].Contains("自由解说") && after[^1].Contains("战术分析或点评") &&
-                !after[^1].Contains("自由解说") && !after[^1].Contains("写一句"),
-                $"{format}: the current task must distinguish ordinary commentary and highlight analysis without splitting the cached prefix.");
+            Check(before[^1].EndsWith("【本次写词任务】\n根据当前比赛数据和走势进行战术分析和点评，写一段符合解说风格的中文解说词。可选背景用不用、用哪条，由你决定。") &&
+                after[^1].EndsWith($"【本次写词任务】\n请针对这个精彩镜头写一段能自然接在「{original}」后面的战术分析或点评。不要用类似的解说台词复述已播台词的内容，要求已播台词+战术分析整段衔接流程自然。") &&
+                after.Sum(part => part.Split(original, StringSplitOptions.None).Length - 1) == 1,
+                $"{format}: the current task must use the agreed wording, with the previous line only in the highlight task.");
             Check(before[^1].Contains("{\"对应事件时间刻\":2550,\"对应事件时间\":\"10:12\",\"台词\":\"固定录音样例。\"}") &&
                 before[^1].Contains("{\"时间刻\":2600,\"比赛时间\":\"10:24\",\"台词\":\"智能实播样例。\"}"),
                 $"{format}: distinguish the fixed clip's event time from the latest live observation at commentary playback.");
-            Check(before[0].Contains("【输出规范】\n\n正文最多 50 个字符，汉字、数字、字母、空格和标点各算 1 个。") &&
-                !before[0].Contains("计费字符") && !after[^1].Contains("正文最多"),
+            Check(before[0].Contains("【输出规范】\n\n解说台词最多 95 个英文字符，标点符号算一个英文字符，1个汉字算2个英文字符。") &&
+                !after[^1].Contains("解说台词最多"),
                 $"{format}: state the converted limit in ordinary characters in the shared output rules.");
             Check(before[1] == after[1] && before[1].Contains("陈澄") && !before[1].Contains("峰林竞技") &&
                 after[^1].Contains("\"球员编号\":3"), $"{format}: stable player identifiers must precede fixture facts and a lineup change belongs in the current scene.");

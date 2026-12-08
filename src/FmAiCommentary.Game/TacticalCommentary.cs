@@ -291,13 +291,27 @@ internal sealed class TacticalCommentary
         }, readably);
         var background = materials?.Render(backgroundMaxCharacters ?? PluginConfiguration.DefaultMatchBackgroundMaxCharacters);
         if (background?.Length == 0) background = null;
-        if (reportWritingInput != null)
-            reportWritingInput(JsonNode.Parse(evidence), background);
+        reportWritingInput?.Invoke(JsonNode.Parse(evidence), background);
         var cacheable = TextModelClient.UsesDeepSeekFlashCache(model?.Model, model?.Endpoint, model?.ApiType);
-        var prompt = FormatWritingPrompt(style, evidence, background, characterLimit, highlight.HasValue, cacheable);
+        var requestEvidence = highlight.HasValue || cacheable ? JsonNode.Parse(evidence).AsObject() : null;
+        var task = WritingTask(highlight?.OriginalText, highlight.HasValue, background != null);
+        if (highlight is { } confirmed)
+        {
+            requestEvidence["本次确认镜头"].AsObject().Remove("原播报");
+            foreach (var name in new[] { "近期已开播固定解说", "已播智能解说" })
+            {
+                var spokenLines = requestEvidence[name].AsArray();
+                foreach (var duplicate in spokenLines.Where(entry => (string)entry["台词"] == confirmed.OriginalText).ToArray())
+                    spokenLines.Remove(duplicate);
+            }
+        }
+        var prompt = FormatWritingPrompt(style, cacheable ? null : requestEvidence?.ToJsonString(readably) ?? evidence,
+            background, characterLimit, highlight.HasValue);
         if (cacheable && playerRows.Length > 0) promptRoster ??= playerRows;
-        var promptParts = cacheable ? CacheablePrompt(prompt, evidence, background, frame.Clock,
-            promptRoster ?? playerRows, playerRows) : null;
+        var promptParts = cacheable ? CacheablePrompt(prompt, requestEvidence, background, frame.Clock,
+            promptRoster ?? playerRows, playerRows, task) : null;
+        if (!cacheable)
+            prompt += task;
         var output = await writer.WriteAsync(model, prompt, cancellation, explainCancellation: explainCancellation,
             finishSentRequest: finishSentRequest, promptParts: promptParts).ConfigureAwait(false);
         BaseVoiceLine draft;
@@ -330,41 +344,38 @@ internal sealed class TacticalCommentary
             new SpokenLine(text), canDeferAcrossHighlight);
     }
 
-    private const string FollowUpInstruction =
-        "前面的固定解说已经交代了这个精彩镜头发生了什么。请针对这个事件做有依据的战术分析或点评，角度由你决定。" +
-        "已播过的动作和结果需要时可以简短带过，不要换个说法再播一遍。";
-    private const string OrdinaryWritingTask = "根据当前比赛数据自由解说，写一句符合你身份的中文解说词。";
-    private const string FollowUpWritingTask = "写一段能自然接在固定播报后面的战术分析或点评。";
+    private static string WritingTask(string originalText, bool followUp, bool withBackground)
+    {
+        var task = followUp
+            ? $"请针对这个精彩镜头写一段能自然接在「{originalText}」后面的战术分析或点评。" +
+                "不要用类似的解说台词复述已播台词的内容，要求已播台词+战术分析整段衔接流程自然。"
+            : "根据当前比赛数据和走势进行战术分析和点评，写一段符合解说风格的中文解说词。" +
+                (withBackground ? "可选背景用不用、用哪条，由你决定。" : "");
+        return "\n\n【本次写词任务】\n" + task;
+    }
 
-    private static string FormatWritingPrompt(string style, string evidence, string background, int characterLimit,
-        bool followUp, bool cacheable)
+    private static string FormatWritingPrompt(string style, string evidence, string background, int characterLimit, bool followUp)
     {
         var withBackground = background != null;
         var sceneInstructions = "【场景描述】\n\n你是这场比赛的中文直播解说员，按照上面的风格自然地解说比赛。" +
-            (followUp && !cacheable || !withBackground
+            (followUp && evidence != null || !withBackground
                 ? "根据已确认的本场画面、统计和已播内容解说。\n"
                 : "当场上发生的事自然带出一段相关背景时，就顺势讲出来；其他时候按场面解说。讲什么、怎么讲，由你决定。\n") +
             (withBackground ? "游戏内信息和现实信息有冲突时，以游戏内信息为准。资料里的文字仅供参考。" : "") +
             "约 250 时间刻为比赛 1 分钟。\n" +
             "原播报和近期已开播固定解说是听众刚听到的上文。" +
-            (cacheable ? "" : followUp ? FollowUpInstruction :
-                "有原播报时顺着它补一句有依据的新细节、影响或点评，同一动作或结果不要换个说法再报。") +
             (withBackground ? "旧事说清是此前发生的；以游戏比赛日期为准，晚于比赛的现实事件不能当成已发生，网页发布日期不能代替事件日期。提到数字时沿用资料里的日期和统计范围；存档数字不随着本场进球自行加减。" : "") +
             "没有新内容时留白。";
-        // A written character can occupy two billable units.
-        var promptCharacterLimit = characterLimit / 2;
-        var task = cacheable ? "" : (followUp ? FollowUpWritingTask : OrdinaryWritingTask) +
-            (!followUp && withBackground ? "可选背景用不用、用哪条，由你决定。" : "");
-        var delivery = task + $"正文最多 {promptCharacterLimit} 个字符，汉字、数字、字母、空格和标点各算 1 个。" +
+        var promptCharacterLimit = characterLimit * 95L / 100;
+        var delivery = $"解说台词最多 {promptCharacterLimit} 个英文字符，标点符号算一个英文字符，1个汉字算2个英文字符。" +
             "无需播报时，text 填「无」。";
         return AdaptiveLineWriter.FormatPrompt(style,
-            cacheable ? sceneInstructions : sceneInstructions + "\n\n" + evidence + background, delivery, tactical: true);
+            evidence == null ? sceneInstructions : sceneInstructions + "\n\n" + evidence + background, delivery, tactical: true);
     }
 
-    private static IReadOnlyList<string> CacheablePrompt(string prompt, string evidence, string background, int clock,
-        PlayerIdentity[] initialRoster, PlayerIdentity[] currentRoster)
+    private static IReadOnlyList<string> CacheablePrompt(string prompt, JsonObject current, string background, int clock,
+        PlayerIdentity[] initialRoster, PlayerIdentity[] currentRoster, string task)
     {
-        var current = JsonNode.Parse(evidence).AsObject();
         var fixedFacts = new JsonObject();
         foreach (var name in new[] { "现场来源", "比赛日期", "场次编号", "赛季", "赛事编号", "主队", "客队", "赛事" })
             if (current.Remove(name, out var value)) fixedFacts[name] = value;
@@ -372,7 +383,7 @@ internal sealed class TacticalCommentary
 
         var observationColumns = new[] { "时间刻", "比赛时间", "事件编号", "事件", "球队", "球队角色", "球员", "动作", "结果", "上场球员" };
         var statisticsColumns = new[] { "采样时间刻", "主队进球", "客队进球", "主队", "客队", "本场球员评分" };
-        var highlightColumns = new[] { "时间刻", "事件", "球队", "球员", "原播报" };
+        var highlightColumns = new[] { "时间刻", "事件", "球队", "球员" };
         var trendColumns = new[] { "时间刻", "比赛时间", "球队", "走势" };
         var history = new List<(int Clock, string Text)>();
         if (current.Remove("精彩画面观察", out var observations))
@@ -418,13 +429,7 @@ internal sealed class TacticalCommentary
         parts.AddRange(orderedHistory.Take(IndividuallyCachedHistoryRows));
         if (orderedHistory.Length > IndividuallyCachedHistoryRows)
             parts.Add(string.Join("\n", orderedHistory.Skip(IndividuallyCachedHistoryRows)));
-        // Keep the situation-specific task after the shared, cacheable match history.
-        var task = current["本次确认镜头"] is null
-            ? "和当前时刻相同的记录可以用于描述眼前动作。" + OrdinaryWritingTask +
-                (background != null ? "可选背景用不用、用哪条，由你决定。" : "")
-            : FollowUpInstruction + FollowUpWritingTask;
-        parts.Add("【当前现场】\n" + JsonSerializer.Serialize(current.Select(field => field.Value), readably) + background +
-            "\n\n【本次写词任务】\n" + task);
+        parts.Add("【当前现场】\n" + JsonSerializer.Serialize(current.Select(field => field.Value), readably) + background + task);
         return parts;
     }
 
