@@ -578,8 +578,11 @@ internal static class TacticalCommentaryCheck
                     File.WriteAllText(path, $@"{{""tacticalAnalysisMaxBillableCharacters"":{sendLimit}}}");
                     var reloaded = PluginConfiguration.Load(path);
                     responseText.SetResult(text);
-                    try { await draft; }
+                    LiveLine accepted = null;
+                    try { accepted = await draft; }
                     catch (InvalidDataException) when (length > expectedLimit && rejectionReason == "正文超过计费字数上限") { }
+                    if (length <= expectedLimit ? accepted?.Text != text : accepted != null || rejectionReason != "正文超过计费字数上限")
+                        throw new InvalidDataException("The writer must enforce the configured limit before the speech preparation check.");
                     var budget = new MatchStreamingBudget(0.15m);
                     preparation.AdvanceWriting(match, frame, 1.1, 0,
                         cue => new LiveSpeechAudio(new DoubaoSpeechClient(speechHttp), voice, cue, cue.LiveLine,

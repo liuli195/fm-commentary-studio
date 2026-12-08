@@ -84,6 +84,7 @@ internal static class CacheReplaySamples
             var cue = new CommentaryCue(CommentaryScene.Goal, corrected.Code, current.Clock, 0) { Team = "Home", Player = "陈澄" };
             const string original = "裁判判定，陈澄进球无效。";
             tactical.MarkFixedSpoken(cue, original);
+            tactical.MarkSpoken(original);
             var after = await Write(current, teams, nextRoster, (cue, original));
             var correctedRoster = new[] { roster[0], new MatchPlayer(4, "Away", "莫平") };
             var withRemoval = await Write(current, teams, correctedRoster, (cue, original));

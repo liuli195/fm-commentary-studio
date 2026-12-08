@@ -253,7 +253,7 @@ internal sealed class TacticalCommentary
         var previousComments = spoken.ToArray();
         var playerRows = players.Select(player => new PlayerIdentity(player.Side, player.Id, player.Name)).ToArray();
         var currentStatistics = CurrentStatisticsRevision(frame) > 0;
-        var evidence = JsonSerializer.SerializeToNode(new
+        var evidence = JsonSerializer.Serialize(new
         {
             现场来源 = "当前比赛画面与已播记录", 比赛日期 = matchDate,
             场次编号 = frame.Identity?.Match, 赛季 = frame.Identity?.Season > 0 ? frame.Identity?.Season : null,
@@ -288,26 +288,27 @@ internal sealed class TacticalCommentary
             分段球队统计 = statisticsBySegment.Values
                 .Where(sample => sample.Clock < frame.Clock && !ReferenceEquals(teamStatistics, sample))
                 .Select(sample => Describe(sample, players)),
-        }, readably).AsObject();
+        }, readably);
         var background = materials?.Render(backgroundMaxCharacters ?? PluginConfiguration.DefaultMatchBackgroundMaxCharacters);
         if (background?.Length == 0) background = null;
-        reportWritingInput?.Invoke(JsonNode.Parse(evidence.ToJsonString(readably)), background);
+        reportWritingInput?.Invoke(JsonNode.Parse(evidence), background);
+        var cacheable = TextModelClient.UsesDeepSeekFlashCache(model?.Model, model?.Endpoint, model?.ApiType);
+        var requestEvidence = highlight.HasValue || cacheable ? JsonNode.Parse(evidence).AsObject() : null;
         var task = WritingTask(highlight?.OriginalText, highlight.HasValue, background != null);
         if (highlight is { } confirmed)
         {
-            evidence["本次确认镜头"].AsObject().Remove("原播报");
+            requestEvidence["本次确认镜头"].AsObject().Remove("原播报");
             foreach (var name in new[] { "近期已开播固定解说", "已播智能解说" })
             {
-                var spokenLines = evidence[name].AsArray();
+                var spokenLines = requestEvidence[name].AsArray();
                 foreach (var duplicate in spokenLines.Where(entry => (string)entry["台词"] == confirmed.OriginalText).ToArray())
                     spokenLines.Remove(duplicate);
             }
         }
-        var cacheable = TextModelClient.UsesDeepSeekFlashCache(model?.Model, model?.Endpoint, model?.ApiType);
-        var prompt = FormatWritingPrompt(style, cacheable ? null : evidence.ToJsonString(readably), background, characterLimit,
-            highlight.HasValue);
+        var prompt = FormatWritingPrompt(style, cacheable ? null : requestEvidence?.ToJsonString(readably) ?? evidence,
+            background, characterLimit, highlight.HasValue);
         if (cacheable && playerRows.Length > 0) promptRoster ??= playerRows;
-        var promptParts = cacheable ? CacheablePrompt(prompt, evidence, background, frame.Clock,
+        var promptParts = cacheable ? CacheablePrompt(prompt, requestEvidence, background, frame.Clock,
             promptRoster ?? playerRows, playerRows, task) : null;
         if (!cacheable)
             prompt += task;
