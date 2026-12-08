@@ -38,7 +38,7 @@
 ## 第三步：注册豆包语音，拿到配音密钥
 
 1. 打开豆包语音控制台，注册或登录火山引擎账号。新账号按提示完成实名认证。 [豆包语音控制台](https://console.volcengine.com/speech/new/)
-2. 选「默认项目」，到「开通管理」开通「豆包语音合成大模型 3.0」。新用户可在「开通管理」领取免费试用。**如果控制台显示有 2 万个免费计费字符，按每场用满默认的 1,000 个实时配音字符算，约够 20 场。** 第一次准备录音和之后补录也会用掉一部分额度，实际能听几场看剩余额度。这份试用只抵豆包配音费，写解说词的服务另外计费。**额度用完后按用量收费，继续使用要给火山引擎账户充值，或购买语音用量包。** [开通与计费说明](https://docs.volcengine.com/docs/doubao-voice/quick-start-new-console?lang=zh) · [火山引擎充值说明](https://docs.volcengine.com/docs/billing-center/top-up?lang=en)
+2. 选「默认项目」，到「开通管理」开通「豆包语音合成大模型 3.0」。新用户有 2 万个免费计费字符试用。**按每场用满默认的 1,000 个实时配音字符算，约够 20 场。** 首次进游戏初始化也会用掉一部分额度，实际能听几场看剩余额度。** [开通与计费说明](https://docs.volcengine.com/docs/doubao-voice/quick-start-new-console?lang=zh) · [火山引擎充值说明](https://docs.volcengine.com/docs/billing-center/top-up?lang=en)
 3. 在同一个项目里打开「API Key 管理」（配音密钥管理），复制已有密钥，或创建一把新的。回游戏，把它填进「配音密钥」。 [默认项目的密钥管理页](https://console.volcengine.com/speech/new/setting/apikeys?projectName=default)
 4. 在游戏里的「解说音色」选择一个声音。点配音这边的「测试连接」。写词和配音都通过后，点「保存设置」。等开球、进球、扑救等场面用的录音准备好，就可以进比赛听解说了。
 
