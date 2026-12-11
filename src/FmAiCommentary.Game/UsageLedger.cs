@@ -124,13 +124,20 @@ internal sealed class UsageLedger
     private enum LoadBoundary { None, Failed, OutsideAfterFailure, Confirmed }
     private LoadBoundary loadBoundary;
 
+    internal bool RetainingFailedLoad
+    {
+        get { lock (gate) return loadBoundary is LoadBoundary.Failed or LoadBoundary.OutsideAfterFailure; }
+    }
+
     internal void ObserveLoadResult(bool loaded)
     {
         lock (gate)
         {
             if (loaded) pendingTeams = default;
-            if (match.HasValue)
+            if (match.HasValue || pendingTeams.Match != Guid.Empty && !loaded)
                 loadBoundary = loaded ? LoadBoundary.Confirmed : LoadBoundary.Failed;
+            else if (loaded)
+                loadBoundary = LoadBoundary.None;
         }
     }
 

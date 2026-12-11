@@ -597,6 +597,7 @@ internal static class UsageCheck
         history.Failed();
         ledger.ObserveMatch(42, 1201, 0, 0, MatchMode.Highlights, false);
         ledger.ObserveExit(true, history.Pending);
+        if (!ledger.RetainingFailedLoad) throw new Exception("短暂离场时应保留额度及已播记录。");
         ledger.ObserveMatch(42, 1202, 0, 0, MatchMode.Highlights, false);
         if ((await ledger.ReadAsync(0)).Matches != 1)
             throw new Exception("失败通知先到，短暂离场后续踢应沿用原场。");
@@ -615,6 +616,7 @@ internal static class UsageCheck
         if ((await ledger.ReadAsync(0)).Matches != 2)
             throw new Exception("确认载入后同编号重踢应在明确开球时另记一场。");
 
+        if (ledger.RetainingFailedLoad) throw new Exception("成功重载后应释放旧场状态。");
         var loadedGeneration = history.Generation;
         if (!history.Observe(false, true) || history.Generation != loadedGeneration + 1 ||
             history.Observe(false, true) || history.Generation != loadedGeneration + 1)

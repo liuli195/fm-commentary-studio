@@ -1136,6 +1136,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         var state = ReadGameState();
         if (state is GameState.GameWorld or GameState.MainMenu) namesFixture = 0;
         usageLedger.ObserveExit(state is GameState.GameWorld or GameState.MainMenu, savedCareer.Pending, state == GameState.MainMenu);
+        if (usageLedger.RetainingFailedLoad) return;
         bool? stillInMatch = state.HasValue ? state == GameState.Match : null;
         if (matchViewSeen)
             commentary.ResetAfterExit(stillInMatch, () =>
@@ -1877,6 +1878,17 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
             return;
         }
 
+        if (audio.Cue.IsPrematch)
+        {
+            nextRosterScan = 0;
+            PrepareMatchNames(now, beforeStart: true);
+            if (liveSpeech != audio) return;
+            if (nextRosterScan == 0 || !MatchPlayer.ConfirmedLineup(roster))
+            {
+                SkipLiveSpeech("赛前名单无法复核");
+                return;
+            }
+        }
         audio.SkipLeadingSilence();
         ReportSpeechReady(audio, now);
         StartReadyLiveSpeech(audio, now, followUpDeadline);
@@ -2296,7 +2308,6 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
                 return;
             if (now >= nextRosterScan && setup.Entities is { } entities)
             {
-                nextRosterScan = now + 1f;
                 var players = new List<MatchPlayer>();
                 for (var i = 0; i < entities.Length; i++)
                 {
@@ -2311,7 +2322,10 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
                 if (beforeStart)
                 {
                     if (MatchPlayer.ConfirmedLineup(roster) && !players.ToHashSet().SetEquals(roster))
+                    {
                         DiscardUnplayedAnalysis();
+                        tacticalPreparation.InvalidateIntroduction();
+                    }
                     roster = players.ToArray();
                 }
                 else
@@ -2320,6 +2334,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
                     if (additions.Length > 0)
                         roster = MatchPlayer.UpdateRoster(roster, additions);
                 }
+                nextRosterScan = now + 1f;
             }
             if (string.IsNullOrWhiteSpace(fixtureText?.Competition) && now >= nextFixtureNameScan)
             {
