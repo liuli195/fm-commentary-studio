@@ -20,6 +20,72 @@ internal sealed class MatchFactsReader
     private readonly Dictionary<string, Items> squads = new();
     private readonly Dictionary<(string Team, int Index), Dictionary<string, string>> people = new();
     private long fixture;
+    private IntPtr world;
+    private readonly Dictionary<string, TypedValue> pending = new();
+    private readonly Dictionary<string, List<(Bindings.Key Key, Bindings.ValueChangedCallback Callback)>> teamListeners = new();
+    private bool changed;
+    private int Id(string field) => int.TryParse(Get(field), out var n) ? n : 0;
+    internal GameFixture Key(string date) => new(date, Id("HomeTeam.UniqueId"), Id("AwayTeam.UniqueId"), Id("Competition.UniqueId"));
+
+    internal void ObserveUpcoming(Bindings bindings, Il2CppSystem.Object owner)
+    {
+        if (bindings == null) return;
+        if (world != bindings.Pointer || changed)
+        {
+            Reset();
+            world = bindings.Pointer;
+            var source = TypedValue.Create<GameReference>(GameReference.GetInstance());
+            const string team = "GameCurrentManagerClubTeam";
+            foreach (var path in new[] { team, team + ".NextMatchOpponent", team + ".NextFixture" })
+                Bind(bindings, source, path, owner, value =>
+                {
+                    if (pending.ContainsKey(path)) changed = true;
+                    else pending[path] = value;
+                });
+            return;
+        }
+        foreach (var (path, source) in pending.ToArray())
+        {
+            if (source == null || source.IsNull) continue;
+            pending[path] = null;
+            if (path.EndsWith(".NextFixture", StringComparison.Ordinal))
+            {
+                foreach (var field in new[] { "FixtureDate", "HomeTeam.UniqueId", "AwayTeam.UniqueId", "Competition.UniqueId" })
+                    Bind(bindings, source, field, owner, value =>
+                    {
+                        values.Remove(field);
+                        if (value != null && !value.IsNull)
+                            values[field] = field == "FixtureDate" ? GameDay(value) : value.AsString() ?? value.Get()?.ToString();
+                    });
+                continue;
+            }
+            Bind(bindings, source, "UniqueId", owner, value =>
+            {
+                values.Remove(path);
+                if (value != null && !value.IsNull) values[path] = value.AsString() ?? value.Get()?.ToString();
+            });
+            Bind(bindings, source, "Players", owner, value => squads[path] = value?.Get()?.TryCast<Items>());
+        }
+        ReadSquads(bindings, owner);
+    }
+
+    internal SquadSnapshot Snapshot(string date = null)
+    {
+        var key = Key(date ?? Get("FixtureDate"));
+        var lines = new List<SeasonLine>();
+        foreach (var (position, row) in people)
+        {
+            if (!int.TryParse(row.GetValueOrDefault("UniqueId"), out var id) || id <= 0) continue;
+            var team = position.Team switch { "HomeTeam." => key.Home, "AwayTeam." => key.Away, _ => Id(position.Team) };
+            if (team > 0 && (team == key.Home || team == key.Away))
+                lines.Add(SeasonLine.Read(id, team, row));
+        }
+        return new(key, lines.ToArray());
+    }
+
+    internal string Counts(SquadSnapshot data) =>
+        $"请求 {people.Count} 人，编号返回 {data.Players.Length} 人，统计返回 {data.Players.Count(p => p.HasData)} 人" +
+        (!data.Fixture.Valid ? "，比赛日期或双方及赛事编号不全" : data.Players.Length == 0 ? "，未取得匹配编号" : "");
     private int generation;
 
     internal FixtureDisplayNames? Names =>
@@ -43,13 +109,13 @@ internal sealed class MatchFactsReader
             if (bindings == null || match == null) return;
             var source = TypedValue.Create<MatchReference>(match);
             fixture = id;
-            foreach (var path in new[] { "MatchHomeTeamName", "MatchAwayTeamName", "Competition.Name", "Stadium.Name" })
+            foreach (var path in new[] { "MatchHomeTeamName", "MatchAwayTeamName", "Competition.Name", "Stadium.Name", "HomeTeam.UniqueId", "AwayTeam.UniqueId", "Competition.UniqueId" })
                 Read(path);
             foreach (var side in new[] { "HomeTeam.", "AwayTeam." })
             {
                 Bind(bindings, source, side + "Players", owner, value =>
                 {
-                    if (value?.Get()?.TryCast<Items>() is { } players) squads[side] = players;
+                    squads[side] = value?.Get()?.TryCast<Items>();
                 });
                 Read(side + "LeaguePosition");
                 Read(side + "Manager.Name");
@@ -79,29 +145,34 @@ internal sealed class MatchFactsReader
         foreach (var (side, players) in squads.ToArray())
         {
             squads.Remove(side);
+            if (teamListeners.Remove(side, out var old)) Release(old);
+            foreach (var key in people.Keys.Where(key => key.Team == side).ToArray()) people.Remove(key);
+            if (players == null) continue;
+            teamListeners[side] = new();
             for (var i = 0; i < players.Count; i++)
             {
-                if (players[i] is not { IsNull: false } person || people.ContainsKey((side, i))) continue;
+                if (players[i] is not { IsNull: false } person) continue;
                 var row = new Dictionary<string, string>();
                 people.Add((side, i), row);
                 foreach (var field in new[] { "UniqueId", "Name", "DateOfBirth", "SeasonStatsCombinedRow.Appearances",
-                    "SeasonStatsCombinedRow.StartingAppearances", "SeasonStatsCombinedRow.Goals", "SeasonStatsCombinedRow.Assists" })
+                    "SeasonStatsCombinedRow.StartingAppearances", "SeasonStatsCombinedRow.Goals", "SeasonStatsCombinedRow.Assists", "SeasonStatsCombinedRow.AverageRating" })
                     Bind(bindings, person, field, owner, value =>
                     {
-                        row.Remove(field);
+                        var name = field.Split('.')[^1];
+                        row.Remove(name);
                         if (value == null || value.IsNull) return;
                         var text = field == "DateOfBirth" ? GameDay(value) : value.AsString() ?? value.Get()?.ToString();
-                        if (Clean(text) is { } result) row[field] = result;
-                    });
+                        if (Clean(text) is { } result) row[name] = result;
+                    }, side);
             }
         }
     }
 
-    internal SavedMatchHistory History(string date, IReadOnlyList<MatchPlayer> roster)
+    internal SavedMatchHistory History(string date, IReadOnlyList<MatchPlayer> roster, SquadSnapshot early)
     {
         if (!BackgroundScope.ValidDate(date)) return null;
         var identities = new List<SavedPersonIdentity>();
-        var season = new List<object>();
+        var season = Snapshot(date).Select(roster, early);
         foreach (var (position, row) in people)
         {
             if (!int.TryParse(row.GetValueOrDefault("UniqueId"), out var id) || id <= 0 ||
@@ -109,11 +180,6 @@ internal sealed class MatchFactsReader
             if (row.TryGetValue("DateOfBirth", out var born) && row.TryGetValue("Name", out var name) &&
                 string.CompareOrdinal(born, date) < 0)
                 identities.Add(new(id, name, born));
-            int? Stat(string key) => int.TryParse(row.GetValueOrDefault("SeasonStatsCombinedRow." + key), out var n) && n >= 0 ? n : null;
-            var starts = Stat("StartingAppearances");
-            var appearances = Stat("Appearances");
-            if (appearances > 0 && starts <= appearances)
-                season.Add(new { PlayerId = id, Starts = starts, Subs = appearances - starts, Goals = Stat("Goals"), Assists = Stat("Assists") });
         }
         return new SavedMatchHistory(date, Array.Empty<SavedLeagueAppearance>(), identities.ToArray())
             { Season = JsonSerializer.SerializeToElement(season) };
@@ -128,7 +194,7 @@ internal sealed class MatchFactsReader
         return SavedMatchHistory.CalendarDate(day.Year, day.Month, day.Day);
     }
 
-    private void Bind(Bindings bindings, TypedValue source, string path, Il2CppSystem.Object owner, Action<TypedValue> apply)
+    private void Bind(Bindings bindings, TypedValue source, string path, Il2CppSystem.Object owner, Action<TypedValue> apply, string side = null)
     {
         var scope = generation;
         try
@@ -139,12 +205,12 @@ internal sealed class MatchFactsReader
                 try { apply(value); }
                 catch (Exception) { /* An unavailable optional field can be omitted. */ }
             });
-            subscriptions.Add((BindingUtils.Request(bindings, source, path, owner, callback), callback));
+            (side == null ? subscriptions : teamListeners[side]).Add((BindingUtils.Request(bindings, source, path, owner, callback), callback));
         }
         catch (Exception) { /* Some game editions expose fewer fields. */ }
     }
 
-    internal object Describe(string date, IReadOnlyList<MatchPlayer> roster)
+    internal object Describe(string date, IReadOnlyList<MatchPlayer> roster, SquadSnapshot early)
     {
         object Team(string side)
         {
@@ -166,22 +232,32 @@ internal sealed class MatchFactsReader
                 } : null,
             };
         }
-        return new { 本赛季各项赛事合计 = History(date, roster)?.Season, 球场 = Get("Stadium.Name"), 主队 = Team("HomeTeam."), 客队 = Team("AwayTeam.") };
+        return new { 本赛季各项赛事合计 = History(date, roster, early)?.Season, 球场 = Get("Stadium.Name"), 主队 = Team("HomeTeam."), 客队 = Team("AwayTeam.") };
     }
 
     internal void Reset()
     {
         generation++;
         fixture = 0;
-        foreach (var entry in subscriptions)
+        world = IntPtr.Zero;
+        changed = false;
+        pending.Clear();
+        foreach (var listeners in teamListeners.Values) Release(listeners);
+        teamListeners.Clear();
+        Release(subscriptions);
+        subscriptions.Clear();
+        values.Clear();
+        people.Clear();
+        squads.Clear();
+    }
+
+    private static void Release(List<(Bindings.Key Key, Bindings.ValueChangedCallback Callback)> listeners)
+    {
+        foreach (var entry in listeners)
         {
             var key = entry.Key;
             try { BindingUtils.UnbindIfValid(ref key, entry.Callback); }
             catch (Exception) { /* The match may have been unloaded. */ }
         }
-        subscriptions.Clear();
-        values.Clear();
-        people.Clear();
-        squads.Clear();
     }
 }
