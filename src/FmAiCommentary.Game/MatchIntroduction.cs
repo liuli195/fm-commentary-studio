@@ -12,7 +12,7 @@ internal sealed class OpeningStages
 {
     private readonly Dictionary<(long Fixture, IntPtr Source), OpeningStage> stages = new();
 
-    internal OpeningStage For(long fixture, IntPtr source = default) => stages.GetValueOrDefault((fixture, source));
+    internal OpeningStage For(long fixture, IntPtr source = default) => failed ? OpeningStage.Live : stages.GetValueOrDefault((fixture, source));
 
     internal bool Enter(long fixture, OpeningStage next, IntPtr source = default)
     {
@@ -21,7 +21,13 @@ internal sealed class OpeningStages
         return true;
     }
 
-    internal void Reset() => stages.Clear();
+    private bool failed;
+    internal void Disable() => failed = true;
+    internal void Reset()
+    {
+        failed = false;
+        stages.Clear();
+    }
 
     internal static bool AllowsSpeech(OpeningStage stage) =>
         stage is OpeningStage.Lineup or OpeningStage.WaitingForKickoff;

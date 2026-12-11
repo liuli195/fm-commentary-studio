@@ -7,11 +7,13 @@ namespace FmAiCommentary;
 internal static class OpeningStageObserver
 {
     private static Action<MatchPlaybackController, OpeningStage> receive;
+    private static Action unavailable;
     private static readonly Harmony Hooks = new("fm-ai-commentary.opening-stages");
 
-    internal static void Install(Action<MatchPlaybackController, OpeningStage> observe, Action<string> log)
+    internal static void Install(Action<MatchPlaybackController, OpeningStage> observe, Action<string> log, Action disable)
     {
         receive = null;
+        unavailable = disable;
         if (Connect(typeof(LiveMatchPlaybackState), nameof(Live)) &&
             Connect(typeof(TeamLineupState), nameof(Lineup)) &&
             Connect(typeof(KickOffState), nameof(Waiting)))
@@ -32,6 +34,7 @@ internal static class OpeningStageObserver
     internal static void Detach()
     {
         receive = null;
+        unavailable = null;
         Hooks.UnpatchSelf();
     }
 
@@ -42,6 +45,10 @@ internal static class OpeningStageObserver
     private static void Notify(MatchPlaybackFSMState state, OpeningStage stage)
     {
         try { receive?.Invoke(state.Controller, stage); }
-        catch (Exception) { /* Never interrupt a game state transition. */ }
+        catch (Exception)
+        {
+            try { unavailable?.Invoke(); }
+            catch (Exception) { /* Never interrupt a game state transition. */ }
+        }
     }
 }

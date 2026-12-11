@@ -44,6 +44,9 @@ internal static class MatchPhasePlaybackCheck
         stages.Enter(7, OpeningStage.Live, new IntPtr(1));
         Check(stages.For(7, new IntPtr(2)) == OpeningStage.Unknown &&
             stages.Enter(7, OpeningStage.Lineup, new IntPtr(2)), "An old controller cannot close or permit the reloaded fixture.");
+        stages.Disable();
+        Check(!OpeningStages.AllowsSpeech(stages.For(7)) && !stages.Enter(8, OpeningStage.Lineup),
+            "A broken stage callback must also revoke existing approval.");
         var probe = new MatchCommentary();
         var request = new TacticalPreparation();
         probe.Observe(early, 0, false, _ => true);

@@ -267,7 +267,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
             background = new MatchBackground(Path.Combine(directory, "background"),
                 new BackgroundSearchClient(speechHttp, usageLedger.BeginBackgroundSearch), Record);
         }
-        OpeningStageObserver.Install(EnterOpeningStage, Record);
+        OpeningStageObserver.Install(EnterOpeningStage, Record, DisableOpening);
         try { SaveLoadObserver.Install(savedCareer); }
         catch (Exception) { Record("无法监听读档状态，智能解说继续使用比赛画面。"); }
         var audioRoot = Path.Combine(directory, "audio");
@@ -1604,12 +1604,31 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
     [HideFromIl2Cpp]
     private void EnterOpeningStage(MatchPlaybackController controller, OpeningStage stage)
     {
-        if (controller == null || savedCareer.Pending) return;
-        var id = controller.Setup?.UniqueIds.matchUniqueId ?? 0;
+        if (savedCareer.Pending) return;
+        var id = controller?.Setup?.UniqueIds.matchUniqueId ?? 0;
+        if (id <= 0)
+        {
+            DisableOpening();
+            return;
+        }
         if (!openingStages.Enter(id, stage, controller.Pointer)) return;
         Record($"游戏开场阶段：场次 {id}，{stage}。");
         nextPoll = 0;
         if (stage != OpeningStage.Live || ReadFixtureId(out var active) != id || active?.Pointer != controller.Pointer) return;
+        CancelUnheardIntroduction();
+    }
+
+    [HideFromIl2Cpp]
+    private void DisableOpening()
+    {
+        openingStages.Disable();
+        CancelUnheardIntroduction();
+        Record("未能确认开场阶段，本次不再播赛前介绍。");
+    }
+
+    [HideFromIl2Cpp]
+    private void CancelUnheardIntroduction()
+    {
         tacticalPreparation.CancelIntroduction();
         if (liveSpeech is not { Cue.IsPrematch: true } audio) return;
         if (audio.Started) ObserveAudiblePlayback(Time.unscaledTime);
