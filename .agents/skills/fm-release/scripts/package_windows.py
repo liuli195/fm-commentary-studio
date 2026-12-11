@@ -116,7 +116,6 @@ def build(repo: Path, game_dir: Path, options: argparse.Namespace, source_info: 
         raise ValueError("引擎基础文件与官方 6000.3.18 压缩包校验值不符。")
     loader_config = check_defaults(game)
     verified_materials = read_materials(options.materials, options.fetch_materials, "loader-materials.json")
-    reader = read_materials(options.materials, options.fetch_materials, "save-reader-materials.json")
     subprocess.run([
         "dotnet", "build", str(game / "FmAiCommentary.Game.csproj"), "-c", "Release",
         "--no-incremental", f"-p:FM27GameDir={game_dir}", f"-p:Version={version}",
@@ -147,13 +146,6 @@ def build(repo: Path, game_dir: Path, options: argparse.Namespace, source_info: 
                 package.writestr(entry, upstream.read(entry))
             for name, path in project_files.items():
                 package.write(path, name)
-            reader_dir = f"{PLUGIN_DIR}/save-reader"
-            package.write(repo / "tools/read_history.py", f"{reader_dir}/read_history.py")
-            for data in reader.values():
-                with ZipFile(BytesIO(data)) as runtime:
-                    for entry in runtime.infolist():
-                        if not entry.is_dir():
-                            package.writestr(f"{reader_dir}/{entry.filename}", runtime.read(entry))
             package.writestr(UNITY_LIBS_ENTRY, unity_archive)
             for name, content in verified_materials.items():
                 package.writestr(f"ThirdParty/{name}", content)

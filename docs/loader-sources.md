@@ -24,6 +24,8 @@
 
 本次启动有一条游戏引擎接口库的注册报错。固定版本源码显示，这条日志来自查找游戏原生类型时找不到插件自己的程序文件。同一次启动随后明确记录了解说组件注册成功、加载器启动完成和插件识别存档。报错未阻止已经核实的加载与读档。 [查找类型的日志](https://github.com/BepInEx/Il2CppInterop/blob/dbda1cb353b0f4253345dc45136d170b9e50a5a0/Il2CppInterop.Runtime/IL2CPP.cs#L53-L62) · [组件注册成功的日志](https://github.com/BepInEx/Il2CppInterop/blob/dbda1cb353b0f4253345dc45136d170b9e50a5a0/Il2CppInterop.Runtime/Injection/ClassInjector.cs#L520-L527)
 
+当前包不含读档工具及其专用运行环境。下文的 89 条录音属于旧版验收记录，新版固定录音为 88 条。
+
 打底生成沿用第 03 票的实机空库记录：游戏自动生成 89 条、复用 0 条，89 个文件均可解码。第 03 票第二次启动和第 04 票离线比赛均确认复用了全部 89 条，第 04 票记录在线请求 0 次。第 05 票基于第 04 票最终提交打包，游戏插件只变更发布编译时的调试文件设置。首启检查沿用上述实机证据，整包播放仍可用已有录音进行零费用对照。 [空库生成](../myspec/changes/fm-ai-commentary-mvp/issues/03-names.md#L73) · [重启复用](../myspec/changes/fm-ai-commentary-mvp/issues/03-names.md#L92) · [第 04 票实机](../myspec/changes/fm-ai-commentary-mvp/issues/04-adaptive-library.md#L79)
 
 以下为旧版整包的历史试听记录。当前版本每次固定解说只选一条完整录音。旧版整包播放对照的本机材料已备齐。复制的 251 个录音文件逐个核对内容，正式读取代码成功读取 89 条打底，并用现有文件验证了 5 个球员名与射门台词的拼接。相隔 0.5 秒的同句被拦截，相隔 1.1 秒的同句可选用。个人音色设置和这些录音只用于本机离线对照，安装压缩包仍使用空白配置。
