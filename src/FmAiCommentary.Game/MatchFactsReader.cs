@@ -214,7 +214,7 @@ internal sealed class MatchFactsReader
         catch (Exception) { requestErrors++; }
     }
 
-    internal object Describe(string date, SeasonLine[] season)
+    internal object Describe(string date, SeasonLine[] season, GameMatch[] previous)
     {
         object Team(string side)
         {
@@ -236,7 +236,9 @@ internal sealed class MatchFactsReader
                 } : null,
             };
         }
-        return new { 本赛季各项赛事合计 = season, 球场 = Get("Stadium.Name"), 主队 = Team("HomeTeam."), 客队 = Team("AwayTeam.") };
+        var meetings = previous?.Select(game => new { 日期 = game.Fixture.Date, 主队 = game.Names.Home, 客队 = game.Names.Away,
+            赛事 = game.Names.Competition, 主队进球 = game.HomeGoals, 客队进球 = game.AwayGoals });
+        return new { 已完场交锋 = meetings, 本赛季各项赛事合计 = season, 球场 = Get("Stadium.Name"), 主队 = Team("HomeTeam."), 客队 = Team("AwayTeam.") };
     }
 
     internal void Reset()

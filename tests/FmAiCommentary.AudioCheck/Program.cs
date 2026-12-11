@@ -3149,6 +3149,7 @@ var lateMissReport = new MatchSnapshot(1006, 0, 0, MatchMode.Highlights, pairedM
 if (match.Observe(lateMissReport, 2, false, _ => true).Next != null)
     throw new InvalidDataException("A delayed second report replayed an already announced missed shot.");
 
+await GameDataCheck.Run();
 GamePlayerCheck.Run();
 await UsageCheck.Run();
 await ModelConnectionCheck.Run();
