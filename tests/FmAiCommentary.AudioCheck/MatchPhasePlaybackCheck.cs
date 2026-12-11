@@ -23,6 +23,24 @@ internal static class MatchPhasePlaybackCheck
 
         var early = new MatchSnapshot(0, 0, 0, MatchMode.Idle, Array.Empty<MatchSignal>()) { PreparingLineup = true };
         var show = new MatchSnapshot(0, 0, 0, MatchMode.Idle, Array.Empty<MatchSignal>(), lineupVisible: true);
+        var waitingOnly = new MatchCommentary();
+        var stages = new OpeningStages();
+        Check(stages.Enter(7, OpeningStage.WaitingForKickoff) && !stages.Enter(7, OpeningStage.Lineup) &&
+            stages.For(8) == OpeningStage.Unknown, "Ignore late stages and isolate fixtures.");
+        var waitingFrame = MatchReplayFrame.From(new MatchSnapshot(0, 0, 0, MatchMode.Idle, Array.Empty<MatchSignal>())
+            { Stage = stages.For(7), PreparingLineup = true }, true).ToSnapshot();
+        var pendingIntro = Introduction(waitingOnly);
+        Check(waitingOnly.Observe(waitingFrame, 1, false, _ => true, pendingIntro).Next == pendingIntro,
+            "The waiting-for-kickoff stage alone must open the introduction without a screen marker.");
+        stages.Enter(7, OpeningStage.Live);
+        var closed = new MatchSnapshot(0, 0, 0, MatchMode.Idle, Array.Empty<MatchSignal>())
+            { Stage = stages.For(7), PreparingLineup = true };
+        Check(!stages.Enter(7, OpeningStage.WaitingForKickoff) && !closed.BeforeOpening &&
+            !waitingOnly.CanPrepareIntroduction(closed) && !waitingOnly.TacticalContentApplies(pendingIntro, closed, 0),
+            "Live playback at clock zero must permanently retire an unspoken introduction.");
+        stages.Reset();
+        Check(stages.Enter(7, OpeningStage.Lineup) && !stages.Enter(7, OpeningStage.Lineup) &&
+            stages.Enter(7, OpeningStage.WaitingForKickoff), "A new load can show both teams and then wait.");
         var probe = new MatchCommentary();
         var request = new TacticalPreparation();
         probe.Observe(early, 0, false, _ => true);
@@ -30,7 +48,8 @@ internal static class MatchPhasePlaybackCheck
         Check(request.TryStartWriting(probe, early, 0, 0, (_, _, _, _) => System.Threading.Tasks.Task.FromResult(draft.LiveLine)),
             "Confirmed team sheet should start writing before lineup.");
         Check(probe.Observe(early, 1, false, _ => true, draft).Next == null &&
-            probe.Observe(show, 2, false, _ => true, draft).Next == draft, "Wait for lineup before speaking.");
+            probe.Observe(show, 1.5, true, _ => true).Next == null &&
+            probe.Observe(waitingFrame, 2, false, _ => true, draft).Next == draft, "Wait for lineup before speaking.");
         probe.MarkPlaybackStarted(draft, 2);
         Check(!probe.TacticalIntervalElapsed(3) && probe.Observe(show, 4, false, _ => true, draft).Next == null,
             "Prematch speech must consume the smart interval and cannot repeat.");

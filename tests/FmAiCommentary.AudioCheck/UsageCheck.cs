@@ -471,16 +471,10 @@ internal static class UsageCheck
             (await ledger.ReadAsync(0)).Input != 14) throw new Exception("开赛后只纳入本次赛前搜索，读档前取消的搜索只进总量。");
         ledger.ObserveMatch(50, 23000, 0, 0, MatchMode.Idle, false, true);
         ledger.ObserveLoadResult(true);
-        var reads = 0;
-        bool Visible() { reads++; return true; }
-        var (atLineup, beforeKickoff) = MatchCommentary.ReadLineupFrame(0, MatchMode.Idle, false, Visible);
         ledger.ObserveMatch(50, 0, 0, 0, MatchMode.Idle, false);
-        ledger.ObserveTeams(50, "甲", "乙", beforeKickoff);
-        if (!atLineup || reads != 1 || ledger.MatchForFixture(50) is not { } reserved || reserved == first.Id)
-            throw new Exception("读档重踢的零时刻阵容帧，应读取一次阵容并保留新场的搜索归属。");
-        if (MatchCommentary.ReadLineupFrame(0, MatchMode.Idle, true, Visible) != (true, false) ||
-            MatchCommentary.ReadLineupFrame(0, MatchMode.Replay, false, Visible) != (false, false) || reads != 2)
-            throw new Exception("开球或回放不能预留下一场，回放也无需读取阵容。");
+        ledger.ObserveTeams(50, "甲", "乙", OpeningStages.AllowsSpeech(OpeningStage.WaitingForKickoff));
+        if (ledger.MatchForFixture(50) is not { } reserved || reserved == first.Id)
+            throw new Exception("读档重踢的等待开球阶段应保留新场的搜索归属。");
         await Search(50);
         now = now.AddHours(1);
         ledger.ObserveMatch(50, 0, 0, 0, MatchMode.Highlights, true);

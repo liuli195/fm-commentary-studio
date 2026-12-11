@@ -223,9 +223,12 @@ internal sealed class MatchSnapshot
     internal IReadOnlyList<MatchSignal> Signals { get; }
     internal string Competition { get; }
     internal bool FastForwarding { get; init; }
-    internal bool LineupVisible { get; }
+    internal OpeningStage Stage { get; init; }
+    // Old replays only recorded the UI flag. New recordings retain the actual game stage.
+    private readonly bool legacyLineup;
+    internal bool LineupVisible => OpeningStages.AllowsSpeech(Stage) || Stage == OpeningStage.Unknown && legacyLineup;
     internal bool PreparingLineup { get; init; }
-    internal bool BeforeOpening => (PreparingLineup || LineupVisible) && Clock == 0 && HomeGoals == 0 &&
+    internal bool BeforeOpening => Stage != OpeningStage.Live && (PreparingLineup || LineupVisible) && Clock == 0 && HomeGoals == 0 &&
         AwayGoals == 0 && Mode == MatchMode.Idle && !AtFullTime &&
         !Signals.Any(signal => MatchSignal.IsOpeningKickoff(signal.Code, signal.Clock));
     internal bool TrophyShowing { get; }
@@ -260,7 +263,7 @@ internal sealed class MatchSnapshot
         Mode = mode;
         Signals = signals;
         Competition = competition;
-        LineupVisible = lineupVisible;
+        legacyLineup = lineupVisible;
         TrophyShowing = trophyShowing;
         Aggregate = aggregate;
         Weather = weather ?? "";
@@ -903,14 +906,6 @@ internal sealed class MatchCommentary
     internal static bool IsNewLiveOpening(int clock, int home, int away, MatchMode mode, int lastClock, bool wasReplay, bool finished) =>
         mode != MatchMode.Replay && clock is >= 0 and <= 60 && home == 0 && away == 0 && lastClock > 300 &&
         (!wasReplay || finished);
-
-    internal static bool CanStillBeAtLineup(int clock, MatchMode mode) => clock == 0 && mode == MatchMode.Idle;
-
-    internal static (bool AtLineup, bool BeforeKickoff) ReadLineupFrame(int clock, MatchMode mode, bool kickoff, Func<bool> readLineup)
-    {
-        var atLineup = CanStillBeAtLineup(clock, mode) && readLineup();
-        return (atLineup, atLineup && !kickoff);
-    }
 
     private IReadOnlyList<MatchSignal> SignalsWithConfirmedAggregate(MatchSnapshot frame)
     {

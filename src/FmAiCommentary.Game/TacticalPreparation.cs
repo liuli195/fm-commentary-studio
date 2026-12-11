@@ -36,6 +36,11 @@ internal sealed class TacticalPreparation
     internal Action<CommentaryCue, double?, string, string> ReportDiagnostic { get; set; }
     internal LiveSpeechAudio Speech { get; private set; }
 
+    internal void CancelIntroduction()
+    {
+        if (IsWriting && writingContext.Phase == "赛前") CancelWriting("正式开赛，撤下未播介绍");
+    }
+
     internal void InvalidateIntroduction() => introductionRequested = false;
 
     internal void OfferWhole() => wholeOffered = true;

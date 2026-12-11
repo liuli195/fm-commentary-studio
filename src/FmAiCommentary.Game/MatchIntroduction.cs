@@ -6,6 +6,27 @@ using System.Text.RegularExpressions;
 
 namespace FmAiCommentary;
 
+internal enum OpeningStage { Unknown, Lineup, WaitingForKickoff, Live }
+
+internal sealed class OpeningStages
+{
+    private readonly Dictionary<long, OpeningStage> stages = new();
+
+    internal OpeningStage For(long fixture) => stages.GetValueOrDefault(fixture);
+
+    internal bool Enter(long fixture, OpeningStage next)
+    {
+        if (fixture <= 0 || next <= For(fixture)) return false;
+        stages[fixture] = next;
+        return true;
+    }
+
+    internal void Reset() => stages.Clear();
+
+    internal static bool AllowsSpeech(OpeningStage stage) =>
+        stage is OpeningStage.Lineup or OpeningStage.WaitingForKickoff;
+}
+
 internal enum SuperCupKind { None, Uefa, DomesticSingleMatch, DomesticOther }
 
 internal static class MatchIntroduction

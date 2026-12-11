@@ -3968,9 +3968,7 @@ SentenceRepetitionCheck.Run();
 var tacticalCue = new CommentaryCue(CommentaryScene.TacticalAnalysis, "tactics", 110, 1);
 var streamedLine = new LiveLine("sample", "这段比赛节奏开始加快。", "跟随比赛节奏。", default,
     new SpokenLine("这段比赛节奏开始加快。"));
-if (!MatchCommentary.CanStillBeAtLineup(0, MatchMode.Idle) ||
-    MatchCommentary.CanStillBeAtLineup(0, MatchMode.Highlights))
-    throw new InvalidDataException("Once the first highlight begins, the lineup is over.");
+
 
 using (var response = new HeldSpeechResponse())
 using (var streamingHttp = new System.Net.Http.HttpClient(new TestHttpHandler(_ => System.Threading.Tasks.Task.FromResult(

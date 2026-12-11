@@ -185,10 +185,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
     private readonly RecentCommentary recentCommentary = new();
     private FMMatchUIComponent matchView;
     private bool competitionReadFailed;
-    private bool lineupVisible;
-    private float nextLineupScan;
-    private float nextLineupObjectScan;
-    private GameObject lineupObject;
+    private readonly OpeningStages openingStages = new();
     private float nextFixtureNameScan;
     private float nextRosterScan;
     private float nextTrophyScan;
@@ -270,6 +267,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
             background = new MatchBackground(Path.Combine(directory, "background"),
                 new BackgroundSearchClient(speechHttp, usageLedger.BeginBackgroundSearch), Record);
         }
+        OpeningStageObserver.Install(EnterOpeningStage, Record);
         try { SaveLoadObserver.Install(savedCareer); }
         catch (Exception) { Record("无法监听读档状态，智能解说继续使用比赛画面。"); }
         var audioRoot = Path.Combine(directory, "audio");
@@ -894,6 +892,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         if (observedSaveGeneration != savedCareer.Generation)
         {
             observedSaveGeneration = savedCareer.Generation;
+            openingStages.Reset();
             namesFixture = 0;
             ClearMatchPresentationData();
             commentary.Reset();
@@ -916,10 +915,6 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
                     break;
                 }
             }
-            lineupVisible = false;
-            nextLineupScan = 0;
-            lineupObject = null;
-            nextLineupObjectScan = 0;
             if (!commentaryEnabled && matchView == null) return;
             var observedFixture = ReadFixtureId(out var observedController);
             var closing = KeepClosingAcrossViewChange(observedFixture, observedController);
@@ -945,8 +940,8 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         var frame = matchView.m_currentMatchFrame;
         if (frame == null)
         {
-            bool? preMatchLineup = AtFullTime() ? null : ReadLineup(now);
-            CaptureUsageTeams(matchId, now, beforeKickoff: preMatchLineup == true);
+            var lineup = OpeningStages.AllowsSpeech(openingStages.For(matchId)) && !AtFullTime();
+            CaptureUsageTeams(matchId, now, beforeKickoff: lineup);
             if (matchId > 0 && !savedCareer.Pending && ReadGameState() == GameState.Match &&
                 ReadFinalScore() is { Clock: >= 22500 } final)
                 usageLedger.ConfirmFullTime(matchId, final.Home, final.Away);
@@ -956,7 +951,6 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
                 ObservePlayback(closing, now, keepTacticalTiming: false);
                 return;
             }
-            var lineup = preMatchLineup ?? ReadLineup(now);
             if (lineup || matchId > 0)
             {
                 var startsAgain = lineup && commentary.IsNewLiveOpening(0, 0, 0, MatchMode.Idle);
@@ -971,11 +965,11 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
             }
             if (lineup || matchId > 0 && lastLiveClock == 0 && !commentary.HasFinished && !AtFullTime())
             {
-                var ready = PrepareIntroduction(matchController, matchId);
+                var ready = openingStages.For(matchId) != OpeningStage.Live && PrepareIntroduction(matchController, matchId);
                 var competition = ReadCompetition();
-                ObservePlayback(new MatchSnapshot(0, 0, 0, MatchMode.Idle, Array.Empty<MatchSignal>(), competition, lineup,
+                ObservePlayback(new MatchSnapshot(0, 0, 0, MatchMode.Idle, Array.Empty<MatchSignal>(), competition,
                     aggregate: ReadAggregateScore(now, competition, (0, 0)), weather: ReadWeather())
-                    { Identity = ReadMatchIdentity(matchController), PreparingLineup = ready }, now);
+                    { Identity = ReadMatchIdentity(matchController), PreparingLineup = ready, Stage = openingStages.For(matchId) }, now);
             }
             else if (!IsOpeningIntroductionPlaying() && !KeepClosingAcrossViewChange(matchId, matchController) &&
                 !TryPlayClosingAfterViewChange(now, matchId, matchController) && !KeepSpeakingWithoutFrame(matchId, matchController, now))
@@ -998,8 +992,11 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         var kickoff = mode != MatchMode.Replay && frame.CurrentTimeSlice is >= 0 and <= 60 && HasOpeningKickoff(frame);
         var atFullTime = frame.CurrentTimeSlice >= 22500 && mode != MatchMode.Replay && AtFullTime();
         usageLedger.ObserveMatch(matchId, frame.CurrentTimeSlice, frame.HomeGoals, frame.AwayGoals, mode, kickoff, atFullTime);
-        var (atLineup, beforeKickoff) = MatchCommentary.ReadLineupFrame(frame.CurrentTimeSlice, mode, kickoff, () => ReadLineup(now));
-        if (mode != MatchMode.Replay) CaptureUsageTeams(matchId, now, beforeKickoff);
+        if (mode != MatchMode.Replay && (kickoff || frame.CurrentTimeSlice > 0))
+            EnterOpeningStage(matchController, OpeningStage.Live);
+        var stage = openingStages.For(matchId);
+        var atLineup = mode == MatchMode.Idle && OpeningStages.AllowsSpeech(stage);
+        if (mode != MatchMode.Replay) CaptureUsageTeams(matchId, now, atLineup);
         if (!commentaryEnabled) return;
         var gameSpeed = MathF.Round(frame.CurrentPlaybackSpeed, 2);
         var normalHighlightSpeed = mode == MatchMode.Highlights ? ReadNormalHighlightSpeed() : null;
@@ -1054,7 +1051,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         RecordFixture(matchId);
         playbackController = matchController?.Pointer ?? IntPtr.Zero;
         EnsureMatchBudget();
-        var preparing = frame.CurrentTimeSlice == 0 && mode == MatchMode.Idle && !kickoff &&
+        var preparing = stage != OpeningStage.Live && frame.CurrentTimeSlice == 0 && mode == MatchMode.Idle && !kickoff &&
             PrepareIntroduction(matchController, matchId);
         var signals = ReadSignals(frame, mode);
         foreach (var signal in signals)
@@ -1066,11 +1063,11 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         var leg = (frame.HomeGoals, frame.AwayGoals);
         var total = mode == MatchMode.Replay ? aggregateScore?.For(leg) : ReadAggregateScore(now, matchCompetition, leg);
         var snapshot = new MatchSnapshot(frame.CurrentTimeSlice, frame.HomeGoals, frame.AwayGoals, mode, signals, matchCompetition,
-            atLineup,
+            false,
             frame.CurrentTimeSlice >= 22000 && ReadTrophyCutscene(now),
             total,
             atLineup || preparing ? ReadWeather() : "",
-            needLeagueFixture ? ReadLeagueFixture() : null) { PreparingLineup = preparing, FastForwarding = fastForwarding && !atLineup && !preparing, Identity = ReadMatchIdentity(matchController), AtFullTime = atFullTime, AggregatePending = aggregateScore.HasValue && !total.HasValue };
+            needLeagueFixture ? ReadLeagueFixture() : null) { Stage = mode == MatchMode.Replay ? OpeningStage.Unknown : stage, PreparingLineup = preparing, FastForwarding = fastForwarding && !atLineup && !preparing, Identity = ReadMatchIdentity(matchController), AtFullTime = atFullTime, AggregatePending = aggregateScore.HasValue && !total.HasValue };
         if (tactics.Observe(snapshot))
         {
             DiscardUnplayedAnalysis();
@@ -1141,6 +1138,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
             commentary.ResetAfterExit(stillInMatch, () =>
             {
                 matchViewSeen = false;
+                openingStages.Reset();
                 voiceLock.ObserveMatch(0, startsAgain: true);
                 ClearMatchPresentationData(stopCurrentRecording: false);
             });
@@ -1604,58 +1602,19 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
     }
 
     [HideFromIl2Cpp]
-    private bool ReadLineup(float now)
+    private void EnterOpeningStage(MatchPlaybackController controller, OpeningStage stage)
     {
-        if (now < nextLineupScan)
-            return lineupVisible;
-        nextLineupScan = now + 1f;
-        var wasVisible = lineupVisible;
-        lineupVisible = false;
-        try
-        {
-            foreach (var document in Resources.FindObjectsOfTypeAll<UIDocument>())
-            {
-                if (document != null && document.gameObject.activeInHierarchy && HasLineup(document.rootVisualElement))
-                {
-                    lineupVisible = true;
-                    break;
-                }
-            }
-            if (!lineupVisible)
-            {
-                if (now >= nextLineupObjectScan)
-                {
-                    nextLineupObjectScan = now + 5f;
-                    lineupObject = Resources.FindObjectsOfTypeAll<GameObject>()
-                        .FirstOrDefault(gameObject => gameObject != null && gameObject.activeInHierarchy &&
-                            (MatchIntroduction.IsLineupMarker(gameObject.name) ||
-                             gameObject.GetComponents<Component>().Any(component => component != null &&
-                                 MatchIntroduction.IsLineupMarker(component.GetType().Name))));
-                }
-                lineupVisible = lineupObject != null && lineupObject.activeInHierarchy;
-            }
-            if (lineupVisible && !wasVisible)
-                Record("已识别赛前阵容画面。");
-        }
-        catch (Exception)
-        {
-            // The clock-based opening remains available if the game UI cannot be read.
-            nextLineupScan = now + 5f;
-        }
-        return lineupVisible;
-    }
-
-    [HideFromIl2Cpp]
-    private static bool HasLineup(VisualElement element)
-    {
-        if (element == null)
-            return false;
-        if (MatchIntroduction.IsLineupMarker(element.name) || MatchIntroduction.IsLineupMarker(element.GetType().Name))
-            return true;
-        for (var index = 0; index < element.childCount; index++)
-            if (HasLineup(element.ElementAt(index)))
-                return true;
-        return false;
+        if (controller == null || savedCareer.Pending) return;
+        var id = controller.Setup?.UniqueIds.matchUniqueId ?? 0;
+        if (!openingStages.Enter(id, stage)) return;
+        Record($"游戏开场阶段：场次 {id}，{stage}。");
+        nextPoll = 0;
+        if (stage != OpeningStage.Live || ReadFixtureId(out _) != id) return;
+        tacticalPreparation.CancelIntroduction();
+        if (liveSpeech is not { Cue.IsPrematch: true } audio) return;
+        if (audio.Started) ObserveAudiblePlayback(Time.unscaledTime);
+        if (!audio.Started || audibleSample.HasValue)
+            SkipLiveSpeech("正式开赛前介绍尚未出声");
     }
 
     [HideFromIl2Cpp]
@@ -1890,6 +1849,11 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
 
         if (audio.Cue.IsPrematch)
         {
+            if (!OpeningStages.AllowsSpeech(openingStages.For(ReadFixtureId(out _))))
+            {
+                SkipLiveSpeech("未处于赛前介绍阶段");
+                return;
+            }
             var verified = PrepareMatchNames(now, beforeStart: true, force: true);
             if (liveSpeech != audio) return;
             if (!verified || !MatchPlayer.ConfirmedLineup(roster))
@@ -3050,6 +3014,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
     private void OnDestroy()
     {
         SettingsHotkey.Instance.Detach();
+        OpeningStageObserver.Detach();
         SaveLoadObserver.Detach();
         matchFacts.Reset();
         matchDate.Reset();
