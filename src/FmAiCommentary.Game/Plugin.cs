@@ -1614,7 +1614,14 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         if (!openingStages.Enter(id, stage, controller.Pointer)) return;
         Record($"游戏开场阶段：场次 {id}，{stage}。");
         nextPoll = 0;
-        if (stage != OpeningStage.Live || ReadFixtureId(out var active) != id || active?.Pointer != controller.Pointer) return;
+        if (stage != OpeningStage.Live) return;
+        var currentId = ReadFixtureId(out var active);
+        if (currentId <= 0)
+        {
+            if (liveSpeech?.Cue.IsPrematch == true || tacticalPreparation.IsWriting) DisableOpening();
+            return;
+        }
+        if (currentId != id || active?.Pointer != controller.Pointer) return;
         CancelUnheardIntroduction();
     }
 
