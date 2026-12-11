@@ -275,7 +275,7 @@ internal sealed class TacticalCommentary
             赛前资料 = prematch ? new
             {
                 首发名单 = players.Where(player => player.Starter).Select(player =>
-                    new { 球队 = player.Side, 球员 = player.Name, 当场队长 = player.Captain }),
+                    new { 球队 = player.Side, 球员编号 = player.Id, 球员 = player.Name, 当场队长 = player.Captain }),
                 天气 = frame.Weather,
                 决赛 = frame.IsFinal ? "决赛" : null,
                 比赛背景 = prematchFacts,

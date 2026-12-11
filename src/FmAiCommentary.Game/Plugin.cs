@@ -2266,26 +2266,41 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         try
         {
             var bindings = WorldBindings();
-            if (bindings == null) return;
+            if (bindings == null)
+            {
+                ReportUpcoming("提交前球员资料：未找到唯一的游戏读取来源。");
+                return;
+            }
             upcoming.ObserveUpcoming(bindings, this);
             var data = upcoming.Snapshot();
             earlyStats = data.Fixture.Valid ? data : null;
             var report = $"提交前球员资料：{data.Fixture}，{upcoming.Counts(data)}。";
-            if (report != lastUpcomingReport) Record(report);
-            lastUpcomingReport = report;
+            ReportUpcoming(report);
         }
-        catch (Exception) { ClearUpcoming(); nextUpcoming = now + 5; }
+        catch (Exception e)
+        {
+            ClearUpcoming();
+            nextUpcoming = now + 5;
+            ReportUpcoming($"提交前球员资料读取失败：{e.GetType().Name}。");
+        }
+    }
+
+    [HideFromIl2Cpp]
+    private void ReportUpcoming(string report)
+    {
+        if (report != lastUpcomingReport) Record(report);
+        lastUpcomingReport = report;
     }
 
     [HideFromIl2Cpp]
     private object DescribePrematch()
     {
         var data = matchFacts.Snapshot(matchDate.Date);
-        var count = data.Select(roster, earlyStats).Length;
+        var season = data.Select(roster, earlyStats);
         var reason = earlyStats == null ? "没有提前取得资料" :
             earlyStats.Fixture != data.Fixture ? "场次不符，忽略提前资料" : "已核对提前资料";
-        Record($"赛前写词：{matchFacts.Counts(data)}，{reason}，按双方及最终名单匹配并提交 {count}/{roster.Length} 人。");
-        return matchFacts.Describe(matchDate.Date, roster, earlyStats);
+        Record($"赛前写词：{matchFacts.Counts(data)}，{reason}，按双方及最终名单匹配并提交 {season.Length}/{roster.Length} 人。");
+        return matchFacts.Describe(matchDate.Date, season);
     }
 
     [HideFromIl2Cpp]

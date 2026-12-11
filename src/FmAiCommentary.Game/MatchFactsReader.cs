@@ -84,6 +84,8 @@ internal sealed class MatchFactsReader
     }
 
     internal string Counts(SquadSnapshot data) =>
+        $"统计全空 {data.Players.Count(p => !p.HasData)} 人，部分缺失 {data.Players.Count(p => p.HasData && (p.Appearances == null || p.Starts == null || p.Goals == null || p.Assists == null || p.AverageRating == null))} 人，" +
+        $"重复编号 {data.Players.GroupBy(p => p.PlayerId).Count(g => g.Count() > 1)} 个，" +
         $"请求 {people.Count} 人，编号返回 {data.Players.Length} 人，统计返回 {data.Players.Count(p => p.HasData)} 人" +
         (!data.Fixture.Valid ? "，比赛日期或双方及赛事编号不全" : data.Players.Length == 0 ? "，未取得匹配编号" : "");
     private int generation;
@@ -210,7 +212,7 @@ internal sealed class MatchFactsReader
         catch (Exception) { /* Some game editions expose fewer fields. */ }
     }
 
-    internal object Describe(string date, IReadOnlyList<MatchPlayer> roster, SquadSnapshot early)
+    internal object Describe(string date, SeasonLine[] season)
     {
         object Team(string side)
         {
@@ -232,7 +234,7 @@ internal sealed class MatchFactsReader
                 } : null,
             };
         }
-        return new { 本赛季各项赛事合计 = History(date, roster, early)?.Season, 球场 = Get("Stadium.Name"), 主队 = Team("HomeTeam."), 客队 = Team("AwayTeam.") };
+        return new { 本赛季各项赛事合计 = season, 球场 = Get("Stadium.Name"), 主队 = Team("HomeTeam."), 客队 = Team("AwayTeam.") };
     }
 
     internal void Reset()

@@ -162,10 +162,12 @@ internal static class TacticalFollowUpCheck
             saved.For("2027-02-03", Array.Empty<MatchPlayer>()).Length == 0 &&
             saved.For("2027-02-03", new[] { new MatchPlayer(81, "Home", "林海") }).Length == 0,
             "Missing date, rewind, duplicate IDs, empty roster and another identity must omit saved history.");
+        var introductions = 0;
         using var introHttp = new HttpClient(new TestHttpHandler(async request =>
         {
             using var json = System.Text.Json.JsonDocument.Parse(await request.Content.ReadAsStringAsync());
             var prompt = string.Join("", json.RootElement.GetProperty("messages").EnumerateArray().Select(m => m.GetProperty("content").GetString()));
+            introductions++;
             Check(prompt.EndsWith("【本次写词任务】\n请写一段本场比赛的赛前介绍，赛前介绍解说侧重比赛背景和首发看点。") && prompt.Split("首发看点").Length == 2 && prompt.Contains("首发名单") &&
                 prompt.Contains("最多 60") && prompt.Contains("自选解说风格"), "Prematch writing must share the configured style and limit.");
             return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(System.Text.Json.JsonSerializer.Serialize(new { choices = new[] { new { message = new {
@@ -185,11 +187,27 @@ internal static class TacticalFollowUpCheck
         }));
         var model = new ModelChoice("test", "test", System.Text.Json.Nodes.JsonNode.Parse("""{"endpoint":"https://example.invalid","model":"test"}""").AsObject());
         var writing = new TacticalCommentary();
+        var sameName = new[] { new MatchPlayer(42, "Home", "林海") { Starter = true, Captain = true },
+            new MatchPlayer(73, "Home", "林海") };
+        var totals = new[] { new SeasonLine(42, 1775, 14, 10, 6, 5, 7.88m) };
         await writing.WriteAsync(new TextModelClient(introHttp), model, Frame(0), "赛前", new FixtureDisplayNames("主队", "客队", "联赛"),
-            names, style: "自选解说风格", maxCharacters: 120);
+            sameName, style: "自选解说风格", maxCharacters: 120, prematchFacts: new { 本赛季各项赛事合计 = totals },
+            reportWritingInput: (facts, _) =>
+            {
+                var intro = facts["赛前资料"];
+                var starter = intro["首发名单"].AsArray().Single();
+                Check(starter["球员编号"].GetValue<int>() == 42 && starter["当场队长"].GetValue<bool>() &&
+                    intro["比赛背景"]["本赛季各项赛事合计"][0]["Goals"].GetValue<int>() == 6,
+                    "The starting captain must be distinguishable from a substitute with the same name.");
+            });
+        Check(introductions == 1, "No duplicate request for player statistics.");
         var segmented = new ModelChoice("test", "test", System.Text.Json.Nodes.JsonNode.Parse("""{"endpoint":"https://api.deepseek.com/chat/completions","model":"deepseek-flash"}""").AsObject());
         await writing.WriteAsync(new TextModelClient(introHttp), segmented, Frame(0), "赛前", new FixtureDisplayNames("主队", "客队", "联赛"),
-            names, style: "自选解说风格", maxCharacters: 120);
+            new[] { sameName[0] with { Starter = false, Captain = false }, sameName[1] with { Starter = true, Captain = true } },
+            style: "自选解说风格", maxCharacters: 120, reportWritingInput: (facts, _) =>
+                Check(facts["赛前资料"]["首发名单"][0]["球员编号"].GetValue<int>() == 73 &&
+                    facts["赛前资料"]["比赛背景"] == null, "A changed captain must not inherit missing facts."));
+        Check(introductions == 2, "Missing statistics must not cause another request.");
         var generated = await writing.WriteAsync(new TextModelClient(writerHttp), model, source, "上半场", null, names,
             highlight: offered, matchDate: "2027-02-03", materials: new(saved.For("2027-02-03", names), Array.Empty<BackgroundFact>()));
         Check(generated?.Text == text, "Saved history should be playable using the original slot.");
