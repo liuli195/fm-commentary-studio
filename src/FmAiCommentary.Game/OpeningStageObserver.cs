@@ -11,19 +11,21 @@ internal static class OpeningStageObserver
 
     internal static void Install(Action<MatchPlaybackController, OpeningStage> observe, Action<string> log)
     {
-        receive = observe;
-        Connect(typeof(TeamLineupState), nameof(Lineup));
-        Connect(typeof(KickOffState), nameof(Waiting));
-        Connect(typeof(LiveMatchPlaybackState), nameof(Live));
+        receive = null;
+        if (Connect(typeof(LiveMatchPlaybackState), nameof(Live)) &&
+            Connect(typeof(TeamLineupState), nameof(Lineup)) &&
+            Connect(typeof(KickOffState), nameof(Waiting)))
+            receive = observe;
 
-        void Connect(Type type, string handler)
+        bool Connect(Type type, string handler)
         {
             try
             {
                 Hooks.Patch(AccessTools.DeclaredMethod(type, "OnStateEnter"),
                     postfix: new HarmonyMethod(typeof(OpeningStageObserver), handler));
+                return true;
             }
-            catch (Exception e) { log($"无法监听开场阶段 {type.Name}，{e.GetType().Name}。"); }
+            catch (Exception e) { log($"无法监听开场阶段 {type.Name}，{e.GetType().Name}。"); return false; }
         }
     }
 

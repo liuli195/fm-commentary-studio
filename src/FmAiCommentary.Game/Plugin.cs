@@ -940,7 +940,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         var frame = matchView.m_currentMatchFrame;
         if (frame == null)
         {
-            var lineup = OpeningStages.AllowsSpeech(openingStages.For(matchId)) && !AtFullTime();
+            var lineup = OpeningStages.AllowsSpeech(openingStages.For(matchId, matchController?.Pointer ?? IntPtr.Zero)) && !AtFullTime();
             CaptureUsageTeams(matchId, now, beforeKickoff: lineup);
             if (matchId > 0 && !savedCareer.Pending && ReadGameState() == GameState.Match &&
                 ReadFinalScore() is { Clock: >= 22500 } final)
@@ -965,11 +965,11 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
             }
             if (lineup || matchId > 0 && lastLiveClock == 0 && !commentary.HasFinished && !AtFullTime())
             {
-                var ready = openingStages.For(matchId) != OpeningStage.Live && PrepareIntroduction(matchController, matchId);
+                var ready = openingStages.For(matchId, matchController?.Pointer ?? IntPtr.Zero) != OpeningStage.Live && PrepareIntroduction(matchController, matchId);
                 var competition = ReadCompetition();
                 ObservePlayback(new MatchSnapshot(0, 0, 0, MatchMode.Idle, Array.Empty<MatchSignal>(), competition,
                     aggregate: ReadAggregateScore(now, competition, (0, 0)), weather: ReadWeather())
-                    { Identity = ReadMatchIdentity(matchController), PreparingLineup = ready, Stage = openingStages.For(matchId) }, now);
+                    { Identity = ReadMatchIdentity(matchController), PreparingLineup = ready, Stage = openingStages.For(matchId, matchController?.Pointer ?? IntPtr.Zero) }, now);
             }
             else if (!IsOpeningIntroductionPlaying() && !KeepClosingAcrossViewChange(matchId, matchController) &&
                 !TryPlayClosingAfterViewChange(now, matchId, matchController) && !KeepSpeakingWithoutFrame(matchId, matchController, now))
@@ -994,7 +994,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         usageLedger.ObserveMatch(matchId, frame.CurrentTimeSlice, frame.HomeGoals, frame.AwayGoals, mode, kickoff, atFullTime);
         if (mode != MatchMode.Replay && (kickoff || frame.CurrentTimeSlice > 0))
             EnterOpeningStage(matchController, OpeningStage.Live);
-        var stage = openingStages.For(matchId);
+        var stage = openingStages.For(matchId, matchController?.Pointer ?? IntPtr.Zero);
         var atLineup = mode == MatchMode.Idle && OpeningStages.AllowsSpeech(stage);
         if (mode != MatchMode.Replay) CaptureUsageTeams(matchId, now, atLineup);
         if (!commentaryEnabled) return;
@@ -1606,14 +1606,14 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
     {
         if (controller == null || savedCareer.Pending) return;
         var id = controller.Setup?.UniqueIds.matchUniqueId ?? 0;
-        if (!openingStages.Enter(id, stage)) return;
+        if (!openingStages.Enter(id, stage, controller.Pointer)) return;
         Record($"游戏开场阶段：场次 {id}，{stage}。");
         nextPoll = 0;
-        if (stage != OpeningStage.Live || ReadFixtureId(out _) != id) return;
+        if (stage != OpeningStage.Live || ReadFixtureId(out var active) != id || active?.Pointer != controller.Pointer) return;
         tacticalPreparation.CancelIntroduction();
         if (liveSpeech is not { Cue.IsPrematch: true } audio) return;
         if (audio.Started) ObserveAudiblePlayback(Time.unscaledTime);
-        if (!audio.Started || audibleSample.HasValue)
+        if (!audio.Audible)
             SkipLiveSpeech("正式开赛前介绍尚未出声");
     }
 
@@ -1849,7 +1849,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
 
         if (audio.Cue.IsPrematch)
         {
-            if (!OpeningStages.AllowsSpeech(openingStages.For(ReadFixtureId(out _))))
+            if (!OpeningStages.AllowsSpeech(openingStages.For(ReadFixtureId(out var active), active?.Pointer ?? IntPtr.Zero)))
             {
                 SkipLiveSpeech("未处于赛前介绍阶段");
                 return;
@@ -1911,6 +1911,13 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
                 ? "超过接话窗口" : "游戏未能开播");
             return;
         }
+        if (audio.Cue.IsPrematch) return;
+        RegisterLivePlayback(audio, now);
+    }
+
+    [HideFromIl2Cpp]
+    private void RegisterLivePlayback(LiveSpeechAudio audio, float now)
+    {
         tactics.MarkSpoken(audio.Line);
         repetition.Played("live/tactics", audio.Line.Id, audio.Line.Speech);
         CommitStartedPlayback(audio.Cue, audio.Line.Speech, now, true);

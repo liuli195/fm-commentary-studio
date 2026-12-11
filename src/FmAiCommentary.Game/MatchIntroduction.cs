@@ -10,14 +10,14 @@ internal enum OpeningStage { Unknown, Lineup, WaitingForKickoff, Live }
 
 internal sealed class OpeningStages
 {
-    private readonly Dictionary<long, OpeningStage> stages = new();
+    private readonly Dictionary<(long Fixture, IntPtr Source), OpeningStage> stages = new();
 
-    internal OpeningStage For(long fixture) => stages.GetValueOrDefault(fixture);
+    internal OpeningStage For(long fixture, IntPtr source = default) => stages.GetValueOrDefault((fixture, source));
 
-    internal bool Enter(long fixture, OpeningStage next)
+    internal bool Enter(long fixture, OpeningStage next, IntPtr source = default)
     {
-        if (fixture <= 0 || next <= For(fixture)) return false;
-        stages[fixture] = next;
+        if (fixture <= 0 || next <= For(fixture, source)) return false;
+        stages[(fixture, source)] = next;
         return true;
     }
 

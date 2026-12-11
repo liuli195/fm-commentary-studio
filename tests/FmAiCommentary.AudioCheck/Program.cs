@@ -4003,6 +4003,9 @@ using (var liveAudio = new LiveSpeechAudio(new DoubaoSpeechClient(streamingHttp)
     if (!liveAudio.Ready)
         throw new InvalidDataException("A complete short statement must be allowed to start without waiting for 800 ms of speech.");
     liveAudio.SkipLeadingSilence();
+    liveAudio.Started = true;
+    if (liveAudio.ObserveFirstSound(0) || !liveAudio.ObserveFirstSound(1) || liveAudio.ObserveFirstSound(2))
+        throw new InvalidDataException("Only the first crossing of an audible sample counts as spoken.");
     var firstBlock = new float[LiveSpeechAudio.StartupBufferSamples];
     liveAudio.Read(firstBlock);
     if (!firstBlock.Take(partialOpeningSamples).All(sample => sample == (short)0x0808 / 32768f) ||

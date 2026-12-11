@@ -41,6 +41,9 @@ internal static class MatchPhasePlaybackCheck
         stages.Reset();
         Check(stages.Enter(7, OpeningStage.Lineup) && !stages.Enter(7, OpeningStage.Lineup) &&
             stages.Enter(7, OpeningStage.WaitingForKickoff), "A new load can show both teams and then wait.");
+        stages.Enter(7, OpeningStage.Live, new IntPtr(1));
+        Check(stages.For(7, new IntPtr(2)) == OpeningStage.Unknown &&
+            stages.Enter(7, OpeningStage.Lineup, new IntPtr(2)), "An old controller cannot close or permit the reloaded fixture.");
         var probe = new MatchCommentary();
         var request = new TacticalPreparation();
         probe.Observe(early, 0, false, _ => true);
