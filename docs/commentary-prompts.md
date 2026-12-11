@@ -151,7 +151,7 @@
 
 【输出规范】
 
-正文最多100个计费字符（常用汉字算两个，标点算一个）。无需播报时，text 填「无」。
+正文最多 50 个字符，汉字、数字、字母、空格和标点各算 1 个。无需播报时，text 填「无」。
 
 只返回一个 JSON 对象，包含 text、direction、parameters 和 canDeferAcrossHighlight。对象外不加说明或代码框。
 

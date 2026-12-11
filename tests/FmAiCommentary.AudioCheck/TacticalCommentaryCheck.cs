@@ -545,11 +545,13 @@ internal static class TacticalCommentaryCheck
                 foreach (var length in sendLimit == 120 ? new[] { 131, 121, 120 } : new[] { sendLimit + 1, sendLimit })
                 {
                     var text = new string('球', (length - 1) / 2) + (length % 2 == 0 ? "！！" : "。");
+                    var writingRequests = 0;
                     var responseText = new TaskCompletionSource<string>();
                     using var textHttp = new HttpClient(new TestHttpHandler(async request =>
                     {
                         using var json = System.Text.Json.JsonDocument.Parse(await request.Content.ReadAsStringAsync());
                         var prompt = json.RootElement.GetProperty("messages")[0].GetProperty("content").GetString();
+                        writingRequests++;
                         if (!prompt.Contains($"正文最多 {promptLimit} 个字符，汉字、数字、字母、空格和标点各算 1 个。", StringComparison.Ordinal))
                             throw new InvalidOperationException("The tactical writing prompt must use half of the configured length, rounding down.");
                         var jsonReply = System.Text.Json.JsonSerializer.Serialize(
@@ -595,7 +597,7 @@ internal static class TacticalCommentaryCheck
                     using var audio = preparation.DetachSpeech();
                     if (audio != null)
                         await audio.Response;
-                    if (speechRequests != (length == sendLimit ? 1 : 0) || (length > sendLimit && budget.Used != 0))
+                    if (writingRequests != 1 || speechRequests != (length == sendLimit ? 1 : 0) || (length > sendLimit && budget.Used != 0))
                         throw new InvalidDataException("The tactical limit must decide whether the full sentence reaches speech and uses budget.");
                 }
             }
