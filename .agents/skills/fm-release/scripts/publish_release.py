@@ -1,6 +1,7 @@
 """Verify a built player package, upload a draft, or publish the verified draft."""
 
 import argparse
+import hashlib
 import json
 import re
 import subprocess
@@ -30,7 +31,9 @@ def verify(repo: Path, asset: Path, accepted_hash: str) -> dict:
         raise ValueError("安装包与构建记录或验收校验值不一致。")
     with ZipFile(asset) as archive:
         names = archive.namelist()
+        manifest = json.loads(Path(__file__).with_name("loader-materials.json").read_text(encoding="utf-8"))
         required = {
+            "BepInEx/config/BepInEx.cfg", *(f"ThirdParty/{name}" for name in manifest),
             "winhttp.dll", "doorstop_config.ini", "BepInEx/core/BepInEx.Core.dll", UNITY_LIBS_ENTRY,
             "FM-AI-Commentary-Install.md", "FM-AI-Commentary-LICENSE.txt", "ThirdParty/SOURCES.md",
             f"{PLUGIN_DIR}/FmAiCommentary.dll", f"{PLUGIN_DIR}/FmAiCommentary.deps.json",
@@ -39,10 +42,14 @@ def verify(repo: Path, asset: Path, accepted_hash: str) -> dict:
             raise ValueError("安装包缺少必需文件。")
         if len({name.casefold() for name in names}) != len(names) or archive.testzip():
             raise ValueError("安装包含重名文件或文件损坏。")
+        for name, origin in manifest.items():
+            if hashlib.sha256(archive.read(f"ThirdParty/{name}")).hexdigest() != origin["sha256"]:
+                raise ValueError(f"第三方材料校验不符：{name}")
         for name in names:
             path = name.replace("\\", "/").casefold()
-            if ("save-reader" in path.split("/") or ".." in path.split("/")
-                    or path.split("/")[-1] in {"read_history.py", "python.exe", "python314.dll", "python314.zip"}
+            parts = path.split("/")
+            if ("save-reader" in parts or ".." in parts
+                    or parts[-1] in {"read_history.py", "python.exe", "python314.dll", "python314.zip"}
                     or (path.startswith(f"{PLUGIN_DIR}/".casefold()) and name not in required)):
                 raise ValueError("安装包含未经允许的解说目录文件。")
     return record

@@ -1,3 +1,4 @@
+import hashlib
 import json
 import sys
 import unittest
@@ -37,6 +38,9 @@ class ReleaseSkillTests(unittest.TestCase):
                     release.UNITY_LIBS_ENTRY, "FM-AI-Commentary-Install.md", "FM-AI-Commentary-LICENSE.txt",
                     "ThirdParty/SOURCES.md", f"{plugin}/FmAiCommentary.dll", f"{plugin}/FmAiCommentary.deps.json"]
 
+        required += ["BepInEx/config/BepInEx.cfg", "ThirdParty/example-LICENSE.txt"]
+        manifest = {"example-LICENSE.txt": {"sha256": hashlib.sha256(b"sample").hexdigest()}}
+
         def verify(names):
             data = BytesIO()
             with ZipFile(data, "w") as archive:
@@ -45,12 +49,16 @@ class ReleaseSkillTests(unittest.TestCase):
             with (patch.object(release, "release_version", return_value="1.0.0"),
                   patch.object(release, "git", return_value="abc"),
                   patch.object(release, "digest", return_value="123"),
-                  patch.object(Path, "read_text", return_value=json.dumps(receipt)),
+                  patch.object(Path, "read_text", autospec=True, side_effect=lambda path, **kw:
+                               json.dumps(manifest if path.name == "loader-materials.json" else receipt)),
                   patch.object(release, "ZipFile", return_value=ZipFile(data))):
                 return release.verify(repo, asset, "123")
 
         self.assertEqual(verify(required), receipt)
-        for names in (required[1:], required + ["read_history.py"], required + [f"{plugin}/save-reader/python.exe"],
+        for names in (required[:-1], required[:-2] + required[-1:], required[1:], required + ["read_history.py"], required + [f"{plugin}/save-reader/python.exe"],
                       required + [r"Extra\SAVE-READER\read_history.py"], required + [f"{plugin}/other.dll"]):
             with self.assertRaises(ValueError):
                 verify(names)
+        manifest["example-LICENSE.txt"]["sha256"] = "incorrect"
+        with self.assertRaises(ValueError):
+            verify(required)
