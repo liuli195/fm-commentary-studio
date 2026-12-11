@@ -304,7 +304,7 @@ internal sealed class TacticalCommentary
         reportWritingInput?.Invoke(JsonNode.Parse(evidence), background);
         var cacheable = TextModelClient.UsesDeepSeekFlashCache(model?.Model, model?.Endpoint, model?.ApiType);
         var requestEvidence = highlight.HasValue || cacheable ? JsonNode.Parse(evidence).AsObject() : null;
-        var task = prematch ? "\n\n【本次写词任务】\n请写一段本场比赛的赛前介绍，赛前介绍解说侧重比赛背景和首发看点。" : WritingTask(highlight?.OriginalText, highlight.HasValue, background != null);
+        var task = prematch ? "\n\n【本次写词任务】\n请写一段本场比赛的赛前介绍，先点明赛事和对阵双方，像电视直播那样讲出一个值得期待的看点。可以从球队近况、双方交锋或首发球员的赛季表现中自由选择一个切入点。只用资料中能核实的事实，数字要准确，不要罗列人名。" : WritingTask(highlight?.OriginalText, highlight.HasValue, background != null);
         if (highlight is { } confirmed)
         {
             requestEvidence["本次确认镜头"].AsObject().Remove("原播报");

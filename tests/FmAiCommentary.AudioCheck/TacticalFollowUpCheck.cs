@@ -168,7 +168,7 @@ internal static class TacticalFollowUpCheck
             using var json = System.Text.Json.JsonDocument.Parse(await request.Content.ReadAsStringAsync());
             var prompt = string.Join("", json.RootElement.GetProperty("messages").EnumerateArray().Select(m => m.GetProperty("content").GetString()));
             introductions++;
-            Check(prompt.EndsWith("【本次写词任务】\n请写一段本场比赛的赛前介绍，赛前介绍解说侧重比赛背景和首发看点。") && prompt.Split("首发看点").Length == 2 && prompt.Contains("首发名单") &&
+            Check(prompt.EndsWith("【本次写词任务】\n请写一段本场比赛的赛前介绍，先点明赛事和对阵双方，像电视直播那样讲出一个值得期待的看点。可以从球队近况、双方交锋或首发球员的赛季表现中自由选择一个切入点。只用资料中能核实的事实，数字要准确，不要罗列人名。") && prompt.Split("请写一段本场比赛的赛前介绍").Length == 2 && !prompt.Contains("赛前介绍解说侧重") && prompt.Contains("首发名单") &&
                 prompt.Contains("最多 60") && prompt.Contains("自选解说风格"), "Prematch writing must share the configured style and limit.");
             return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(System.Text.Json.JsonSerializer.Serialize(new { choices = new[] { new { message = new {
                 content = System.Text.Json.JsonSerializer.Serialize(new { text = "无", direction = "自然", parameters = new { } }) } } } })) };
