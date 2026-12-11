@@ -84,11 +84,12 @@ internal sealed class MatchFactsReader
     }
 
     internal string Counts(SquadSnapshot data) =>
-        $"统计全空 {data.Players.Count(p => !p.HasData)} 人，部分缺失 {data.Players.Count(p => p.HasData && (p.Appearances == null || p.Starts == null || p.Goals == null || p.Assists == null || p.AverageRating == null))} 人，" +
+        $"订阅 {subscriptions.Count + teamListeners.Values.Sum(set => set.Count)} 项，回调 {responses} 次，请求失败 {requestErrors} 项，读取异常 {readErrors} 次，统计全空 {data.Players.Count(p => !p.HasData)} 人，部分缺失 {data.Players.Count(p => p.HasData && (p.Appearances == null || p.Starts == null || p.Goals == null || p.Assists == null || p.AverageRating == null))} 人，" +
         $"重复编号 {data.Players.GroupBy(p => p.PlayerId).Count(g => g.Count() > 1)} 个，" +
         $"请求 {people.Count} 人，编号返回 {data.Players.Length} 人，统计返回 {data.Players.Count(p => p.HasData)} 人" +
         (!data.Fixture.Valid ? "，比赛日期或双方及赛事编号不全" : data.Players.Length == 0 ? "，未取得匹配编号" : "");
     private int generation;
+    private int requestErrors, readErrors, responses;
 
     internal FixtureDisplayNames? Names =>
         Get("MatchHomeTeamName") is { } home && Get("MatchAwayTeamName") is { } away &&
@@ -204,12 +205,13 @@ internal sealed class MatchFactsReader
             Bindings.ValueChangedCallback callback = (Action<Bindings.Key, TypedValue>)((_, value) =>
             {
                 if (generation != scope) return;
+                responses++;
                 try { apply(value); }
-                catch (Exception) { /* An unavailable optional field can be omitted. */ }
+                catch (Exception) { readErrors++; }
             });
             (side == null ? subscriptions : teamListeners[side]).Add((BindingUtils.Request(bindings, source, path, owner, callback), callback));
         }
-        catch (Exception) { /* Some game editions expose fewer fields. */ }
+        catch (Exception) { requestErrors++; }
     }
 
     internal object Describe(string date, SeasonLine[] season)
@@ -240,6 +242,7 @@ internal sealed class MatchFactsReader
     internal void Reset()
     {
         generation++;
+        requestErrors = readErrors = responses = 0;
         fixture = 0;
         world = IntPtr.Zero;
         changed = false;

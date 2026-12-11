@@ -1416,8 +1416,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
                     if (topic is { } item)
                         Record($"智能解说写词：精彩镜头，事件 {item.Cue.SignalIndex}，比赛时刻 {item.Cue.Clock}");
                     var scope = backgroundScope;
-                    var materials = background == null ? null :
-                        tactics.BackgroundAtOpening(background, scope, snapshot, topic?.Cue, phase, roster, scope?.Saved);
+                    var materials = tactics.BackgroundAtOpening(background, scope, snapshot, topic?.Cue, phase, roster, scope?.Saved);
                     Record($"智能解说写词资料：比赛时刻 {snapshot.Clock}，可选背景 {materials?.Render(configuration.MatchBackgroundMaxCharacters).EnumerateRunes().Count() ?? 0} 字。");
                     var limit = configuration.TacticalAnalysisMaxCharacters;
                     void ReportLength(string text, string result)
@@ -2279,7 +2278,8 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         }
         catch (Exception e)
         {
-            ClearUpcoming();
+            upcoming.Reset();
+            earlyStats = null;
             nextUpcoming = now + 5;
             ReportUpcoming($"提交前球员资料读取失败：{e.GetType().Name}。");
         }

@@ -224,6 +224,7 @@ internal sealed class TacticalCommentary
     internal MatchBackgroundMaterials BackgroundAtOpening(MatchBackground background, BackgroundScope scope, MatchSnapshot frame,
         CommentaryCue highlight, string phase, IReadOnlyList<MatchPlayer> players, SavedMatchHistory saved)
     {
+        if (background == null) return null;
         if (frame.Mode == MatchMode.Replay || frame.FastForwarding || highlight != null && !MatchCommentary.IsConfirmedHighlight(highlight))
             return background.ForWriting(scope, 0);
         var observed = observations.Values.Concat(frame.Signals).Where(s =>

@@ -47,6 +47,20 @@ internal static class MatchPhasePlaybackCheck
         stages.Disable();
         Check(!OpeningStages.AllowsSpeech(stages.For(7)) && !stages.Enter(8, OpeningStage.Lineup),
             "A broken stage callback must also revoke existing approval.");
+        var lateMatch = new MatchCommentary();
+        lateMatch.Observe(early, 0, false, _ => true);
+        var latePreparation = new TacticalPreparation();
+        var lateRoster = new[] { new MatchPlayer(42, "Home", "林海") };
+        var empty = new SquadSnapshot(new GameFixture("2026-11-27", 1775, 1708, 67), Array.Empty<SeasonLine>());
+        Check(new TacticalCommentary().BackgroundAtOpening(null, null, early, null, "赛前", lateRoster, null) == null &&
+            empty.Select(lateRoster, null).Length == 0, "Disabled background uses no external library.");
+        Check(latePreparation.TryStartWriting(lateMatch, early, 0, 0, (_, _) => System.Threading.Tasks.Task.FromResult<LiveLine>(null)),
+            "Do not wait for statistics.");
+        latePreparation.AdvanceWriting(lateMatch, early, 1, 0, _ => throw new Exception(), e => throw e);
+        var received = empty with { Players = new[] { new SeasonLine(42, 1775, 14, 10, 6, 5, null) } };
+        Check(received.Select(lateRoster, null).Length == 1 &&
+            !latePreparation.TryStartWriting(lateMatch, early, 2, 1, (_, _) => throw new Exception("Duplicate writing")),
+            "Late statistics must not trigger another introduction.");
         var probe = new MatchCommentary();
         var request = new TacticalPreparation();
         probe.Observe(early, 0, false, _ => true);
