@@ -90,12 +90,14 @@ internal static class VoiceLibraryReuse
             var drafts = new StarterDrafts(root, key);
             var signature = StarterDrafts.VoiceSignature(voice.VoiceSignature, key);
             var legacy = StarterDrafts.LegacyVoiceKey(voice.VoiceSignature, effectiveStyle);
-            var knownSupplements = cache.ReadKnownSupplements(signature);
+            var knownSupplements = cache.ReadKnownSupplements(signature).Where(item => !MatchIntroduction.IsLineupScene(item.Line.Scene)).ToArray();
             var generatedPath = Path.Combine(directory, AdditionalDrafts);
             var generated = File.Exists(generatedPath) ? Read<BaseVoiceLine[]>(generatedPath) : Array.Empty<BaseVoiceLine>();
             if (generated == null) continue;
             var additional = metadata?.Additional ?? generated.Select(line =>
                 new RebuildRecording(line, knownSupplements.Any(item => item.Line == line && item.ReplacesStarter))).ToArray();
+            generated = generated.Where(line => !MatchIntroduction.IsLineupScene(line.Scene)).ToArray();
+            additional = additional.Where(item => !MatchIntroduction.IsLineupScene(item.Line.Scene)).ToArray();
             if (generated.Length > additional.Length) continue;
             var expected = generated.Concat(knownSupplements.Select(item => item.Line)).Distinct().ToArray();
             var indexed = cache.ReusableRebuildSupplements(signature, expected);

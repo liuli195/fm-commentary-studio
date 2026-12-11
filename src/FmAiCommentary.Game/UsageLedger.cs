@@ -324,6 +324,7 @@ internal sealed class UsageLedger
             {
                 SpeechPurpose.ConnectionTest or SpeechPurpose.Starter => null,
                 SpeechPurpose.Adaptive => usage.MatchId,
+                SpeechPurpose.Streaming => usage.MatchId ?? RequestMatch,
                 _ => RequestMatch,
             };
             entry = new(usage.RequestId, clock(), owner, "voice", null, null, usage.Characters, usage.Model);

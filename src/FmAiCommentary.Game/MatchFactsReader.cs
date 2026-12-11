@@ -49,7 +49,7 @@ internal sealed class MatchFactsReader
                 values.Remove(path);
                 if (value == null || value.IsNull) return;
                 var text = path.EndsWith(".FixtureDate", StringComparison.Ordinal)
-                    ? FM.GamePlugin.GameDate.ToDateTime(value.Get().Unbox<FM.GamePlugin.GameDate>()).ToString("yyyy-MM-dd")
+                    ? GameDay(value)
                     : value.AsString();
                 if (text == null) return;
                 var clean = FixtureDisplayNames.ReadName(Regex.Replace(text, @"\x01[^\x02]*\x02", "").Replace("\u0001", ""));
@@ -57,6 +57,12 @@ internal sealed class MatchFactsReader
             });
         }
         catch (Exception) { Reset(); }
+    }
+
+    private static string GameDay(TypedValue value)
+    {
+        var day = FM.GamePlugin.GameDate.ToDateTime(value.Get().Unbox<FM.GamePlugin.GameDate>());
+        return SavedMatchHistory.CalendarDate(day.Year, day.Month, day.Day);
     }
 
     private void Bind(Bindings bindings, TypedValue source, string path, Il2CppSystem.Object owner, Action<TypedValue> apply)

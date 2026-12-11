@@ -462,11 +462,12 @@ internal static class UsageCheck
         await Search(50);
         ledger.ObserveLoadResult(true);
         ledger.ObserveTeams(50, "甲", "乙");
+        ledger.BeginSpeech(new(Guid.NewGuid(), SpeechPurpose.Streaming, 13, Model: "intro", MatchId: ledger.MatchForFixture(50)))();
         await Search(50);
         if ((await ledger.ReadMatchesAsync()).Matches.Length != 0) throw new Exception("赛前搜索不能提前算开场。");
         ledger.ObserveMatch(50, 0, 0, 0, MatchMode.Highlights, true);
         var first = (await ledger.ReadMatchesAsync()).Matches.Single();
-        if (first.Opponents != "甲 对 乙" || first.Models is not [{ Input: 7, Requests: 1 }] ||
+        if (first.Opponents != "甲 对 乙" || first.Models.Length != 2 || !first.Models.Any(m => m.Input == 7 && m.Requests == 1) || !first.Models.Any(m => m.Voice == 13) ||
             (await ledger.ReadAsync(0)).Input != 14) throw new Exception("开赛后只纳入本次赛前搜索，读档前取消的搜索只进总量。");
         ledger.ObserveMatch(50, 23000, 0, 0, MatchMode.Idle, false, true);
         ledger.ObserveLoadResult(true);
@@ -484,7 +485,7 @@ internal static class UsageCheck
         now = now.AddHours(1);
         ledger.ObserveMatch(50, 0, 0, 0, MatchMode.Highlights, true);
         var again = (await ledger.ReadMatchesAsync()).Matches;
-        if (again.Length != 2 || again[0].Id == first.Id || again.Any(m => m.Models is not [{ Input: 7, Requests: 1 }]))
+        if (again.Length != 2 || again[0].Id == first.Id || again.Any(m => !m.Models.Any(row => row.Input == 7 && row.Requests == 1)) || again[0].Models.Any(m => m.Voice > 0))
             throw new Exception("重踢前的搜索须与上一次进场分开。");
 
         ledger.ObserveExit(true, false);

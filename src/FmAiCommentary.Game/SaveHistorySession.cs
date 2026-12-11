@@ -157,7 +157,6 @@ internal sealed class SaveHistorySession
 
     internal void Loading(string identity, bool currentlyInWorld)
     {
-        Generation++;
         saving = null;
         selected = SaveFileVersion.Read(identity);
         pending = true;

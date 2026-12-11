@@ -247,7 +247,7 @@ internal sealed class TacticalCommentary
         int? maxCharacters = null, string matchDate = null,
         MatchBackgroundMaterials materials = null, Func<string> explainCancellation = null, Func<bool> finishSentRequest = null,
         int? backgroundMaxCharacters = null, Action<JsonNode, string> reportWritingInput = null,
-        Action<string, string> reportRejectedText = null, object prematchFacts = null)
+        Action<string, string> reportRejectedText = null, object prematchFacts = null, Guid? usageMatch = null)
     {
         var characterLimit = maxCharacters ?? PluginConfiguration.DefaultTacticalAnalysisMaxCharacters;
         var prematch = phase == "赛前";
@@ -321,7 +321,7 @@ internal sealed class TacticalCommentary
             promptRoster ?? playerRows, playerRows, task) : null;
         if (!cacheable)
             prompt += task;
-        var output = await writer.WriteAsync(model, prompt, cancellation, explainCancellation: explainCancellation,
+        var output = await writer.WriteAsync(model, prompt, cancellation, matchId: usageMatch, explainCancellation: explainCancellation,
             finishSentRequest: finishSentRequest, promptParts: promptParts).ConfigureAwait(false);
         BaseVoiceLine draft;
         bool canDeferAcrossHighlight;
