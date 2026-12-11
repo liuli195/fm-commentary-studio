@@ -303,7 +303,7 @@ internal sealed class TacticalCommentary
         reportWritingInput?.Invoke(JsonNode.Parse(evidence), background);
         var cacheable = TextModelClient.UsesDeepSeekFlashCache(model?.Model, model?.Endpoint, model?.ApiType);
         var requestEvidence = highlight.HasValue || cacheable ? JsonNode.Parse(evidence).AsObject() : null;
-        var task = prematch ? "\n\n【本次写词任务】\n请写一段本场比赛的赛前介绍。" : WritingTask(highlight?.OriginalText, highlight.HasValue, background != null);
+        var task = prematch ? "\n\n【本次写词任务】\n请写一段本场比赛的赛前介绍，赛前介绍解说侧重比赛背景和首发看点。" : WritingTask(highlight?.OriginalText, highlight.HasValue, background != null);
         if (highlight is { } confirmed)
         {
             requestEvidence["本次确认镜头"].AsObject().Remove("原播报");
@@ -315,7 +315,7 @@ internal sealed class TacticalCommentary
             }
         }
         var prompt = FormatWritingPrompt(style, cacheable ? null : requestEvidence?.ToJsonString(readably) ?? evidence,
-            background, characterLimit, highlight.HasValue, prematch);
+            background, characterLimit, highlight.HasValue);
         if (cacheable && playerRows.Length > 0) promptRoster ??= playerRows;
         var promptParts = cacheable ? CacheablePrompt(prompt, requestEvidence, background, frame.Clock,
             promptRoster ?? playerRows, playerRows, task) : null;
@@ -363,11 +363,10 @@ internal sealed class TacticalCommentary
         return "\n\n【本次写词任务】\n" + task;
     }
 
-    private static string FormatWritingPrompt(string style, string evidence, string background, int characterLimit, bool followUp, bool prematch)
+    private static string FormatWritingPrompt(string style, string evidence, string background, int characterLimit, bool followUp)
     {
         var withBackground = background != null;
         var sceneInstructions = "【场景描述】\n\n你是这场比赛的中文直播解说员，按照上面的风格自然地解说比赛。" +
-            (prematch ? "赛前解说侧重比赛背景和首发看点。" : "") +
             (followUp && evidence != null || !withBackground
                 ? "根据已确认的本场画面、统计和已播内容解说。\n"
                 : "当场上发生的事自然带出一段相关背景时，就顺势讲出来；其他时候按场面解说。讲什么、怎么讲，由你决定。\n") +
@@ -376,8 +375,8 @@ internal sealed class TacticalCommentary
             "原播报和近期已开播固定解说是听众刚听到的上文。" +
             (withBackground ? "旧事说清是此前发生的；以游戏比赛日期为准，晚于比赛的现实事件不能当成已发生，网页发布日期不能代替事件日期。提到数字时沿用资料里的日期和统计范围；存档数字不随着本场进球自行加减。" : "") +
             "没有新内容时留白。";
-        var promptCharacterLimit = characterLimit * 95L / 100;
-        var delivery = $"解说台词最多 {promptCharacterLimit} 个英文字符，标点符号算一个英文字符，1个汉字算2个英文字符。" +
+        var promptCharacterLimit = characterLimit / 2;
+        var delivery = $"正文最多 {promptCharacterLimit} 个字符，汉字、数字、字母、空格和标点各算 1 个。" +
             "无需播报时，text 填「无」。";
         return AdaptiveLineWriter.FormatPrompt(style,
             evidence == null ? sceneInstructions : sceneInstructions + "\n\n" + evidence + background, delivery, tactical: true);

@@ -1412,17 +1412,28 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
                     var materials = background == null ? null :
                         tactics.BackgroundAtOpening(background, scope, snapshot, topic?.Cue, phase, roster, scope?.Saved);
                     Record($"智能解说写词资料：比赛时刻 {snapshot.Clock}，可选背景 {materials?.Render(configuration.MatchBackgroundMaxCharacters).EnumerateRunes().Count() ?? 0} 字。");
+                    var limit = configuration.TacticalAnalysisMaxCharacters;
+                    void ReportLength(string text, string result)
+                    {
+                        var normalized = AdaptiveLineWriter.NormalizeDraftText(text ?? "");
+                        Record($"智能解说长度：提示 {limit / 2}，正文 {normalized.Length}，计费 {DoubaoSpeechClient.EstimateBillableCharacters(normalized)}，上限 {limit}，{result}。");
+                    }
                     var draft = await tactics.WriteAsync(adaptiveWriter, writer, snapshot, phase, fixtureText, roster,
-                        token, configuration.CommentaryStyle, topic, configuration.TacticalAnalysisMaxCharacters,
+                        token, configuration.CommentaryStyle, topic, limit,
                         matchDate.Date, materials, explainCancellation, finishSentRequest, configuration.MatchBackgroundMaxCharacters,
                         (facts, context) => playbackLog.EnqueueEvidence(diagnosticMatch,
                             now, "writing-input", new { cue = writingCue.DiagnosticId, facts, context }),
-                        (text, reason) => PlaybackTimeline.RecordWritingRejection(playbackLog,
-                            diagnosticMatch, writingCue.DiagnosticId,
-                            now + elapsed.Elapsed.TotalSeconds, text, reason),
+                        (text, reason) =>
+                        {
+                            ReportLength(text, reason);
+                            PlaybackTimeline.RecordWritingRejection(playbackLog,
+                                diagnosticMatch, writingCue.DiagnosticId,
+                                now + elapsed.Elapsed.TotalSeconds, text, reason);
+                        },
                         prematchFacts: phase == "赛前" ? matchFacts.Describe(matchDate.Date, roster) : null,
                         usageMatch: phase == "赛前" ? usageLedger.MatchForFixture(voiceLock.MatchId) : null)
                         .ConfigureAwait(false);
+                    if (draft != null) ReportLength(draft.Text, "通过");
                     playbackLog.EnqueueEvidence(diagnosticMatch, now + elapsed.Elapsed.TotalSeconds,
                         "writing-return", new { cue = writingCue.DiagnosticId, text = draft?.Text,
                             line = draft?.Id, delivery = draft?.Delivery, canDefer = draft?.CanDeferAcrossHighlight });

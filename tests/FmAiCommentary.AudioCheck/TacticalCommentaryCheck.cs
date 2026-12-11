@@ -69,7 +69,7 @@ internal static class TacticalCommentaryCheck
                 highlight.HasValue && prompt.Split(original, StringSplitOptions.None).Length != 2)
                 throw new InvalidDataException("Both requests must use the agreed task, with the fixed line appearing only in the highlight task.");
             var output = prompt[rulesAt..taskAt];
-            if (!output.Contains("解说台词最多 95 个英文字符，标点符号算一个英文字符，1个汉字算2个英文字符。") ||
+            if (!output.Contains("正文最多 50 个字符，汉字、数字、字母、空格和标点各算 1 个。") ||
                 !output.Contains("text：") || !output.Contains("direction：") ||
                 !output.Contains("parameters：") || !output.Contains("canDeferAcrossHighlight：") || output.Contains("backgroundIds") ||
                 output.Contains("统计") || output.Contains("镜头或走势") || output.Contains("风格") || output.Contains("只用有依据") ||
@@ -534,15 +534,15 @@ internal static class TacticalCommentaryCheck
             var nonRound = PluginConfiguration.Load(path);
             foreach (var (configuration, expectedLimit, promptLimit, sendLimit) in new[]
             {
-                (legacy, 100, 95, 100), (local, 120, 114, 120), (local, 120, 114, 116), (nonRound, 119, 113, 119),
-                (configured, 182, 172, 182), (shorter, 24, 22, 24), (configured, 182, 172, 24),
+                (legacy, 100, 50, 100), (local, 120, 60, 120), (local, 120, 60, 116), (nonRound, 119, 59, 119),
+                (configured, 182, 91, 182), (shorter, 24, 12, 24), (configured, 182, 91, 24),
             })
             {
                 var preparation = new TacticalPreparation();
                 var match = new MatchCommentary();
                 var frame = new MatchSnapshot(1500, 0, 0, MatchMode.Highlights, Array.Empty<MatchSignal>());
                 match.Observe(frame, 1, false, _ => true);
-                foreach (var length in new[] { sendLimit + 1, sendLimit })
+                foreach (var length in sendLimit == 120 ? new[] { 131, 121, 120 } : new[] { sendLimit + 1, sendLimit })
                 {
                     var text = new string('球', (length - 1) / 2) + (length % 2 == 0 ? "！！" : "。");
                     var responseText = new TaskCompletionSource<string>();
@@ -550,8 +550,8 @@ internal static class TacticalCommentaryCheck
                     {
                         using var json = System.Text.Json.JsonDocument.Parse(await request.Content.ReadAsStringAsync());
                         var prompt = json.RootElement.GetProperty("messages")[0].GetProperty("content").GetString();
-                        if (!prompt.Contains($"解说台词最多 {promptLimit} 个英文字符，标点符号算一个英文字符，1个汉字算2个英文字符。", StringComparison.Ordinal))
-                            throw new InvalidOperationException("The tactical writing prompt must reserve five percent of the configured length, rounding down.");
+                        if (!prompt.Contains($"正文最多 {promptLimit} 个字符，汉字、数字、字母、空格和标点各算 1 个。", StringComparison.Ordinal))
+                            throw new InvalidOperationException("The tactical writing prompt must use half of the configured length, rounding down.");
                         var jsonReply = System.Text.Json.JsonSerializer.Serialize(
                             new { choices = new[] { new { message = new { content = Reply(await responseText.Task) } } } });
                         return new HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = new StringContent(jsonReply) };

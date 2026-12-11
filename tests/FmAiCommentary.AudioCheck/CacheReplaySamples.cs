@@ -101,7 +101,7 @@ internal static class CacheReplaySamples
             Check(before[^1].Contains("{\"对应事件时间刻\":2550,\"对应事件时间\":\"10:12\",\"台词\":\"固定录音样例。\"}") &&
                 before[^1].Contains("{\"时间刻\":2600,\"比赛时间\":\"10:24\",\"台词\":\"智能实播样例。\"}"),
                 $"{format}: distinguish the fixed clip's event time from the latest live observation at commentary playback.");
-            Check(before[0].Contains("【输出规范】\n\n解说台词最多 95 个英文字符，标点符号算一个英文字符，1个汉字算2个英文字符。") &&
+            Check(before[0].Contains("【输出规范】\n\n正文最多 50 个字符，汉字、数字、字母、空格和标点各算 1 个。") &&
                 !after[^1].Contains("解说台词最多"),
                 $"{format}: state the converted limit in ordinary characters in the shared output rules.");
             Check(before[1] == after[1] && before[1].Contains("陈澄") && !before[1].Contains("峰林竞技") &&
