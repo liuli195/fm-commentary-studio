@@ -259,9 +259,13 @@ internal static class BackgroundGapCheck
         var session = new SaveHistorySession();
         session.Loading(false);
         session.Observe(true, false);
+        var pending = new BackgroundRosterWait();
+        Check(pending.Wait(scope, 10) && pending.Wait(scope, 11) && !pending.Wait(scope, 13) &&
+            pending.Wait(scope with { FixtureId = 101 }, 14), "Allow delayed game callbacks once per fixture.");
         var original = scope with { Career = session.Generation.ToString() };
-        var initial = new BackgroundLibrary(new() { ["old"] = oldGame with { Career = original.Career } }, new());
+        var initial = new BackgroundLibrary(new() { ["old"] = oldGame with { Career = original.MatchKey } }, new());
         Check(initial.Relevant(original).Length == 1, "Current game facts must be available.");
+        Check(!initial.Relevant(original with { FixtureId = 101 }).Any(), "Same career leaked into another fixture.");
         session.Loading(true);
         session.Failed();
         Check(session.Generation.ToString() == original.Career, "Failed loads must retain the current match.");

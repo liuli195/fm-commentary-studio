@@ -148,6 +148,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
     private readonly MatchDateReader matchDate = new();
     private MatchBackground background;
     private BackgroundScope backgroundScope;
+    private readonly BackgroundRosterWait backgroundWait = new();
     private readonly string backgroundSession = Guid.NewGuid().ToString("N");
     private long observedSaveGeneration;
     private float nextMatchContextRead;
@@ -2248,9 +2249,12 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         if (background == null) return;
         try
         {
-            if (ReadFixtureId(out _) is > 0 and var id && matchController != null)
+            var id = ReadFixtureId(out _);
+            if (id > 0 && matchController != null)
                 matchFacts.Observe(matchController, id, this);
             backgroundScope = CreateBackgroundScope();
+            if (!backgroundScope.WaitingForRoster && backgroundWait.Wait(backgroundScope, now))
+                backgroundScope = backgroundScope with { WaitingForRoster = true };
             background.Prepare(backgroundScope, configuration?.BackgroundSearch);
         }
         catch (Exception)

@@ -44,6 +44,23 @@ internal sealed record MatchBackgroundMaterials(SavedMatchFact[] Saved, Backgrou
     }
 }
 
+// Only optional search waits for game callbacks. Missing fields cannot block it indefinitely.
+internal sealed class BackgroundRosterWait
+{
+    private string match;
+    private float deadline;
+
+    internal bool Wait(BackgroundScope scope, float now)
+    {
+        if (match != scope.MatchKey)
+        {
+            match = scope.MatchKey;
+            deadline = now + 3f;
+        }
+        return now < deadline;
+    }
+}
+
 internal sealed record BackgroundScope(string Date, BackgroundSubject[] Subjects)
 {
     internal Guid? UsageMatchId { get; init; }

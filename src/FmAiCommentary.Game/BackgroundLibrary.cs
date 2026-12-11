@@ -123,7 +123,7 @@ internal sealed record BackgroundLibrary(Dictionary<string, LibraryEntry> Entrie
                 }
             }
             if (objects.TryGetValue(entry.Kind, out var keys) && keys.Contains(entry.Subject) &&
-                (entry.Source == "game" ? entry.Career == scope.Career : entry.Kind != "player" ||
+                (entry.Source == "game" ? entry.Career == scope.MatchKey : entry.Kind != "player" ||
                 scope.Roster.Any(p => p.KnownRealPlayer && p.Id.ToString() == entry.Subject))) relevant.Add(entry);
         }
         return relevant.ToArray();
@@ -196,7 +196,7 @@ internal sealed record BackgroundLibrary(Dictionary<string, LibraryEntry> Entrie
             entries[id] = new(id, kind, row.Subject, row.Text, row.Source,
                 game ? null : row.Title ?? (sameWebSource ? existing.Title : null), game ? null : row.Url, null,
                 game ? scope.Saved.SavedDate : null, null, null,
-                game ? null : row.Freshness ?? (sameWebSource ? existing.Freshness : null) ?? "recent", now, now, game ? scope.Career : null)
+                game ? null : row.Freshness ?? (sameWebSource ? existing.Freshness : null) ?? "recent", now, now, game ? scope.MatchKey : null)
                 { Topic = row.Topic };
         }
 
