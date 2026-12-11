@@ -1400,6 +1400,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
             cue => PrepareTacticalSpeech(cue, voice, now),
             error => Record($"智能解说写词失败：{TextFailureForDiagnostics(error)}"),
             maxCharacters: configuration.TacticalAnalysisMaxCharacters);
+        if (phase == "赛前" && !MatchPlayer.ConfirmedLineup(roster)) return;
         if (configuration.SelectedTextModel is { } writer &&
             tacticalPreparation.TryStartWriting(commentary, snapshot, now, input.StatisticsRevision,
                 async (writingCue, topic, token, explainCancellation, finishSentRequest) =>
@@ -1880,10 +1881,9 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
 
         if (audio.Cue.IsPrematch)
         {
-            nextRosterScan = 0;
-            PrepareMatchNames(now, beforeStart: true);
+            var verified = PrepareMatchNames(now, beforeStart: true, force: true);
             if (liveSpeech != audio) return;
-            if (nextRosterScan == 0 || !MatchPlayer.ConfirmedLineup(roster))
+            if (!verified || !MatchPlayer.ConfirmedLineup(roster))
             {
                 SkipLiveSpeech("赛前名单无法复核");
                 return;
@@ -2299,14 +2299,15 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
     }
 
     [HideFromIl2Cpp]
-    private void PrepareMatchNames(float now, bool beforeStart)
+    private bool PrepareMatchNames(float now, bool beforeStart, bool force = false)
     {
+        var scanned = false;
         try
         {
             var setup = matchView?.m_controller?.Setup;
             if (setup == null)
-                return;
-            if (now >= nextRosterScan && setup.Entities is { } entities)
+                return false;
+            if ((force || now >= nextRosterScan) && setup.Entities is { } entities)
             {
                 var players = new List<MatchPlayer>();
                 for (var i = 0; i < entities.Length; i++)
@@ -2334,6 +2335,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
                     if (additions.Length > 0)
                         roster = MatchPlayer.UpdateRoster(roster, additions);
                 }
+                scanned = true;
                 nextRosterScan = now + 1f;
             }
             if (string.IsNullOrWhiteSpace(fixtureText?.Competition) && now >= nextFixtureNameScan)
@@ -2349,6 +2351,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         {
             // Game screens and match resources may not finish loading together.
         }
+        return scanned;
     }
 
     [HideFromIl2Cpp]

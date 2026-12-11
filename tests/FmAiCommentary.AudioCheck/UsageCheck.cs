@@ -581,6 +581,11 @@ internal static class UsageCheck
 
     private static async Task CheckLoadNotifications(string directory, DateTime now)
     {
+        var sheet = Enumerable.Range(1, 22).Select(i => new MatchPlayer(i, i <= 11 ? "Home" : "Away", i.ToString()) { Starter = true }).ToArray();
+        var partial = sheet.Skip(1).ToArray();
+        if (!MatchPlayer.ConfirmedLineup(sheet) || MatchPlayer.ConfirmedLineup(partial) ||
+            !MatchPlayer.ConfirmedLineup(partial.Append(sheet[0] with { Id = 30 }).ToArray()))
+            throw new Exception("缺少首发时应暂停取材，补齐后可重新准备。");
         var history = new SaveHistorySession();
         var ledger = new UsageLedger(directory, () => now);
         history.LoadResult += ledger.ObserveLoadResult;
