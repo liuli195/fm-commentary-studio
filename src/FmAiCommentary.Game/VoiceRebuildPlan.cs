@@ -142,6 +142,11 @@ internal static class VoiceRebuildRun
         ModelChoice voice, Func<AdaptiveWritingTask[], CancellationToken, Task<BaseVoiceLine[][]>> write,
         Func<BaseVoiceLine, CancellationToken, Task<byte[]>> synthesize, CancellationToken token)
     {
+        plan = plan with
+        {
+            Additional = plan.Additional.Where(item => !MatchIntroduction.IsLineupScene(item.Line.Scene)).ToArray(),
+            Repair = plan.Repair?.Where(item => !MatchIntroduction.IsLineupScene(item.Line.Scene)).ToArray(),
+        };
         VoiceLibraryReuse.Remember(starterDirectory, plan.Key, plan.Style, plan.Additional);
         var drafts = new StarterDrafts(starterDirectory, plan.Key);
         var signature = StarterDrafts.VoiceSignature(voice.VoiceSignature, plan.Key);
@@ -165,6 +170,7 @@ internal static class VoiceRebuildRun
 
         var file = Path.Combine(starterDirectory, plan.Key, "rebuild-additional.json");
         var additional = File.Exists(file) ? JsonSerializer.Deserialize<List<BaseVoiceLine>>(File.ReadAllBytes(file)) : new();
+        additional?.RemoveAll(line => MatchIntroduction.IsLineupScene(line.Scene));
         if (additional == null || additional.Count > plan.Additional.Length) throw new InvalidDataException("重录文稿记录无效。");
         while (additional.Count < plan.Additional.Length)
         {

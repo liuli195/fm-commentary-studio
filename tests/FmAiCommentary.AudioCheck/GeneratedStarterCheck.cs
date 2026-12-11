@@ -91,11 +91,11 @@ internal static class GeneratedStarterCheck
 
             while ((active = drafts.Next()).Length > 0 && requestCount < 20)
                 drafts.Publish(active, await AdaptiveLineWriter.WriteAsync(client, writer, active, default, style: style));
-            if (drafts.Words != 89 || drafts.Ordinary.Any(line => line.Position == "shot") || drafts.Next().Length != 0 ||
+            if (drafts.Ordinary.Any(line => MatchIntroduction.IsLineupScene(line.Scene)) || drafts.Words != 88 || drafts.Ordinary.Any(line => line.Position == "shot") || drafts.Next().Length != 0 ||
                 drafts.Ordinary.Sum(line => line.Text.Length) > 2000)
                 throw new InvalidDataException("The generated library must satisfy the fixed starter quota and character limit.");
             var finalAudio = await audioCache.PrepareAsync("voice-a", drafts.Ordinary, Synthesize);
-            if (finalAudio.Ready != 89 || audioCalls != 89)
+            if (finalAudio.Ready != 88 || audioCalls != 88)
                 throw new InvalidDataException("Only ordinary starter lines should submit speech requests, once per missing recording.");
             var catalogue = audioCache.ReadAvailable("voice-a", drafts.Ordinary);
             var held = new CommentaryCue(CommentaryScene.HeldSave, "EventGoalkeeperHeld", 100, 1);
@@ -143,20 +143,20 @@ internal static class GeneratedStarterCheck
             var originalHashes = Directory.GetFiles(audioFolder, "*.wav").ToDictionary(path => path,
                 path => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(path))));
             active = upgrade.Next();
-            if (originalHashes.Count != 89 || active.Length != 1 || active[0].Position != RecordingCatalog.GeneralSavePosition)
+            if (originalHashes.Count != 88 || active.Length != 1 || active[0].Position != RecordingCatalog.GeneralSavePosition)
                 throw new InvalidDataException("The upgrade must only ask for the new general save.");
             upgrade.Publish(active, await AdaptiveLineWriter.WriteAsync(client, writer, active, default, style: style));
             audioCalls = 0;
             var upgraded = await audioCache.PrepareAsync(upgradeSignature, upgrade.Ordinary, Synthesize);
-            if (upgraded.Ready != 89 || audioCalls != 1 || originalHashes.Any(pair =>
+            if (upgraded.Ready != 88 || audioCalls != 1 || originalHashes.Any(pair =>
                 Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(pair.Key))) != pair.Value))
-                throw new InvalidDataException("Upgrade must generate one recording and preserve all 89 existing wave files.");
+                throw new InvalidDataException("Upgrade must generate one recording and preserve all 88 existing wave files.");
             audioCalls = 0;
             var reloadedUpgrade = new StarterDrafts(scratch.FullName, upgradeKey);
             var reused = await audioCache.PrepareAsync(upgradeSignature, reloadedUpgrade.Ordinary, Synthesize);
-            if (Directory.GetFiles(audioFolder, "*.wav").Length != 90 || reused.Ready != 89 || audioCalls != 0 ||
+            if (Directory.GetFiles(audioFolder, "*.wav").Length != 89 || reused.Ready != 88 || audioCalls != 0 ||
                 reloadedUpgrade.Next().Length != 0)
-                throw new InvalidDataException("A complete ninety-file library must reopen all active starters without any new requests.");
+                throw new InvalidDataException("A complete upgraded library must reopen all active starters without any new requests.");
             var oldDraftPath = Path.Combine(scratch.FullName, key, "live.json");
             if (File.Exists(oldDraftPath))
                 throw new InvalidDataException("Fresh installations only persist fixed starter drafts.");
@@ -172,8 +172,8 @@ internal static class GeneratedStarterCheck
                 File.WriteAllBytes(Path.Combine(legacyRoot, position.LegacyFile), clip);
             audioCache.RememberLastVoice(legacyVoice);
             if (audioCache.ReadLastVoice(Array.Empty<BaseVoiceLine>(), includeLegacy: true) is not
-                { StarterComplete: false, Catalog.Count: 88 })
-                throw new InvalidDataException("The old 89 recordings must remain readable from their indexed names without their source text.");
+                { StarterComplete: false, Catalog.Count: 87 })
+                throw new InvalidDataException("The old 88 recordings must remain readable from their indexed names without their source text.");
             var legacyDraftKey = StarterDrafts.ProfileKey(writer, "");
             var selectedSignature = StarterDrafts.VoiceSignature(legacyVoice, legacyDraftKey);
             var legacyVoiceKey = StarterDrafts.LegacyVoiceKey(legacyVoice, "");
@@ -186,7 +186,7 @@ internal static class GeneratedStarterCheck
                 var inventory = new RecordingCatalog(new Random(1), shareStarterRecordings: true);
                 startup.DrainInto(inventory, (line, recording) => available.Add(line.Position));
                 var missing = migratedDrafts.Next(recorded: available);
-                if (available.Count != 88 || missing.Length != 1 || missing[0].Position != RecordingCatalog.GeneralSavePosition)
+                if (available.Count != 87 || missing.Length != 1 || missing[0].Position != RecordingCatalog.GeneralSavePosition)
                     throw new InvalidDataException("Selecting an audio-only legacy installation with its current draft key must request just the missing generic save.");
                 active = missing;
                 migratedDrafts.Publish(missing, await AdaptiveLineWriter.WriteAsync(client, writer, missing, default, style: style));
@@ -205,7 +205,7 @@ internal static class GeneratedStarterCheck
                 File.ReadAllBytes(Path.Combine(scratch.FullName, "last-ready.json")));
             if (restartedCache.ReadLastVoice(restartedDrafts.Ordinary, includeLegacy: true,
                     readyVoiceKey: restartPointer.VoiceKey, legacyVoiceKey: restartPointer.LegacyVoiceKey) is not
-                { StarterComplete: true, Catalog.Count: 89 } merged || merged.Key != migratedProfile.VoiceKey)
+                { StarterComplete: true, Catalog.Count: 88 } merged || merged.Key != migratedProfile.VoiceKey)
                 throw new InvalidDataException("The last ready selection must reopen the entire merged library after restart.");
             using (var restarted = new BaseVoiceRun(restartedCache, selectedSignature, restartedDrafts.Ordinary,
                 includeAdaptive: true, legacyVoiceKey: legacyVoiceKey))
@@ -213,7 +213,7 @@ internal static class GeneratedStarterCheck
                 await restarted.Completion;
                 var available = new HashSet<string>();
                 restarted.DrainInto(new RecordingCatalog(new Random(1)), (line, recording) => available.Add(line.Position));
-                if (available.Count != 89 || restartedDrafts.Next(recorded: available).Length != 0)
+                if (available.Count != 88 || restartedDrafts.Next(recorded: available).Length != 0)
                     throw new InvalidDataException("Reopening the selected library must load all its positions with no new writing.");
             }
 
@@ -236,7 +236,7 @@ internal static class GeneratedStarterCheck
             var restoredProfile = JsonSerializer.Deserialize<ReadyStarterProfile>(File.ReadAllBytes(pointer));
             if (audioCache.ReadLastVoice(new StarterDrafts(scratch.FullName, restoredProfile.DraftKey).Ordinary,
                     includeLegacy: true, readyVoiceKey: restoredProfile.VoiceKey) is not
-                { StarterComplete: true, Catalog.Count: 89 } backed || backed.Key != generatedVoiceKey)
+                { StarterComplete: true, Catalog.Count: 88 } backed || backed.Key != generatedVoiceKey)
                 throw new InvalidDataException("A completed generated library must reopen using its paired voice even when last match used another voice.");
             if (StarterDrafts.VoiceSignature("voice-a", key) ==
                 StarterDrafts.VoiceSignature("voice-a", StarterDrafts.ProfileKey(writer, "另一种写法")))

@@ -8,8 +8,14 @@ namespace FmAiCommentary;
 
 internal readonly record struct MatchPlayer(int Id, string Side, string Name)
 {
+    internal bool Starter { get; init; } = false;
     internal bool Captain { get; init; } = false;
     internal bool KnownRealPlayer { get; init; } = false;
+
+    internal static bool ConfirmedLineup(IReadOnlyList<MatchPlayer> players) =>
+        players.Select(p => p.Id).Distinct().Count() == players.Count &&
+        players.Count(p => p.Starter && p.Side == "Home") == 11 &&
+        players.Count(p => p.Starter && p.Side == "Away") == 11;
 
     internal static string ReadSpokenName(string displayName, string shirtName)
     {

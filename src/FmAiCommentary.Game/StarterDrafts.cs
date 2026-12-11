@@ -13,7 +13,7 @@ internal sealed record ReadyStarterProfile(string DraftKey, string VoiceKey, str
 
 internal sealed class StarterDrafts
 {
-    internal const int OrdinaryCount = 89;
+    internal const int OrdinaryCount = 88;
     internal const int TotalCharacters = 2000;
     private static readonly Lazy<StarterPosition[]> Manifest = new(ReadManifest);
     internal static IReadOnlyList<StarterPosition> Positions => Manifest.Value;

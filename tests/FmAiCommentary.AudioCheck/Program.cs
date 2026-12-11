@@ -136,21 +136,19 @@ var opening = new MatchSnapshot(1, 0, 0, MatchMode.Highlights, Array.Empty<Match
 var setupWithoutLineup = new MatchSnapshot(0, 0, 0, MatchMode.Idle, Array.Empty<MatchSignal>(), "PremierLeague");
 var prematchLineup = new MatchSnapshot(0, 0, 0, MatchMode.Idle, Array.Empty<MatchSignal>(), "PremierLeague", lineupVisible: true);
 if (match.Observe(setupWithoutLineup, 0, false, _ => true).Next != null ||
-    match.Observe(prematchLineup, 1, false, _ => true).Next?.Scene != CommentaryScene.PremierLeagueIntroduction ||
+    match.Observe(prematchLineup, 1, false, _ => true).Next != null ||
     match.Observe(prematchLineup, 2, true, _ => true).Next != null ||
     match.Observe(prematchLineup, 9, false, _ => true).Next != null)
-    throw new InvalidDataException("Lineup must play just the available competition introduction.");
+    throw new InvalidDataException("Lineup must not start any fixed introduction.");
 {
     var missing = new List<CommentaryScene>();
     var fallbackOpening = new MatchCommentary(reportMissing: cue => missing.Add(cue.Scene));
-    if (fallbackOpening.Observe(prematchLineup, 1, false, cue => cue.Scene == CommentaryScene.MatchIntroduction).Next?.Scene !=
-        CommentaryScene.MatchIntroduction || !missing.SequenceEqual(new[] { CommentaryScene.PremierLeagueIntroduction }) ||
-        fallbackOpening.Observe(prematchLineup, 2, false, _ => true).Next != null)
-        throw new InvalidDataException("A missing competition recording must use and keep the single generic opening.");
+    if (fallbackOpening.Observe(prematchLineup, 1, false, _ => false).Next != null || missing.Count != 0)
+        throw new InvalidDataException("Retired introductions must not request replacement recordings.");
 }
 match.Reset();
 match.Observe(prematchLineup, 1, false, _ => true);
-if (match.Observe(opening, 2, true, _ => true).Next?.Scene != CommentaryScene.Kickoff ||
+if (match.Observe(opening, 2, false, _ => true).Next?.Scene != CommentaryScene.Kickoff ||
     match.Observe(opening, 3, false, _ => true).Next != null)
     throw new InvalidDataException("Going straight to kickoff left a show introduction queued.");
 match.Reset();
@@ -193,12 +191,9 @@ foreach (var (competition, scene) in new[]
 {
     match.Reset();
     var lineup = new MatchSnapshot(0, 0, 0, MatchMode.Idle, Array.Empty<MatchSignal>(), competition, lineupVisible: true);
-    var second = competition is "Community Shield" or "SuperCup UefaSuperCup Final UefaSuperCup"
-        ? CommentaryScene.DynamicIntroductionFlavour : (CommentaryScene?)null;
-    if (match.Observe(lineup, 0, false, _ => true).Next?.Scene != scene ||
-        match.Observe(lineup, 1, false, _ => true).Next?.Scene != second ||
-        match.Observe(lineup, 2, false, _ => true).Next != null)
-        throw new InvalidDataException($"The lineup for {competition} must select only its best available introduction.");
+    if ((MatchIntroduction.CompetitionScene(lineup) ?? CommentaryScene.MatchIntroduction) != scene ||
+        match.Observe(lineup, 0, false, _ => true).Next != null)
+        throw new InvalidDataException($"Unexpected fixed introduction for {competition}.");
 }
 foreach (var (weather, position) in new[]
 {
@@ -211,10 +206,8 @@ foreach (var (weather, position) in new[]
         "PremierLeague", lineupVisible: true, weather: weather);
     match.Observe(weatherLineup, 0, false, _ => true);
     var cue = match.Observe(weatherLineup, 1, false, _ => true).Next;
-    if (cue?.Scene != CommentaryScene.DynamicIntroductionFlavour ||
-        cue.AudioPosition != "team-intros/weather/compact/core/" + position ||
-        match.Observe(weatherLineup, 2, false, _ => true).Next != null)
-        throw new InvalidDataException("The lineup did not select the appropriate weather introduction exactly once.");
+    if (cue != null || MatchIntroduction.WeatherPosition(weatherLineup) != "team-intros/weather/compact/core/" + position)
+        throw new InvalidDataException("Weather belongs in the introduction facts only.");
 }
 foreach (var (home, away, userIsHome, nextUserIsHome, result) in new[]
 {
@@ -1794,7 +1787,7 @@ foreach (var (competition, finalFolder) in new[]
     match.Observe(finalLineup, 0, false, _ => true);
     var flavour = match.Observe(finalLineup, 1, false, _ => true).Next;
     var expectedPosition = finalFolder == null ? null : $"team-intros/finals/{finalFolder}";
-    if (flavour?.AudioPosition != expectedPosition)
+    if (flavour != null || MatchIntroduction.FinalPosition(finalLineup) != expectedPosition)
         throw new InvalidDataException($"Wrong final introduction recording for {competition}.");
 }
 
@@ -1803,8 +1796,8 @@ var aggregateIntro = new MatchSnapshot(0, 0, 0, MatchMode.Idle, Array.Empty<Matc
     lineupVisible: true, aggregate: (1, 3));
 match.Observe(aggregateIntro, 0, false, _ => true);
 var aggregateLine = match.Observe(aggregateIntro, 1, false, _ => true).Next;
-if (aggregateLine?.Scene != CommentaryScene.AggregateIntroduction || aggregateLine.AudioPosition != "aggregateintroduction/away-two-goal-leading")
-    throw new InvalidDataException("Second-leg introductions did not report the aggregate score.");
+if (aggregateLine != null)
+    throw new InvalidDataException("No separate aggregate introduction should play.");
 var aggregateHalftime = new MatchSnapshot(11500, 1, 0, MatchMode.Highlights,
     new[] { new MatchSignal(5, 11500, "EventHalfTimeWhistle") }, "DomesticCup SemiFinal", aggregate: (1, 3));
 var aggregateRestart = new MatchSnapshot(12000, 1, 0, MatchMode.Highlights,
@@ -4209,10 +4202,8 @@ try
         var nextMatchLibrary = firstStartVoiceLock.ForMatch(fullVoice);
         var nextMatch = new MatchCommentary();
         var nextIntroduction = nextMatch.Observe(prematchLineup, 0, false, nextMatchLibrary.HasRecording).Next;
-        if (nextIntroduction?.Scene != CommentaryScene.MatchIntroduction ||
-            initialMatchLibrary.HasRecording(nextIntroduction) ||
-            nextMatchLibrary.Reserve(nextIntroduction)?.Clip.Audio.Samples.SequenceEqual(audio.Samples) != true)
-            throw new InvalidDataException("The next match could not select its newly generated introduction.");
+        if (nextIntroduction != null || nextMatchLibrary.Count <= initialMatchLibrary.Count)
+            throw new InvalidDataException("The new library must not reactivate fixed introductions.");
     }
     var completedLibrary = await resumeCache.PrepareAsync(fullVoice, packagedLines, (_, _) =>
         throw new InvalidDataException("A complete voice library unexpectedly requested another recording."));
@@ -4427,9 +4418,8 @@ try
     weatherCatalog = cache.ReadAvailable("weather-voice", weatherLines);
     match.Reset();
     var rain = match.Observe(rainyLineup, 0, false, weatherCatalog.HasRecording).Next;
-    if (rain?.AudioPosition != "team-intros/weather/compact/core/light-rain" ||
-        weatherCatalog.Reserve(rain)?.Position != rain.AudioPosition)
-        throw new InvalidDataException("The prepared rain recording did not play in the Premier League introduction position.");
+    if (rain != null)
+        throw new InvalidDataException("A legacy rain recording must not play during lineup.");
 
     await cache.PrepareAsync("verdict-voice", genericVerdicts, VerdictAudio);
     var verdictCatalog = cache.ReadAvailable("verdict-voice", verdictLines);
@@ -4627,9 +4617,9 @@ if (!FixtureDisplayNames.TryMerge(ref boundFixture, partialFixture) ||
 {
     var protectedOpening = new MatchCommentary();
     var lineups = prematchLineup;
-    var introduction = protectedOpening.Observe(lineups, 0, false, _ => true).Next;
-    if (introduction?.Scene != CommentaryScene.PremierLeagueIntroduction)
-        throw new InvalidDataException("The opening regression must exercise the competition introduction.");
+    var introduction = protectedOpening.Observe(lineups, 0, false, _ => true, MatchPhasePlaybackCheck.Introduction(protectedOpening)).Next;
+    if (introduction?.IsPrematch != true)
+        throw new InvalidDataException("A ready smart introduction should start at lineup.");
     protectedOpening.MarkPlaybackStarted(introduction, 0);
     var kickoff = new MatchSnapshot(2, 0, 0, MatchMode.Highlights,
         new[] { new MatchSignal(1, 2, "EventKickOff") });
@@ -4646,7 +4636,7 @@ if (!FixtureDisplayNames.TryMerge(ref boundFixture, partialFixture) ||
         throw new InvalidDataException("An expired kickoff must not play or cut the opening introduction.");
 
     protectedOpening.Reset();
-    introduction = protectedOpening.Observe(lineups, 0, false, _ => true).Next;
+    introduction = protectedOpening.Observe(lineups, 0, false, _ => true, MatchPhasePlaybackCheck.Introduction(protectedOpening)).Next;
     protectedOpening.MarkPlaybackStarted(introduction, 0);
     protectedOpening.Observe(kickoff, 0.45, true, _ => true);
     var earlyGoal = new MatchSnapshot(15, 1, 0, MatchMode.Highlights,
@@ -4657,7 +4647,7 @@ if (!FixtureDisplayNames.TryMerge(ref boundFixture, partialFixture) ||
         throw new InvalidDataException("A goal taking over must not be followed by the stale opening kickoff.");
 
     protectedOpening.Reset();
-    introduction = protectedOpening.Observe(lineups, 0, false, _ => true).Next;
+    introduction = protectedOpening.Observe(lineups, 0, false, _ => true, MatchPhasePlaybackCheck.Introduction(protectedOpening)).Next;
     protectedOpening.MarkPlaybackStarted(introduction, 0);
     protectedOpening.Observe(kickoff, 0.45, true, _ => true);
     var openingReplay = new MatchSnapshot(2, 0, 0, MatchMode.Replay, Array.Empty<MatchSignal>());
@@ -4799,9 +4789,8 @@ if (downLineCue == null || sharedNumberRecordings.Reserve(downLineCue)?.Clip.Nam
 match.Reset();
 var clubWorldCupLineup = new MatchSnapshot(0, 0, 0, MatchMode.Idle, Array.Empty<MatchSignal>(), "ClubWorldCup", lineupVisible: true);
 var clubWorldCupCue = match.Observe(clubWorldCupLineup, 0, false, sharedNumberRecordings.HasRecording).Next;
-if (clubWorldCupCue == null || sharedNumberRecordings.Reserve(clubWorldCupCue)?.Clip.Name != "club-world-cup.wav")
-    throw new InvalidDataException("The Club World Cup introduction did not reach its own recording pool.");
-Console.WriteLine("Shared reference number: verified independent recording selection for passing down the line and the Club World Cup introduction.");
+if (clubWorldCupCue != null)
+    throw new InvalidDataException("Legacy tournament recordings must not start a second introduction.");
 
 wav.SetLength(wav.Length - 1);
 wav.Position = 0;

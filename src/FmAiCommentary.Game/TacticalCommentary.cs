@@ -247,9 +247,10 @@ internal sealed class TacticalCommentary
         int? maxCharacters = null, string matchDate = null,
         MatchBackgroundMaterials materials = null, Func<string> explainCancellation = null, Func<bool> finishSentRequest = null,
         int? backgroundMaxCharacters = null, Action<JsonNode, string> reportWritingInput = null,
-        Action<string, string> reportRejectedText = null)
+        Action<string, string> reportRejectedText = null, object prematchFacts = null)
     {
         var characterLimit = maxCharacters ?? PluginConfiguration.DefaultTacticalAnalysisMaxCharacters;
+        var prematch = phase == "赛前";
         var previousComments = spoken.ToArray();
         var playerRows = players.Select(player => new PlayerIdentity(player.Side, player.Id, player.Name)).ToArray();
         var currentStatistics = CurrentStatisticsRevision(frame) > 0;
@@ -271,6 +272,14 @@ internal sealed class TacticalCommentary
             主队进球 = frame.HomeGoals,
             客队进球 = frame.AwayGoals,
             总比分 = frame.Aggregate.HasValue ? new[] { frame.Aggregate.Value.Home, frame.Aggregate.Value.Away } : null,
+            赛前资料 = prematch ? new
+            {
+                首发名单 = players.Where(player => player.Starter).Select(player =>
+                    new { 球队 = player.Side, 球员 = player.Name, 当场队长 = player.Captain }),
+                天气 = frame.Weather,
+                决赛 = frame.IsFinal ? "决赛" : null,
+                比赛背景 = prematchFacts,
+            } : null,
             球员 = playerRows,
             精彩画面观察 = observations.Values.Where(signal => signal.Clock <= frame.Clock)
                 .OrderBy(signal => signal.Clock).ThenBy(signal => signal.Index)
@@ -294,7 +303,7 @@ internal sealed class TacticalCommentary
         reportWritingInput?.Invoke(JsonNode.Parse(evidence), background);
         var cacheable = TextModelClient.UsesDeepSeekFlashCache(model?.Model, model?.Endpoint, model?.ApiType);
         var requestEvidence = highlight.HasValue || cacheable ? JsonNode.Parse(evidence).AsObject() : null;
-        var task = WritingTask(highlight?.OriginalText, highlight.HasValue, background != null);
+        var task = prematch ? "\n\n【本次写词任务】\n请写一段本场比赛的赛前介绍。" : WritingTask(highlight?.OriginalText, highlight.HasValue, background != null);
         if (highlight is { } confirmed)
         {
             requestEvidence["本次确认镜头"].AsObject().Remove("原播报");
@@ -306,7 +315,7 @@ internal sealed class TacticalCommentary
             }
         }
         var prompt = FormatWritingPrompt(style, cacheable ? null : requestEvidence?.ToJsonString(readably) ?? evidence,
-            background, characterLimit, highlight.HasValue);
+            background, characterLimit, highlight.HasValue, prematch);
         if (cacheable && playerRows.Length > 0) promptRoster ??= playerRows;
         var promptParts = cacheable ? CacheablePrompt(prompt, requestEvidence, background, frame.Clock,
             promptRoster ?? playerRows, playerRows, task) : null;
@@ -354,10 +363,11 @@ internal sealed class TacticalCommentary
         return "\n\n【本次写词任务】\n" + task;
     }
 
-    private static string FormatWritingPrompt(string style, string evidence, string background, int characterLimit, bool followUp)
+    private static string FormatWritingPrompt(string style, string evidence, string background, int characterLimit, bool followUp, bool prematch)
     {
         var withBackground = background != null;
         var sceneInstructions = "【场景描述】\n\n你是这场比赛的中文直播解说员，按照上面的风格自然地解说比赛。" +
+            (prematch ? "赛前解说侧重比赛背景和首发看点。" : "") +
             (followUp && evidence != null || !withBackground
                 ? "根据已确认的本场画面、统计和已播内容解说。\n"
                 : "当场上发生的事自然带出一段相关背景时，就顺势讲出来；其他时候按场面解说。讲什么、怎么讲，由你决定。\n") +

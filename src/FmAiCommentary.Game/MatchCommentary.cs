@@ -224,6 +224,10 @@ internal sealed class MatchSnapshot
     internal string Competition { get; }
     internal bool FastForwarding { get; init; }
     internal bool LineupVisible { get; }
+    internal bool PreparingLineup { get; init; }
+    internal bool BeforeOpening => (PreparingLineup || LineupVisible) && Clock == 0 && HomeGoals == 0 &&
+        AwayGoals == 0 && Mode == MatchMode.Idle && !AtFullTime &&
+        !Signals.Any(signal => MatchSignal.IsOpeningKickoff(signal.Code, signal.Clock));
     internal bool TrophyShowing { get; }
     internal bool AtFullTime { get; init; }
     internal bool AggregatePending { get; init; }
@@ -325,6 +329,7 @@ internal sealed class CommentaryCue
     internal int PossessionPhase { get; init; }
     internal int? FirstCoveredPass { get; init; }
     internal (int Clock, int SignalIndex)? ResolvedPass { get; init; }
+    internal bool IsPrematch => TacticalContext?.Phase == "赛前";
     internal (string Phase, int Home, int Away, int Clock, long HighlightRevision, int? StatisticsRevision)? TacticalContext { get; init; }
 
     internal CommentaryCue(CommentaryScene scene, string source, int clock, double queuedAt, string audioPosition = null,
@@ -390,7 +395,6 @@ internal sealed class MatchCommentary
     private bool openingClaimed;
     private bool introductionStarted;
     private bool introductionPlayed;
-    private bool aggregateIntroPlayed;
     private string lastScoringTeam;
     private bool trophyStarted;
     private bool trophyWinnerAnnounced;
@@ -497,7 +501,6 @@ internal sealed class MatchCommentary
     private bool secondHalfStarted;
     private int? secondHalfKickoffClock;
     private bool homeFansLeavingClaimed;
-    private bool weatherIntroClaimed;
     private bool extraTimeStarted;
     private bool waitingForCupContinuation;
     private bool extraTimeIntervalReached;
@@ -534,18 +537,25 @@ internal sealed class MatchCommentary
         ? $"观察到精彩模式，比赛时刻 {highlight.End}，独立镜头编号未取得" : "精彩镜头未取得";
 
     internal string TacticalPhase(MatchSnapshot frame) =>
+        CanPrepareIntroduction(frame) ? "赛前" :
         frame.LineupVisible || frame.Mode == MatchMode.Replay || shootout.Started || goalUnderReview ||
             penaltyUnderReview || unmatchedScoreClock.HasValue && unmatchedGoal != null ? null :
         !HasFinished && frame.Mode == MatchMode.Idle && frame.Clock != tacticalIntervalClock ? null :
         TacticalContentPhase(frame);
 
+    internal bool CanPrepareIntroduction(MatchSnapshot frame) =>
+        !openingClaimed && !introductionPlayed && !HasFinished && frame.BeforeOpening &&
+        (!introductionStarted || frame.LineupVisible);
+
     internal string TacticalContentPhase(MatchSnapshot frame) =>
+        CanPrepareIntroduction(frame) ? "赛前" :
         HasFinished ? "终场" :
         frame.Mode == MatchMode.Idle && frame.Clock == tacticalIntervalClock ? extraTimeStarted ? "加时中场" : "中场" :
         extraTimeStarted ? (extraTimeIntervalReached ? "加时下半场" : "加时上半场") :
         secondHalfStarted || frame.Clock >= 12000 ? "下半场" : "上半场";
 
     internal bool TacticalContentApplies(CommentaryCue cue, MatchSnapshot frame, int? statisticsRevision = null) =>
+        cue.IsPrematch ? CanPrepareIntroduction(frame) :
         cue.TacticalContext is { } context && !frame.LineupVisible && !shootout.Started &&
         TacticalTopicApplies(cue.TacticalTopic) &&
         (frame.Mode == MatchMode.Replay ||
@@ -580,6 +590,7 @@ internal sealed class MatchCommentary
     }
 
     internal bool CanContinueTactical(CommentaryCue cue, MatchSnapshot frame, bool normalTacticalTiming) =>
+        cue.IsPrematch ? frame.Mode != MatchMode.Replay && !HasFinished :
         frame.FastForwarding || normalTacticalTiming && frame.Mode != MatchMode.Replay && !frame.LineupVisible &&
         (frame.Mode != MatchMode.Idle ||
             (frame.Clock == tacticalIntervalClock
@@ -613,6 +624,7 @@ internal sealed class MatchCommentary
     internal bool HasPendingPlayback(CommentaryCue cue) => pending.Contains(cue);
 
     internal bool CanStartPreparedTactical(CommentaryCue cue, double now) =>
+        (!cue.IsPrematch || tacticalFrame?.LineupVisible == true) &&
         (cue.TacticalTopic is { } original
             ? tacticalFrame is { } frame && FollowUpApplies(original, frame) &&
                 !goalUnderReview && !penaltyUnderReview && !WaitingForGoalDetails(now)
@@ -685,7 +697,6 @@ internal sealed class MatchCommentary
         openingClaimed = false;
         introductionStarted = false;
         introductionPlayed = false;
-        aggregateIntroPlayed = false;
         lastScoringTeam = null;
         trophyStarted = false;
         trophyWinnerAnnounced = false;
@@ -780,7 +791,6 @@ internal sealed class MatchCommentary
         secondHalfStarted = false;
         secondHalfKickoffClock = null;
         homeFansLeavingClaimed = false;
-        weatherIntroClaimed = false;
         extraTimeStarted = false;
         waitingForCupContinuation = false;
         extraTimeIntervalReached = false;
@@ -793,7 +803,7 @@ internal sealed class MatchCommentary
     }
 
     internal bool IsOpeningIntroductionPlaying(bool playing) =>
-        playing && introductionPlayed && MatchIntroduction.IsOpeningScene(current);
+        playing && introductionPlayed && lastStartedCue?.IsPrematch == true && current == lastStartedCue.Scene;
 
     internal void MarkPlaybackStarted(CommentaryCue cue, double now, RecordingSelection recording = null)
     {
@@ -822,7 +832,7 @@ internal sealed class MatchCommentary
             lastDefensivePlayback = (cue, now);
         if (IsDribble(cue.Scene))
             lastDribblePlayback = (cue, now);
-        if (MatchIntroduction.IsOpeningScene(cue.Scene))
+        if (cue.IsPrematch)
             introductionPlayed = true;
         if (IsMissResult(cue.Scene))
             lastPlayedMiss = cue;
@@ -990,41 +1000,11 @@ internal sealed class MatchCommentary
             return TakeNext(now, playing, cue => cue.Scene == CommentaryScene.TrophyLift);
         if (HandleGoalLine(frame, now, playing, hasRecording, out var lineDecision))
             return lineDecision;
-        if (!openingClaimed && frame.Mode != MatchMode.Replay && frame.Clock == 0 && frame.LineupVisible &&
-            frame.HomeGoals == 0 && frame.AwayGoals == 0)
+        if (frame.BeforeOpening && !openingClaimed)
         {
-            var startIntroduction = !introductionStarted;
-            introductionStarted = true;
-            if (startIntroduction)
-            {
-                var openingScene = CommentaryScene.MatchIntroduction;
-                if (MatchIntroduction.CompetitionScene(frame) is { } competitionScene)
-                {
-                    var competitionCue = new CommentaryCue(competitionScene, "lineup", 0, now);
-                    if (hasRecording(competitionCue))
-                        openingScene = competitionScene;
-                    else
-                        ReportMissing(competitionCue);
-                }
-                Queue(new CommentaryCue(openingScene, "lineup", 0, now), hasRecording);
-                if (MatchIntroduction.FinalPosition(frame) is { } finalPosition)
-                    Queue(ExactPositionCue(CommentaryScene.DynamicIntroductionFlavour, "lineup-final", 0, now, finalPosition), hasRecording);
-            }
-            if (!weatherIntroClaimed && MatchIntroduction.WeatherPosition(frame) is { } weatherPosition)
-            {
-                weatherIntroClaimed = true;
-                Queue(ExactPositionCue(CommentaryScene.DynamicIntroductionFlavour, "lineup-weather", 0, now, weatherPosition), hasRecording);
-            }
-            if (!aggregateIntroPlayed && frame.Aggregate is { } aggregate)
-            {
-                aggregateIntroPlayed = true;
-                Queue(new CommentaryCue(CommentaryScene.AggregateIntroduction, "lineup", 0, now,
-                    AggregateCommentary.Position(CommentaryScene.AggregateIntroduction, aggregate)), hasRecording);
-            }
-            return TakeNext(now, playing, cue => MatchIntroduction.IsLineupScene(cue.Scene));
+            introductionStarted |= frame.LineupVisible;
+            return frame.LineupVisible ? TakeNext(now, playing, cue => cue.IsPrematch) : default;
         }
-        if (introductionStarted)
-            DiscardPending(cue => MatchIntroduction.IsLineupScene(cue.Scene), "已离开赛前阵容画面");
         var justLeftHighlight = frame.Mode == MatchMode.Idle && highlight.ClosedAt is double closedAt &&
             now - closedAt <= Lifetime(CommentaryScene.Goal) && WithinWindow(frame.Clock, highlight.End, 96);
         if (!goalUnderReview && (frame.Mode == MatchMode.Replay || frame.Mode == MatchMode.Idle && !justLeftHighlight))

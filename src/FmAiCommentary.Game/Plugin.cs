@@ -139,6 +139,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
     private Action<string> warnPlaybackLog;
     private int tacticalTraceCount;
     private AudioClip.PCMReaderCallback livePcmReader;
+    private readonly MatchFactsReader matchFacts = new();
     private readonly TacticalCommentary tactics = new();
     private (string Phase, int Home, int Away, int Observations, int StatisticsRevision)? tacticalInput;
     private readonly TacticalTeamStatisticsReader tacticalStatisticsReader = new();
@@ -893,11 +894,8 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         {
             observedSaveGeneration = savedCareer.Generation;
             namesFixture = 0;
-            matchDate.Reset();
-            savedHistory?.Reset();
-            backgroundScope = null;
-            background?.Prepare(null, configuration?.BackgroundSearch);
-            DiscardUnplayedAnalysis();
+            ClearMatchPresentationData();
+            commentary.Reset();
         }
     }
 
@@ -970,11 +968,13 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
                 ObserveMatchContext(matchController, now);
                 RecordFixture(matchId);
             }
-            if (lineup)
+            if (lineup || matchId > 0 && lastLiveClock == 0 && !commentary.HasFinished && !AtFullTime())
             {
+                var ready = PrepareIntroduction(matchController, matchId);
                 var competition = ReadCompetition();
-                ObservePlayback(new MatchSnapshot(0, 0, 0, MatchMode.Idle, Array.Empty<MatchSignal>(), competition, true,
-                    aggregate: ReadAggregateScore(now, competition, (0, 0)), weather: ReadWeather()), now);
+                ObservePlayback(new MatchSnapshot(0, 0, 0, MatchMode.Idle, Array.Empty<MatchSignal>(), competition, lineup,
+                    aggregate: ReadAggregateScore(now, competition, (0, 0)), weather: ReadWeather())
+                    { Identity = ReadMatchIdentity(matchController), PreparingLineup = ready }, now);
             }
             else if (!IsOpeningIntroductionPlaying() && !KeepClosingAcrossViewChange(matchId, matchController) &&
                 !TryPlayClosingAfterViewChange(now, matchId, matchController) && !KeepSpeakingWithoutFrame(matchId, matchController, now))
@@ -1029,7 +1029,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         }
         if (jumped)
         {
-            if (liveSpeech is { Started: true })
+            if (liveSpeech is { Started: true, Cue.IsPrematch: false })
                 EndLiveSpeech("比赛跳转");
             else if (mode != MatchMode.Replay && frame.CurrentTimeSlice < lastLiveClock &&
                      playbackTimeline.Current != null)
@@ -1052,11 +1052,9 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         ObserveMatchContext(matchController, now);
         RecordFixture(matchId);
         playbackController = matchController?.Pointer ?? IntPtr.Zero;
-        if (tacticalBudget == null && configuration != null)
-        {
-            tacticalBudget = new MatchStreamingBudget(configuration.MatchStreamingBudgetCharacters);
-            Record($"本次进场流式配音额度：已用 0 / {tacticalBudget.Limit} 估算计费字符。");
-        }
+        EnsureMatchBudget();
+        var preparing = frame.CurrentTimeSlice == 0 && mode == MatchMode.Idle && !kickoff &&
+            PrepareIntroduction(matchController, matchId);
         var signals = ReadSignals(frame, mode);
         foreach (var signal in signals)
             if (reportedSignals.Add((signal.Index, signal.Clock, signal.Code)))
@@ -1070,8 +1068,8 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
             atLineup,
             frame.CurrentTimeSlice >= 22000 && ReadTrophyCutscene(now),
             total,
-            atLineup ? ReadWeather() : "",
-            needLeagueFixture ? ReadLeagueFixture() : null) { FastForwarding = fastForwarding, Identity = ReadMatchIdentity(matchController), AtFullTime = atFullTime, AggregatePending = aggregateScore.HasValue && !total.HasValue };
+            atLineup || preparing ? ReadWeather() : "",
+            needLeagueFixture ? ReadLeagueFixture() : null) { PreparingLineup = preparing, FastForwarding = fastForwarding && !atLineup && !preparing, Identity = ReadMatchIdentity(matchController), AtFullTime = atFullTime, AggregatePending = aggregateScore.HasValue && !total.HasValue };
         if (tactics.Observe(snapshot))
         {
             DiscardUnplayedAnalysis();
@@ -1096,7 +1094,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         }
         var wasFinished = commentary.HasFinished;
         CaptureNativeHighlight(frame, now);
-        ObservePlayback(snapshot, now, keepTacticalTiming, nativeFrame: true);
+        ObservePlayback(snapshot, now, snapshot.BeforeOpening || keepTacticalTiming, nativeFrame: true);
         if (mode != MatchMode.Replay && frame.CurrentTimeSlice >= 22500 && !wasFinished && commentary.HasFinished)
             usageLedger.ConfirmFullTime(matchId, frame.HomeGoals, frame.AwayGoals);
     }
@@ -1149,10 +1147,32 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
     }
 
     [HideFromIl2Cpp]
+    private void EnsureMatchBudget()
+    {
+        if (tacticalBudget != null || configuration == null) return;
+        tacticalBudget = new MatchStreamingBudget(configuration.MatchStreamingBudgetCharacters);
+        Record($"本次进场流式配音额度：已用 0 / {tacticalBudget.Limit} 估算计费字符。");
+    }
+
+    [HideFromIl2Cpp]
+    private bool PrepareIntroduction(MatchPlaybackController controller, long matchId)
+    {
+        if (matchId <= 0 || savedCareer.Pending || controller == null) return false;
+        matchFacts.Observe(controller, matchId, this);
+        if (matchFacts.Names is { } names) fixtureText = names;
+        if (fixtureText is not { Home.Length: > 0, Away.Length: > 0, Competition.Length: > 0 } ||
+            !MatchPlayer.ConfirmedLineup(roster)) return false;
+        EnsureMatchBudget();
+        voiceLock.ForMatch(requestedVoiceSignature);
+        return true;
+    }
+
+    [HideFromIl2Cpp]
     private void ResetTacticalMatch()
     {
         tacticalPreparation.CancelWriting("比赛切换");
         tacticalInput = null;
+        matchFacts.Reset();
         tacticalStatisticsReader.Reset();
         matchDate.Reset();
         savedHistory?.Reset();
@@ -1396,7 +1416,8 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
                             now, "writing-input", new { cue = writingCue.DiagnosticId, facts, context }),
                         (text, reason) => PlaybackTimeline.RecordWritingRejection(playbackLog,
                             diagnosticMatch, writingCue.DiagnosticId,
-                            now + elapsed.Elapsed.TotalSeconds, text, reason))
+                            now + elapsed.Elapsed.TotalSeconds, text, reason),
+                        prematchFacts: phase == "赛前" ? matchFacts.Describe(matchDate.Date) : null)
                         .ConfigureAwait(false);
                     playbackLog.EnqueueEvidence(diagnosticMatch, now + elapsed.Elapsed.TotalSeconds,
                         "writing-return", new { cue = writingCue.DiagnosticId, text = draft?.Text,
@@ -2280,7 +2301,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
                     var name = MatchPlayer.ReadSpokenName(entity.billboardName, entity.shirtName);
                     if (!string.IsNullOrWhiteSpace(name))
                         players.Add(new MatchPlayer(entity.uniqueID, entity.teamIndex == 0 ? "Home" : "Away", name)
-                            { KnownRealPlayer = !entity.isRegenerated, Captain = entity.isCaptain });
+                            { KnownRealPlayer = !entity.isRegenerated, Captain = entity.isCaptain, Starter = !entity.isWearingTracksuit });
                 }
                 var additions = players.Except(roster).ToArray();
                 if (additions.Length > 0)

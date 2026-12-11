@@ -233,6 +233,15 @@ internal static class TacticalFollowUpCheck
         System.IO.File.AppendAllText(temp.Path, "changed");
         session.Observe(true, false);
         Check(session.CurrentFile == null, "A save rewritten during load must never supply stale facts.");
+        using var introHttp = new HttpClient(new TestHttpHandler(async request =>
+        {
+            using var json = System.Text.Json.JsonDocument.Parse(await request.Content.ReadAsStringAsync());
+            var prompt = json.RootElement.GetProperty("messages")[0].GetProperty("content").GetString();
+            Check(prompt.Contains("赛前解说侧重比赛背景和首发看点。") && prompt.Contains("首发名单") &&
+                prompt.Contains("最多 114") && prompt.Contains("自选解说风格"), "Prematch writing must share the configured style and limit.");
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(System.Text.Json.JsonSerializer.Serialize(new { choices = new[] { new { message = new {
+                content = System.Text.Json.JsonSerializer.Serialize(new { text = "无", direction = "自然", parameters = new { } }) } } } })) };
+        }));
         var expectSaved = true;
         using var writerHttp = new HttpClient(new TestHttpHandler(async request =>
         {
@@ -247,6 +256,8 @@ internal static class TacticalFollowUpCheck
         }));
         var model = new ModelChoice("test", "test", System.Text.Json.Nodes.JsonNode.Parse("""{"endpoint":"https://example.invalid","model":"test"}""").AsObject());
         var writing = new TacticalCommentary();
+        await writing.WriteAsync(new TextModelClient(introHttp), model, Frame(0), "赛前", new FixtureDisplayNames("主队", "客队", "联赛"),
+            names, style: "自选解说风格", maxCharacters: 120);
         var generated = await writing.WriteAsync(new TextModelClient(writerHttp), model, source, "上半场", null, names,
             highlight: offered, matchDate: "2027-02-03", materials: new(saved.For("2027-02-03", names), Array.Empty<BackgroundFact>()));
         Check(generated?.Text == text, "Saved history should be playable using the original slot.");

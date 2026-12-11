@@ -6,6 +6,12 @@ using FmAiCommentary;
 
 internal static class MatchPhasePlaybackCheck
 {
+    internal static CommentaryCue Introduction(MatchCommentary match) => new(CommentaryScene.TacticalAnalysis, "tactics", 0, 0)
+    {
+        TacticalContext = ("赛前", 0, 0, 0, match.TacticalHighlightRevision, 0),
+        LiveLine = new LiveLine("intro", "欢迎收看", "", default, new SpokenLine("欢迎收看"), false),
+    };
+
     internal static void Run()
     {
         var failures = new List<string>();
@@ -14,6 +20,23 @@ internal static class MatchPhasePlaybackCheck
             if (!passed)
                 failures.Add(message);
         }
+
+        var early = new MatchSnapshot(0, 0, 0, MatchMode.Idle, Array.Empty<MatchSignal>()) { PreparingLineup = true };
+        var show = new MatchSnapshot(0, 0, 0, MatchMode.Idle, Array.Empty<MatchSignal>(), lineupVisible: true);
+        var probe = new MatchCommentary();
+        var request = new TacticalPreparation();
+        probe.Observe(early, 0, false, _ => true);
+        var draft = Introduction(probe);
+        Check(request.TryStartWriting(probe, early, 0, 0, (_, _, _, _) => System.Threading.Tasks.Task.FromResult(draft.LiveLine)),
+            "Confirmed team sheet should start writing before lineup.");
+        Check(probe.Observe(early, 1, false, _ => true, draft).Next == null &&
+            probe.Observe(show, 2, false, _ => true, draft).Next == draft, "Wait for lineup before speaking.");
+        probe.MarkPlaybackStarted(draft, 2);
+        Check(!probe.TacticalIntervalElapsed(3) && probe.Observe(show, 4, false, _ => true, draft).Next == null,
+            "Prematch speech must consume the smart interval and cannot repeat.");
+        request.AdvanceWriting(probe, Frame(4, MatchMode.Highlights), 5, 0,
+            _ => throw new Exception("Late intro reached speech"), error => throw error);
+        Check(!request.IsWriting, "Kickoff must retire pending introduction.");
 
         var kickoff = Frame(2, MatchMode.Highlights, new MatchSignal(1, 2, "EventKickOff"));
         var fast = Frame(3, MatchMode.Idle);
@@ -25,7 +48,7 @@ internal static class MatchPhasePlaybackCheck
         {
             match.Reset();
             var lineup = new MatchSnapshot(0, 0, 0, MatchMode.Idle, Array.Empty<MatchSignal>(), lineupVisible: true);
-            match.MarkPlaybackStarted(Step(lineup, 0).Next, 0);
+            match.MarkPlaybackStarted(match.Observe(lineup, 0, false, _ => true, Introduction(match)).Next, 0);
         }
 
         StartIntroduction();

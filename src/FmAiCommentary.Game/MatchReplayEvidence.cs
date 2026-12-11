@@ -51,19 +51,20 @@ internal sealed record MatchReplayObservation(MatchReplayFrame Frame, string Raw
 internal sealed record MatchReplayFrame(int Clock, int HomeGoals, int AwayGoals, MatchMode Mode,
     MatchReplaySignal[] Signals, string Competition, bool FastForwarding, bool KeepTacticalTiming, bool LineupVisible,
     bool TrophyShowing, bool AtFullTime, bool AggregatePending, int? AggregateHome, int? AggregateAway,
-    long? MatchId, int? Season, long? CompetitionId, string Weather, LeagueFixture? League)
+    long? MatchId, int? Season, long? CompetitionId, string Weather, LeagueFixture? League, bool PreparingLineup = false)
 {
     internal static MatchReplayFrame From(MatchSnapshot snapshot, bool keepTacticalTiming) => new(
         snapshot.Clock, snapshot.HomeGoals, snapshot.AwayGoals, snapshot.Mode,
         snapshot.Signals.Select(MatchReplaySignal.From).ToArray(), snapshot.Competition,
         snapshot.FastForwarding, keepTacticalTiming, snapshot.LineupVisible, snapshot.TrophyShowing,
         snapshot.AtFullTime, snapshot.AggregatePending, snapshot.Aggregate?.Home, snapshot.Aggregate?.Away,
-        snapshot.Identity?.Match, snapshot.Identity?.Season, snapshot.Identity?.Competition, snapshot.Weather, snapshot.League);
+        snapshot.Identity?.Match, snapshot.Identity?.Season, snapshot.Identity?.Competition, snapshot.Weather, snapshot.League, snapshot.PreparingLineup);
 
     internal MatchSnapshot ToSnapshot() => new(Clock, HomeGoals, AwayGoals, Mode,
         Signals.Select(signal => signal.ToSignal()).ToArray(), Competition, LineupVisible, TrophyShowing,
         AggregateHome is int home && AggregateAway is int away ? (home, away) : null, Weather, League)
         {
+            PreparingLineup = PreparingLineup,
             FastForwarding = FastForwarding,
             AtFullTime = AtFullTime,
             AggregatePending = AggregatePending,
