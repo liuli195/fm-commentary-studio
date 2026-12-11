@@ -54,30 +54,34 @@ internal static class MatchPhasePlaybackCheck
         StartIntroduction();
         Check(Step(kickoff, 0.45, true).Next == null && Step(fast, 0.7, true).Next == null,
             "Kickoff must wait for the spoken introduction.");
-        var afterIntro = Step(fast, 2).Next;
+        var afterIntro = Step(fast, 1.4).Next;
         Check(afterIntro?.Scene == CommentaryScene.Kickoff, "Kickoff must start after the introduction during fast-forward.");
         if (afterIntro != null)
-            match.MarkPlaybackStarted(afterIntro, 2);
+            match.MarkPlaybackStarted(afterIntro, 1.4);
         Check(Step(kickoff, 3, true).Next == null && Step(fast, 8).Next == null,
             "A repeated kickoff must not open again.");
 
-        foreach (var (wait, expected) in new[] { (4.0, (CommentaryScene?)CommentaryScene.Kickoff), (4.001, null) })
+        foreach (var (wait, expected) in new[] { (0.99, (CommentaryScene?)CommentaryScene.Kickoff), (1.0, CommentaryScene.Kickoff), (1.01, null) })
         {
             StartIntroduction();
             var waiting = Step(kickoff, 0.5, true);
             Check(waiting.Next == null && !waiting.StopCurrent && !waiting.FadeCurrent &&
                 Step(fast, 0.5 + wait).Next?.Scene == expected,
-                "A spoken introduction may finish, and kickoff can follow only within its four-second lifetime.");
+                "A spoken introduction may finish, and kickoff can follow only within its one-second lifetime.");
         }
 
         match.Reset();
         Step(kickoff, 0.45, true);
-        Check(Step(fast, 4.5).Next?.Scene != CommentaryScene.Kickoff,
-            "Without a spoken introduction, the opening must also expire after four seconds.");
+        Check(Step(fast, 1.46).Next?.Scene != CommentaryScene.Kickoff,
+            "Without a spoken introduction, the opening must also expire after one second.");
 
         StartIntroduction();
+        Step(Frame(3, MatchMode.Highlights), 1, true);
+        Step(kickoff, 1.8, true);
+        Check(Step(fast, 2.01).Next == null, "A later signal must not extend the clock-based opening.");
+        StartIntroduction();
         Step(Frame(5, MatchMode.Idle, new MatchSignal(0, 5, "EventStartMatch")), 0.45, true);
-        Check(Step(Frame(1000, MatchMode.Idle), 4).Next?.Scene == CommentaryScene.Kickoff,
+        Check(Step(Frame(1000, MatchMode.Idle), 1.4).Next?.Scene == CommentaryScene.Kickoff,
             "A match starting directly in fast-forward can retain a fresh opening until the introduction finishes.");
 
         StartIntroduction();
@@ -86,8 +90,8 @@ internal static class MatchPhasePlaybackCheck
 
         StartIntroduction();
         Step(kickoff, 0.45, true);
-        var started = Step(Frame(3, MatchMode.Highlights), 2).Next;
-        match.MarkPlaybackStarted(started, 2);
+        var started = Step(Frame(3, MatchMode.Highlights), 1.4).Next;
+        match.MarkPlaybackStarted(started, 1.4);
         var cut = Step(fast, 2.25, true);
         Check(cut.Next == null && !cut.FadeCurrent && !cut.StopCurrent,
             "Ordinary fast-forward must let an already spoken kickoff finish.");
@@ -128,7 +132,7 @@ internal static class MatchPhasePlaybackCheck
 
         StartIntroduction();
         Step(kickoff, 0.45, true);
-        match.MarkPlaybackStarted(Step(Frame(3, MatchMode.Highlights), 2).Next, 2);
+        match.MarkPlaybackStarted(Step(Frame(3, MatchMode.Highlights), 1.4).Next, 1.4);
         var earlyGoal = new MatchSnapshot(15, 1, 0, MatchMode.Highlights,
             new[] { new MatchSignal(2, 15, "EventGoalScored", team: "Home") });
         var goal = Step(earlyGoal, 2.5, true).Next ?? Step(earlyGoal, 2.6, true).Next;

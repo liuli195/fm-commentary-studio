@@ -3908,6 +3908,7 @@ internal sealed class MatchCommentary
             CommentaryScene.GoalkeeperDistribution or CommentaryScene.PassDownLine => 1,
         CommentaryScene.ThrowInTaken or CommentaryScene.GoalKickTaken or CommentaryScene.PassRunsOutForGoalKick or
             CommentaryScene.PassRunsOutForThrowIn => 1.25,
+        CommentaryScene.Kickoff => 1,
         CommentaryScene.RecentForm => 15,
         _ when MatchIntroduction.IsLineupScene(scene) || scene == CommentaryScene.TrophyLift ||
             MatchClosing.IsSignoff(scene) => double.PositiveInfinity,
