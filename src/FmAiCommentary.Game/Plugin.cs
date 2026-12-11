@@ -146,7 +146,6 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
     private float nextTacticalStatisticsRead;
     private readonly SaveHistorySession savedCareer = new();
     private readonly MatchDateReader matchDate = new();
-    private SaveHistoryReader savedHistory;
     private MatchBackground background;
     private BackgroundScope backgroundScope;
     private readonly string backgroundSession = Guid.NewGuid().ToString("N");
@@ -267,11 +266,10 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         Record($"场外背景（实验功能）：{(useExperimentalBackground ? "开启" : "关闭")}，修改配置后重启游戏生效。");
         if (useExperimentalBackground)
         {
-            savedHistory = new SaveHistoryReader(directory);
             background = new MatchBackground(Path.Combine(directory, "background"),
                 new BackgroundSearchClient(speechHttp, usageLedger.BeginBackgroundSearch), Record);
         }
-        try { SaveLoadObserver.Install(savedCareer, Record, useExperimentalBackground); }
+        try { SaveLoadObserver.Install(savedCareer); }
         catch (Exception) { Record("无法监听读档状态，智能解说继续使用比赛画面。"); }
         var audioRoot = Path.Combine(directory, "audio");
         foreach (var scene in Enum.GetValues<CommentaryScene>())
@@ -1179,7 +1177,6 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         matchFacts.Reset();
         tacticalStatisticsReader.Reset();
         matchDate.Reset();
-        savedHistory?.Reset();
         backgroundScope = null;
         background?.Prepare(null, configuration?.BackgroundSearch);
         nextMatchContextRead = 0;
@@ -1422,7 +1419,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
                         (text, reason) => PlaybackTimeline.RecordWritingRejection(playbackLog,
                             diagnosticMatch, writingCue.DiagnosticId,
                             now + elapsed.Elapsed.TotalSeconds, text, reason),
-                        prematchFacts: phase == "赛前" ? matchFacts.Describe(matchDate.Date) : null,
+                        prematchFacts: phase == "赛前" ? matchFacts.Describe(matchDate.Date, roster) : null,
                         usageMatch: phase == "赛前" ? usageLedger.MatchForFixture(voiceLock.MatchId) : null)
                         .ConfigureAwait(false);
                     playbackLog.EnqueueEvidence(diagnosticMatch, now + elapsed.Elapsed.TotalSeconds,
@@ -2214,14 +2211,17 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
     }
 
     [HideFromIl2Cpp]
-    private BackgroundScope CreateBackgroundScope(SaveFileVersion file)
+    private BackgroundScope CreateBackgroundScope()
     {
-        var fixture = ReadLeagueFixture();
         var fixtureId = ReadFixtureId(out _);
-        var reading = savedHistory.Reading(file);
-        return BackgroundScope.For(fixtureText, matchDate.Date, roster, savedHistory.Ready(file), fixture)
-            .ForCareer(file, backgroundSession + "/" + savedCareer.Generation, fixture, savedCareer) with
-            { FixtureId = fixtureId, WaitingForSave = fixtureId <= 0 || savedCareer.IsSaving || reading, UsageMatchId = usageLedger.MatchForFixture(fixtureId) };
+        var history = matchFacts.History(matchDate.Date, roster);
+        return BackgroundScope.FromGame(fixtureText, matchDate.Date, roster, history, ReadLeagueFixture()) with
+        {
+            Career = backgroundSession + "/" + savedCareer.Generation,
+            FixtureId = fixtureId,
+            WaitingForRoster = fixtureId <= 0 || roster.Length == 0 || history == null,
+            UsageMatchId = usageLedger.MatchForFixture(fixtureId),
+        };
     }
 
     [HideFromIl2Cpp]
@@ -2248,11 +2248,9 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         if (background == null) return;
         try
         {
-            var file = savedCareer.CurrentFile;
-            if (savedCareer.IsSaving) savedHistory.PauseForSave();
-            else savedHistory.Prepare(file, roster, savedCareer.PreviousSavedVersion);
-            savedHistory.ReportStatus(file, roster.Length, matchDate.Date, Record);
-            backgroundScope = CreateBackgroundScope(file);
+            if (ReadFixtureId(out _) is > 0 and var id && matchController != null)
+                matchFacts.Observe(matchController, id, this);
+            backgroundScope = CreateBackgroundScope();
             background.Prepare(backgroundScope, configuration?.BackgroundSearch);
         }
         catch (Exception)
@@ -3040,7 +3038,6 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         SaveLoadObserver.Detach();
         matchFacts.Reset();
         matchDate.Reset();
-        savedHistory?.Reset();
         background?.Dispose();
         if (pendingHistoryVoice != null && repetitionVoice == null)
             unreadVoiceHistories[pendingHistoryVoice] = repetition;

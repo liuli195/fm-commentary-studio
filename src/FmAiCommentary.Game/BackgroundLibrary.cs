@@ -34,8 +34,6 @@ internal sealed record LibraryEntry(string Id, string Kind, string Subject, stri
         return string.IsNullOrWhiteSpace(Topic) ? $"（{reference}）{Text}" : $"（{reference}）{Topic}：{Text}";
     }
 
-    public string SavedVersionKey { get; init; }
-    public long SaveRevision { get; init; }
     public BackgroundSubject LegacySubject { get; init; }
 }
 internal sealed record BackgroundSelection(string[] General, Dictionary<int, string[]> Players);
@@ -82,20 +80,6 @@ internal sealed record BackgroundLibrary(Dictionary<string, LibraryEntry> Entrie
     [System.Text.Json.Serialization.JsonIgnore]
     private bool RestoredPrevious { get; init; }
 
-    public Dictionary<string, string> CareerByVersion { get; init; } = new();
-
-    internal BackgroundLibrary WithVersion(BackgroundScope scope)
-    {
-        if (scope.SavedVersionKey == null || scope.Career == null || scope.SavedVersionKey == scope.Career ||
-            CareerByVersion.ContainsKey(scope.SavedVersionKey)) return this;
-        var origin = CareerByVersion.GetValueOrDefault(scope.Career, scope.Career);
-        return this with { CareerByVersion = new(CareerByVersion) { [scope.SavedVersionKey] = origin } };
-    }
-
-    private string Origin(BackgroundScope scope) => scope.Career == null ? null : CareerByVersion.GetValueOrDefault(scope.Career, scope.Career);
-
-    internal string CanonicalMatchKey(BackgroundScope scope) => (scope with { Career = Origin(scope) }).MatchKey;
-
     internal static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
         { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
 
@@ -111,10 +95,10 @@ internal sealed record BackgroundLibrary(Dictionary<string, LibraryEntry> Entrie
     internal LibraryEntry[] Relevant(BackgroundScope scope)
     {
         var objects = Objects(scope);
-        var origin = Origin(scope);
         var relevant = new List<LibraryEntry>();
         foreach (var row in Entries.Values)
         {
+            if (row.Source is not ("game" or "web")) continue;
             var entry = row;
             if (entry.LegacySubject is { } old)
             {
@@ -139,8 +123,7 @@ internal sealed record BackgroundLibrary(Dictionary<string, LibraryEntry> Entrie
                 }
             }
             if (objects.TryGetValue(entry.Kind, out var keys) && keys.Contains(entry.Subject) &&
-                (entry.Source == "game" ? ((entry.Career == scope.Career || entry.Career != null && CareerByVersion.GetValueOrDefault(entry.Career, entry.Career) == origin) && entry.SaveRevision <= scope.SaveRevision ||
-                    entry.SavedVersionKey != null && entry.SavedVersionKey == scope.SavedVersionKey) : entry.Kind != "player" ||
+                (entry.Source == "game" ? entry.Career == scope.Career : entry.Kind != "player" ||
                 scope.Roster.Any(p => p.KnownRealPlayer && p.Id.ToString() == entry.Subject))) relevant.Add(entry);
         }
         return relevant.ToArray();
@@ -150,7 +133,7 @@ internal sealed record BackgroundLibrary(Dictionary<string, LibraryEntry> Entrie
     {
         var relevant = Relevant(scope).ToDictionary(e => e.Id);
         var playerEntries = relevant.Values.Where(e => e.Kind == "player" && player > 0 && e.Subject == player.ToString());
-        if (Matches.TryGetValue(scope.MatchKey, out var selection) || Matches.TryGetValue(CanonicalMatchKey(scope), out selection))
+        if (Matches.TryGetValue(scope.MatchKey, out var selection))
         {
             if (selection.Players.TryGetValue(player, out var priority))
                 return priority.Concat(selection.General).Distinct().Where(relevant.ContainsKey).Select(id => relevant[id].ForWriter());
@@ -171,7 +154,7 @@ internal sealed record BackgroundLibrary(Dictionary<string, LibraryEntry> Entrie
             revision.Competitions.Length == 0 && revision.General.Length == 0 && revision.ByPlayer.Count == 0)
         {
             keptPreviousSelection = true;
-            return WithVersion(scope);
+            return this;
         }
         var entries = new Dictionary<string, LibraryEntry>(Entries);
         var previousEntries = Relevant(scope);
@@ -213,8 +196,8 @@ internal sealed record BackgroundLibrary(Dictionary<string, LibraryEntry> Entrie
             entries[id] = new(id, kind, row.Subject, row.Text, row.Source,
                 game ? null : row.Title ?? (sameWebSource ? existing.Title : null), game ? null : row.Url, null,
                 game ? scope.Saved.SavedDate : null, null, null,
-                game ? null : row.Freshness ?? (sameWebSource ? existing.Freshness : null) ?? "recent", now, now, game ? Origin(scope) : null)
-                { Topic = row.Topic, SaveRevision = game ? scope.SaveRevision : 0, SavedVersionKey = game ? scope.SavedVersionKey : null };
+                game ? null : row.Freshness ?? (sameWebSource ? existing.Freshness : null) ?? "recent", now, now, game ? scope.Career : null)
+                { Topic = row.Topic };
         }
 
         if (revision.Searched)
@@ -230,10 +213,9 @@ internal sealed record BackgroundLibrary(Dictionary<string, LibraryEntry> Entrie
         if (missingWebEvidence && general.Length == 0 && byPlayer.Values.All(ids => ids.Length == 0))
         {
             keptPreviousSelection = true;
-            return WithVersion(scope);
+            return this;
         }
-        if (!Matches.TryGetValue(scope.MatchKey, out var previous))
-            Matches.TryGetValue(CanonicalMatchKey(scope), out previous);
+        Matches.TryGetValue(scope.MatchKey, out var previous);
         if (revision.GameOnlyRecovery && previous != null)
         {
             string[] KeepSelected(string[] selected, string[] earlier) => selected.Concat(Resolve(earlier)).Distinct().ToArray();
@@ -282,12 +264,7 @@ internal sealed record BackgroundLibrary(Dictionary<string, LibraryEntry> Entrie
         {
             [scope.MatchKey] = new(general, byPlayer)
         };
-        if (scope.SavedVersionKey != null && scope.SavedVersionKey != scope.Career)
-        {
-            var exact = scope with { Career = scope.SavedVersionKey };
-            matches[exact.MatchKey] = matches[scope.MatchKey];
-        }
-        return (this with { Entries = entries, Matches = matches }).WithVersion(scope);
+        return this with { Entries = entries, Matches = matches };
     }
 
     internal static BackgroundLibrary Load(string folder, Action<string> report)
@@ -299,7 +276,7 @@ internal sealed record BackgroundLibrary(Dictionary<string, LibraryEntry> Entrie
             try
             {
                 var library = JsonSerializer.Deserialize<BackgroundLibrary>(File.ReadAllText(candidate), Json);
-                if (library?.CareerByVersion == null || library.Entries == null || library.Matches == null || library.Entries.Any(p => p.Value?.Id != p.Key) ||
+                if (library?.Entries == null || library.Matches == null || library.Entries.Any(p => p.Value?.Id != p.Key) ||
                     library.Matches.Values.Any(v => v?.General == null || v.Players == null || v.Players.Values.Any(x => x == null)))
                     throw new InvalidDataException();
                 return library with { RestoredPrevious = candidate != path };

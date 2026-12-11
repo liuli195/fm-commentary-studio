@@ -1,6 +1,9 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Linq;
+using System.Text.Json;
+using Items = Il2CppSystem.Collections.Generic.List<SI.Core.TypedValue>;
 using System.Text.RegularExpressions;
 using FM.Match;
 using FM.UI;
@@ -14,6 +17,8 @@ internal sealed class MatchFactsReader
 {
     private readonly List<(Bindings.Key Key, Bindings.ValueChangedCallback Callback)> subscriptions = new();
     private readonly Dictionary<string, string> values = new();
+    private readonly Dictionary<string, Items> squads = new();
+    private readonly Dictionary<(string Team, int Index), Dictionary<string, string>> people = new();
     private long fixture;
     private int generation;
 
@@ -25,10 +30,14 @@ internal sealed class MatchFactsReader
 
     internal void Observe(MatchPlaybackController controller, long id, Il2CppSystem.Object owner)
     {
-        if (fixture == id) return;
-        Reset();
         try
         {
+            if (fixture == id)
+            {
+                ReadSquads(controller.m_bindingSubsystem, owner);
+                return;
+            }
+            Reset();
             var bindings = controller.m_bindingSubsystem;
             var match = controller.MatchReference;
             if (bindings == null || match == null) return;
@@ -38,6 +47,10 @@ internal sealed class MatchFactsReader
                 Read(path);
             foreach (var side in new[] { "HomeTeam.", "AwayTeam." })
             {
+                Bind(bindings, source, side + "Players", owner, value =>
+                {
+                    if (value?.Get()?.TryCast<Items>() is { } players) squads[side] = players;
+                });
                 Read(side + "LeaguePosition");
                 Read(side + "Manager.Name");
                 foreach (var field in new[] { "FixtureDate", "HomeTeam.Name", "AwayTeam.Name", "Competition.Name", "HomeScore", "AwayScore" })
@@ -50,14 +63,64 @@ internal sealed class MatchFactsReader
                 if (value == null || value.IsNull) return;
                 var text = path.EndsWith(".FixtureDate", StringComparison.Ordinal)
                     ? GameDay(value)
-                    : value.AsString();
+                    : value.AsString() ?? value.Get()?.ToString();
                 if (text == null) return;
-                var clean = FixtureDisplayNames.ReadName(Regex.Replace(text, @"\x01[^\x02]*\x02", "").Replace("\u0001", ""));
+                var clean = Clean(text);
                 if (clean != null && clean != "-") values[path] = clean;
             });
         }
         catch (Exception) { Reset(); }
     }
+
+    // Expand the two team lists outside callbacks, after the engine has supplied them.
+    private void ReadSquads(Bindings bindings, Il2CppSystem.Object owner)
+    {
+        if (bindings == null || squads.Count == 0) return;
+        foreach (var (side, players) in squads.ToArray())
+        {
+            squads.Remove(side);
+            for (var i = 0; i < players.Count; i++)
+            {
+                if (players[i] is not { IsNull: false } person || people.ContainsKey((side, i))) continue;
+                var row = new Dictionary<string, string>();
+                people.Add((side, i), row);
+                foreach (var field in new[] { "UniqueId", "Name", "DateOfBirth", "SeasonStatsCombinedRow.Appearances",
+                    "SeasonStatsCombinedRow.StartingAppearances", "SeasonStatsCombinedRow.Goals", "SeasonStatsCombinedRow.Assists" })
+                    Bind(bindings, person, field, owner, value =>
+                    {
+                        row.Remove(field);
+                        if (value == null || value.IsNull) return;
+                        var text = field == "DateOfBirth" ? GameDay(value) : value.AsString() ?? value.Get()?.ToString();
+                        if (Clean(text) is { } result) row[field] = result;
+                    });
+            }
+        }
+    }
+
+    internal SavedMatchHistory History(string date, IReadOnlyList<MatchPlayer> roster)
+    {
+        if (!BackgroundScope.ValidDate(date)) return null;
+        var identities = new List<SavedPersonIdentity>();
+        var season = new List<object>();
+        foreach (var (position, row) in people)
+        {
+            if (!int.TryParse(row.GetValueOrDefault("UniqueId"), out var id) || id <= 0 ||
+                !roster.Any(player => player.Id == id && position.Team == player.Side + "Team.")) continue;
+            if (row.TryGetValue("DateOfBirth", out var born) && row.TryGetValue("Name", out var name) &&
+                string.CompareOrdinal(born, date) < 0)
+                identities.Add(new(id, name, born));
+            int? Stat(string key) => int.TryParse(row.GetValueOrDefault("SeasonStatsCombinedRow." + key), out var n) && n >= 0 ? n : null;
+            var starts = Stat("StartingAppearances");
+            var appearances = Stat("Appearances");
+            if (appearances > 0 && starts <= appearances)
+                season.Add(new { PlayerId = id, Starts = starts, Subs = appearances - starts, Goals = Stat("Goals"), Assists = Stat("Assists") });
+        }
+        return new SavedMatchHistory(date, Array.Empty<SavedLeagueAppearance>(), identities.ToArray())
+            { Season = JsonSerializer.SerializeToElement(season) };
+    }
+
+    private static string Clean(string text) => text == null ? null :
+        FixtureDisplayNames.ReadName(Regex.Replace(text, @"\x01[^\x02]*\x02", "").Replace("\u0001", ""));
 
     private static string GameDay(TypedValue value)
     {
@@ -81,7 +144,7 @@ internal sealed class MatchFactsReader
         catch (Exception) { /* Some game editions expose fewer fields. */ }
     }
 
-    internal object Describe(string date)
+    internal object Describe(string date, IReadOnlyList<MatchPlayer> roster)
     {
         object Team(string side)
         {
@@ -103,7 +166,7 @@ internal sealed class MatchFactsReader
                 } : null,
             };
         }
-        return new { 球场 = Get("Stadium.Name"), 主队 = Team("HomeTeam."), 客队 = Team("AwayTeam.") };
+        return new { 本赛季各项赛事合计 = History(date, roster)?.Season, 球场 = Get("Stadium.Name"), 主队 = Team("HomeTeam."), 客队 = Team("AwayTeam.") };
     }
 
     internal void Reset()
@@ -118,5 +181,7 @@ internal sealed class MatchFactsReader
         }
         subscriptions.Clear();
         values.Clear();
+        people.Clear();
+        squads.Clear();
     }
 }

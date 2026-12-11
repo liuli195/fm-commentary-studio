@@ -29,7 +29,6 @@
     <Compile Include="../../src/FmAiCommentary.Game/BackgroundSearchClient.cs" Link="BackgroundSearchClient.cs" />
     <Compile Include="../../src/FmAiCommentary.Game/BackgroundLibrary.cs" Link="BackgroundLibrary.cs" />
     <Compile Include="../../src/FmAiCommentary.Game/MatchBackground.cs" Link="MatchBackground.cs" />
-    <Compile Include="../../src/FmAiCommentary.Game/SaveHistoryReader.cs" Link="SaveHistoryReader.cs" />
     <Compile Include="../../src/FmAiCommentary.Game/SaveHistorySession.cs" Link="SaveHistorySession.cs" />
     <Compile Include="../../src/FmAiCommentary.Game/SavedMatchHistory.cs" Link="SavedMatchHistory.cs" />
     <Compile Include="../../src/FmAiCommentary.Game/TacticalCommentary.cs" Link="TacticalCommentary.cs" />

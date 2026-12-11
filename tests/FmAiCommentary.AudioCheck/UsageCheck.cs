@@ -590,7 +590,7 @@ internal static class UsageCheck
         var ledger = new UsageLedger(directory, () => now);
         history.LoadResult += ledger.ObserveLoadResult;
         ledger.ObserveMatch(42, 5, 0, 0, MatchMode.Highlights, true);
-        history.Loading(null, true);
+        history.Loading(true);
         history.Failed();
         ledger.ObserveExit(true, history.Pending);
         ledger.ObserveMatch(42, 5, 0, 0, MatchMode.Highlights, true);
@@ -598,7 +598,7 @@ internal static class UsageCheck
             throw new Exception("失败后回到同一开球画面不能再记一场。");
 
         ledger.ObserveMatch(42, 1200, 0, 0, MatchMode.Highlights, false);
-        history.Loading(null, true);
+        history.Loading(true);
         history.Failed();
         ledger.ObserveMatch(42, 1201, 0, 0, MatchMode.Highlights, false);
         ledger.ObserveExit(true, history.Pending);
@@ -608,7 +608,7 @@ internal static class UsageCheck
             throw new Exception("失败通知先到，短暂离场后续踢应沿用原场。");
 
         ledger.ObserveMatch(42, 23000, 2, 1, MatchMode.Idle, false, atFullTime: true);
-        history.Loading(null, true);
+        history.Loading(true);
         history.ConfirmLoaded();
         history.Observe(true, false);
         ledger.ObserveExit(true, history.Pending);

@@ -162,77 +162,6 @@ internal static class TacticalFollowUpCheck
             saved.For("2027-02-03", Array.Empty<MatchPlayer>()).Length == 0 &&
             saved.For("2027-02-03", new[] { new MatchPlayer(81, "Home", "林海") }).Length == 0,
             "Missing date, rewind, duplicate IDs, empty roster and another identity must omit saved history.");
-        using var temp = new TemporarySaveForCommentary();
-        var reader = new SaveHistoryReader(System.IO.Path.Combine(temp.Path, "absent"));
-        var expanded = new TaskCompletionSource<SavedMatchHistory>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var previous = new SaveHistoryReader(temp.Path, (_, selected, _) => selected.Length == 1 ? Task.FromResult(saved) : expanded.Task);
-        var version = SaveFileVersion.Read(temp.Path);
-        previous.Prepare(version, names);
-        await BackgroundPreparationCheck.Until(() => previous.Ready(version) == saved, "The initial saved roster did not finish.");
-        var refreshed = new TaskCompletionSource<SavedMatchHistory>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var newFile = version with { Size = version.Size + 1 };
-        var savingReader = new SaveHistoryReader(temp.Path, (requested, _, _) => requested == version ? Task.FromResult(saved) : refreshed.Task);
-        savingReader.Prepare(version, names);
-        await BackgroundPreparationCheck.Until(() => savingReader.Ready(version) == saved, "Initial version was not ready.");
-        savingReader.PauseForSave();
-        Check(savingReader.Ready(version) == saved, "Pausing disk reads removed the live match summary.");
-        savingReader.Prepare(newFile, names, version);
-        Check(savingReader.Ready(newFile) == saved, "Waiting for a trusted resave must preserve the previous good summary.");
-        refreshed.SetResult(saved with { SavedDate = "2027-02-03" });
-        await BackgroundPreparationCheck.Until(() => savingReader.Ready(newFile)?.SavedDate == "2027-02-03", "The trusted revision did not replace the old summary.");
-        savingReader.Reset();
-        var extra = new MatchPlayer(81, "Away", "迟到球员");
-        previous.Prepare(version, names.Append(extra).ToArray());
-        Check(previous.Ready(version) == saved, "Expanding the same save's squad dropped the already verified history while rereading.");
-        var progress = new System.Collections.Generic.List<string>();
-        previous.ReportStatus(version, 2, "2027-02-03", progress.Add);
-        Check(progress.Single().Contains("正在读取，仍使用已就绪履历"), "The pending roster extension was reported as a successful new read.");
-        var replacement = saved with { Rows = new[] { sample, new SavedLeagueAppearance(extra.Id, 77, "另一队", 1) } };
-        expanded.SetResult(replacement);
-        await BackgroundPreparationCheck.Until(() => previous.Ready(version) == replacement, "The expanded result did not replace the previous history.");
-        previous.Reset();
-        Check(previous.Ready(version) == null, "A reset kept private saved history.");
-        var statuses = new System.Collections.Generic.List<string>();
-        var file = SaveFileVersion.Read(temp.Path);
-        reader.Prepare(file, offlineRoster);
-        await BackgroundPreparationCheck.Until(() =>
-        {
-            reader.ReportStatus(file, offlineRoster.Length, null, statuses.Add);
-            return statuses.Any(status => status.Contains("读取未成功"));
-        }, "An offline reader without a tool must report the degraded outcome, even while the game date is pending.");
-        var count = statuses.Count;
-        reader.ReportStatus(file, offlineRoster.Length, null, statuses.Add);
-        Check(statuses.Count == count && statuses.All(status => !status.Contains(temp.Path) && !status.Contains("林海")),
-            "Offline read diagnostics must be deduplicated and omit private names and paths.");
-        reader.Reset();
-        var session = new SaveHistorySession();
-        session.Loading(temp.Path, false);
-        Check(session.CurrentFile == null, "A load request alone cannot authorize reading the file.");
-        session.Observe(true, false);
-        Check(session.CurrentFile?.Path == temp.Path, "The loaded career should establish a versioned file.");
-        var loadedCareer = session.CareerVersion;
-        session.Saving(temp.Path);
-        System.IO.File.AppendAllText(temp.Path, "same active career");
-        Check(session.CurrentFile == loadedCareer, "A save already being rewritten must retain its trusted in-memory version.");
-        session.Saved();
-        Check(session.CurrentFile == SaveFileVersion.Read(temp.Path) && session.CareerVersion == loadedCareer,
-            "A game-confirmed save to the active path must expose the updated file without starting a new career.");
-        System.IO.File.AppendAllText(temp.Path, "external overwrite");
-        session.Saved();
-        Check(session.CurrentFile == null, "An external rewrite without a matching game save must stay unavailable.");
-        Check(!session.ShouldPollCommentary(false, false, true) && session.ShouldPollCommentary(true, true, false) &&
-            session.CurrentFile == null, "Re-enabling after creating a new career retained the previous save.");
-        session.Loading(temp.Path, false);
-        session.Observe(true, false);
-        session.Loading(null, true);
-        Check(session.CurrentFile == null, "Suppress the old career as soon as another load starts.");
-        session.ConfirmLoaded();
-        session.Observe(true, false);
-        Check(session.CurrentFile == null, "A different, unidentified career cannot use the old file.");
-        session.Loading(temp.Path, false);
-        System.IO.File.AppendAllText(temp.Path, "changed");
-        session.Observe(true, false);
-        Check(session.CurrentFile == null, "A save rewritten during load must never supply stale facts.");
         using var introHttp = new HttpClient(new TestHttpHandler(async request =>
         {
             using var json = System.Text.Json.JsonDocument.Parse(await request.Content.ReadAsStringAsync());
@@ -548,13 +477,6 @@ internal static class TacticalFollowUpCheck
         }
 
         Console.WriteLine("Tactical playback: shared topic preparation, bounded highlight follow-up, real opening interval and paid speech verified.");
-    }
-
-    private sealed class TemporarySaveForCommentary : IDisposable
-    {
-        internal string Path { get; } = System.IO.Path.Combine(System.IO.Path.GetTempPath(), Guid.NewGuid() + ".fm");
-        internal TemporarySaveForCommentary() => System.IO.File.WriteAllText(Path, "sample");
-        public void Dispose() => System.IO.File.Delete(Path);
     }
 
     private sealed class LocalSpeech : HttpMessageHandler
