@@ -688,7 +688,7 @@ internal static class PlaybackPolicyCheck
             (CommentaryScene.ThrowInTaken, 1.25), (CommentaryScene.PassRunsOutForGoalKick, 1.25),
             (CommentaryScene.GoalCelebration, 4.0),
             (CommentaryScene.GreatSave, 4.0), (CommentaryScene.PassDownLine, 1.0),
-            (CommentaryScene.Kickoff, 4.0), (CommentaryScene.RecentForm, 15.0),
+            (CommentaryScene.Kickoff, 1.0), (CommentaryScene.RecentForm, 15.0),
         })
         {
             var cue = new CommentaryCue(scene, "test", 4100, 10);

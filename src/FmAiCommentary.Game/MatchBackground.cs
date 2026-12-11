@@ -44,30 +44,29 @@ internal sealed record MatchBackgroundMaterials(SavedMatchFact[] Saved, Backgrou
     }
 }
 
+// Only optional search waits for game callbacks. Missing fields cannot block it indefinitely.
+internal sealed class BackgroundRosterWait
+{
+    private string match;
+    private float deadline;
+
+    internal bool Wait(BackgroundScope scope, float now)
+    {
+        if (match != scope.MatchKey)
+        {
+            match = scope.MatchKey;
+            deadline = now + 3f;
+        }
+        return now < deadline;
+    }
+}
+
 internal sealed record BackgroundScope(string Date, BackgroundSubject[] Subjects)
 {
     internal Guid? UsageMatchId { get; init; }
     internal string Career { get; init; }
-    private SaveFileVersion SavedVersion { get; init; }
-    private SaveHistorySession SaveSession { get; init; }
-    internal string SavedVersionKey => SavedVersion?.Key;
-    internal string ExactMatchKey => SavedVersionKey == null || SavedVersionKey == Career ? MatchKey : (this with { Career = SavedVersionKey }).MatchKey;
-    internal long SaveRevision => SavedVersion?.Written.Ticks ?? 0;
-    internal bool SaveStillCurrent => SavedVersion == null || SaveSession?.CurrentFile == SavedVersion;
-    internal BackgroundScope ForCareer(SaveFileVersion file, string session, LeagueFixture? identity, SaveHistorySession saveSession = null)
-    {
-        if (file != null)
-        {
-            var origin = saveSession?.CareerVersion ?? file;
-            return this with { SavedVersion = file, SaveSession = saveSession,
-                Career = origin.Key, FixtureId = identity?.MatchId };
-        }
-        return this with { FixtureId = identity?.MatchId, Career = session, PublicOnly = true,
-            SavedVersion = null, Saved = null, SavedFacts = Array.Empty<SavedMatchFact>() };
-    }
-    internal bool WaitingForSave { get; init; }
+    internal bool WaitingForRoster { get; init; }
     internal long? FixtureId { get; init; }
-    private bool PublicOnly { get; init; }
     internal string MatchKey => FixtureId > 0 ? JsonSerializer.Serialize(new { Career, FixtureId }) : JsonSerializer.Serialize(new { Career, Date, FixtureId, Teams = Subjects.Where(s => s.Kind == "球队")
         .Select(s => s.Key).Take(2).ToArray(), Competition = Subjects.FirstOrDefault(s => s.Kind == "赛事")?.Key });
     internal BackgroundSubject Team(string side) => side is "Home" or "Away"
@@ -94,7 +93,7 @@ internal sealed record BackgroundScope(string Date, BackgroundSubject[] Subjects
     internal IReadOnlyList<MatchPlayer> Roster { get; init; } = Array.Empty<MatchPlayer>();
     internal object GameEvidence()
     {
-        var confirmed = PublicOnly ? Array.Empty<MatchPlayer>() : Roster.Where(p => BackgroundScope.Person(p, Roster, Saved) != null).ToArray();
+        var confirmed = Roster.Where(p => BackgroundScope.Person(p, Roster, Saved) != null).ToArray();
         return new { 比赛日期 = Date, 主队 = Team("Home")?.Name, 客队 = Team("Away")?.Name,
             赛事 = Subjects.FirstOrDefault(s => s.Kind == "赛事")?.Name,
             已核实球员 = confirmed.Select(p =>
@@ -165,6 +164,16 @@ internal sealed record BackgroundScope(string Date, BackgroundSubject[] Subjects
         return new(date, subjects.ToArray()) { Roster = players, Saved = ValidDate(saved?.SavedDate) && ValidDate(date) && string.CompareOrdinal(saved.SavedDate, date) <= 0 ? saved : null };
     }
 
+    internal static BackgroundScope FromGame(FixtureDisplayNames? fixture, string date, IReadOnlyList<MatchPlayer> players,
+        SavedMatchHistory history, LeagueFixture? identity)
+    {
+        var scope = For(fixture, date, players, history, identity);
+        return scope with
+        {
+            Roster = players.Select(p => p with { KnownRealPlayer = Person(p, players, scope.Saved) != null }).ToArray()
+        };
+    }
+
     internal static BackgroundSubject Person(MatchPlayer player, IReadOnlyList<MatchPlayer> roster, SavedMatchHistory saved)
     {
         if (!player.KnownRealPlayer || player.Id <= 0 || string.IsNullOrWhiteSpace(player.Name) ||
@@ -201,7 +210,6 @@ internal sealed class MatchBackground : IDisposable
     private BackgroundSearchSettings librarySettings;
     private CancellationTokenSource libraryRequest;
     private bool libraryStarted;
-    private string lastVersionAttempt;
     private readonly HashSet<string> organizedMatches = new(StringComparer.Ordinal);
     private readonly Dictionary<string, BackgroundSearchSettings> lastModelAttempt = new(StringComparer.Ordinal);
     internal void Prepare(BackgroundScope scope, BackgroundSearchSettings settings)
@@ -209,8 +217,7 @@ internal sealed class MatchBackground : IDisposable
         lock (gate)
         {
             if (disposed) return;
-            var waiting = scope != null && (scope.WaitingForSave ||
-                scope.SavedVersionKey != null && !scope.Roster.Any(p => p.Id > 0));
+            var waiting = scope?.WaitingForRoster == true;
             var changedMatch = scope?.MatchKey != libraryScope?.MatchKey;
             // Cold starts can read the local library before paid organization becomes eligible.
             if (waiting && (changedMatch || !libraryStarted || librarySettings == null)) settings = null;
@@ -226,24 +233,11 @@ internal sealed class MatchBackground : IDisposable
             libraryScope = scope;
             librarySettings = settings;
             if (scope == null) return;
-            var canonicalKey = library?.CanonicalMatchKey(scope) ?? scope.MatchKey;
-            var matchKeys = new[] { canonicalKey, scope.MatchKey, scope.ExactMatchKey };
-            var alreadyOrganized = matchKeys.Any(organizedMatches.Contains);
-            var sameModelAttempted = settings != null && matchKeys.Any(key => lastModelAttempt.GetValueOrDefault(key) == settings);
-            if (alreadyOrganized) organizedMatches.Add(scope.ExactMatchKey);
-            if (sameModelAttempted) lastModelAttempt[scope.ExactMatchKey] = settings;
             if (scope.Subjects.Length == 0 || waiting && (settings != null || library != null || libraryStarted)) return;
-            if (libraryStarted || settings != null && (alreadyOrganized || sameModelAttempted))
-            {
-                // A verified same-path save can advance while this fixture already has its selections.
-                if (libraryRequest != null || scope.SavedVersionKey == null || scope.SavedVersionKey == scope.Career ||
-                    scope.SavedVersionKey == lastVersionAttempt || library?.CareerByVersion.ContainsKey(scope.SavedVersionKey) == true) return;
-                settings = null;
-            }
+            if (libraryStarted || settings != null && (organizedMatches.Contains(scope.MatchKey) ||
+                lastModelAttempt.GetValueOrDefault(scope.MatchKey) == settings)) return;
             libraryStarted = true;
-            lastVersionAttempt = scope.SavedVersionKey;
-            if (settings != null)
-                foreach (var key in matchKeys) lastModelAttempt[key] = settings;
+            if (settings != null) lastModelAttempt[scope.MatchKey] = settings;
             var stop = new CancellationTokenSource(TimeSpan.FromSeconds(90));
             libraryRequest = stop;
             _ = Task.Run(() => PrepareLibrary(scope, settings, stop, waiting));
@@ -262,39 +256,24 @@ internal sealed class MatchBackground : IDisposable
                 stop.Token.ThrowIfCancellationRequested();
                 library = previous;
             }
-            if (loadOnly) return;
-            var updated = previous.WithVersion(scope);
-            BackgroundRevision revision = null;
-            var keptPreviousSelection = false;
-            var existingCount = 0;
-            if (settings != null)
-            {
-                var existing = updated.Relevant(scope);
-                existingCount = existing.Length;
-                revision = await client.Organize(scope, existing, settings, utc(), report, stop.Token).ConfigureAwait(false);
-                updated = updated.Apply(scope, revision, utc(), out keptPreviousSelection);
-            }
-            else if (ReferenceEquals(updated, previous)) return;
-            var organized = revision != null && (!keptPreviousSelection || revision.SearchDeclined);
+            if (loadOnly || settings == null) return;
+            var existing = previous.Relevant(scope);
+            var existingCount = existing.Length;
+            var revision = await client.Organize(scope, existing, settings, utc(), report, stop.Token).ConfigureAwait(false);
+            var updated = previous.Apply(scope, revision, utc(), out var keptPreviousSelection);
+            var organized = !keptPreviousSelection || revision.SearchDeclined;
             updated.Save(directory, commit =>
             {
                 lock (gate)
                 {
                     stop.Token.ThrowIfCancellationRequested();
-                    if (disposed || libraryScope?.MatchKey != scope.MatchKey || !scope.SaveStillCurrent)
+                    if (disposed || libraryScope?.MatchKey != scope.MatchKey)
                         throw new OperationCanceledException();
                     library = commit();
-                    if (organized)
-                    {
-                        organizedMatches.Add(library.CanonicalMatchKey(scope));
-                        organizedMatches.Add(scope.MatchKey);
-                        organizedMatches.Add(scope.ExactMatchKey);
-                        organizedMatches.Add(libraryScope.ExactMatchKey);
-                    }
+                    if (organized) organizedMatches.Add(scope.MatchKey);
                 }
             });
-            if (revision == null) report("已记录本次确认保存的背景库版本。");
-            else if (!organized) report("本次背景整理未取得结果，沿用已有资料。");
+            if (!organized) report("本次背景整理未取得结果，沿用已有资料。");
             else report($"本场背景整理完成：原有相关条目 {existingCount}，模型返回通用编号 {revision.General.Length} 个，球员清单 {revision.ByPlayer.Count} 份。");
         }
         catch (OperationCanceledException) { report("背景整理已取消或超时，沿用已有资料。"); }
@@ -316,7 +295,7 @@ internal sealed class MatchBackground : IDisposable
             snapshot = library;
             currentScope = libraryScope;
         }
-        if (scope == null || currentScope?.MatchKey != scope.MatchKey || !scope.SaveStillCurrent)
+        if (scope == null || currentScope?.MatchKey != scope.MatchKey)
             return new(Array.Empty<SavedMatchFact>(), Array.Empty<BackgroundFact>());
         var saved = currentScope.SavedFacts.Where(f => f.球员编号 == player)
             .Select(f => $"截至{f.存档日期}，{f.球员}曾为{f.效力过的球队}在联赛出场{f.该条历史记录的联赛出场数}次。");

@@ -290,7 +290,7 @@ internal sealed class RepeatBacklog
     {
         this.voiceKey = voiceKey;
         items.Clear();
-        items.AddRange(plan);
+        items.AddRange(plan.Where(item => !MatchIntroduction.IsLineupScene(item.Scene)));
     }
 
     internal RepetitionPlanItem? Next(string voice, Func<RepetitionPlanItem, bool> allowed = null)

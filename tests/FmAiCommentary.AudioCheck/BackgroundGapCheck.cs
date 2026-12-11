@@ -46,6 +46,14 @@ internal static class BackgroundGapCheck
                 new { Date = "2026-08-13", Home = "主队", Away = "客队", HomeGoals = 1, AwayGoals = 2 }, new { Date = (string)null, Home = "客队", Away = "主队" } })
         };
         var scope = BackgroundScope.For(new FixtureDisplayNames("主队", "客队", "杯赛"), "2026-09-03", roster, saved) with { Career = "a", FixtureId = 100 };
+        var verified = BackgroundScope.FromGame(null, "2026-09-03", roster, saved, null);
+        var noBirth = BackgroundScope.FromGame(null, "2026-09-03", roster, saved with { People = null }, null);
+        Check(verified.Roster.Single(p => p.KnownRealPlayer).Id == 24 && noBirth.Roster.All(p => !p.KnownRealPlayer),
+            "Only a unique player with confirmed identity can receive web stories.");
+        var unknown = new LibraryEntry("u", "team", "主队", "来源不明", "unknown", null, null, null, null, null, null, null, default, default, null);
+        var oldGame = unknown with { Id = "old", Source = "game", Career = "old-career" };
+        var untrustedLibrary = new BackgroundLibrary(new() { ["u"] = unknown, ["old"] = oldGame }, new());
+        Check(!untrustedLibrary.Select(scope, 0, Array.Empty<string>()).Any(), "Old or unverified game facts leaked into new commentary.");
         var log = new ConcurrentQueue<string>();
         var calls = 0;
         var settings = new BackgroundSearchSettings("pro", "test", "https://example.invalid/exact/messages", ModelChoice.AnthropicMessages);
@@ -248,85 +256,24 @@ internal static class BackgroundGapCheck
             "Converting an old archive must retain its publication title, date and URL without assigning a topic.");
         Check(File.ReadAllText(broken) == "incomplete", "A broken legacy row was overwritten.");
         stage = 0;
-        var careerPath = Path.Combine(directory, "shared-name.fm");
-        File.WriteAllText(careerPath, "A");
         var session = new SaveHistorySession();
-        session.Loading(careerPath, false);
+        session.Loading(false);
         session.Observe(true, false);
-        BackgroundScope Version() => scope.ForCareer(session.CurrentFile, "local", null, session) with { FixtureId = 901 };
-        var versionFolder = Path.Combine(directory, "versioned");
-        var seedFolder = Directory.CreateDirectory(Path.Combine(versionFolder, new string('A', 64)));
-        File.Copy(Path.Combine(subjectFolder, "1992-01-01.json"), Path.Combine(seedFolder.FullName, "1992-01-01.json"));
-        var versionLog = new ConcurrentQueue<string>();
-        using var versioned = new MatchBackground(versionFolder, new BackgroundSearchClient(http), versionLog.Enqueue);
-        var initial = Version() with { FixtureId = 900 };
-        var beforeRoster = calls;
-        var waiting = initial with { Saved = null, Roster = Array.Empty<MatchPlayer>() };
-        versioned.Prepare(waiting, settings);
-        await BackgroundPreparationCheck.Until(() => versioned.ForWriting(waiting, 0).Render(500).Contains(oldFact.Text),
-            "A cold start must load relevant local stories even while the trusted save is waiting for its match roster.");
-        Check((await BackgroundPlaybackCheck.Write(versioned, waiting, 0)).Contains(oldFact.Text),
-            "The ordinary writer must receive its saved general story before a roster arrives.");
-        Check(calls == beforeRoster, "A trusted save without its roster must not consume this fixture's only preparation.");
-        versioned.Prepare(initial, settings);
-        await BackgroundPreparationCheck.Until(() => versionLog.Any(m => m.Contains("本场背景整理完成")), "Revision A was not saved.");
-        Check(calls == beforeRoster + 1, "Roster arrival must start exactly one organization after the local-only load.");
-        session.Saving(careerPath);
-        File.AppendAllText(careerPath, "B");
-        session.Saved();
-        stage = 5;
-        var beforeReload = Version();
-        versioned.Prepare(beforeReload, settings);
-        await BackgroundPreparationCheck.Until(() => versionLog.Count(m => m.Contains("本场背景整理完成")) == 2, "Revision B did not select the retained A entry.");
-        session.Loading(careerPath, false);
+        var pending = new BackgroundRosterWait();
+        Check(pending.Wait(scope, 10) && pending.Wait(scope, 11) && !pending.Wait(scope, 13) &&
+            pending.Wait(scope with { FixtureId = 101 }, 14), "Allow delayed game callbacks once per fixture.");
+        var original = scope with { Career = session.Generation.ToString() };
+        var initial = new BackgroundLibrary(new() { ["old"] = oldGame with { Career = original.MatchKey } }, new());
+        Check(initial.Relevant(original).Length == 1, "Current game facts must be available.");
+        Check(!initial.Relevant(original with { FixtureId = 101 }).Any(), "Same career leaked into another fixture.");
+        session.Loading(true);
+        session.Failed();
+        Check(session.Generation.ToString() == original.Career, "Failed loads must retain the current match.");
+        session.Loading(true);
+        session.ConfirmLoaded();
         session.Observe(true, false);
-        var reloaded = Version();
-        Check(reloaded.Career != beforeReload.Career && reloaded.SavedVersionKey == beforeReload.SavedVersionKey,
-            "The exact same on-disk revision must survive a fresh game load.");
-        using var fromDisk = new MatchBackground(versionFolder, new BackgroundSearchClient(http), versionLog.Enqueue);
-        fromDisk.Prepare(reloaded, null);
-        await BackgroundPreparationCheck.Until(() => fromDisk.ForWriting(reloaded, 21).Render(500).Contains("球员往事。"),
-            "A confirmed saved B, loaded after A, must recover the B player's stored game evidence.");
-        var afterB = calls;
-        versioned.Prepare(reloaded, settings);
-        await Task.Delay(100);
-        Check(calls == afterB, "Reloading the same confirmed B fixture dispatched a second model request.");
-        versioned.Prepare(reloaded with { FixtureId = 900 }, settings);
-        await Task.Delay(100);
-        Check(calls == afterB, "Returning to fixture 900 under B must reuse the earlier attempt for its confirmed A career.");
-        stage = 6;
-        var previousSelection = await BackgroundPlaybackCheck.Write(fromDisk, reloaded, 21);
-        using var failedSearch = new MatchBackground(versionFolder, new BackgroundSearchClient(http), versionLog.Enqueue);
-        failedSearch.Prepare(reloaded, settings);
-        await BackgroundPreparationCheck.Until(() => versionLog.Any(m => m.Contains("背景整理未取得结果")),
-            "Reported tool failure did not finish preparation.");
-        Check(await BackgroundPlaybackCheck.Write(failedSearch, reloaded, 21) == previousSelection,
-            "An empty reply after a tool failure erased the existing curated selection.");
-        var beforeC = calls;
-        session.Saving(careerPath);
-        File.AppendAllText(careerPath, "C");
-        session.Saved();
-        var updatedC = Version();
-        failedSearch.Prepare(updatedC, settings);
-        await BackgroundPreparationCheck.Until(() => versionLog.Any(m => m.Contains("已记录本次确认保存")), "Confirmed revision C never recorded its lineage.");
-        Check(calls == beforeC, "Saving C caused a second model call.");
-        session.Loading(careerPath, false);
-        session.Observe(true, false);
-        using var offlineC = new MatchBackground(versionFolder, new BackgroundSearchClient(http), versionLog.Enqueue);
-        var loadedC = Version();
-        offlineC.Prepare(loadedC, null);
-        await BackgroundPreparationCheck.Until(() => offlineC.ForWriting(loadedC, 21).Render(500).Contains("球员往事。"), "Reloading C lost its A entry.");
-        var otherFolder = Path.Combine(directory, "unrelated");
-        Directory.CreateDirectory(otherFolder);
-        var otherFile = Path.Combine(otherFolder, Path.GetFileName(careerPath));
-        File.Copy(careerPath, otherFile);
-        File.SetLastWriteTimeUtc(otherFile, session.CurrentFile.Written);
-        session.Loading(otherFile, false);
-        session.Observe(true, false);
-        var anotherVersion = Version();
-        fromDisk.Prepare(anotherVersion, null);
-        Check(!(await BackgroundPlaybackCheck.Write(fromDisk, anotherVersion, 21)).Contains("球员往事。"),
-            "Identical file name, size and write time in another directory must not expose game evidence.");
+        Check(initial.Relevant(original with { Career = session.Generation.ToString() }).Length == 0,
+            "Reloaded fixtures must not reuse another session's game facts.");
         await CheckLateResponse(Path.Combine(directory, "late"), scope, settings);
         Console.WriteLine("Background: shared save, model changes and source dates, new and no-change selections, current player, defaults, complete block limits and offline reread.");
     }

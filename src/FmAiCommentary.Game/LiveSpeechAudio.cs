@@ -60,6 +60,13 @@ internal sealed class LiveSpeechAudio : IDisposable
     internal Task<byte[]> Response { get; }
     internal SpeechRequestUsage? Dispatched { get; private set; }
     internal bool Started { get; set; }
+    internal bool Audible { get; private set; }
+    internal bool ObserveFirstSound(int position)
+    {
+        if (!Started || Audible || LeadingSoundSample is not int first || position <= first) return false;
+        Audible = true;
+        return true;
+    }
     internal bool Deferred { get; set; }
     private double? firstSoundMs;
     private readonly Func<bool> replayReady;
@@ -116,7 +123,7 @@ internal sealed class LiveSpeechAudio : IDisposable
     }
 
     internal LiveSpeechAudio(DoubaoSpeechClient speech, ModelChoice voice, CommentaryCue cue, LiveLine line,
-        bool capture = false, Func<int, bool> allowDispatch = null, Action<int> onUndispatched = null)
+        bool capture = false, Func<int, bool> allowDispatch = null, Action<int> onUndispatched = null, Guid? matchId = null)
     {
         Cue = cue;
         Line = line;
@@ -128,7 +135,7 @@ internal sealed class LiveSpeechAudio : IDisposable
         }
         cancellation.CancelAfter(TimeSpan.FromSeconds(20));
         Response = speech.SynthesizeAsync(voice, line.Text, cancellation.Token, line.Direction, line.Delivery,
-            audioChunk: Add, allowDispatch: allowDispatch, onDispatch: usage => Dispatched = usage, onUndispatched: onUndispatched);
+            audioChunk: Add, allowDispatch: allowDispatch, onDispatch: usage => Dispatched = usage, onUndispatched: onUndispatched, matchId: matchId);
     }
 
     private void Add(byte[] pcm)

@@ -99,6 +99,9 @@ public sealed partial class MatchPlaybackProbe
     [HideFromIl2Cpp]
     private void ObserveAudiblePlayback(float now)
     {
+        if (liveSpeech is { Cue.IsPrematch: true, Started: true, Audible: false } intro &&
+            speaker != null && speaker.isPlaying && intro.ObserveFirstSound(speaker.timeSamples))
+            RegisterLivePlayback(intro, now);
         if (audibleSample is not int first || playbackTimeline.Current is not { } cue || speaker == null || !speaker.isPlaying)
             return;
         if (speaker.timeSamples <= first)

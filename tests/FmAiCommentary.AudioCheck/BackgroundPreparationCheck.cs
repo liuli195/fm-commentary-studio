@@ -49,7 +49,7 @@ internal static class BackgroundPreparationCheck
             var web = new LibraryEntry("old-general", "team", "甲队", "已选的旧球队故事。", "web", "队史", url, null, null, null, null, "long", DateTime.UtcNow, DateTime.UtcNow, null);
             var webPlayer = web with { Id = "old-player", Kind = "player", Subject = "21", Text = "已选的旧球员故事。" };
             var unused = web with { Id = "unused", Text = "未选的旧故事。" };
-            var obsolete = web with { Id = "obsolete", Source = "game", Career = scope.Career };
+            var obsolete = web with { Id = "obsolete", Source = "game", Career = scope.MatchKey };
             var gamePlayer = obsolete with { Id = "old-game-player", Kind = "player", Subject = "22", Text = "第二名球员原有的存档履历。" };
             new BackgroundLibrary(new[] { web, webPlayer, unused, obsolete, gamePlayer }.ToDictionary(e => e.Id),
                 new() { [scope.MatchKey] = new(new[] { web.Id }, new() { [21] = new[] { webPlayer.Id }, [22] = new[] { gamePlayer.Id } }) }).Save(folder, publish => publish());

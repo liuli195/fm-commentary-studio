@@ -462,29 +462,24 @@ internal static class UsageCheck
         await Search(50);
         ledger.ObserveLoadResult(true);
         ledger.ObserveTeams(50, "甲", "乙");
+        ledger.BeginSpeech(new(Guid.NewGuid(), SpeechPurpose.Streaming, 13, Model: "intro", MatchId: ledger.MatchForFixture(50)))();
         await Search(50);
         if ((await ledger.ReadMatchesAsync()).Matches.Length != 0) throw new Exception("赛前搜索不能提前算开场。");
         ledger.ObserveMatch(50, 0, 0, 0, MatchMode.Highlights, true);
         var first = (await ledger.ReadMatchesAsync()).Matches.Single();
-        if (first.Opponents != "甲 对 乙" || first.Models is not [{ Input: 7, Requests: 1 }] ||
+        if (first.Opponents != "甲 对 乙" || first.Models.Length != 2 || !first.Models.Any(m => m.Input == 7 && m.Requests == 1) || !first.Models.Any(m => m.Voice == 13) ||
             (await ledger.ReadAsync(0)).Input != 14) throw new Exception("开赛后只纳入本次赛前搜索，读档前取消的搜索只进总量。");
         ledger.ObserveMatch(50, 23000, 0, 0, MatchMode.Idle, false, true);
         ledger.ObserveLoadResult(true);
-        var reads = 0;
-        bool Visible() { reads++; return true; }
-        var (atLineup, beforeKickoff) = MatchCommentary.ReadLineupFrame(0, MatchMode.Idle, false, Visible);
         ledger.ObserveMatch(50, 0, 0, 0, MatchMode.Idle, false);
-        ledger.ObserveTeams(50, "甲", "乙", beforeKickoff);
-        if (!atLineup || reads != 1 || ledger.MatchForFixture(50) is not { } reserved || reserved == first.Id)
-            throw new Exception("读档重踢的零时刻阵容帧，应读取一次阵容并保留新场的搜索归属。");
-        if (MatchCommentary.ReadLineupFrame(0, MatchMode.Idle, true, Visible) != (true, false) ||
-            MatchCommentary.ReadLineupFrame(0, MatchMode.Replay, false, Visible) != (false, false) || reads != 2)
-            throw new Exception("开球或回放不能预留下一场，回放也无需读取阵容。");
+        ledger.ObserveTeams(50, "甲", "乙", OpeningStages.AllowsSpeech(OpeningStage.WaitingForKickoff));
+        if (ledger.MatchForFixture(50) is not { } reserved || reserved == first.Id)
+            throw new Exception("读档重踢的等待开球阶段应保留新场的搜索归属。");
         await Search(50);
         now = now.AddHours(1);
         ledger.ObserveMatch(50, 0, 0, 0, MatchMode.Highlights, true);
         var again = (await ledger.ReadMatchesAsync()).Matches;
-        if (again.Length != 2 || again[0].Id == first.Id || again.Any(m => m.Models is not [{ Input: 7, Requests: 1 }]))
+        if (again.Length != 2 || again[0].Id == first.Id || again.Any(m => !m.Models.Any(row => row.Input == 7 && row.Requests == 1)) || again[0].Models.Any(m => m.Voice > 0))
             throw new Exception("重踢前的搜索须与上一次进场分开。");
 
         ledger.ObserveExit(true, false);
@@ -580,11 +575,16 @@ internal static class UsageCheck
 
     private static async Task CheckLoadNotifications(string directory, DateTime now)
     {
+        var sheet = Enumerable.Range(1, 22).Select(i => new MatchPlayer(i, i <= 11 ? "Home" : "Away", i.ToString()) { Starter = true }).ToArray();
+        var partial = sheet.Skip(1).ToArray();
+        if (!MatchPlayer.ConfirmedLineup(sheet) || MatchPlayer.ConfirmedLineup(partial) ||
+            !MatchPlayer.ConfirmedLineup(partial.Append(sheet[0] with { Id = 30 }).ToArray()))
+            throw new Exception("缺少首发时应暂停取材，补齐后可重新准备。");
         var history = new SaveHistorySession();
         var ledger = new UsageLedger(directory, () => now);
         history.LoadResult += ledger.ObserveLoadResult;
         ledger.ObserveMatch(42, 5, 0, 0, MatchMode.Highlights, true);
-        history.Loading(null, true);
+        history.Loading(true);
         history.Failed();
         ledger.ObserveExit(true, history.Pending);
         ledger.ObserveMatch(42, 5, 0, 0, MatchMode.Highlights, true);
@@ -592,16 +592,17 @@ internal static class UsageCheck
             throw new Exception("失败后回到同一开球画面不能再记一场。");
 
         ledger.ObserveMatch(42, 1200, 0, 0, MatchMode.Highlights, false);
-        history.Loading(null, true);
+        history.Loading(true);
         history.Failed();
         ledger.ObserveMatch(42, 1201, 0, 0, MatchMode.Highlights, false);
         ledger.ObserveExit(true, history.Pending);
+        if (!ledger.RetainingFailedLoad) throw new Exception("短暂离场时应保留额度及已播记录。");
         ledger.ObserveMatch(42, 1202, 0, 0, MatchMode.Highlights, false);
         if ((await ledger.ReadAsync(0)).Matches != 1)
             throw new Exception("失败通知先到，短暂离场后续踢应沿用原场。");
 
         ledger.ObserveMatch(42, 23000, 2, 1, MatchMode.Idle, false, atFullTime: true);
-        history.Loading(null, true);
+        history.Loading(true);
         history.ConfirmLoaded();
         history.Observe(true, false);
         ledger.ObserveExit(true, history.Pending);
@@ -614,6 +615,7 @@ internal static class UsageCheck
         if ((await ledger.ReadAsync(0)).Matches != 2)
             throw new Exception("确认载入后同编号重踢应在明确开球时另记一场。");
 
+        if (ledger.RetainingFailedLoad) throw new Exception("成功重载后应释放旧场状态。");
         var loadedGeneration = history.Generation;
         if (!history.Observe(false, true) || history.Generation != loadedGeneration + 1 ||
             history.Observe(false, true) || history.Generation != loadedGeneration + 1)

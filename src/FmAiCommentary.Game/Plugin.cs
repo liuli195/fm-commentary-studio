@@ -139,15 +139,22 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
     private Action<string> warnPlaybackLog;
     private int tacticalTraceCount;
     private AudioClip.PCMReaderCallback livePcmReader;
+    private bool observingLoads;
+    private string gameDataFolder;
+    private readonly MatchFactsReader matchFacts = new();
+    private readonly MatchFactsReader upcoming = new();
+    private SquadSnapshot earlyStats;
+    private float nextUpcoming;
+    private string lastUpcomingReport;
     private readonly TacticalCommentary tactics = new();
     private (string Phase, int Home, int Away, int Observations, int StatisticsRevision)? tacticalInput;
     private readonly TacticalTeamStatisticsReader tacticalStatisticsReader = new();
     private float nextTacticalStatisticsRead;
     private readonly SaveHistorySession savedCareer = new();
     private readonly MatchDateReader matchDate = new();
-    private SaveHistoryReader savedHistory;
     private MatchBackground background;
     private BackgroundScope backgroundScope;
+    private readonly BackgroundRosterWait backgroundWait = new();
     private readonly string backgroundSession = Guid.NewGuid().ToString("N");
     private long observedSaveGeneration;
     private float nextMatchContextRead;
@@ -184,10 +191,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
     private readonly RecentCommentary recentCommentary = new();
     private FMMatchUIComponent matchView;
     private bool competitionReadFailed;
-    private bool lineupVisible;
-    private float nextLineupScan;
-    private float nextLineupObjectScan;
-    private GameObject lineupObject;
+    private readonly OpeningStages openingStages = new();
     private float nextFixtureNameScan;
     private float nextRosterScan;
     private float nextTrophyScan;
@@ -207,6 +211,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
     [HideFromIl2Cpp]
     internal void Startup(string directory, Action<string> reportLogFailure)
     {
+        gameDataFolder = Path.Combine(directory, "game-data");
         warnPlaybackLog = reportLogFailure;
         playbackLog = new PlaybackLog(Path.Combine(directory, "probe.log"), reportLogFailure, wholeMatches: true);
         var applicationVersion = Application.version;
@@ -266,11 +271,11 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         Record($"场外背景（实验功能）：{(useExperimentalBackground ? "开启" : "关闭")}，修改配置后重启游戏生效。");
         if (useExperimentalBackground)
         {
-            savedHistory = new SaveHistoryReader(directory);
             background = new MatchBackground(Path.Combine(directory, "background"),
                 new BackgroundSearchClient(speechHttp, usageLedger.BeginBackgroundSearch), Record);
         }
-        try { SaveLoadObserver.Install(savedCareer, Record, useExperimentalBackground); }
+        OpeningStageObserver.Install(EnterOpeningStage, Record, DisableOpening);
+        try { SaveLoadObserver.Install(savedCareer); observingLoads = true; }
         catch (Exception) { Record("无法监听读档状态，智能解说继续使用比赛画面。"); }
         var audioRoot = Path.Combine(directory, "audio");
         foreach (var scene in Enum.GetValues<CommentaryScene>())
@@ -426,7 +431,15 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
                 var commentaryEnabled = savedCareer.ShouldPollCommentary(configuration?.Enabled ?? false,
                     state.HasValue ? state is GameState.GameWorld or GameState.Match : null, state == GameState.MainMenu);
                 ObserveCareerChange();
-                if (commentaryEnabled || state == GameState.Match)
+                if (observingLoads && !savedCareer.Pending && commentaryEnabled && state == GameState.GameWorld && now >= nextUpcoming)
+                    ObserveUpcoming(now);
+                else if (state == GameState.MainMenu && !savedCareer.Pending)
+                {
+                    ClearUpcoming();
+                }
+                if (savedCareer.Pending)
+                    nextPoll = now + 0.25f;
+                else if (commentaryEnabled || state == GameState.Match)
                     Poll(now, commentaryEnabled);
                 else
                 {
@@ -892,12 +905,11 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         if (observedSaveGeneration != savedCareer.Generation)
         {
             observedSaveGeneration = savedCareer.Generation;
+            ClearUpcoming();
+            openingStages.Reset();
             namesFixture = 0;
-            matchDate.Reset();
-            savedHistory?.Reset();
-            backgroundScope = null;
-            background?.Prepare(null, configuration?.BackgroundSearch);
-            DiscardUnplayedAnalysis();
+            ClearMatchPresentationData();
+            commentary.Reset();
         }
     }
 
@@ -917,10 +929,6 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
                     break;
                 }
             }
-            lineupVisible = false;
-            nextLineupScan = 0;
-            lineupObject = null;
-            nextLineupObjectScan = 0;
             if (!commentaryEnabled && matchView == null) return;
             var observedFixture = ReadFixtureId(out var observedController);
             var closing = KeepClosingAcrossViewChange(observedFixture, observedController);
@@ -946,18 +954,20 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         var frame = matchView.m_currentMatchFrame;
         if (frame == null)
         {
-            bool? preMatchLineup = AtFullTime() ? null : ReadLineup(now);
-            CaptureUsageTeams(matchId, now, beforeKickoff: preMatchLineup == true);
+            var lineup = OpeningStages.AllowsSpeech(openingStages.For(matchId, matchController?.Pointer ?? IntPtr.Zero)) && !AtFullTime();
+            CaptureUsageTeams(matchId, now, beforeKickoff: lineup);
             if (matchId > 0 && !savedCareer.Pending && ReadGameState() == GameState.Match &&
                 ReadFinalScore() is { Clock: >= 22500 } final)
+            {
                 usageLedger.ConfirmFullTime(matchId, final.Home, final.Away);
+                savedCareer.Data?.Finish(matchId, final.Home, final.Away);
+            }
             if (!commentaryEnabled) return;
             if (ClosingWithoutFrame(matchId, matchController, now) is { } closing)
             {
                 ObservePlayback(closing, now, keepTacticalTiming: false);
                 return;
             }
-            var lineup = preMatchLineup ?? ReadLineup(now);
             if (lineup || matchId > 0)
             {
                 var startsAgain = lineup && commentary.IsNewLiveOpening(0, 0, 0, MatchMode.Idle);
@@ -966,15 +976,17 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
                     ClearMatchPresentationData();
                     commentary.Reset();
                 }
-                PrepareMatchNames(now);
+                PrepareMatchNames(now, lastLiveClock == 0);
                 ObserveMatchContext(matchController, now);
                 RecordFixture(matchId);
             }
-            if (lineup)
+            if (lineup || matchId > 0 && lastLiveClock == 0 && !commentary.HasFinished && !AtFullTime())
             {
+                var ready = openingStages.For(matchId, matchController?.Pointer ?? IntPtr.Zero) != OpeningStage.Live && PrepareIntroduction(matchController, matchId);
                 var competition = ReadCompetition();
-                ObservePlayback(new MatchSnapshot(0, 0, 0, MatchMode.Idle, Array.Empty<MatchSignal>(), competition, true,
-                    aggregate: ReadAggregateScore(now, competition, (0, 0)), weather: ReadWeather()), now);
+                ObservePlayback(new MatchSnapshot(0, 0, 0, MatchMode.Idle, Array.Empty<MatchSignal>(), competition,
+                    aggregate: ReadAggregateScore(now, competition, (0, 0)), weather: ReadWeather())
+                    { Identity = ReadMatchIdentity(matchController), PreparingLineup = ready, Stage = openingStages.For(matchId, matchController?.Pointer ?? IntPtr.Zero) }, now);
             }
             else if (!IsOpeningIntroductionPlaying() && !KeepClosingAcrossViewChange(matchId, matchController) &&
                 !TryPlayClosingAfterViewChange(now, matchId, matchController) && !KeepSpeakingWithoutFrame(matchId, matchController, now))
@@ -997,8 +1009,11 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         var kickoff = mode != MatchMode.Replay && frame.CurrentTimeSlice is >= 0 and <= 60 && HasOpeningKickoff(frame);
         var atFullTime = frame.CurrentTimeSlice >= 22500 && mode != MatchMode.Replay && AtFullTime();
         usageLedger.ObserveMatch(matchId, frame.CurrentTimeSlice, frame.HomeGoals, frame.AwayGoals, mode, kickoff, atFullTime);
-        var (atLineup, beforeKickoff) = MatchCommentary.ReadLineupFrame(frame.CurrentTimeSlice, mode, kickoff, () => ReadLineup(now));
-        if (mode != MatchMode.Replay) CaptureUsageTeams(matchId, now, beforeKickoff);
+        if (mode != MatchMode.Replay && (kickoff || frame.CurrentTimeSlice > 0))
+            EnterOpeningStage(matchController, OpeningStage.Live);
+        var stage = openingStages.For(matchId, matchController?.Pointer ?? IntPtr.Zero);
+        var atLineup = mode == MatchMode.Idle && OpeningStages.AllowsSpeech(stage);
+        if (mode != MatchMode.Replay) CaptureUsageTeams(matchId, now, atLineup);
         if (!commentaryEnabled) return;
         var gameSpeed = MathF.Round(frame.CurrentPlaybackSpeed, 2);
         var normalHighlightSpeed = mode == MatchMode.Highlights ? ReadNormalHighlightSpeed() : null;
@@ -1029,7 +1044,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         }
         if (jumped)
         {
-            if (liveSpeech is { Started: true })
+            if (liveSpeech is { Started: true, Cue.IsPrematch: false })
                 EndLiveSpeech("比赛跳转");
             else if (mode != MatchMode.Replay && frame.CurrentTimeSlice < lastLiveClock &&
                      playbackTimeline.Current != null)
@@ -1048,15 +1063,13 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
             reportedScore = (frame.HomeGoals, frame.AwayGoals);
             RecordMatch($"现场比分：{frame.HomeGoals} 比 {frame.AwayGoals}，比赛时刻 {frame.CurrentTimeSlice}，{gameMode}，场次 {playbackTimeline.Match:N}");
         }
-        PrepareMatchNames(now);
+        PrepareMatchNames(now, frame.CurrentTimeSlice == 0 && !kickoff && mode == MatchMode.Idle);
         ObserveMatchContext(matchController, now);
         RecordFixture(matchId);
         playbackController = matchController?.Pointer ?? IntPtr.Zero;
-        if (tacticalBudget == null && configuration != null)
-        {
-            tacticalBudget = new MatchStreamingBudget(configuration.MatchStreamingBudgetCharacters);
-            Record($"本次进场流式配音额度：已用 0 / {tacticalBudget.Limit} 估算计费字符。");
-        }
+        EnsureMatchBudget();
+        var preparing = stage != OpeningStage.Live && frame.CurrentTimeSlice == 0 && mode == MatchMode.Idle && !kickoff &&
+            PrepareIntroduction(matchController, matchId);
         var signals = ReadSignals(frame, mode);
         foreach (var signal in signals)
             if (reportedSignals.Add((signal.Index, signal.Clock, signal.Code)))
@@ -1067,11 +1080,11 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         var leg = (frame.HomeGoals, frame.AwayGoals);
         var total = mode == MatchMode.Replay ? aggregateScore?.For(leg) : ReadAggregateScore(now, matchCompetition, leg);
         var snapshot = new MatchSnapshot(frame.CurrentTimeSlice, frame.HomeGoals, frame.AwayGoals, mode, signals, matchCompetition,
-            atLineup,
+            false,
             frame.CurrentTimeSlice >= 22000 && ReadTrophyCutscene(now),
             total,
-            atLineup ? ReadWeather() : "",
-            needLeagueFixture ? ReadLeagueFixture() : null) { FastForwarding = fastForwarding, Identity = ReadMatchIdentity(matchController), AtFullTime = atFullTime, AggregatePending = aggregateScore.HasValue && !total.HasValue };
+            atLineup || preparing ? ReadWeather() : "",
+            needLeagueFixture ? ReadLeagueFixture() : null) { Stage = mode == MatchMode.Replay ? OpeningStage.Unknown : stage, PreparingLineup = preparing, FastForwarding = fastForwarding && !atLineup && !preparing, Identity = ReadMatchIdentity(matchController), AtFullTime = atFullTime, AggregatePending = aggregateScore.HasValue && !total.HasValue };
         if (tactics.Observe(snapshot))
         {
             DiscardUnplayedAnalysis();
@@ -1096,7 +1109,9 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         }
         var wasFinished = commentary.HasFinished;
         CaptureNativeHighlight(frame, now);
-        ObservePlayback(snapshot, now, keepTacticalTiming, nativeFrame: true);
+        ObservePlayback(snapshot, now, snapshot.BeforeOpening || keepTacticalTiming, nativeFrame: true);
+        if (atFullTime && !savedCareer.Pending)
+            savedCareer.Data?.Finish(matchId, frame.HomeGoals, frame.AwayGoals);
         if (mode != MatchMode.Replay && frame.CurrentTimeSlice >= 22500 && !wasFinished && commentary.HasFinished)
             usageLedger.ConfirmFullTime(matchId, frame.HomeGoals, frame.AwayGoals);
     }
@@ -1136,11 +1151,13 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         var state = ReadGameState();
         if (state is GameState.GameWorld or GameState.MainMenu) namesFixture = 0;
         usageLedger.ObserveExit(state is GameState.GameWorld or GameState.MainMenu, savedCareer.Pending, state == GameState.MainMenu);
+        if (usageLedger.RetainingFailedLoad) return;
         bool? stillInMatch = state.HasValue ? state == GameState.Match : null;
         if (matchViewSeen)
             commentary.ResetAfterExit(stillInMatch, () =>
             {
                 matchViewSeen = false;
+                openingStages.Reset();
                 voiceLock.ObserveMatch(0, startsAgain: true);
                 ClearMatchPresentationData(stopCurrentRecording: false);
             });
@@ -1149,13 +1166,35 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
     }
 
     [HideFromIl2Cpp]
+    private void EnsureMatchBudget()
+    {
+        if (tacticalBudget != null || configuration == null) return;
+        tacticalBudget = new MatchStreamingBudget(configuration.MatchStreamingBudgetCharacters);
+        Record($"本次进场流式配音额度：已用 0 / {tacticalBudget.Limit} 估算计费字符。");
+    }
+
+    [HideFromIl2Cpp]
+    private bool PrepareIntroduction(MatchPlaybackController controller, long matchId)
+    {
+        if (matchId <= 0 || savedCareer.Pending || controller == null) return false;
+        matchFacts.Observe(controller, matchId, this);
+        if (matchFacts.Names is { } names) fixtureText = names;
+        if (fixtureText is not { Home.Length: > 0, Away.Length: > 0, Competition.Length: > 0 } ||
+            !MatchPlayer.ConfirmedLineup(roster)) return false;
+        usageLedger.ObserveTeams(matchId, fixtureText.Value.Home, fixtureText.Value.Away, beforeKickoff: true);
+        EnsureMatchBudget();
+        voiceLock.ForMatch(requestedVoiceSignature);
+        return true;
+    }
+
+    [HideFromIl2Cpp]
     private void ResetTacticalMatch()
     {
         tacticalPreparation.CancelWriting("比赛切换");
         tacticalInput = null;
+        matchFacts.Reset();
         tacticalStatisticsReader.Reset();
         matchDate.Reset();
-        savedHistory?.Reset();
         backgroundScope = null;
         background?.Prepare(null, configuration?.BackgroundSearch);
         nextMatchContextRead = 0;
@@ -1376,6 +1415,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
             cue => PrepareTacticalSpeech(cue, voice, now),
             error => Record($"智能解说写词失败：{TextFailureForDiagnostics(error)}"),
             maxCharacters: configuration.TacticalAnalysisMaxCharacters);
+        if (phase == "赛前" && !MatchPlayer.ConfirmedLineup(roster)) return;
         if (configuration.SelectedTextModel is { } writer &&
             tacticalPreparation.TryStartWriting(commentary, snapshot, now, input.StatisticsRevision,
                 async (writingCue, topic, token, explainCancellation, finishSentRequest) =>
@@ -1386,18 +1426,30 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
                     if (topic is { } item)
                         Record($"智能解说写词：精彩镜头，事件 {item.Cue.SignalIndex}，比赛时刻 {item.Cue.Clock}");
                     var scope = backgroundScope;
-                    var materials = background == null ? null :
-                        tactics.BackgroundAtOpening(background, scope, snapshot, topic?.Cue, phase, roster, scope?.Saved);
+                    var materials = tactics.BackgroundAtOpening(background, scope, snapshot, topic?.Cue, phase, roster, scope?.Saved);
                     Record($"智能解说写词资料：比赛时刻 {snapshot.Clock}，可选背景 {materials?.Render(configuration.MatchBackgroundMaxCharacters).EnumerateRunes().Count() ?? 0} 字。");
+                    var limit = configuration.TacticalAnalysisMaxCharacters;
+                    void ReportLength(string text, string result)
+                    {
+                        var normalized = AdaptiveLineWriter.NormalizeDraftText(text ?? "");
+                        Record($"智能解说长度：提示 {limit / 2}，正文 {normalized.Length}，计费 {DoubaoSpeechClient.EstimateBillableCharacters(normalized)}，上限 {limit}，{result}。");
+                    }
                     var draft = await tactics.WriteAsync(adaptiveWriter, writer, snapshot, phase, fixtureText, roster,
-                        token, configuration.CommentaryStyle, topic, configuration.TacticalAnalysisMaxCharacters,
+                        token, configuration.CommentaryStyle, topic, limit,
                         matchDate.Date, materials, explainCancellation, finishSentRequest, configuration.MatchBackgroundMaxCharacters,
                         (facts, context) => playbackLog.EnqueueEvidence(diagnosticMatch,
                             now, "writing-input", new { cue = writingCue.DiagnosticId, facts, context }),
-                        (text, reason) => PlaybackTimeline.RecordWritingRejection(playbackLog,
-                            diagnosticMatch, writingCue.DiagnosticId,
-                            now + elapsed.Elapsed.TotalSeconds, text, reason))
+                        (text, reason) =>
+                        {
+                            ReportLength(text, reason);
+                            PlaybackTimeline.RecordWritingRejection(playbackLog,
+                                diagnosticMatch, writingCue.DiagnosticId,
+                                now + elapsed.Elapsed.TotalSeconds, text, reason);
+                        },
+                        prematchFacts: phase == "赛前" ? DescribePrematch() : null,
+                        usageMatch: phase == "赛前" ? usageLedger.MatchForFixture(voiceLock.MatchId) : null)
                         .ConfigureAwait(false);
+                    if (draft != null) ReportLength(draft.Text, "通过");
                     playbackLog.EnqueueEvidence(diagnosticMatch, now + elapsed.Elapsed.TotalSeconds,
                         "writing-return", new { cue = writingCue.DiagnosticId, text = draft?.Text,
                             line = draft?.Id, delivery = draft?.Delivery, canDefer = draft?.CanDeferAcrossHighlight });
@@ -1419,7 +1471,8 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         var budget = tacticalBudget;
         var audio = new LiveSpeechAudio(speech, voice, cue, line, capture,
             characters => ReserveTacticalSpeech(budget, line.Speech, characters),
-            onUndispatched: characters => tacticalPreparation.ReleaseUnsentSpeech(line.Speech, budget, characters));
+            onUndispatched: characters => tacticalPreparation.ReleaseUnsentSpeech(line.Speech, budget, characters),
+            matchId: cue.IsPrematch ? usageLedger.MatchForFixture(voiceLock.MatchId) : null);
         nextPoll = Math.Min(nextPoll, now + 0.05f);
         if (audio.Dispatched is { } usage)
             NotePlayback(cue, now, "配音已发出", $"请求 {usage.RequestId}，{line.Id}，{usage.Characters} 估算计费字符");
@@ -1567,58 +1620,45 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
     }
 
     [HideFromIl2Cpp]
-    private bool ReadLineup(float now)
+    private void EnterOpeningStage(MatchPlaybackController controller, OpeningStage stage)
     {
-        if (now < nextLineupScan)
-            return lineupVisible;
-        nextLineupScan = now + 1f;
-        var wasVisible = lineupVisible;
-        lineupVisible = false;
-        try
+        if (savedCareer.Pending) return;
+        var id = controller?.Setup?.UniqueIds.matchUniqueId ?? 0;
+        if (id <= 0)
         {
-            foreach (var document in Resources.FindObjectsOfTypeAll<UIDocument>())
-            {
-                if (document != null && document.gameObject.activeInHierarchy && HasLineup(document.rootVisualElement))
-                {
-                    lineupVisible = true;
-                    break;
-                }
-            }
-            if (!lineupVisible)
-            {
-                if (now >= nextLineupObjectScan)
-                {
-                    nextLineupObjectScan = now + 5f;
-                    lineupObject = Resources.FindObjectsOfTypeAll<GameObject>()
-                        .FirstOrDefault(gameObject => gameObject != null && gameObject.activeInHierarchy &&
-                            (MatchIntroduction.IsLineupMarker(gameObject.name) ||
-                             gameObject.GetComponents<Component>().Any(component => component != null &&
-                                 MatchIntroduction.IsLineupMarker(component.GetType().Name))));
-                }
-                lineupVisible = lineupObject != null && lineupObject.activeInHierarchy;
-            }
-            if (lineupVisible && !wasVisible)
-                Record("已识别赛前阵容画面。");
+            DisableOpening();
+            return;
         }
-        catch (Exception)
+        if (!openingStages.Enter(id, stage, controller.Pointer)) return;
+        Record($"游戏开场阶段：场次 {id}，{stage}。");
+        nextPoll = 0;
+        if (stage != OpeningStage.Live) return;
+        var currentId = ReadFixtureId(out var active);
+        if (currentId <= 0)
         {
-            // The clock-based opening remains available if the game UI cannot be read.
-            nextLineupScan = now + 5f;
+            if (liveSpeech?.Cue.IsPrematch == true || tacticalPreparation.IsWriting) DisableOpening();
+            return;
         }
-        return lineupVisible;
+        if (currentId != id || active?.Pointer != controller.Pointer) return;
+        CancelUnheardIntroduction();
     }
 
     [HideFromIl2Cpp]
-    private static bool HasLineup(VisualElement element)
+    private void DisableOpening()
     {
-        if (element == null)
-            return false;
-        if (MatchIntroduction.IsLineupMarker(element.name) || MatchIntroduction.IsLineupMarker(element.GetType().Name))
-            return true;
-        for (var index = 0; index < element.childCount; index++)
-            if (HasLineup(element.ElementAt(index)))
-                return true;
-        return false;
+        openingStages.Disable();
+        CancelUnheardIntroduction();
+        Record("未能确认开场阶段，本次不再播赛前介绍。");
+    }
+
+    [HideFromIl2Cpp]
+    private void CancelUnheardIntroduction()
+    {
+        tacticalPreparation.CancelIntroduction();
+        if (liveSpeech is not { Cue.IsPrematch: true } audio) return;
+        if (audio.Started) ObserveAudiblePlayback(Time.unscaledTime);
+        if (!audio.Audible)
+            SkipLiveSpeech("正式开赛前介绍尚未出声");
     }
 
     [HideFromIl2Cpp]
@@ -1851,6 +1891,21 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
             return;
         }
 
+        if (audio.Cue.IsPrematch)
+        {
+            if (!OpeningStages.AllowsSpeech(openingStages.For(ReadFixtureId(out var active), active?.Pointer ?? IntPtr.Zero)))
+            {
+                SkipLiveSpeech("未处于赛前介绍阶段");
+                return;
+            }
+            var verified = PrepareMatchNames(now, beforeStart: true, force: true);
+            if (liveSpeech != audio) return;
+            if (!verified || !MatchPlayer.ConfirmedLineup(roster))
+            {
+                SkipLiveSpeech("赛前名单无法复核");
+                return;
+            }
+        }
         audio.SkipLeadingSilence();
         ReportSpeechReady(audio, now);
         StartReadyLiveSpeech(audio, now, followUpDeadline);
@@ -1900,6 +1955,13 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
                 ? "超过接话窗口" : "游戏未能开播");
             return;
         }
+        if (audio.Cue.IsPrematch) return;
+        RegisterLivePlayback(audio, now);
+    }
+
+    [HideFromIl2Cpp]
+    private void RegisterLivePlayback(LiveSpeechAudio audio, float now)
+    {
         tactics.MarkSpoken(audio.Line);
         repetition.Played("live/tactics", audio.Line.Id, audio.Line.Speech);
         CommitStartedPlayback(audio.Cue, audio.Line.Speech, now, true);
@@ -2176,14 +2238,79 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
     }
 
     [HideFromIl2Cpp]
-    private BackgroundScope CreateBackgroundScope(SaveFileVersion file)
+    private BackgroundScope CreateBackgroundScope()
     {
-        var fixture = ReadLeagueFixture();
         var fixtureId = ReadFixtureId(out _);
-        var reading = savedHistory.Reading(file);
-        return BackgroundScope.For(fixtureText, matchDate.Date, roster, savedHistory.Ready(file), fixture)
-            .ForCareer(file, backgroundSession + "/" + savedCareer.Generation, fixture, savedCareer) with
-            { FixtureId = fixtureId, WaitingForSave = fixtureId <= 0 || savedCareer.IsSaving || reading, UsageMatchId = usageLedger.MatchForFixture(fixtureId) };
+        var history = matchFacts.History(matchDate.Date, roster, earlyStats);
+        return BackgroundScope.FromGame(fixtureText, matchDate.Date, roster, history, ReadLeagueFixture()) with
+        {
+            Career = backgroundSession + "/" + savedCareer.Generation,
+            FixtureId = fixtureId,
+            WaitingForRoster = fixtureId <= 0 || roster.Length == 0 || history == null,
+            UsageMatchId = usageLedger.MatchForFixture(fixtureId),
+        };
+    }
+
+    [HideFromIl2Cpp]
+    private static SI.Bindable.Bindings WorldBindings()
+    {
+        var sources = Resources.FindObjectsOfTypeAll<global::GameWorldTabsAndBookmarksModule>()
+            .Where(module => module != null && module.m_bindings != null)
+            .Select(module => module.m_bindings).DistinctBy(binding => binding.Pointer).Take(2).ToArray();
+        return sources.Length == 1 ? sources[0] : null;
+    }
+
+    [HideFromIl2Cpp]
+    private void ClearUpcoming()
+    {
+        upcoming.Reset();
+        earlyStats = null;
+        lastUpcomingReport = null;
+    }
+
+    [HideFromIl2Cpp]
+    private void ObserveUpcoming(float now)
+    {
+        nextUpcoming = now + 0.5f;
+        try
+        {
+            var bindings = WorldBindings();
+            if (bindings == null)
+            {
+                ReportUpcoming("提交前球员资料：未找到唯一的游戏读取来源。");
+                return;
+            }
+            upcoming.ObserveUpcoming(bindings, this);
+            var data = upcoming.Snapshot();
+            earlyStats = data.Fixture.Valid ? data : null;
+            var report = $"提交前球员资料：{data.Fixture}，{upcoming.Counts(data)}。";
+            ReportUpcoming(report);
+        }
+        catch (Exception e)
+        {
+            upcoming.Reset();
+            earlyStats = null;
+            nextUpcoming = now + 5;
+            ReportUpcoming($"提交前球员资料读取失败：{e.GetType().Name}。");
+        }
+    }
+
+    [HideFromIl2Cpp]
+    private void ReportUpcoming(string report)
+    {
+        if (report != lastUpcomingReport) Record(report);
+        lastUpcomingReport = report;
+    }
+
+    [HideFromIl2Cpp]
+    private object DescribePrematch()
+    {
+        var data = matchFacts.Snapshot(matchDate.Date);
+        var season = data.Select(roster, earlyStats);
+        var reason = earlyStats == null ? "没有提前取得资料" :
+            earlyStats.Fixture != data.Fixture ? "场次不符，忽略提前资料" : "已核对提前资料";
+        Record($"赛前写词：{matchFacts.Counts(data)}，{reason}，按双方及最终名单匹配并提交 {season.Length}/{roster.Length} 人。");
+        return matchFacts.Describe(matchDate.Date, season, savedCareer.Data?.Meetings(data.Fixture));
     }
 
     [HideFromIl2Cpp]
@@ -2194,33 +2321,44 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         nextMatchContextRead = now + 1f;
         try
         {
-            var bindings = tacticalStatisticsReader.CacheFor(matchController)?.m_bindings;
+            SI.Bindable.Bindings bindings = tacticalStatisticsReader.CacheFor(matchController)?.m_bindings;
             if (bindings == null && ReadGameState() is GameState.GameWorld or GameState.Match)
             {
-                // This module is a ScriptableObject without an active hierarchy. Multiple binding sources are ambiguous.
-                var sources = Resources.FindObjectsOfTypeAll<global::GameWorldTabsAndBookmarksModule>()
-                    .Where(module => module != null && module.m_bindings != null)
-                    .Select(module => module.m_bindings).DistinctBy(binding => binding.Pointer).Take(2).ToArray();
-                if (sources.Length == 1) bindings = sources[0];
+                bindings = WorldBindings();
             }
             matchDate.Observe(bindings, this);
         }
         catch (Exception) { matchDate.Reset(); }
 
-        if (background == null) return;
         try
         {
-            var file = savedCareer.CurrentFile;
-            if (savedCareer.IsSaving) savedHistory.PauseForSave();
-            else savedHistory.Prepare(file, roster, savedCareer.PreviousSavedVersion);
-            savedHistory.ReportStatus(file, roster.Length, matchDate.Date, Record);
-            backgroundScope = CreateBackgroundScope(file);
+            var id = ReadFixtureId(out _);
+            if (id > 0 && matchController != null)
+            {
+                matchFacts.Observe(matchController, id, this);
+                if (observingLoads && matchFacts.Names is { } names && matchFacts.Key(matchDate.Date) is { Valid: true } key &&
+                    ReadMatchIdentity(matchController) is { Season: > 0 } identity && identity.Match == id &&
+                    MatchPlayer.ConfirmedLineup(roster))
+                {
+                    if (savedCareer.Data == null)
+                    {
+                        savedCareer.Data = new GameDataLibrary(gameDataFolder, Record);
+                        Record("游戏未提供可核对的生涯和进度标识，仅复用本次载入以来核实的游戏资料。");
+                    }
+                    var rows = matchFacts.Snapshot(key.Date).Select(roster, earlyStats);
+                    savedCareer.Data.Observe(new GameMatch(id, identity.Season, key, names), roster, rows);
+                }
+            }
+            if (background == null) return;
+            backgroundScope = CreateBackgroundScope();
+            if (!backgroundScope.WaitingForRoster && backgroundWait.Wait(backgroundScope, now))
+                backgroundScope = backgroundScope with { WaitingForRoster = true };
             background.Prepare(backgroundScope, configuration?.BackgroundSearch);
         }
         catch (Exception)
         {
             backgroundScope = null;
-            background.Prepare(null, configuration?.BackgroundSearch);
+            background?.Prepare(null, configuration?.BackgroundSearch);
         }
     }
 
@@ -2261,16 +2399,16 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
     }
 
     [HideFromIl2Cpp]
-    private void PrepareMatchNames(float now)
+    private bool PrepareMatchNames(float now, bool beforeStart, bool force = false)
     {
+        var scanned = false;
         try
         {
             var setup = matchView?.m_controller?.Setup;
             if (setup == null)
-                return;
-            if (now >= nextRosterScan && setup.Entities is { } entities)
+                return false;
+            if ((force || now >= nextRosterScan) && setup.Entities is { } entities)
             {
-                nextRosterScan = now + 1f;
                 var players = new List<MatchPlayer>();
                 for (var i = 0; i < entities.Length; i++)
                 {
@@ -2280,11 +2418,25 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
                     var name = MatchPlayer.ReadSpokenName(entity.billboardName, entity.shirtName);
                     if (!string.IsNullOrWhiteSpace(name))
                         players.Add(new MatchPlayer(entity.uniqueID, entity.teamIndex == 0 ? "Home" : "Away", name)
-                            { KnownRealPlayer = !entity.isRegenerated, Captain = entity.isCaptain });
+                            { KnownRealPlayer = !entity.isRegenerated, Captain = entity.isCaptain, Starter = !entity.isWearingTracksuit });
                 }
-                var additions = players.Except(roster).ToArray();
-                if (additions.Length > 0)
-                    roster = MatchPlayer.UpdateRoster(roster, additions);
+                if (beforeStart)
+                {
+                    if (MatchPlayer.ConfirmedLineup(roster) && !players.ToHashSet().SetEquals(roster))
+                    {
+                        DiscardUnplayedAnalysis();
+                        tacticalPreparation.InvalidateIntroduction();
+                    }
+                    roster = players.ToArray();
+                }
+                else
+                {
+                    var additions = players.Except(roster).ToArray();
+                    if (additions.Length > 0)
+                        roster = MatchPlayer.UpdateRoster(roster, additions);
+                }
+                scanned = true;
+                nextRosterScan = now + 1f;
             }
             if (string.IsNullOrWhiteSpace(fixtureText?.Competition) && now >= nextFixtureNameScan)
             {
@@ -2299,6 +2451,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         {
             // Game screens and match resources may not finish loading together.
         }
+        return scanned;
     }
 
     [HideFromIl2Cpp]
@@ -2984,9 +3137,12 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
     private void OnDestroy()
     {
         SettingsHotkey.Instance.Detach();
+        OpeningStageObserver.Detach();
         SaveLoadObserver.Detach();
+        ClearUpcoming();
+        matchFacts.Reset();
         matchDate.Reset();
-        savedHistory?.Reset();
+        savedCareer.Data?.Flush().Wait(TimeSpan.FromSeconds(1));
         background?.Dispose();
         if (pendingHistoryVoice != null && repetitionVoice == null)
             unreadVoiceHistories[pendingHistoryVoice] = repetition;

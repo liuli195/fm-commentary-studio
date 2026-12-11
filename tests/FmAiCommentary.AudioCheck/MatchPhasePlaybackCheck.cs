@@ -6,6 +6,12 @@ using FmAiCommentary;
 
 internal static class MatchPhasePlaybackCheck
 {
+    internal static CommentaryCue Introduction(MatchCommentary match) => new(CommentaryScene.TacticalAnalysis, "tactics", 0, 0)
+    {
+        TacticalContext = ("赛前", 0, 0, 0, match.TacticalHighlightRevision, 0),
+        LiveLine = new LiveLine("intro", "欢迎收看", "", default, new SpokenLine("欢迎收看"), false),
+    };
+
     internal static void Run()
     {
         var failures = new List<string>();
@@ -14,6 +20,62 @@ internal static class MatchPhasePlaybackCheck
             if (!passed)
                 failures.Add(message);
         }
+
+        var early = new MatchSnapshot(0, 0, 0, MatchMode.Idle, Array.Empty<MatchSignal>()) { PreparingLineup = true };
+        var show = new MatchSnapshot(0, 0, 0, MatchMode.Idle, Array.Empty<MatchSignal>(), lineupVisible: true);
+        var waitingOnly = new MatchCommentary();
+        var stages = new OpeningStages();
+        Check(stages.Enter(7, OpeningStage.WaitingForKickoff) && !stages.Enter(7, OpeningStage.Lineup) &&
+            stages.For(8) == OpeningStage.Unknown, "Ignore late stages and isolate fixtures.");
+        var waitingFrame = MatchReplayFrame.From(new MatchSnapshot(0, 0, 0, MatchMode.Idle, Array.Empty<MatchSignal>())
+            { Stage = stages.For(7), PreparingLineup = true }, true).ToSnapshot();
+        var pendingIntro = Introduction(waitingOnly);
+        Check(waitingOnly.Observe(waitingFrame, 1, false, _ => true, pendingIntro).Next == pendingIntro,
+            "The waiting-for-kickoff stage alone must open the introduction without a screen marker.");
+        stages.Enter(7, OpeningStage.Live);
+        var closed = new MatchSnapshot(0, 0, 0, MatchMode.Idle, Array.Empty<MatchSignal>())
+            { Stage = stages.For(7), PreparingLineup = true };
+        Check(!stages.Enter(7, OpeningStage.WaitingForKickoff) && !closed.BeforeOpening &&
+            !waitingOnly.CanPrepareIntroduction(closed) && !waitingOnly.TacticalContentApplies(pendingIntro, closed, 0),
+            "Live playback at clock zero must permanently retire an unspoken introduction.");
+        stages.Reset();
+        Check(stages.Enter(7, OpeningStage.Lineup) && !stages.Enter(7, OpeningStage.Lineup) &&
+            stages.Enter(7, OpeningStage.WaitingForKickoff), "A new load can show both teams and then wait.");
+        stages.Enter(7, OpeningStage.Live, new IntPtr(1));
+        Check(stages.For(7, new IntPtr(2)) == OpeningStage.Unknown &&
+            stages.Enter(7, OpeningStage.Lineup, new IntPtr(2)), "An old controller cannot close or permit the reloaded fixture.");
+        stages.Disable();
+        Check(!OpeningStages.AllowsSpeech(stages.For(7)) && !stages.Enter(8, OpeningStage.Lineup),
+            "A broken stage callback must also revoke existing approval.");
+        var lateMatch = new MatchCommentary();
+        lateMatch.Observe(early, 0, false, _ => true);
+        var latePreparation = new TacticalPreparation();
+        var lateRoster = new[] { new MatchPlayer(42, "Home", "林海") };
+        var empty = new SquadSnapshot(new GameFixture("2026-11-27", 1775, 1708, 67), Array.Empty<SeasonLine>());
+        Check(new TacticalCommentary().BackgroundAtOpening(null, null, early, null, "赛前", lateRoster, null) == null &&
+            empty.Select(lateRoster, null).Length == 0, "Disabled background uses no external library.");
+        Check(latePreparation.TryStartWriting(lateMatch, early, 0, 0, (_, _) => System.Threading.Tasks.Task.FromResult<LiveLine>(null)),
+            "Do not wait for statistics.");
+        latePreparation.AdvanceWriting(lateMatch, early, 1, 0, _ => throw new Exception(), e => throw e);
+        var received = empty with { Players = new[] { new SeasonLine(42, 1775, 14, 10, 6, 5, null) } };
+        Check(received.Select(lateRoster, null).Length == 1 &&
+            !latePreparation.TryStartWriting(lateMatch, early, 2, 1, (_, _) => throw new Exception("Duplicate writing")),
+            "Late statistics must not trigger another introduction.");
+        var probe = new MatchCommentary();
+        var request = new TacticalPreparation();
+        probe.Observe(early, 0, false, _ => true);
+        var draft = Introduction(probe);
+        Check(request.TryStartWriting(probe, early, 0, 0, (_, _, _, _) => System.Threading.Tasks.Task.FromResult(draft.LiveLine)),
+            "Confirmed team sheet should start writing before lineup.");
+        Check(probe.Observe(early, 1, false, _ => true, draft).Next == null &&
+            probe.Observe(show, 1.5, true, _ => true).Next == null &&
+            probe.Observe(waitingFrame, 2, false, _ => true, draft).Next == draft, "Wait for lineup before speaking.");
+        probe.MarkPlaybackStarted(draft, 2);
+        Check(!probe.TacticalIntervalElapsed(3) && probe.Observe(show, 4, false, _ => true, draft).Next == null,
+            "Prematch speech must consume the smart interval and cannot repeat.");
+        request.AdvanceWriting(probe, Frame(4, MatchMode.Highlights), 5, 0,
+            _ => throw new Exception("Late intro reached speech"), error => throw error);
+        Check(!request.IsWriting, "Kickoff must retire pending introduction.");
 
         var kickoff = Frame(2, MatchMode.Highlights, new MatchSignal(1, 2, "EventKickOff"));
         var fast = Frame(3, MatchMode.Idle);
@@ -25,36 +87,40 @@ internal static class MatchPhasePlaybackCheck
         {
             match.Reset();
             var lineup = new MatchSnapshot(0, 0, 0, MatchMode.Idle, Array.Empty<MatchSignal>(), lineupVisible: true);
-            match.MarkPlaybackStarted(Step(lineup, 0).Next, 0);
+            match.MarkPlaybackStarted(match.Observe(lineup, 0, false, _ => true, Introduction(match)).Next, 0);
         }
 
         StartIntroduction();
         Check(Step(kickoff, 0.45, true).Next == null && Step(fast, 0.7, true).Next == null,
             "Kickoff must wait for the spoken introduction.");
-        var afterIntro = Step(fast, 2).Next;
+        var afterIntro = Step(fast, 1.4).Next;
         Check(afterIntro?.Scene == CommentaryScene.Kickoff, "Kickoff must start after the introduction during fast-forward.");
         if (afterIntro != null)
-            match.MarkPlaybackStarted(afterIntro, 2);
+            match.MarkPlaybackStarted(afterIntro, 1.4);
         Check(Step(kickoff, 3, true).Next == null && Step(fast, 8).Next == null,
             "A repeated kickoff must not open again.");
 
-        foreach (var (wait, expected) in new[] { (4.0, (CommentaryScene?)CommentaryScene.Kickoff), (4.001, null) })
+        foreach (var (wait, expected) in new[] { (0.99, (CommentaryScene?)CommentaryScene.Kickoff), (1.0, CommentaryScene.Kickoff), (1.01, null) })
         {
             StartIntroduction();
             var waiting = Step(kickoff, 0.5, true);
             Check(waiting.Next == null && !waiting.StopCurrent && !waiting.FadeCurrent &&
                 Step(fast, 0.5 + wait).Next?.Scene == expected,
-                "A spoken introduction may finish, and kickoff can follow only within its four-second lifetime.");
+                "A spoken introduction may finish, and kickoff can follow only within its one-second lifetime.");
         }
 
         match.Reset();
         Step(kickoff, 0.45, true);
-        Check(Step(fast, 4.5).Next?.Scene != CommentaryScene.Kickoff,
-            "Without a spoken introduction, the opening must also expire after four seconds.");
+        Check(Step(fast, 1.46).Next?.Scene != CommentaryScene.Kickoff,
+            "Without a spoken introduction, the opening must also expire after one second.");
 
         StartIntroduction();
+        Step(Frame(3, MatchMode.Highlights), 1, true);
+        Step(kickoff, 1.8, true);
+        Check(Step(fast, 2.01).Next == null, "A later signal must not extend the clock-based opening.");
+        StartIntroduction();
         Step(Frame(5, MatchMode.Idle, new MatchSignal(0, 5, "EventStartMatch")), 0.45, true);
-        Check(Step(Frame(1000, MatchMode.Idle), 4).Next?.Scene == CommentaryScene.Kickoff,
+        Check(Step(Frame(1000, MatchMode.Idle), 1.4).Next?.Scene == CommentaryScene.Kickoff,
             "A match starting directly in fast-forward can retain a fresh opening until the introduction finishes.");
 
         StartIntroduction();
@@ -63,8 +129,8 @@ internal static class MatchPhasePlaybackCheck
 
         StartIntroduction();
         Step(kickoff, 0.45, true);
-        var started = Step(Frame(3, MatchMode.Highlights), 2).Next;
-        match.MarkPlaybackStarted(started, 2);
+        var started = Step(Frame(3, MatchMode.Highlights), 1.4).Next;
+        match.MarkPlaybackStarted(started, 1.4);
         var cut = Step(fast, 2.25, true);
         Check(cut.Next == null && !cut.FadeCurrent && !cut.StopCurrent,
             "Ordinary fast-forward must let an already spoken kickoff finish.");
@@ -105,7 +171,7 @@ internal static class MatchPhasePlaybackCheck
 
         StartIntroduction();
         Step(kickoff, 0.45, true);
-        match.MarkPlaybackStarted(Step(Frame(3, MatchMode.Highlights), 2).Next, 2);
+        match.MarkPlaybackStarted(Step(Frame(3, MatchMode.Highlights), 1.4).Next, 1.4);
         var earlyGoal = new MatchSnapshot(15, 1, 0, MatchMode.Highlights,
             new[] { new MatchSignal(2, 15, "EventGoalScored", team: "Home") });
         var goal = Step(earlyGoal, 2.5, true).Next ?? Step(earlyGoal, 2.6, true).Next;

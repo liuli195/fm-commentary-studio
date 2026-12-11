@@ -224,6 +224,7 @@ internal sealed class TacticalCommentary
     internal MatchBackgroundMaterials BackgroundAtOpening(MatchBackground background, BackgroundScope scope, MatchSnapshot frame,
         CommentaryCue highlight, string phase, IReadOnlyList<MatchPlayer> players, SavedMatchHistory saved)
     {
+        if (background == null) return null;
         if (frame.Mode == MatchMode.Replay || frame.FastForwarding || highlight != null && !MatchCommentary.IsConfirmedHighlight(highlight))
             return background.ForWriting(scope, 0);
         var observed = observations.Values.Concat(frame.Signals).Where(s =>
@@ -247,9 +248,10 @@ internal sealed class TacticalCommentary
         int? maxCharacters = null, string matchDate = null,
         MatchBackgroundMaterials materials = null, Func<string> explainCancellation = null, Func<bool> finishSentRequest = null,
         int? backgroundMaxCharacters = null, Action<JsonNode, string> reportWritingInput = null,
-        Action<string, string> reportRejectedText = null)
+        Action<string, string> reportRejectedText = null, object prematchFacts = null, Guid? usageMatch = null)
     {
         var characterLimit = maxCharacters ?? PluginConfiguration.DefaultTacticalAnalysisMaxCharacters;
+        var prematch = phase == "赛前";
         var previousComments = spoken.ToArray();
         var playerRows = players.Select(player => new PlayerIdentity(player.Side, player.Id, player.Name)).ToArray();
         var currentStatistics = CurrentStatisticsRevision(frame) > 0;
@@ -271,6 +273,14 @@ internal sealed class TacticalCommentary
             主队进球 = frame.HomeGoals,
             客队进球 = frame.AwayGoals,
             总比分 = frame.Aggregate.HasValue ? new[] { frame.Aggregate.Value.Home, frame.Aggregate.Value.Away } : null,
+            赛前资料 = prematch ? new
+            {
+                首发名单 = players.Where(player => player.Starter).Select(player =>
+                    new { 球队 = player.Side, 球员编号 = player.Id, 球员 = player.Name, 当场队长 = player.Captain }),
+                天气 = frame.Weather,
+                决赛 = frame.IsFinal ? "决赛" : null,
+                比赛背景 = prematchFacts,
+            } : null,
             球员 = playerRows,
             精彩画面观察 = observations.Values.Where(signal => signal.Clock <= frame.Clock)
                 .OrderBy(signal => signal.Clock).ThenBy(signal => signal.Index)
@@ -294,7 +304,7 @@ internal sealed class TacticalCommentary
         reportWritingInput?.Invoke(JsonNode.Parse(evidence), background);
         var cacheable = TextModelClient.UsesDeepSeekFlashCache(model?.Model, model?.Endpoint, model?.ApiType);
         var requestEvidence = highlight.HasValue || cacheable ? JsonNode.Parse(evidence).AsObject() : null;
-        var task = WritingTask(highlight?.OriginalText, highlight.HasValue, background != null);
+        var task = prematch ? "\n\n【本次写词任务】\n请写一段本场比赛的赛前介绍，先点明赛事和对阵双方，像电视直播那样讲出一个值得期待的看点。可以从球队近况、双方交锋或首发球员的赛季表现中自由选择一个切入点。只用资料中能核实的事实，数字要准确，不要罗列人名。" : WritingTask(highlight?.OriginalText, highlight.HasValue, background != null);
         if (highlight is { } confirmed)
         {
             requestEvidence["本次确认镜头"].AsObject().Remove("原播报");
@@ -312,7 +322,7 @@ internal sealed class TacticalCommentary
             promptRoster ?? playerRows, playerRows, task) : null;
         if (!cacheable)
             prompt += task;
-        var output = await writer.WriteAsync(model, prompt, cancellation, explainCancellation: explainCancellation,
+        var output = await writer.WriteAsync(model, prompt, cancellation, matchId: usageMatch, explainCancellation: explainCancellation,
             finishSentRequest: finishSentRequest, promptParts: promptParts).ConfigureAwait(false);
         BaseVoiceLine draft;
         bool canDeferAcrossHighlight;
@@ -366,8 +376,8 @@ internal sealed class TacticalCommentary
             "原播报和近期已开播固定解说是听众刚听到的上文。" +
             (withBackground ? "旧事说清是此前发生的；以游戏比赛日期为准，晚于比赛的现实事件不能当成已发生，网页发布日期不能代替事件日期。提到数字时沿用资料里的日期和统计范围；存档数字不随着本场进球自行加减。" : "") +
             "没有新内容时留白。";
-        var promptCharacterLimit = characterLimit * 95L / 100;
-        var delivery = $"解说台词最多 {promptCharacterLimit} 个英文字符，标点符号算一个英文字符，1个汉字算2个英文字符。" +
+        var promptCharacterLimit = characterLimit / 2;
+        var delivery = $"正文最多 {promptCharacterLimit} 个字符，汉字、数字、字母、空格和标点各算 1 个。" +
             "无需播报时，text 填「无」。";
         return AdaptiveLineWriter.FormatPrompt(style,
             evidence == null ? sceneInstructions : sceneInstructions + "\n\n" + evidence + background, delivery, tactical: true);

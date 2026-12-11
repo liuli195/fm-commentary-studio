@@ -9,6 +9,7 @@ namespace FmAiCommentary;
 internal sealed class TacticalPreparation
 {
     private bool wholeOffered;
+    private bool introductionRequested;
     private (CommentaryCue Cue, string Text)? highlight;
     private readonly HashSet<(int Clock, int Index)> seen = new();
     private (CommentaryCue Original, double Seconds, double? EndsAt)? followUp;
@@ -34,6 +35,13 @@ internal sealed class TacticalPreparation
     internal bool FollowUpHasNoWait => followUp is { Seconds: 0 };
     internal Action<CommentaryCue, double?, string, string> ReportDiagnostic { get; set; }
     internal LiveSpeechAudio Speech { get; private set; }
+
+    internal void CancelIntroduction()
+    {
+        if (IsWriting && writingContext.Phase == "赛前") CancelWriting("正式开赛，撤下未播介绍");
+    }
+
+    internal void InvalidateIntroduction() => introductionRequested = false;
 
     internal void OfferWhole() => wholeOffered = true;
     internal void ConsumeWhole() => wholeOffered = false;
@@ -98,6 +106,7 @@ internal sealed class TacticalPreparation
         ForgetHighlight("比赛切换");
         seen.Clear();
         dispatched.Clear();
+        introductionRequested = false;
     }
 
     internal bool TryStartWriting(MatchCommentary match, MatchSnapshot frame, double now, int statisticsRevision,
@@ -127,6 +136,13 @@ internal sealed class TacticalPreparation
             return false;
         }
 
+        if (phase == "赛前")
+        {
+            if (introductionRequested || !frame.PreparingLineup)
+                return false;
+            whole = true;
+        }
+
         if (highlight is { } pending && (!match.FollowUpApplies(pending.Cue, frame) ||
             frame.Clock < pending.Cue.Clock || frame.Clock - pending.Cue.Clock > TacticalTeamStatistics.MaximumAge))
             ForgetHighlight("精彩镜头已过时");
@@ -149,6 +165,7 @@ internal sealed class TacticalPreparation
             return false;
         }
 
+        if (phase == "赛前") introductionRequested = true;
         writingContext = (phase, frame.HomeGoals, frame.AwayGoals, topic?.Cue.Clock ?? frame.Clock,
             match.TacticalHighlightRevision, statisticsRevision);
         writingTopic = topic?.Cue;
