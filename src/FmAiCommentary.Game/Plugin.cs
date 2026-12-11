@@ -140,7 +140,6 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
     private int tacticalTraceCount;
     private AudioClip.PCMReaderCallback livePcmReader;
     private bool observingLoads;
-    private GameDataLibrary gameData;
     private string gameDataFolder;
     private readonly MatchFactsReader matchFacts = new();
     private readonly MatchFactsReader upcoming = new();
@@ -436,7 +435,6 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
                     ObserveUpcoming(now);
                 else if (state == GameState.MainMenu && !savedCareer.Pending)
                 {
-                    gameData = null;
                     ClearUpcoming();
                 }
                 if (savedCareer.Pending)
@@ -907,7 +905,6 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         if (observedSaveGeneration != savedCareer.Generation)
         {
             observedSaveGeneration = savedCareer.Generation;
-            gameData = null;
             ClearUpcoming();
             openingStages.Reset();
             namesFixture = 0;
@@ -963,7 +960,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
                 ReadFinalScore() is { Clock: >= 22500 } final)
             {
                 usageLedger.ConfirmFullTime(matchId, final.Home, final.Away);
-                gameData?.Finish(matchId, final.Home, final.Away);
+                savedCareer.Data?.Finish(matchId, final.Home, final.Away);
             }
             if (!commentaryEnabled) return;
             if (ClosingWithoutFrame(matchId, matchController, now) is { } closing)
@@ -1114,7 +1111,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         CaptureNativeHighlight(frame, now);
         ObservePlayback(snapshot, now, snapshot.BeforeOpening || keepTacticalTiming, nativeFrame: true);
         if (atFullTime && !savedCareer.Pending)
-            gameData?.Finish(matchId, frame.HomeGoals, frame.AwayGoals);
+            savedCareer.Data?.Finish(matchId, frame.HomeGoals, frame.AwayGoals);
         if (mode != MatchMode.Replay && frame.CurrentTimeSlice >= 22500 && !wasFinished && commentary.HasFinished)
             usageLedger.ConfirmFullTime(matchId, frame.HomeGoals, frame.AwayGoals);
     }
@@ -2313,7 +2310,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         var reason = earlyStats == null ? "没有提前取得资料" :
             earlyStats.Fixture != data.Fixture ? "场次不符，忽略提前资料" : "已核对提前资料";
         Record($"赛前写词：{matchFacts.Counts(data)}，{reason}，按双方及最终名单匹配并提交 {season.Length}/{roster.Length} 人。");
-        return matchFacts.Describe(matchDate.Date, season, gameData?.Previous(data.Fixture));
+        return matchFacts.Describe(matchDate.Date, season, savedCareer.Data?.Meetings(data.Fixture));
     }
 
     [HideFromIl2Cpp]
@@ -2343,13 +2340,13 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
                     ReadMatchIdentity(matchController) is { Season: > 0 } identity && identity.Match == id &&
                     MatchPlayer.ConfirmedLineup(roster))
                 {
-                    if (gameData == null)
+                    if (savedCareer.Data == null)
                     {
-                        gameData = new GameDataLibrary(gameDataFolder, Record);
+                        savedCareer.Data = new GameDataLibrary(gameDataFolder, Record);
                         Record("游戏未提供可核对的生涯和进度标识，仅复用本次载入以来核实的游戏资料。");
                     }
                     var rows = matchFacts.Snapshot(key.Date).Select(roster, earlyStats);
-                    gameData.Observe(new GameMatch(id, identity.Season, key, names), roster, rows);
+                    savedCareer.Data.Observe(new GameMatch(id, identity.Season, key, names), roster, rows);
                 }
             }
             if (background == null) return;
@@ -3145,7 +3142,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         ClearUpcoming();
         matchFacts.Reset();
         matchDate.Reset();
-        gameData?.Flush().Wait(TimeSpan.FromSeconds(1));
+        savedCareer.Data?.Flush().Wait(TimeSpan.FromSeconds(1));
         background?.Dispose();
         if (pendingHistoryVoice != null && repetitionVoice == null)
             unreadVoiceHistories[pendingHistoryVoice] = repetition;

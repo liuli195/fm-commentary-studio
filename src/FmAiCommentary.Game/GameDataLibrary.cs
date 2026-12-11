@@ -38,6 +38,10 @@ internal sealed class GameDataLibrary
          m.Fixture.Home == fixture.Away && m.Fixture.Away == fixture.Home))
         .OrderByDescending(m => m.Fixture.Date, StringComparer.Ordinal).Take(3).ToArray();
 
+    internal object[] Meetings(GameFixture fixture) => Previous(fixture).Select(game =>
+        (object)new { 日期 = game.Fixture.Date, 主队 = game.Names.Home, 客队 = game.Names.Away,
+            赛事 = game.Names.Competition, 主队进球 = game.HomeGoals, 客队进球 = game.AwayGoals }).ToArray();
+
     internal void Observe(GameMatch info, IReadOnlyList<MatchPlayer> roster, SeasonLine[] stats)
     {
         var key = info.Fixture;
@@ -138,10 +142,16 @@ internal sealed class GameDataLibrary
         {
             using var document = JsonDocument.Parse(File.ReadAllBytes(path));
             var root = document.RootElement;
-            if (!root.TryGetProperty("Version", out var version) || version.GetInt32() != 1 ||
-                root.GetProperty("Branch").GetString() != branch || root.GetProperty("Category").GetString() != category)
-                throw new InvalidDataException();
-            return root.TryGetProperty("Rows", out _);
+            if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("Version", out var version) ||
+                version.ValueKind != JsonValueKind.Number || !version.TryGetInt32(out var number)) return false;
+            if (number != 1) throw new InvalidDataException();
+            if (!root.TryGetProperty("Branch", out var id) || id.ValueKind != JsonValueKind.String ||
+                !root.TryGetProperty("Category", out var kind) || kind.ValueKind != JsonValueKind.String) return false;
+            if (id.GetString() != branch || kind.GetString() != category) throw new InvalidDataException();
+            var expected = category is "fixtures" or "player-stats" or "team-stats" ? JsonValueKind.Array : JsonValueKind.Object;
+            if (!root.TryGetProperty("Rows", out var rows) || rows.ValueKind != expected) return false;
+            // This branch is single-writer. Never promote an externally damaged file to the last successful copy.
+            return !saved.TryGetValue(path, out var original) || File.ReadAllBytes(path).AsSpan().SequenceEqual(original);
         }
         catch (JsonException) { return false; }
     }

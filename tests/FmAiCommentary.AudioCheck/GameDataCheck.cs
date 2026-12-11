@@ -1,5 +1,8 @@
 using System;
 using System.IO;
+using System.Net;
+using System.Net.Http;
+using System.Text.Json.Nodes;
 using System.Linq;
 using System.Threading.Tasks;
 using FmAiCommentary;
@@ -40,13 +43,20 @@ internal static class GameDataCheck
             session.Loading(false);
             session.ConfirmLoaded();
             session.Observe(true, false);
+            session.Data = game;
             var original = session.Generation;
             session.Loading(true);
             session.Failed();
-            if (session.Generation != original || game.Previous(next).Length != 1) throw new Exception("A failed load lost history.");
+            if (session.Generation != original || session.Data.Previous(next).Length != 1) throw new Exception("A failed load lost history.");
+            session.Loading(true);
+            session.ConfirmLoaded();
+            session.Observe(true, false);
+            if (session.Data != null || session.Generation == original) throw new Exception("Reload did not isolate the game library.");
+            session.Data = game;
             session.Observe(false, true);
+            if (session.Data != null) throw new Exception("Menu retained a previous library.");
             if (session.Generation == original) throw new Exception("Menu should isolate the next branch.");
-            var branch = new GameDataLibrary(root);
+            var branch = session.Data = new GameDataLibrary(root);
             if (branch.Previous(next).Any()) throw new Exception("A load cannot inherit unverified history.");
             branch.Observe(info, players, Array.Empty<SeasonLine>());
             branch.Finish(1, 1, 2);
@@ -55,19 +65,51 @@ internal static class GameDataCheck
                 throw new Exception("Use lowercase names.");
             if (branch.Previous(next).Single().AwayGoals != 2 || game.Previous(next).Single().HomeGoals != 3)
                 throw new Exception("Cross-load result leak.");
-            File.WriteAllText(path, "{");
+            var lastCopy = File.ReadAllBytes(path + ".previous");
+            var damaged = JsonNode.Parse(File.ReadAllText(path));
+            damaged["Rows"] = null;
+            File.WriteAllText(path, damaged.ToJsonString());
             game.Observe(info with { Id = 2, Fixture = next }, players, Array.Empty<SeasonLine>());
             await game.Flush();
-            if (File.ReadAllText(path) == "{" || !File.Exists(path + ".previous")) throw new Exception("Recovery failed.");
+            if (!File.ReadAllBytes(path + ".previous").SequenceEqual(lastCopy) ||
+                JsonNode.Parse(File.ReadAllText(path))["Rows"].AsArray().Count != 2) throw new Exception("Recovery failed.");
+            File.WriteAllText(path, "{}");
+            game.Finish(2, 2, 0);
+            await game.Flush();
+            if (!File.ReadAllBytes(path + ".previous").SequenceEqual(lastCopy) || File.ReadAllText(path) == "{}")
+                throw new Exception("Missing version did not recover.");
+            var calls = 0;
+            using var http = new HttpClient(new TestHttpHandler(_ =>
+            {
+                calls++;
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                    { Content = new StringContent("""{"choices":[{"message":{"content":"{\"text\":\"无\",\"direction\":\"自然\",\"parameters\":{}}"}}]}""") });
+            }));
+            var model = new ModelChoice("test", "test", JsonNode.Parse("""{"endpoint":"https://example.invalid","model":"test"}""").AsObject());
+            await new TacticalCommentary().WriteAsync(new TextModelClient(http), model,
+                new MatchSnapshot(0, 0, 0, MatchMode.Idle, Array.Empty<MatchSignal>()), "赛前", names, players,
+                prematchFacts: new { 已完场交锋 = session.Data.Meetings(next) }, reportWritingInput: (facts, _) =>
+                {
+                    var result = facts["赛前资料"]["比赛背景"]["已完场交锋"].AsArray().Single();
+                    if (result["主队进球"].GetValue<int>() != 1 || result["客队进球"].GetValue<int>() != 2)
+                        throw new Exception("Stale 3-0 score reached writing after a late completion.");
+                });
+            if (calls != 1) throw new Exception("Expected one writing request.");
             File.WriteAllText(path, "{\"Version\":99}");
-            game.Finish(2, 1, 0);
+            game.Observe(info with { Id = 3, Fixture = next with { Date = "2027-01-02" } }, players, Array.Empty<SeasonLine>());
             await game.Flush();
             if (!File.ReadAllText(path).Contains("99") || game.Error == null) throw new Exception("Unknown format overwritten.");
             var moved = Path.Combine(root, "迁移");
             Directory.CreateDirectory(moved);
-            File.Copy(playersPath, Path.Combine(moved, "players.json"));
-            if (!File.ReadAllBytes(playersPath).SequenceEqual(File.ReadAllBytes(Path.Combine(moved, "players.json"))) ||
-                File.ReadAllText(playersPath).Contains(root)) throw new Exception("Relative storage must be portable.");
+            var source = Path.GetDirectoryName(playersPath);
+            foreach (var file in Directory.GetFiles(source, "*", SearchOption.AllDirectories))
+            {
+                var copy = Path.Combine(moved, Path.GetRelativePath(source, file));
+                Directory.CreateDirectory(Path.GetDirectoryName(copy));
+                File.Copy(file, copy);
+                if (!File.ReadAllBytes(file).SequenceEqual(File.ReadAllBytes(copy)) || File.ReadAllText(copy).Contains(root))
+                    throw new Exception("Relative storage must be portable.");
+            }
             var blocked = new GameDataLibrary(path);
             blocked.Observe(info, players, Array.Empty<SeasonLine>());
             await blocked.Flush();

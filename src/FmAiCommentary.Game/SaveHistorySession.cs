@@ -10,6 +10,7 @@ internal sealed class SaveHistorySession
     private bool leftWorld;
     private bool hasLoadedCareer;
     internal bool Pending => pending;
+    internal GameDataLibrary Data { get; set; }
     internal long Generation { get; private set; }
 
     internal void Loading(bool currentlyInWorld)
@@ -55,6 +56,7 @@ internal sealed class SaveHistorySession
         if (!inWorld)
         {
             leftWorld = true;
+            if (atMenu && !pending) Data = null;
             if (!atMenu || !hasLoadedCareer)
                 return false;
             hasLoadedCareer = false;
@@ -63,6 +65,7 @@ internal sealed class SaveHistorySession
         }
         if (!pending || !leftWorld)
             return false;
+        Data = null;
         hasLoadedCareer = true;
         Generation++;
         ClearPending();
