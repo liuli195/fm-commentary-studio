@@ -590,7 +590,11 @@ internal sealed class MatchLogRuleRunner
         if ((audio?.Data.Number("seconds") ?? (name == null ? clip.Seconds : null)) is double duration && duration >= 0)
             playing = (cue, clip.Name, text, second + duration);
         else
+        {
             missing.Add($"比赛时刻 {cue.Clock} 缺少录音时长。");
+            if (name != null)
+                playing = (cue, clip.Name, text, double.PositiveInfinity);
+        }
     }
 
     private void PlayLive(CommentaryCue cue, double second)

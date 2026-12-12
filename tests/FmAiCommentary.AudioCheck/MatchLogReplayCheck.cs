@@ -80,6 +80,7 @@ internal static class MatchLogReplayCheck
             await CheckTacticalReplay(writer, folder.FullName, failedDuringPlayback: false, joinedHeard: true);
             await CheckTacticalReplay(writer, folder.FullName, failedDuringPlayback: false, joinedHeard: false);
             await CheckHighlightTakeover(writer, folder.FullName, usableRecording: true);
+            await CheckHighlightTakeover(writer, folder.FullName, usableRecording: true, missingDuration: true);
             await CheckHighlightTakeover(writer, folder.FullName, usableRecording: false);
             await CheckRejectedHighlightWriting(writer, folder.FullName);
             await CheckTrendWriting(writer, folder.FullName, rejected: false);
@@ -222,7 +223,7 @@ internal static class MatchLogReplayCheck
             throw new InvalidDataException("A recorded voice service failure must release playback at the failure, without reporting natural completion.");
     }
 
-    private static async Task CheckHighlightTakeover(PlaybackLog writer, string target, bool usableRecording)
+    private static async Task CheckHighlightTakeover(PlaybackLog writer, string target, bool usableRecording, bool missingDuration = false)
     {
         var match = Guid.NewGuid();
         writer.EnqueueEvidence(match, 0, "match-start", new { selectionSeed = 11, openingObserved = true });
@@ -255,12 +256,16 @@ internal static class MatchLogReplayCheck
             writer.EnqueueEvidence(match, 3, "callout", new { cue = 3L, id = 42, decisionAt = 3, scene = "Woodwork",
                 code = "EventShotHitsPost", candidate = "小林！", interval = 5, exceptions = true, selected = true, bypass = false });
             writer.EnqueueEvidence(match, 3, "fixed-audio", new { cue = 3L, signal = 3, clock = 370,
-                source = "EventShotHitsPost", scene = "Woodwork", line = "post", nameText = "小林！", seconds = 1.75 });
+                source = "EventShotHitsPost", scene = "Woodwork", line = "post", nameText = "小林！",
+                seconds = missingDuration ? (double?)null : 1.75 });
             writer.EnqueueEvidence(match, 3.8, "body-audible", new { cue = 3L });
             writer.EnqueueEvidence(match, 3, "cue", new { cue = 3L, action = "开播", scene = "Woodwork",
                 signalIndex = 3, text = "小林！球打在门柱上。", line = "post" });
-            writer.EnqueueEvidence(match, 4.75, "cue", new { cue = 3L, action = "结束", scene = "Woodwork",
-                signalIndex = 3, detail = "播完" });
+            if (missingDuration)
+                Frame(4.1, 390, new MatchSignal(4, 390, "EventRestartCorner", team: "Away"));
+            else
+                writer.EnqueueEvidence(match, 4.75, "cue", new { cue = 3L, action = "结束", scene = "Woodwork",
+                    signalIndex = 3, detail = "播完" });
         }
         else
             writer.EnqueueEvidence(match, 3, "device-failure", new { reason = "无法创建录音",
@@ -273,6 +278,13 @@ internal static class MatchLogReplayCheck
         var end = playback.Single(item => item.Scene == "Kickoff" && item.Kind == "结束");
         if (playback.Any(item => item.Scene == "CornerAwarded" && item.Kind == "开播" && item.Second < 3))
             throw new InvalidDataException("A routine corner must not take over an ongoing sentence.");
+        if (missingDuration)
+        {
+            if (playback.Any(item => item.Kind == "开播" && item.Second > 3) ||
+                !playback.Any(item => item.Scene == "Woodwork" && item.Kind == "结束" && item.Reason == "配音结束时刻未取得"))
+                throw new InvalidDataException("A joined clip without a duration must stay active until its end is known.");
+            return;
+        }
         if (usableRecording)
         {
             if (input.Run(match).Callouts.Single(item => item.Cue == 3) is not { Expected: false, Different: true } ||
