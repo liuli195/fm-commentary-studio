@@ -198,7 +198,8 @@ internal static class CalloutScript
             else if (!GenericShot.IsMatch(obj.Value)) return false;
         }
         var firstClause = Regex.Match(text, "^[^，。！？、；,.!?;]*?(?=[，。！？、；,.!?;]|对方|对手|$)").Value;
-        var ownGoal = Regex.IsMatch(firstClause, "乌龙|自摆|(?:进|入|攻破)了?(?:自家|自己|本方)的?球门");
+        var ownGoal = Regex.IsMatch(firstClause, "^(?:乌龙|自摆)|(?:打进|打入|踢进|踢入|送上|送出|酿成)了?(?:一粒|一个)?乌龙|自摆乌龙|(?:进|入|攻破)了?(?:自家|自己|本方)的?球门") &&
+            !Regex.IsMatch(firstClause, "没|未|避免|险些|差点|几乎");
         if (role == CalloutRole.OwnGoal || ownGoal) return role == CalloutRole.OwnGoal && ownGoal;
         var sentOff = Regex.IsMatch(firstClause, "^红牌|被(?:直接)?(?:红牌)?罚下|(?:吃到|领到|拿到)了?(?:一张)?红牌|染红|两黄变一红");
         if (role == CalloutRole.SentOff || sentOff) return role == CalloutRole.SentOff && sentOff;
