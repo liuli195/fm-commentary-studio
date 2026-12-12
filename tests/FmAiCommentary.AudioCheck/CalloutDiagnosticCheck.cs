@@ -42,6 +42,11 @@ internal static class CalloutDiagnosticCheck
             Note("cue", new { cue = 5, action = "结束", scene = "Goal", naturalEnd = false });
             Note("repair", new { cue = 1, stage = "登记", position = "goal" });
             diagnostics.Add(3, "rotation", new RotationReview("goal", ReplayRecordingIdentity.For("goal.wav"), 6, 6, 1, "计划换新"));
+            var count = new PlaybackRepetition { CrossMatchWindow = 1 };
+            var body = new RecordingSelection(new Recording("hidden-goal.wav", null, text: "好球！"), "goal");
+            count.Played(body, CommentaryScene.Goal);
+            diagnostics.BodyUsage(3, 1, "正文开播", body, count);
+            diagnostics.InventoryJob(3, "goal", true, "完成", body.Clip);
             Note("repair", new { cue = 1, stage = "失败", position = "goal" });
             Note("repair", new { cue = 1, stage = "完成", position = "goal", line = "new-clip" });
             Note("fixed-audio", new { cue = 5, line = "new-clip" });
@@ -269,6 +274,12 @@ internal static class CalloutDiagnosticCheck
                 report.Int("followed") != 1 || report.GetProperty("skipped").EnumerateObject().Sum(p => p.Value.GetInt32()) != 3 ||
                 report.GetProperty("calls")[3].GetProperty("decision").String("nameSource") != "球衣名")
                 throw new InvalidDataException("Count actual name onsets, skipped attempts and audible replies from the exported match.");
+            var details = report.GetProperty("details").EnumerateArray();
+            var usage = details.Single(e => e.String("kind") == "body-usage").GetProperty("data");
+            if (usage.Int("plays") != 1 || usage.Int("matches") != 1 || usage.Int("recent") != 0 ||
+                usage.Long("qualifiedOrder") != 1 || usage.String("line") != ReplayRecordingIdentity.For(body.Clip.Name) ||
+                details.Single(e => e.String("kind") == "inventory-job").GetProperty("data").String("stage") != "完成")
+                throw new InvalidDataException("Report actual body counts, recent order, qualification and publication.");
             var rotation = report.GetProperty("details").EnumerateArray().SingleOrDefault(e => e.String("kind") == "rotation");
             if (rotation.ValueKind != JsonValueKind.Object || rotation.GetProperty("data").Int("matches") != 6)
                 throw new InvalidDataException("The exported report omitted the renewal decision.");

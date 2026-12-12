@@ -85,6 +85,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
     private MatchDiagnostics adaptiveDiagnostics;
     private bool adaptiveIsRepeat;
     private bool adaptiveIsRotation;
+    private RepetitionPlanItem adaptiveRotationPlan;
     private string adaptiveRetired;
     private string adaptiveSupersededStarter;
     private long adaptiveStatisticsGeneration;
@@ -575,6 +576,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         if (refresh)
             StopStarterWriting();
         repetition.CrossMatchWindow = configuration?.CrossMatchWindow ?? PluginConfiguration.DefaultCrossMatchWindow;
+        repetition.MinimumShare = configuration?.CrossMatchRepeatRatio ?? 1;
         baseVoiceCache.SetGeneralCapacity((configuration?.VoiceLibraryCapacityMb ??
             PluginConfiguration.DefaultVoiceLibraryCapacityMb) * 1_000_000L);
         var choice = configuration?.SelectedVoice;
@@ -1608,6 +1610,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
             resumeHistory = voice != null && unreadVoiceHistories.Remove(voice, out pending);
             repetition = pending ?? new PlaybackRepetition();
             repetition.CrossMatchWindow = configuration?.CrossMatchWindow ?? PluginConfiguration.DefaultCrossMatchWindow;
+            repetition.MinimumShare = configuration?.CrossMatchRepeatRatio ?? 1;
             sentenceAliasCatalog = null;
         }
         pendingHistoryVoice = voice;
@@ -2125,6 +2128,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         if (shortagePosition != null)
         {
             SaveRepetition();
+            diagnostics?.InventoryJob(now, shortagePosition, false, "登记");
             Record($"逐句库存不足：{shortagePosition}，本场每句已播 {configuration.SentencePlaysPerMatch} 遍，登记补录。");
         }
         if (rejected != null)
@@ -2147,6 +2151,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
             NotePlayback(cue, now, "未播放", rejected != null ? "相邻同句拦截，无替代录音" : "未找到可用录音");
             return false;
         }
+        diagnostics?.BodyUsage(now, cue.DiagnosticId, "选中", selection, repetition);
         var recording = selection.Clip;
 
         var name = recording.Name;
@@ -2194,6 +2199,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
                     if (repetition.SentenceCount(selection.Speech) >= configuration.SentencePlaysPerMatch)
                         repetition.RegisterUnserved(cue, selection.Position, activeRecordings.SentenceKeys(selection.Position), selection.Scene);
                     repetition.Played(selection, selection.Scene ?? cue.Scene);
+                    diagnostics?.BodyUsage(Time.unscaledTime, cue.DiagnosticId, "正文开播", selection, repetition);
                     SaveRepetition();
                 }
                 if (mode != MatchMode.Replay)
@@ -2786,6 +2792,9 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
                     failure = error;
                 }
             }
+            if (adaptiveIsRepeat && (canceled || failure != null || finishedAudio == null))
+                adaptiveDiagnostics?.InventoryJob(now, adaptiveRequest.Position, adaptiveIsRotation, canceled ? "取消" : "失败",
+                    failure: (failure as VoiceServiceException)?.Failure.ToString() ?? failure?.GetType().Name ?? "无可用录音");
             if (!adaptiveIsRepeat && (canceled || failure != null || finishedAudio == null))
                 adaptiveDiagnostics?.Repair(now, adaptiveRequest.Position, canceled ? "取消" : "失败",
                     failure: (failure as VoiceServiceException)?.Failure.ToString() ?? failure?.GetType().Name ?? "无可用录音");
@@ -2888,6 +2897,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
             adaptiveTask = repeating is { } item ? new(key, AdaptiveBatchTarget.From(item), true) :
                 AdaptiveDraftTask.Missing(adaptiveRequest);
             adaptiveIsRotation = repeating?.Rotation == true;
+            adaptiveRotationPlan = repeating.GetValueOrDefault();
             adaptiveRetired = repeating?.Retired;
             adaptiveSupersededStarter = repeating?.SupersededStarter;
             adaptiveStatisticsGeneration = repetitionGeneration;
@@ -2921,6 +2931,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
             request.MatchId == usageLedger.MatchForFixture(voiceLock.MatchId) ? diagnostics : null;
         var original = adaptiveIsRepeat ? null : trace?.RepairCue(request.Position);
         if (!adaptiveIsRepeat) trace?.Repair(now, request.Position, "开始");
+        else trace?.InventoryJob(now, request.Position, adaptiveIsRotation, "开始");
         adaptiveJob = Task.Run(async () =>
         {
             using var activity = trace?.Begin(now, original, position: request.Position);
@@ -3095,6 +3106,16 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         if (readingPreviousVoice != null || readingVoice != null && adaptiveVoiceSignature == requestedVoiceSignature)
             return false;
         var line = prepared.Line;
+        if (adaptiveIsRotation && (adaptiveRequest.VoiceKey != repetitionVoice ||
+            adaptiveStatisticsGeneration != repetitionGeneration || adaptiveVoiceSignature != requestedVoiceSignature ||
+            line.Position != adaptiveRotationPlan.Position || line.Scene != adaptiveRotationPlan.Scene ||
+            requestedVoiceLibrary?.CanReplace(adaptiveRotationPlan, line.Text) != true ||
+            missingAudio.PendingPositions(repetitionVoice).Contains(line.Position) ||
+            repetition.CurrentAdditionsNeeded(line.Position, requestedVoiceLibrary, configuration.SentencePlaysPerMatch) > 0))
+        {
+            adaptiveCapacity.Complete(adaptiveJobProfile, line.Position, adaptiveRetired);
+            throw new InvalidDataException("换新目标已变化、存在待补缺口或正文重复，保留原录音。");
+        }
         if (adaptiveRetired != null && (commentary.HasQueuedRecording(line.Position, adaptiveRetired) ||
             (speaker != null && speaker.isPlaying && playingFixed?.Body.Clip.Name == adaptiveRetired &&
                 string.Equals(playingFixed.Body.Position, line.Position, StringComparison.OrdinalIgnoreCase))))
@@ -3129,9 +3150,10 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
             if (adaptiveIsRepeat)
                 repeatBacklog.Complete(adaptiveRequest.VoiceKey, adaptiveRequest.Position);
             if (adaptiveIsRotation)
-                repetition.MarkRotated(adaptiveRequest.VoiceKey);
+                repetition.MarkRotated(adaptiveRequest.VoiceKey, adaptiveRotationPlan, requestedVoiceLibrary);
             SaveRepetition();
         }
+        if (adaptiveIsRepeat) adaptiveDiagnostics?.InventoryJob(Time.unscaledTime, line.Position, adaptiveIsRotation, "完成", recording);
         var filled = missingAudio.Complete(adaptiveRequest.VoiceKey, adaptiveRequest.Position, recording);
         if (!adaptiveIsRepeat) adaptiveDiagnostics?.Repair(Time.unscaledTime, adaptiveRequest.Position, filled ? "完成" : "失败", recording,
             filled ? null : "点名正文缺口仍存在");

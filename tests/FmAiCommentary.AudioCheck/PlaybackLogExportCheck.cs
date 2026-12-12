@@ -275,7 +275,8 @@ internal static class PlaybackLogExportCheck
         var timeline = new PlaybackTimeline();
         log.EnqueueEvidence(timeline.Match, 1, "catalog", catalog.ReplayInventory());
         log.EnqueueEvidence(timeline.Match, 1.1, "selection-history",
-            new { current = Array.ConvertAll(repetition.CurrentReplayPlays(), ReplayRecordingIdentity.Play) });
+            new { history = ReplayRecordingIdentity.History(repetition.Export()),
+                current = Array.ConvertAll(repetition.CurrentReplayPlays(), ReplayRecordingIdentity.Play) });
         var cue = new CommentaryCue(CommentaryScene.ShotSaved, "EventGreatSave", 50, 1);
         timeline.RecordCueEvidence(log, cue, 1.2, "开播", "重点", chosen, counted: true);
         timeline.RecordCueEvidence(log, cue, 1.25, "开播失败", "不可解码",
@@ -293,6 +294,14 @@ internal static class PlaybackLogExportCheck
         var history = historyRow.RootElement.GetProperty("data").GetProperty("current")[0];
         var play = playRow.RootElement.GetProperty("data");
         var recordingId = inventory.Clips[0].Name;
+        var saved = historyRow.RootElement.GetProperty("data").GetProperty("history").Deserialize<RepetitionState>(PlaybackLog.EvidenceJson);
+        Check(saved.Totals.Single().Play.Statement == recordingId && saved.Totals.Single().Play.Sentence == "file:" + recordingId &&
+            saved.PendingDemand == null && saved.RotationMatches.Count == 0, "Cumulative playback must not expose paths or restore jobs.");
+        var replay = new PlaybackRepetition();
+        replay.RestoreReplayHistory(saved, new[] { saved.Totals.Single().Play }, 6);
+        replay.Played("shotsaved", recordingId, new SpokenLine("file:" + recordingId));
+        Check(replay.Export().Totals.Single().Matches == 1 && replay.Export().Matches.Single().Length == 2 &&
+            repetition.Export().Matches.Single().Length == 1, "A replay extends the same audible entry in isolation.");
         Check(inventory.Clips.Select(clip => clip.Name).Distinct().Count() == 4 &&
             inventory.Clips[0].ComparisonKey == inventory.Clips[1].ComparisonKey &&
             inventory.Clips[2].ComparisonKey != inventory.Clips[3].ComparisonKey &&

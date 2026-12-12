@@ -568,6 +568,7 @@ internal static class MatchLogReplayCheck
         using var report = JsonDocument.Parse(first);
         var item = report.RootElement.GetProperty("matches")[0];
         if (!item.GetProperty("replay").GetProperty("complete").GetBoolean() ||
+            item.GetProperty("replay").GetProperty("cumulativeHistory").GetString() != "未知" ||
             item.GetProperty("original")[0].GetProperty("text").GetString() != "比赛开始。")
             throw new InvalidDataException("The public command must restore recorded words and rerun using only the exported file. " + first);
     }

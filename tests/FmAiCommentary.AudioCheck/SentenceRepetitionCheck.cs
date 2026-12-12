@@ -39,6 +39,24 @@ internal static class SentenceRepetitionCheck
         if (delayed.CompletedMatches != 1)
             throw new InvalidDataException("Historical silent entries must not displace audible entries.");
 
+        var pending = new PlaybackRepetition { CrossMatchWindow = 2 };
+        for (var i = 0; i < 5; i++)
+        {
+            pending.BeginMatch();
+            pending.Played("shot", "latest", phrase);
+        }
+        pending.Restore(history.Export(), preserveCurrent: true);
+        pending.Played("shot", "latest", phrase);
+        if (pending.SentenceExposure(phrase) != 6 || pending.FinishedTotal != 6 || pending.CompletedMatches != 2)
+            throw new InvalidDataException("Recover more pending entries than the recent window and extend the current one once.");
+        var aliases = new PlaybackRepetition();
+        aliases.Restore(new RepetitionState(1, new[] { new[] { new RepetitionPlay("shot", "first", true),
+            new RepetitionPlay("shot", "second", true) } }, new()));
+        aliases.RegisterSentence("first", phrase.Full);
+        aliases.RegisterSentence("second", phrase.Full);
+        if (aliases.SentenceExposure(phrase) != 1)
+            throw new InvalidDataException("Legacy file identifiers must resolve to one matching body per entry.");
+
         var position = "test/pass";
         var shortage = new PlaybackRepetition();
         var original = new[] { SpokenLine.TextKey("原有说法") };
@@ -200,6 +218,44 @@ internal static class SentenceRepetitionCheck
         if (catalog.Reserve(opportunity)?.Clip.Name != "new-same-match.wav")
             throw new InvalidDataException("A newly published sentence must be usable in the same match.");
 
+        var rotated = new PlaybackRepetition();
+        for (var i = 0; i < 5; i++)
+        {
+            rotated.BeginMatch();
+            rotated.Played(position, "older", new SpokenLine(SpokenLine.TextKey("早先的说法")));
+        }
+        rotated.BeginMatch();
+        rotated.Played(position, "recent", new SpokenLine(SpokenLine.TextKey("刚用过的说法")));
+        var resumed = new PlaybackRepetition();
+        resumed.Restore(rotated.Export());
+        var alternatives = new RecordingCatalog(new Random(0));
+        alternatives.Add(opportunity.Scene, new Recording("other-copy", audio, text: "刚用过的说法"), position);
+        alternatives.Add(opportunity.Scene, new Recording("older", audio, text: "早先的说法"), position);
+        if (resumed.Reserve(previousSpeech, alternatives, opportunity, 11, 2, out _, out _)?.Clip.Name != "older")
+            throw new InvalidDataException("Avoid the recently heard body before comparing exposure, even across files and restarts.");
+
+        var repeated = new PlaybackRepetition();
+        for (var i = 1; i <= 11; i++)
+        {
+            repeated.BeginMatch();
+            repeated.Played("live/tactics", "analysis", phrase);
+            if (i % 2 == 1)
+            {
+                repeated.Played(position, "first", phrase);
+                repeated.Played(position, "second", phrase);
+            }
+            if (i == 9)
+            {
+                var fifth = repeated.Export();
+                repeated.Restore(fifth);
+                repeated.Restore(fifth);
+                if (repeated.SentenceExposure(phrase) != 5 || repeated.SentenceRotations(1).Any() ||
+                    repeated.SentenceRotations(0.8).Length != 1)
+                    throw new InvalidDataException("Count only fixed bodies once per entry, across missed matches and repeated restores.");
+            }
+        }
+        if (repeated.Snapshot().SentenceRotations(1).Single().RepeatedStatement != "second")
+            throw new InvalidDataException("The sixth nonconsecutive entry must qualify in the background snapshot.");
         CheckRotationStock(audio);
         var across = new PlaybackRepetition();
         for (var match = 0; match < 6; match++)
@@ -215,8 +271,8 @@ internal static class SentenceRepetitionCheck
         if (restored.SentenceExposure(phrase) != 6)
             throw new InvalidDataException("A silent entry must not displace a heard match.");
         restored.Played("other", "different.wav");
-        if (restored.SentenceRotations(1).Length != 0 || restored.SentenceRotations(0.8).Length != 1)
-            throw new InvalidDataException("An entry with different commentary must count in the window and honor the configured share.");
+        if (restored.SentenceRotations(1).Length != 1 || restored.SentenceRotations(0.8).Length != 1)
+            throw new InvalidDataException("An entry with different commentary must preserve earlier progress.");
         var frequent = new PlaybackRepetition();
         for (var match = 0; match < 6; match++)
         {
@@ -235,8 +291,8 @@ internal static class SentenceRepetitionCheck
         if (frequent.PlanCurrent(frequentCatalog, 2).Length != 1 || frequentCatalog.SentenceRotations(frequent, 2, 1).Any())
             throw new InvalidDataException("A proven demand for the same position must be filled before renewing.");
         frequentCatalog.Add(CommentaryScene.ShortPass, new Recording("fresh.wav", audio, text: "提前站住位置，把球断了。"), position);
-        if (frequent.PlanCurrent(frequentCatalog, 2).Length != 0 || frequentCatalog.SentenceRotations(frequent, 2, 1).Any())
-            throw new InvalidDataException("The new sentence supplies variety without commissioning a further renewal.");
+        if (frequent.PlanCurrent(frequentCatalog, 2).Length != 0 || !frequentCatalog.SentenceRotations(frequent, 2, 1).Any())
+            throw new InvalidDataException("Adding a body must release the shortage without retiring the old body.");
         Console.WriteLine("Sentence repetition: global body keys, per-sentence two-play balance, deduplicated demand, supplied-stock credit, live publication, and six-match persistence verified.");
     }
 
@@ -338,8 +394,8 @@ internal static class SentenceRepetitionCheck
             throw new InvalidDataException("Pending repairs must invalidate the plan and stay scoped to one voice.");
         waiting.Add(scene, published, position);
         reviews.Clear();
-        if (waiting.SentenceRotations(combined, 2, 1, reviews, missing: missing.PendingPositions("voice")).Single().Position != "shortpass" ||
-            reviews.Single(item => item.Position == position).Reason != "另有可轮换正文")
+        if (waiting.SentenceRotations(combined, 2, 1, reviews, missing: missing.PendingPositions("voice")).Count() != 2 ||
+            reviews.Single(item => item.Position == position).Reason != "计划换新")
             throw new InvalidDataException("Recheck the new first body before renewing the old one.");
         var cue = new CommentaryCue(scene, "EventGoalkeeperTippedWide", 500, 1);
         saves.RegisterUnserved(cue, position, catalog.SentenceKeys(position, scene, CalloutRole.Keeper), scene, CalloutRole.Keeper);
@@ -348,9 +404,9 @@ internal static class SentenceRepetitionCheck
             throw new InvalidDataException("Fill the single-match request first.");
         catalog.Add(scene, new Recording("new", audio, text: "稳稳拿到！", originalText: "{球员}稳稳拿到！"), position);
         reviews.Clear();
-        if (saves.PlanCurrent(catalog, 2).Length != 0 || catalog.SentenceRotations(saves, 2, 1, reviews).Any() ||
-            reviews.Single() is not { Applicable: 2, Reason: "另有可轮换正文" })
-            throw new InvalidDataException("Use a fresh keeper body before renewing.");
+        if (saves.PlanCurrent(catalog, 2).Length != 0 || catalog.SentenceRotations(saves, 2, 1, reviews).Single().Retired != dual.Name ||
+            reviews.Single() is not { Applicable: 2, Reason: "计划换新" })
+            throw new InvalidDataException("Adding a fresh keeper body leaves the old one due for renewal.");
         var endings = new RecordingCatalog(new Random(0));
         const CommentaryScene closing = CommentaryScene.FullTimeSignoff;
         const string end = "fulltimesignoff";
@@ -368,9 +424,36 @@ internal static class SentenceRepetitionCheck
             endings.SentenceRotations(closingHistory, 2, 1).SingleOrDefault().SupersededStarter != old.Name ||
             endings.SentenceRotations(alternating, 2, 1).Any())
             throw new InvalidDataException("Only the closing repeated in all six matches should rotate.");
+        endings.Add(closing, dual);
+        for (var i = 6; i < 11; i++)
+        {
+            alternating.BeginMatch();
+            alternating.Played(new RecordingSelection(i % 2 == 0 ? dual : old, end), closing);
+        }
+        if (endings.SentenceRotations(alternating, 2, 1).Single().Retired != dual.Name)
+            throw new InvalidDataException("The first closing qualifies independently on entry eleven.");
+        alternating.BeginMatch();
+        alternating.Played(new RecordingSelection(old, end), closing);
+        alternating.Played(new RecordingSelection(dual, end), closing);
+        alternating.Restore(alternating.Export());
+        if (endings.SentenceRotations(alternating, 2, 1).Single().Retired != dual.Name)
+            throw new InvalidDataException("The first qualified closing retains priority after a reload.");
+        var replacementPlan = endings.SentenceRotations(alternating, 2, 1).Single();
+        var nextClosing = new Recording("next", audio, adaptive: true, text: "下次再会！");
+        if (endings.CanReplace(replacementPlan, dual.Text) || !endings.CanReplace(replacementPlan, nextClosing.Text))
+            throw new InvalidDataException("Only a different, unpublished body can replace a current recording.");
+        endings.RemoveAdaptive(end, dual.Name);
+        endings.Add(closing, nextClosing);
+        if (endings.CanReplace(replacementPlan, "再见！"))
+            throw new InvalidDataException("Recheck an in-flight replacement against active stock.");
+        alternating.MarkRotated("voice", replacementPlan, endings);
+        if (alternating.CanRotate("voice", 1) || alternating.SentenceExposure(new(dual.SpeechKey)) != 0 ||
+            alternating.SentenceExposure(new(nextClosing.SpeechKey)) != 0 ||
+            endings.SentenceRotations(alternating, 2, 1).Single().SupersededStarter != old.Name)
+            throw new InvalidDataException("Only the replaced body leaves the cumulative record after publication.");
         closingHistory.BeginMatch();
         closingHistory.Played("other", "different");
-        if (endings.SentenceRotations(closingHistory, 2, 1).Any() ||
+        if (!endings.SentenceRotations(closingHistory, 2, 1).Any() ||
             !endings.SentenceRotations(closingHistory, 2, 5d / 6).Any())
             throw new InvalidDataException("A missed closing must honor the configured share.");
     }

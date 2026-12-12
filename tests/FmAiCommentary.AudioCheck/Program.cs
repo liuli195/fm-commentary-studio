@@ -2659,6 +2659,7 @@ try
     store.Write("test/save-a", history.Export());
     var legacyPath = Path.Combine(historyDirectory.FullName, BaseVoiceCache.VoiceKey("test/save-a") + ".json");
     var legacyState = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(legacyPath)).AsObject();
+    legacyState.Remove("Totals");
     var originalHistory = (legacyState["SentenceMatches"] ?? legacyState["Matches"]).AsArray();
     var legacyShortWindow = new JsonArray(originalHistory.TakeLast(5).Select(match => match.DeepClone()).ToArray());
     legacyShortWindow[0].AsArray().Single(play => play["Position"].GetValue<string>() == "shot")["Statement"] = "old-projection.wav";
@@ -2703,9 +2704,9 @@ try
         .Single(candidate => candidate.RepeatedStatement == "earlier-match.wav").Share != 0.25)
         throw new InvalidDataException("If the old Matches window is wider, preserve its earlier matches before the authoritative sentence observations.");
     wider.CrossMatchWindow = 6;
-    if (wider.CompletedMatches != 6 || wider.SentenceRotations(0.25)
+    if (wider.CompletedMatches != 6 || !wider.SentenceRotations(0.25)
         .Any(candidate => candidate.RepeatedStatement == "earlier-match.wav"))
-        throw new InvalidDataException("A smaller configured window immediately narrows playback history.");
+        throw new InvalidDataException("Trimming recent history must preserve the cumulative count.");
     store.Write("test/save-a", reconstructed.Export());
     var beforeSwitch = reconstructed.Revision;
     reconstructed.Restore(reopened.Read("test/save-b"));
@@ -2718,6 +2719,10 @@ try
         File.ReadAllText(file.FullName).Contains("unfinished", StringComparison.Ordinal)))
         throw new InvalidDataException("Only completed general recordings should be stored, under an opaque save key.");
     var pathA = Path.Combine(historyDirectory.FullName, BaseVoiceCache.VoiceKey("test/save-a") + ".json");
+    var invalidTotal = reconstructed.Export() with { Totals = new SentenceTotal[] { null } };
+    store.Write("test/save-a", invalidTotal);
+    if (reopened.TryRead("test/save-a", out _))
+        throw new InvalidDataException("Reject invalid cumulative entries without overwriting history.");
     File.WriteAllText(pathA, "{");
     if (reopened.Read("test/save-a") != null || reopened.Read("test/save-b") == null)
         throw new InvalidDataException("A corrupt history must not affect another save.");

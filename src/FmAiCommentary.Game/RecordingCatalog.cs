@@ -106,18 +106,19 @@ internal sealed class RecentCommentary
     }
 }
 
-internal sealed record RotationReview(string Position, string Line, int Matches, int Window, int Applicable, string Reason);
+internal sealed record RotationReview(string Position, string Line, int Matches, int Window, int Applicable, string Reason, long QualifiedOrder = 0);
 
 internal sealed class RecordingCatalog
 {
-    private const int GlobalHistory = 20;
-    private const int SceneHistory = 8;
+    internal const int GlobalHistory = 20;
+    internal const int SceneHistory = 8;
     private readonly Random random;
     private readonly bool shareStarterRecordings;
     private readonly Dictionary<string, List<Recording>> byPosition = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, Queue<string>> positionHistory = new(StringComparer.OrdinalIgnoreCase);
     private readonly Queue<string> recent = new();
     internal Func<SpokenLine, int> MatchSentenceCount { get; set; }
+    internal Func<string, string, int> RecentSentenceRank { get; set; }
     internal Func<SpokenLine, int> MatchSentenceExposure { get; set; }
     internal int MatchSentenceLimit { get; set; } = int.MaxValue;
     internal int Count { get; private set; }
@@ -277,16 +278,24 @@ internal sealed class RecordingCatalog
             var skip = clip == null ? "原录音已退出候选" :
                 missing?.Contains(group.Key) == true ? "先补首次缺口" :
                 repetition.CurrentAdditionsNeeded(group.Key, this, limit) > 0 ? "先补单场缺口" :
-                keys.Any(key => key != clip.SpeechKey &&
-                    (double)repetition.SentenceExposure(new SpokenLine(key)) / window < share) ? "另有可轮换正文" :
                 pendingOnly != null && !pendingOnly.Contains(group.Key) ? "换新间隔未到" : null;
             reviews?.Add(new RotationReview(group.Key, ReplayRecordingIdentity.For(clip?.Name ?? candidate.RepeatedStatement),
-                (int)Math.Round(candidate.Share * window), window, keys.Length, skip ?? "计划换新"));
+                (int)Math.Round(candidate.Share * window), window, keys.Length, skip ?? "计划换新", candidate.QualifiedOrder));
             if (skip != null) continue;
             yield return new RepetitionPlanItem(candidate.Scene, candidate.Position, 1, 0, Rotation: true,
-                Retired: clip.Adaptive ? clip.Name : null, SupersededStarter: clip.Adaptive ? clip.SupersededStarter : clip.Name);
+                Retired: clip.Adaptive ? clip.Name : null, SupersededStarter: clip.Adaptive ? clip.SupersededStarter : clip.Name,
+                TargetSentence: clip.SpeechKey);
         }
     }
+
+    internal bool HasActiveSentence(string key) => byPosition.Values.Any(pool =>
+        pool.Exists(clip => clip.SpeechKey == key && !IsStandby(pool, clip)));
+
+    internal bool CanReplace(RepetitionPlanItem plan, string text) =>
+        plan.Rotation && byPosition.TryGetValue(plan.Position, out var clips) &&
+        clips.Exists(clip => clip.Name == (plan.Retired ?? plan.SupersededStarter) &&
+            clip.SpeechKey == plan.TargetSentence && !IsStandby(clips, clip)) &&
+        SpokenLine.TextKey(text) is { } key && !clips.Exists(clip => clip.SpeechKey == key);
 
     internal bool IsRegularCandidate(string position, string name) => byPosition.TryGetValue(position, out var clips) &&
         clips.Exists(clip => clip.Name == name && !IsStandby(clips, clip));
@@ -393,11 +402,21 @@ internal sealed class RecordingCatalog
             if (minimum >= MatchSentenceLimit)
                 return null;
             recordings = recordings.FindAll(recording => MatchSentenceCount(new SpokenLine(recording.SpeechKey)) == minimum);
+            if (recordings.Count > 1 && RecentSentenceRank != null)
+            {
+                var oldest = recordings.Max(clip => RecentSentenceRank(selectedPosition, clip.SpeechKey));
+                recordings = recordings.FindAll(clip => RecentSentenceRank(selectedPosition, clip.SpeechKey) == oldest);
+            }
             if (MatchSentenceExposure != null)
             {
                 var exposure = recordings.Min(recording => MatchSentenceExposure(new SpokenLine(recording.SpeechKey)));
                 recordings = recordings.FindAll(recording => MatchSentenceExposure(new SpokenLine(recording.SpeechKey)) == exposure);
             }
+        }
+        if (RecentSentenceRank != null)
+        {
+            var bodies = recordings.GroupBy(clip => clip.SpeechKey).ToArray();
+            return bodies[random.Next(bodies.Length)].First();
         }
         var avoid = new HashSet<string>(recent, StringComparer.OrdinalIgnoreCase);
         if (positionHistory.TryGetValue(selectedPosition, out var recentInScene))

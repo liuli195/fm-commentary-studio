@@ -96,7 +96,11 @@ internal static class CalloutPolicyCheck
         catalog.Add(dual.Scene.Value, old, dual.Position);
         var recent = new RecentCommentary();
         var repetition = new PlaybackRepetition();
-        repetition.Played(dual);
+        for (var i = 0; i < 5; i++)
+        {
+            repetition.BeginMatch();
+            repetition.Played(dual);
+        }
         var policy = new CalloutPolicy();
         var settings = PromptSettings.Defaults.球员点名;
         CalloutDecision Decide(RecordingSelection body, double now, bool ready) =>
@@ -115,7 +119,7 @@ internal static class CalloutPolicyCheck
         if (Pick(8) != old) throw new InvalidDataException("A failed recording was selected again.");
         cue.FailedRecordings = null;
         repetition.Played(dual);
-        if (Pick(10) != old) throw new InvalidDataException("A callout exceeded the sentence limit.");
+        if (repetition.SentenceExposure(dual.Speech) != 5 || Pick(10) != old) throw new InvalidDataException("A callout exceeded the sentence limit.");
         var legacy = new RecordingSelection(old, dual.Position);
         repetition.Played(legacy);
         repetition.Played(legacy);

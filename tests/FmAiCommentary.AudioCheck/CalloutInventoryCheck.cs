@@ -305,8 +305,8 @@ internal static class CalloutInventoryCheck
         repetition.BeginMatch();
         repetition.Played("other", "different.wav");
         if (!repetition.CanRotate(key, 1) || repetition.CanRotate(key, 2) ||
-            repetition.SentenceRotations(1).Length != 0 || repetition.SentenceRotations(0.8).Length != 1)
-            throw new InvalidDataException("A skipped match must break a six-match run.");
+            repetition.SentenceRotations(1).Length != 1 || repetition.SentenceRotations(0.8).Length != 1)
+            throw new InvalidDataException("A skipped match must preserve a qualified body.");
     }
 
     private static void CheckSpentSave(string folder, string key, WavePcm audio)

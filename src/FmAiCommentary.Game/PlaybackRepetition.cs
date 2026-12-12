@@ -8,14 +8,16 @@ namespace FmAiCommentary;
 internal readonly record struct RepetitionPlay(string Position, string Statement, bool IsBody, CommentaryScene Scene = default,
     string Sentence = null);
 internal readonly record struct RepetitionPlanItem(CommentaryScene Scene, string Position, int Remaining,
-    double AverageRepeats, bool Rotation = false, string Retired = null, string SupersededStarter = null);
+    double AverageRepeats, bool Rotation = false, string Retired = null, string SupersededStarter = null, string TargetSentence = null);
 internal readonly record struct RotationCandidate(CommentaryScene Scene, string Position, string RepeatedStatement, double Share,
-    string Sentence);
+    string Sentence, long QualifiedOrder);
+internal sealed record SentenceTotal(RepetitionPlay Play, int Matches, long LastMatch, long LastOrder, long QualifiedOrder);
 internal sealed record RepetitionDemand(CommentaryScene Scene, int Count, string[] Inventory, CalloutRole? Role = null);
 internal sealed record RepetitionState(long FinishedTotal, RepetitionPlay[][] Matches,
     Dictionary<string, long> RotationMatches,
     Dictionary<string, RepetitionDemand> PendingDemand = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] RepetitionPlay[][] SentenceMatches = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] RepetitionPlay[][] SentenceMatches = null,
+    SentenceTotal[] Totals = null);
 
 internal sealed class PlaybackRepetition
 {
@@ -26,6 +28,30 @@ internal sealed class PlaybackRepetition
     private readonly Dictionary<string, (CommentaryScene Scene, int Count, CalloutRole? Role)> unmet = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, HashSet<string>> shortageInventory = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<(string Position, string Source, int Clock, int Index)> unmetEvents = new();
+    private readonly Dictionary<string, SentenceTotal> totals = new(StringComparer.Ordinal);
+    private long order;
+    private double minimumShare = 1;
+    internal double MinimumShare
+    {
+        get => minimumShare;
+        set
+        {
+            if (minimumShare == value) return;
+            minimumShare = value;
+            RecheckThreshold();
+        }
+    }
+
+    private void RecheckThreshold()
+    {
+        foreach (var (key, total) in totals.OrderBy(pair => pair.Value.LastOrder).ToArray())
+        {
+            var qualifies = (double)total.Matches / CrossMatchWindow >= MinimumShare;
+            if (qualifies != (total.QualifiedOrder > 0))
+                totals[key] = total with { QualifiedOrder = qualifies ? ++order : 0 };
+        }
+    }
+
     private int crossMatchWindow = PluginConfiguration.DefaultCrossMatchWindow;
 
     internal int CrossMatchWindow
@@ -33,7 +59,9 @@ internal sealed class PlaybackRepetition
         get => crossMatchWindow;
         set
         {
+            if (crossMatchWindow == value) return;
             crossMatchWindow = value;
+            RecheckThreshold();
             TrimMatches();
         }
     }
@@ -52,6 +80,8 @@ internal sealed class PlaybackRepetition
     {
         if (sentenceMatches.Count > 0)
             Revision++;
+        totals.Clear();
+        order = 0;
         rotationMatches.Clear();
         sentenceMatches.Clear();
         FinishedTotal = 0;
@@ -76,8 +106,20 @@ internal sealed class PlaybackRepetition
 
     internal void RegisterSentence(string statement, string sentence)
     {
-        if (!string.IsNullOrWhiteSpace(statement) && !string.IsNullOrWhiteSpace(sentence))
-            sentenceAliases[statement] = sentence;
+        if (string.IsNullOrWhiteSpace(statement) || string.IsNullOrWhiteSpace(sentence)) return;
+        sentenceAliases[statement] = sentence;
+        if (!totals.Remove("legacy:" + statement, out var legacy)) return;
+        var previous = totals.GetValueOrDefault(sentence);
+        // File-only records can overlap. Count only entries proved distinct by the retained history.
+        var known = sentenceMatches.Count(match => match.Any(play => play.IsBody &&
+            !play.Position.StartsWith("live/", StringComparison.Ordinal) && SentenceOf(play) == sentence));
+        var matches = Math.Max(known, Math.Max(legacy.Matches, previous?.Matches ?? 0));
+        var latest = previous != null && previous.LastOrder > legacy.LastOrder ? previous : legacy;
+        var qualified = new[] { legacy.QualifiedOrder, previous?.QualifiedOrder ?? 0 }.Where(value => value > 0)
+            .DefaultIfEmpty().Min();
+        if (qualified == 0 && (double)matches / CrossMatchWindow >= MinimumShare) qualified = latest.LastOrder;
+        totals[sentence] = latest with { Play = latest.Play with { Sentence = sentence },
+            Matches = matches, QualifiedOrder = qualified };
     }
 
     private string KnownSentence(RepetitionPlay play) => play.Sentence ?? sentenceAliases.GetValueOrDefault(play.Statement);
@@ -88,8 +130,31 @@ internal sealed class PlaybackRepetition
     internal int SentenceCount(string sentence) => sentence == null ? 0 :
         current.Count(play => play.IsBody && SentenceOf(play) == sentence);
 
-    internal int SentenceExposure(SpokenLine speech) => sentenceMatches.Count(match =>
-        match.Any(play => play.IsBody && SentenceOf(play) == speech.Full));
+    internal int SentenceExposure(SpokenLine speech) => totals.GetValueOrDefault(speech.Full)?.Matches ?? 0;
+
+    internal long? QualifiedOrder(SpokenLine speech) =>
+        totals.GetValueOrDefault(speech.Full)?.QualifiedOrder is > 0 and var qualified ? qualified : null;
+
+    internal int RecentSentenceRank(string position, string sentence)
+    {
+        var global = 0;
+        var local = 0;
+        foreach (var match in sentenceMatches.Reverse())
+        {
+            for (var i = match.Count - 1; i >= 0; i--)
+            {
+                var play = match[i];
+                if (!play.IsBody || play.Position.StartsWith("live/", StringComparison.Ordinal)) continue;
+                var samePosition = string.Equals(position, play.Position, StringComparison.OrdinalIgnoreCase);
+                if ((global < RecordingCatalog.GlobalHistory || samePosition && local < RecordingCatalog.SceneHistory) && SentenceOf(play) == sentence)
+                    return global;
+                if (samePosition) local++;
+                global++;
+                if (global >= RecordingCatalog.GlobalHistory && local >= RecordingCatalog.SceneHistory) return int.MaxValue;
+            }
+        }
+        return int.MaxValue;
+    }
 
     internal RecordingSelection Reserve(RecentCommentary recent, RecordingCatalog catalog, CommentaryCue cue, double now,
         int limit, out RecordingSelection rejected, out string shortagePosition, Predicate<RecordingSelection> prefer = null,
@@ -97,6 +162,7 @@ internal sealed class PlaybackRepetition
     {
         catalog.MatchSentenceCount = SentenceCount;
         catalog.MatchSentenceExposure = SentenceExposure;
+        catalog.RecentSentenceRank = RecentSentenceRank;
         catalog.MatchSentenceLimit = limit;
         var selection = recent.Reserve(catalog, cue, now, out rejected, prefer);
         shortagePosition = null;
@@ -133,7 +199,7 @@ internal sealed class PlaybackRepetition
 
         var position = (selection ?? rejected)?.Position ?? catalog.PositionFor(cue);
         var sentences = catalog.SentenceKeys(position).ToArray();
-        if (shortagePosition == null && (rejected == null || MatchCommentary.IsShotOutcome(cue.Scene)) &&
+        if (!replay && shortagePosition == null && (rejected == null || MatchCommentary.IsShotOutcome(cue.Scene)) &&
             sentences.Length > 0 && sentences.All(sentence => SentenceCount(sentence) >= limit) &&
             RegisterUnserved(cue, position, sentences, selection?.Scene))
             shortagePosition = position;
@@ -198,17 +264,24 @@ internal sealed class PlaybackRepetition
 
     internal RotationCandidate[] SentenceRotations(double minimumShare)
     {
-        if (sentenceMatches.Count < CrossMatchWindow)
-            return Array.Empty<RotationCandidate>();
-        var matches = sentenceMatches.ToArray();
-        return matches.SelectMany(match => match.Where(play => play.IsBody && !MissingAudio.UsesExistingRecordingOnly(play.Position))
-                .GroupBy(SentenceOf, StringComparer.Ordinal).Select(group => group.Last()))
-            .GroupBy(SentenceOf, StringComparer.Ordinal)
-            .Select(group => (Play: group.Last(), Share: (double)group.Count() / matches.Length))
-            .Where(candidate => candidate.Share >= minimumShare)
-            .Select(candidate => new RotationCandidate(candidate.Play.Scene, candidate.Play.Position,
-                candidate.Play.Statement, candidate.Share, KnownSentence(candidate.Play)))
+        return totals.Values.Where(total => (double)total.Matches / CrossMatchWindow >= minimumShare &&
+                !MissingAudio.UsesExistingRecordingOnly(total.Play.Position))
+            .OrderBy(total => total.QualifiedOrder == 0 ? total.LastOrder : total.QualifiedOrder)
+            .Select(total => new RotationCandidate(total.Play.Scene, total.Play.Position, total.Play.Statement,
+                (double)total.Matches / CrossMatchWindow, KnownSentence(total.Play), total.QualifiedOrder))
             .ToArray();
+    }
+
+    private void CountEntry(RepetitionPlay play, long entry)
+    {
+        if (!play.IsBody || play.Position.StartsWith("live/", StringComparison.Ordinal)) return;
+        var key = SentenceOf(play);
+        var prior = totals.GetValueOrDefault(key);
+        var matches = (prior?.Matches ?? 0) + (prior?.LastMatch == entry ? 0 : 1);
+        var qualified = prior?.QualifiedOrder ?? 0;
+        order++;
+        if (qualified == 0 && (double)matches / CrossMatchWindow >= MinimumShare) qualified = order;
+        totals[key] = new SentenceTotal(play, matches, entry, order, qualified);
     }
 
     private void AppendPlay(RepetitionPlay play)
@@ -216,6 +289,7 @@ internal sealed class PlaybackRepetition
         current.Add(play);
         if (current.Count == 1)
             RegisterCurrentEntry();
+        CountEntry(play, FinishedTotal);
         Revision++;
     }
 
@@ -234,6 +308,14 @@ internal sealed class PlaybackRepetition
 
     internal void MarkRotated(string voice) => rotationMatches[voice] = FinishedTotal;
 
+    internal void MarkRotated(string voice, RepetitionPlanItem plan, RecordingCatalog published)
+    {
+        if (published.IsRegularCandidate(plan.Position, plan.Retired ?? plan.SupersededStarter)) return;
+        if (!published.HasActiveSentence(plan.TargetSentence))
+            totals.Remove(plan.TargetSentence);
+        MarkRotated(voice);
+    }
+
     internal bool CanRotate(string voice, int gap) => !rotationMatches.TryGetValue(voice, out var last) ||
         FinishedTotal - last >= gap;
 
@@ -243,14 +325,15 @@ internal sealed class PlaybackRepetition
     {
         CrossMatchWindow = window;
         Restore(history);
-        current = new List<RepetitionPlay>(plays);
+        current = plays.Length == 0 ? new List<RepetitionPlay>() : sentenceMatches.LastOrDefault() ?? new List<RepetitionPlay>(plays);
     }
 
     internal RepetitionState Export() => new(FinishedTotal,
         sentenceMatches.Select(match => match.ToArray()).ToArray(),
         new Dictionary<string, long>(rotationMatches, StringComparer.Ordinal),
         unmet.ToDictionary(pair => pair.Key, pair => new RepetitionDemand(pair.Value.Scene, pair.Value.Count,
-            shortageInventory[pair.Key].ToArray(), pair.Value.Role), StringComparer.OrdinalIgnoreCase));
+            shortageInventory[pair.Key].ToArray(), pair.Value.Role), StringComparer.OrdinalIgnoreCase),
+        Totals: totals.Values.ToArray());
 
     internal void Restore(RepetitionState state, bool preserveCurrent = false)
     {
@@ -258,6 +341,7 @@ internal sealed class PlaybackRepetition
         var nextRevision = Revision + 1;
         var recentEntries = preserveCurrent ? sentenceMatches.ToArray() : Array.Empty<List<RepetitionPlay>>();
         var recentCount = preserveCurrent ? FinishedTotal : 0;
+        var pendingTotals = preserveCurrent ? totals.Values.ToArray() : Array.Empty<SentenceTotal>();
         Clear(preserveCurrent);
         Revision = nextRevision;
         var history = state?.Matches ?? Array.Empty<RepetitionPlay[]>();
@@ -265,7 +349,39 @@ internal sealed class PlaybackRepetition
             .Where(entry => entry.match.Length == 0)
             .Select(entry => state.FinishedTotal - history.Length + entry.index + 1).ToArray();
         FinishedTotal = (state?.FinishedTotal ?? 0) - silentOrdinals.Length + recentCount;
-        foreach (var match in history.Where(match => match.Length > 0).TakeLast(CrossMatchWindow))
+        var completed = FinishedTotal - recentCount;
+        var audible = history.Where(match => match.Length > 0).ToArray();
+        if (state?.Totals != null)
+        {
+            foreach (var total in state.Totals)
+            {
+                totals[SentenceOf(total.Play)] = total;
+                order = Math.Max(order, Math.Max(total.LastOrder, total.QualifiedOrder));
+            }
+        }
+        else
+        {
+            // The old windows already overlap. Only their merged, audible entries are evidence.
+            var entry = completed - audible.Length;
+            foreach (var match in audible)
+            {
+                entry++;
+                foreach (var play in match) CountEntry(play, entry);
+            }
+        }
+        var offset = order;
+        foreach (var pending in pendingTotals)
+        {
+            var key = SentenceOf(pending.Play);
+            var prior = totals.GetValueOrDefault(key);
+            var qualified = prior?.QualifiedOrder ?? 0;
+            if (qualified == 0 && pending.QualifiedOrder > 0) qualified = offset + pending.QualifiedOrder;
+            totals[key] = pending with { Matches = pending.Matches + (prior?.Matches ?? 0),
+                LastMatch = completed + pending.LastMatch, LastOrder = offset + pending.LastOrder, QualifiedOrder = qualified };
+            order = Math.Max(order, Math.Max(offset + pending.LastOrder, qualified));
+        }
+        RecheckThreshold();
+        foreach (var match in audible.TakeLast(CrossMatchWindow))
             sentenceMatches.Enqueue(new List<RepetitionPlay>(match));
         foreach (var match in recentEntries)
             sentenceMatches.Enqueue(match);
@@ -290,7 +406,10 @@ internal sealed class PlaybackRepetition
 
     internal PlaybackRepetition Snapshot()
     {
-        var snapshot = new PlaybackRepetition { CrossMatchWindow = CrossMatchWindow };
+        var snapshot = new PlaybackRepetition { CrossMatchWindow = CrossMatchWindow, MinimumShare = MinimumShare,
+            FinishedTotal = FinishedTotal, order = order };
+        foreach (var (key, value) in totals) snapshot.totals.Add(key, value);
+        foreach (var (key, value) in rotationMatches) snapshot.rotationMatches.Add(key, value);
         foreach (var match in sentenceMatches)
             snapshot.sentenceMatches.Enqueue(new List<RepetitionPlay>(match));
         foreach (var (key, value) in sentenceAliases)

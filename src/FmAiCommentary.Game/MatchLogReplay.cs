@@ -14,7 +14,7 @@ internal sealed record MatchLogPlayback(double Second, string Kind, string Scene
 internal sealed record MatchLogIntegrity(string Status, string Reason, string RecordedStatus, string RecordedReason,
     string[] WriteGaps, IReadOnlyList<MatchContinuityFinding> Findings);
 internal sealed record MatchLogResult(MatchLogPlayback[] Playback, string[] Missing, bool Complete,
-    ReplayedCallout[] Callouts = null);
+    ReplayedCallout[] Callouts = null, string CumulativeHistory = "未知");
 
 internal sealed record ReplayedCallout(long Cue, string Candidate, bool? Expected, bool? Selected,
     bool? ExpectedBypass, bool? Bypass)
@@ -325,7 +325,11 @@ internal sealed class MatchLogReplay
             missing.Add(integrityStatus.Reason == null ? "此场尚未确认是完整日志。" : $"日志完整性：{integrityStatus.Reason}");
         // Disk loss has no event index, so even a later recorded onset may precede a missing one.
         var callouts = ReplayedCallout.Recalculate(records, writeGaps.ContainsKey(match) || damagedMatches.Contains(match));
-        return new MatchLogResult(result.Playback, missing.ToArray(), missing.Count == 0, callouts);
+        var histories = records.Where(entry => entry.Kind == "selection-history").ToArray();
+        var known = histories.Length > 0 && histories.All(entry => entry.Data.Bool("available") != false &&
+            entry.Data.TryGetProperty("history", out var history) && history.TryGetProperty("totals", out var totals) &&
+            totals.ValueKind == JsonValueKind.Array);
+        return new MatchLogResult(result.Playback, missing.ToArray(), missing.Count == 0, callouts, known ? "已记录" : "未知");
     }
 }
 
@@ -427,6 +431,7 @@ internal sealed class MatchLogRuleRunner
             }
             else if (entry.Kind == "selection-history" && data.TryGetProperty("history", out var history))
             {
+                repetition.MinimumShare = data.Number("minimumShare") ?? 1;
                 repetition.RestoreReplayHistory(history.Read<RepetitionState>(),
                     data.TryGetProperty("current", out var current) ? current.Read<RepetitionPlay[]>() : Array.Empty<RepetitionPlay>(),
                     data.Int("crossMatchWindow") ?? repetition.CrossMatchWindow);
@@ -552,7 +557,7 @@ internal sealed class MatchLogRuleRunner
         if (frame.Mode != MatchMode.Replay && Enum.TryParse<CalloutRole>(eligibleRole, out var role))
             prefer = body => body.Subject == role;
         var selection = repetition.Reserve(recent, catalog, cue, second, limit, out var rejected, out _, prefer,
-            recordings, frame.Mode == MatchMode.Replay);
+            recordings, replay: true);
         if (selection == null)
         {
             if (rejected != null && frame.Mode != MatchMode.Replay && MatchCommentary.IsShotOutcome(cue.Scene))

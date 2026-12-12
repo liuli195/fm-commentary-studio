@@ -16,7 +16,7 @@ public sealed partial class MatchPlaybackProbe
     private MatchLogContinuity evidenceContinuity = new();
     private bool evidenceMatchSealed;
     private readonly Queue<(Guid Match, float Second, string IncompleteReason)> matchesToFinish = new();
-    private (Guid Match, long Generation, int Window)? selectionHistoryRecorded;
+    private (Guid Match, long Generation, int Window, double Share)? selectionHistoryRecorded;
     private int? audibleSample;
     private double? audioBeforeSound;
     private (int? Start, int? End, int? EndClock, string Mode, int? ReplayClock)? previousHighlightEvidence;
@@ -219,18 +219,16 @@ public sealed partial class MatchPlaybackProbe
     [HideFromIl2Cpp]
     private void CaptureSelectionHistory(double now)
     {
-        var key = (playbackTimeline.Match, repetitionGeneration, repetition.CrossMatchWindow);
+        var key = (playbackTimeline.Match, repetitionGeneration, repetition.CrossMatchWindow, repetition.MinimumShare);
         if (selectionHistoryRecorded == key)
             return;
         selectionHistoryRecorded = key;
         var history = repetition.Export();
         playbackLog.EnqueueEvidence(key.Match, now, "selection-history", new
         {
-            history = history with
-            {
-                Matches = Array.ConvertAll(history.Matches, items => Array.ConvertAll(items, ReplayRecordingIdentity.Play)),
-                PendingDemand = null,
-            },
+            history = ReplayRecordingIdentity.History(history),
+            repetition.MinimumShare,
+            available = repetitionVoice != null,
             current = Array.ConvertAll(repetition.CurrentReplayPlays(), ReplayRecordingIdentity.Play),
             repetition.CrossMatchWindow,
         });

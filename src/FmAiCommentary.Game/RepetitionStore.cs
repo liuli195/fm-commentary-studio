@@ -26,6 +26,10 @@ internal sealed class RepetitionStore
                 return false;
             var state = JsonSerializer.Deserialize<RepetitionState>(file);
             if (state != null && (state.Matches != null || state.SentenceMatches != null) && state.RotationMatches != null &&
+                (state.Totals == null || state.Totals.All(item => item != null && item.Play.IsBody &&
+                    ValidPlay(item.Play) && !item.Play.Position.StartsWith("live/", StringComparison.Ordinal) &&
+                    item.Matches > 0 && item.Matches <= item.LastMatch && item.LastMatch <= state.FinishedTotal &&
+                    item.LastOrder > 0 && item.QualifiedOrder >= 0)) &&
                 ValidMatches(state.Matches, state.FinishedTotal) && ValidMatches(state.SentenceMatches, state.FinishedTotal) &&
                 (state.PendingDemand == null || state.PendingDemand.All(pair => BaseVoiceLine.IsLegacyPosition(pair.Key) ||
                     !string.IsNullOrWhiteSpace(pair.Key) && pair.Value != null && pair.Value.Count > 0 &&
@@ -42,6 +46,7 @@ internal sealed class RepetitionStore
                 {
                     Matches = matches.Select(match => match.Where(play => !BaseVoiceLine.IsLegacyPosition(play.Position)).ToArray()).ToArray(),
                     SentenceMatches = null,
+                    Totals = state.Totals?.Where(item => !BaseVoiceLine.IsLegacyPosition(item.Play.Position)).ToArray(),
                     PendingDemand = state.PendingDemand?.Where(pair => !BaseVoiceLine.IsLegacyPosition(pair.Key))
                         .ToDictionary(pair => pair.Key, pair => pair.Value),
                 };

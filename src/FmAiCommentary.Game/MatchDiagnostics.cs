@@ -56,6 +56,24 @@ internal sealed class MatchDiagnostics
     }
 
     internal void Add(double now, string kind, object data) => log.EnqueueEvidence(Match, now, kind, data);
+    internal void BodyUsage(double now, long cue, string stage, RecordingSelection body, PlaybackRepetition history)
+    {
+        var recent = history.RecentSentenceRank(body.Position, body.Clip.SpeechKey);
+        Add(now, "body-usage", new
+        {
+            cue, stage, body.Position, line = ReplayRecordingIdentity.For(body.Clip.Name),
+            plays = history.SentenceCount(body.Speech), matches = history.SentenceExposure(body.Speech),
+            recent = recent == int.MaxValue ? (int?)null : recent, qualifiedOrder = history.QualifiedOrder(body.Speech),
+            history.CrossMatchWindow, history.MinimumShare,
+        });
+    }
+
+    internal void InventoryJob(double now, string position, bool rotation, string stage, Recording clip = null,
+        string failure = null) => Add(now, "inventory-job", new
+        {
+            position, rotation, stage, failure, line = ReplayRecordingIdentity.For(clip?.Name),
+        });
+
     private readonly HashSet<long> decided = new();
     internal void Skipped(double now, CommentaryCue cue, IReadOnlyList<MatchPlayer> roster, string reason)
     {
@@ -190,7 +208,7 @@ internal sealed class MatchDiagnostics
             var first = uses[line].FirstOrDefault(e => e.Order > repair.Order);
             return new { line, originalCue = repair.Data.Long("cue"), cue = first?.Data.Long("cue"), first?.Second };
         }).Where(use => use.cue.HasValue);
-        if (decisions.Length == 0 && !entries.Any(e => e.Kind is "callout-settings" or "request" or "writing-draft" or "rotation"))
+        if (decisions.Length == 0 && !entries.Any(e => e.Kind is "callout-settings" or "request" or "writing-draft" or "rotation" or "body-usage" or "inventory-job"))
             return null;
         return new
         {
@@ -213,7 +231,7 @@ internal sealed class MatchDiagnostics
             missingUsage = usageMatch == null ? (int?)null : writing.Count(e => e?.Data.Int("input") == null || e.Data.Int("output") == null),
             details = entries.Where(e => e.Kind is "cue" or "callout" or "audible" or "fixed-audio" or "body-audible" or
                 "writing-draft" or "writing-return" or "voice-result" or "callout-settings" or "prompt" or "request" or "request-result" or
-                "name-audio" or "name-queued" or "repair" or "rotation" or "writing-input" or "writing-rejected")
+                "name-audio" or "name-queued" or "repair" or "rotation" or "body-usage" or "inventory-job" or "writing-input" or "writing-rejected")
                 .Select(e => new { e.Order, e.Second, e.Kind, e.Data }),
         };
     }

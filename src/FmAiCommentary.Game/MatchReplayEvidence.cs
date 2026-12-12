@@ -13,6 +13,14 @@ internal static class ReplayRecordingIdentity
     internal static string SpeechKey(string key) => key?.StartsWith("file:", StringComparison.Ordinal) == true
         ? "file:" + For(key["file:".Length..]) : key;
 
+    internal static RepetitionState History(RepetitionState history) => history with
+    {
+        Matches = Array.ConvertAll(history.Matches, items => Array.ConvertAll(items, Play)),
+        Totals = history.Totals?.Select(total => total with { Play = Play(total.Play) }).ToArray(),
+        RotationMatches = new(),
+        PendingDemand = null,
+    };
+
     internal static RepetitionPlay Play(RepetitionPlay play) => play with
     {
         Statement = play.Position == "live/tactics" ? play.Statement : For(play.Statement),
