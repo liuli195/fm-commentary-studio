@@ -1,0 +1,100 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+
+namespace FmAiCommentary;
+
+internal sealed class PlayerCallouts
+{
+    private readonly BaseVoiceCache cache;
+    private readonly Func<ModelChoice, BaseVoiceLine, CancellationToken, Guid, Task<byte[]>> synthesize;
+    private readonly Action<string> report;
+
+    internal PlayerCallouts(BaseVoiceCache cache,
+        Func<ModelChoice, BaseVoiceLine, CancellationToken, Guid, Task<byte[]>> synthesize, Action<string> report)
+    {
+        this.cache = cache;
+        this.synthesize = synthesize;
+        this.report = report;
+    }
+
+    // Only the game thread owns these tables. Background work returns a clip to its original task.
+    private readonly HashSet<(int Id, string Side)> confirmed = new();
+    private readonly Dictionary<(int Id, string Side, string Name, bool Real), (CancellationTokenSource Stop, Task<Recording> Clip)> clips = new();
+    private Guid owner;
+    private string signature;
+
+    internal Task Completion => Task.WhenAll(clips.Values.Select(job => job.Clip));
+    internal Recording Ready(MatchPlayer player) =>
+        clips.TryGetValue((player.Id, player.Side, player.Name, player.KnownRealPlayer), out var job) &&
+        job.Clip.IsCompletedSuccessfully ? job.Clip.Result : null;
+
+    private void Cancel((int Id, string Side, string Name, bool Real) key)
+    {
+        if (!clips.Remove(key, out var job)) return;
+        job.Stop.Cancel();
+        job.Stop.Dispose();
+    }
+
+    internal void Reset()
+    {
+        foreach (var key in clips.Keys.ToArray()) Cancel(key);
+        confirmed.Clear();
+        signature = null;
+    }
+
+    internal void Observe(MatchSnapshot frame, MatchPlayer[] roster, ModelChoice voice, Guid? match, Guid career)
+    {
+        if (frame.AtFullTime) { Reset(); return; }
+        if (frame.Mode == MatchMode.Replay || match == null) return;
+        if (owner != match) { Reset(); owner = match.Value; }
+        if (frame.BeforeOpening || frame.Signals.Any(s => MatchSignal.IsOpeningKickoff(s.Code, s.Clock)))
+        {
+            if (!MatchPlayer.ConfirmedLineup(roster)) { Reset(); return; }
+            confirmed.Clear();
+            foreach (var player in roster)
+                if (player.Starter) confirmed.Add((player.Id, player.Side));
+            foreach (var key in clips.Keys.ToArray())
+                if (!confirmed.Contains((key.Id, key.Side))) Cancel(key);
+        }
+        foreach (var signal in frame.Signals)
+            if (signal.Clock <= frame.Clock && MatchSignal.IsConfirmedSubstitution(signal.Code))
+                foreach (var player in signal.IncomingPlayers)
+                    if (player.Side == signal.Team) confirmed.Add((player.Id, player.Side));
+        if (voice == null || confirmed.Count == 0) return;
+        var current = voice.VoiceSignature;
+        if (signature != current)
+        {
+            foreach (var key in clips.Keys.ToArray()) Cancel(key);
+            signature = current;
+        }
+        foreach (var player in roster)
+        {
+            if (player.Id <= 0 || player.Name == null || !confirmed.Contains((player.Id, player.Side))) continue;
+            var key = (player.Id, player.Side, player.Name, player.KnownRealPlayer);
+            if (clips.ContainsKey(key)) continue;
+            var stop = new CancellationTokenSource();
+            var token = stop.Token;
+            clips.Add(key, (stop, Task.Run(() => Prepare(voice, player, match.Value, career, token))));
+        }
+    }
+
+    private async Task<Recording> Prepare(ModelChoice voice, MatchPlayer player, Guid match, Guid career, CancellationToken token)
+    {
+        try
+        {
+            var clip = await cache.PrepareCallout(voice.VoiceSignature, player, career,
+                (line, cancel) => synthesize(voice, line, cancel, match), token).ConfigureAwait(false);
+            report?.Invoke($"球员点名：场次 {match:N}，{player.Id}，{clip.Name}");
+            return clip;
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (Exception error)
+        {
+            report?.Invoke($"球员点名未就绪：场次 {match:N}，{player.Id}，{(error as VoiceServiceException)?.Failure.ToString() ?? error.GetType().Name}");
+        }
+        return null;
+    }
+}

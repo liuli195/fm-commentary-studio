@@ -330,7 +330,7 @@ internal sealed class UsageLedger
             var owner = usage.Purpose switch
             {
                 SpeechPurpose.ConnectionTest or SpeechPurpose.Starter => null,
-                SpeechPurpose.Adaptive => usage.MatchId,
+                SpeechPurpose.Adaptive or SpeechPurpose.PlayerName => usage.MatchId,
                 SpeechPurpose.Streaming => usage.MatchId ?? RequestMatch,
                 _ => RequestMatch,
             };

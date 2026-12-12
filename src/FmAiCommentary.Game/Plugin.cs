@@ -129,6 +129,8 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
     private RecordingCatalog requestedVoiceLibrary;
     private readonly Dictionary<(int Index, int Clock), string> reportedScorers = new();
     private MatchPlayer[] roster = Array.Empty<MatchPlayer>();
+    private PlayerCallouts playerCallouts;
+    private Guid calloutCareer = Guid.NewGuid();
     private FixtureDisplayNames? fixtureText;
     private LiveSpeechAudio liveSpeech => tacticalPreparation.Speech;
     private bool originalEndedThisFrame;
@@ -243,6 +245,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
                 SpeechPurpose.ConnectionTest => "连接测试",
                 SpeechPurpose.Starter => "打底",
                 SpeechPurpose.Adaptive => "普通补录",
+                SpeechPurpose.PlayerName => "球员点名",
                 SpeechPurpose.Streaming => "流式",
                 _ => "整句录音",
             };
@@ -252,6 +255,8 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
             if (usage.Diagnostic != null && usage.ResponseStatus is int status)
                 Record($"豆包错误：{usage.RequestId}，{type}，服务状态 {status}");
         }, usageLedger.BeginSpeech, prompts);
+        playerCallouts = new PlayerCallouts(baseVoiceCache,
+            (voice, line, token, match) => SynthesizeChecked(voice, line, token, SpeechPurpose.PlayerName, match), Record);
         adaptiveWriter = new TextModelClient(speechHttp, usageLedger.BeginText, Record, prompts);
         voiceLock = new MatchVoiceLock(recordings, baseVoiceCache.RememberLastVoice);
         readingPreviousVoice = Task.Run(ReadPreviousStarters);
@@ -432,6 +437,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
                 var commentaryEnabled = savedCareer.ShouldPollCommentary(configuration?.Enabled ?? false,
                     state.HasValue ? state is GameState.GameWorld or GameState.Match : null, state == GameState.MainMenu);
                 ObserveCareerChange();
+                if (!commentaryEnabled || savedCareer.Pending) playerCallouts.Reset();
                 if (observingLoads && !savedCareer.Pending && commentaryEnabled && state == GameState.GameWorld && now >= nextUpcoming)
                     ObserveUpcoming(now);
                 else if (state == GameState.MainMenu && !savedCareer.Pending)
@@ -906,6 +912,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         if (observedSaveGeneration != savedCareer.Generation)
         {
             observedSaveGeneration = savedCareer.Generation;
+            calloutCareer = Guid.NewGuid();
             ClearUpcoming();
             openingStages.Reset();
             namesFixture = 0;
@@ -1212,6 +1219,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
     [HideFromIl2Cpp]
     private void ClearMatchPresentationData(bool stopCurrentRecording = true)
     {
+        playerCallouts.Reset();
         lastLiveClock = 0;
         lastFrameFastForwarding = false;
         ResetTacticalMatch();
@@ -1293,6 +1301,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
     private void ObservePlayback(MatchSnapshot snapshot, float now, bool keepTacticalTiming = true, bool nativeFrame = false)
     {
         diagnosticFrame = snapshot;
+        playerCallouts.Observe(snapshot, roster, ReadTacticalVoice(), usageLedger.MatchForFixture(voiceLock.MatchId), calloutCareer);
         CaptureReplayInputs(snapshot, now, keepTacticalTiming, nativeFrame);
         var statisticsRevision = tactics.CurrentStatisticsRevision(snapshot);
         if (!keepTacticalTiming || snapshot.Mode == MatchMode.Replay)
@@ -3133,6 +3142,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
 
     private void OnDestroy()
     {
+        playerCallouts?.Reset();
         SettingsHotkey.Instance.Detach();
         OpeningStageObserver.Detach();
         SaveLoadObserver.Detach();

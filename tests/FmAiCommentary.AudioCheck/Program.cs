@@ -3700,6 +3700,7 @@ const string completedResponse = """
     {"event":"audio","audio":"AEA="}
     {"event":"final","is_final":true,"reason":"TTS_STREAM_FINAL_REASON_CLOSED"}
     """;
+await PlayerCalloutCheck.Run(doubaoProfile, completedResponse);
 var modelChainFolder = Directory.CreateTempSubdirectory("fm-model-chain-");
 try
 {

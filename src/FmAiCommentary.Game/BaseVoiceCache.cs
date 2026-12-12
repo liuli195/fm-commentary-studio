@@ -140,6 +140,7 @@ internal sealed class BaseVoiceCache
     private readonly PromptSettingsFile prompts;
     private readonly TimeSpan retryDelay;
     private readonly SemaphoreSlim prepareGate = new(1);
+    private readonly SemaphoreSlim calloutGate = new(1);
     private readonly Func<byte[], BaseVoiceLine, CancellationToken, Task> verifyTranscript;
     private long generalCapacity = PluginConfiguration.DefaultVoiceLibraryCapacityMb * 1_000_000L;
 
@@ -290,6 +291,48 @@ internal sealed class BaseVoiceCache
                 }
         }
         return positions;
+    }
+
+    internal async Task<Recording> PrepareCallout(string signature, MatchPlayer player, Guid career,
+        Func<BaseVoiceLine, CancellationToken, Task<byte[]>> synthesize, CancellationToken token)
+    {
+        var directory = VoiceDirectory("player-callout\n" + signature);
+        var text = player.Name.TrimEnd('！', '!') + "！";
+        string FileFor(PromptSettings.CalloutSettings options)
+        {
+            var id = Hash(JsonSerializer.Serialize(new { player.Id, Save = player.KnownRealPlayer ? (Guid?)null : career,
+                text, signature, options.提示词, options.语速, options.音量 }));
+            return Path.Combine(directory, "player-" + id + ".wav");
+        }
+
+        token.ThrowIfCancellationRequested();
+        var existing = FileFor((prompts?.Read() ?? PromptSettings.Defaults).球员点名);
+        if (Read(existing) is { } ready) return new Recording(Path.GetFileName(existing), ready, text: text);
+        // Only missing clips queue for synthesis. Recheck both the settings and the cache after waiting.
+        await calloutGate.WaitAsync(token).ConfigureAwait(false);
+        try
+        {
+            var settings = prompts?.Read() ?? PromptSettings.Defaults;
+            var name = settings.球员点名;
+            var delivery = new VoiceDelivery(name.语速, name.音量);
+            var path = FileFor(name);
+            if (Read(path) is { } cached) return new Recording(Path.GetFileName(path), cached, text: text);
+            EnsureGeneralCapacity(path, 46);
+            var line = new BaseVoiceLine(default, text, "player-callout", name.提示词, delivery) { SpeechSettings = settings };
+            var bytes = await SynthesizeWithRetry(line, synthesize, token).ConfigureAwait(false);
+            var audio = await CheckGenerated(bytes, line, token).ConfigureAwait(false);
+            var prepared = new PreparedAdaptiveAudio(line, bytes, audio, new RecordedPrompt(settings.Version, name.提示词, delivery));
+            await prepareGate.WaitAsync(token).ConfigureAwait(false);
+            try
+            {
+                EnsureGeneralCapacity(path, bytes.LongLength);
+                Directory.CreateDirectory(directory);
+                await StoreStarter(path, prepared, token).ConfigureAwait(false);
+                return new Recording(Path.GetFileName(path), audio, text: text);
+            }
+            finally { prepareGate.Release(); }
+        }
+        finally { calloutGate.Release(); }
     }
 
     internal async Task<PreparedAdaptiveAudio> PrepareAdaptiveAudio(BaseVoiceLine line,

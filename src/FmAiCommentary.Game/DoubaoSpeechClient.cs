@@ -12,7 +12,7 @@ using System.Threading.Tasks;
 
 namespace FmAiCommentary;
 
-internal enum SpeechPurpose { Recording, Starter, Adaptive, Streaming, ConnectionTest }
+internal enum SpeechPurpose { Recording, Starter, Adaptive, Streaming, ConnectionTest, PlayerName }
 
 internal readonly record struct SpeechRequestUsage(Guid RequestId, SpeechPurpose Purpose, int Characters, string Result = null,
     string Diagnostic = null, string Model = null, Guid? MatchId = null, int? ResponseStatus = null);
@@ -65,9 +65,12 @@ internal sealed class DoubaoSpeechClient
             throw new VoiceServiceException(VoiceServiceFailure.InvalidCredentials);
         }
         var requestId = Guid.NewGuid();
-        if (!string.IsNullOrWhiteSpace(direction) && prompts != null)
-            settings = prompts.ForTask($"普通解说配音 {requestId}", settings);
-        var instruction = (settings ?? PromptSettings.Defaults).SpeechInstruction(direction);
+        var name = purpose == SpeechPurpose.PlayerName;
+        if ((name || !string.IsNullOrWhiteSpace(direction)) && prompts != null)
+            settings = prompts.ForTask((name ? "球员点名 " : "普通解说配音 ") + requestId, settings);
+        settings ??= PromptSettings.Defaults;
+        var instruction = name ? settings.球员点名.提示词 : settings.SpeechInstruction(direction);
+        if (name) delivery = new VoiceDelivery(settings.球员点名.语速, settings.球员点名.音量);
         request.Headers.Add("X-Request-Id", requestId.ToString());
         request.Content = new StringContent(JsonSerializer.Serialize(new
         {
