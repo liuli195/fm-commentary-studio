@@ -85,7 +85,14 @@ internal sealed class TacticalCommentary
         lastObservedClock = frame.Clock;
         foreach (var signal in frame.Signals)
             if (signal.Clock <= frame.Clock)
-                observations.TryAdd((signal.Index, signal.Clock, signal.Code), signal);
+            {
+                var key = (signal.Index, signal.Clock, signal.Code);
+                if (observations.TryAdd(key, signal)) continue;
+                var old = observations[key];
+                if (old.Team == signal.Team && (old.PlayerId <= 0 && signal.PlayerId > 0 ||
+                    signal.IncomingPlayers.Length > old.IncomingPlayers.Length))
+                    observations[key] = signal;
+            }
         return rewound;
     }
 
@@ -136,18 +143,20 @@ internal sealed class TacticalCommentary
         _ => null,
     };
 
-    internal static object DescribeObservation(MatchSignal signal, string home, string away)
-    {
-        var (role, action, result) = (signal.Code ?? "") switch
+    private static (string Role, string Action, string Result) EventFacts(MatchSignal signal) =>
+        signal.Code switch
         {
             "EventGoalieCatchBall" => ("接球方", "门将抱住球", (string)null),
             "EventGoalkeeperPunch" or "EventKeeperPunchesBallAway" => ("解围方", "门将用拳击球解围", null),
-            "EventGoalkeeperParry" or "EventGoalkeeperParryUsingHands" =>
-                ("扑救方", DescribeSave(signal, CommentaryScene.ParriedSave), null),
-            "EventGoodSaveHeld" or "EventGoalkeeperHeld" =>
-                ("扑救方", DescribeSave(signal, CommentaryScene.ShotSaved), null),
-            "EventGoalkeeperTippedWide" or "EventGoodSaveTippedWide" or "EventGreatSaveTippedWide" or "EventGoalkeeperTippedOver" =>
-                ("扑救方", DescribeSave(signal, CommentaryScene.TippedSave), null),
+            _ when MatchSignal.IsPenaltySave(signal.Code) => ("扑救方", "门将扑救点球", "扑出"),
+            _ when MatchSignal.IsSave(signal.Code) => DescribeSave(signal),
+            "EventGoalieSpillsBall" or "EventGoalieSpillsBallWet" or "EventGoalieDropsBall" or
+                "EventKeeperDropsBallToPreventHandlingOutOfArea" => ("门将方", "门将处理球", "脱手"),
+            "EventGoalkeeperGivesBallAway" => ("门将方", "门将处理球", "丢失球权"),
+            "EventBlockShot" or "EventBlockShotHeader" => ("防守方", "封堵射门", "挡出"),
+            "EventClearedOffLine" or "EventBlockedOnLine" => ("防守方", "门线解围", "挡出"),
+            "EventKeyClearance" => ("防守方", "关键解围", null),
+            "EventPerfectSlideTackle" => ("防守方", "铲球", "抢断"),
             "EventRestartGoalKick" => ("获判方", "获得球门球", null),
             "EventRestartThrowIn" => ("获判方", "获得界外球", null),
             "EventRestartCorner" => ("获判方", "获得角球", null),
@@ -158,14 +167,29 @@ internal sealed class TacticalCommentary
             "EventTakeFreeKick" or "EventShortFreeKick" => ("主罚方", "开出任意球", null),
             "EventShotFromAngleVolley" => ("射门方", "从斜角凌空射门", null),
             "EventShotHeader" => ("射门方", "头球射门", null),
-            "EventShotWide" or "EventShotJustWide" => ("射门方", "射门", "偏出"),
-            "EventShotOver" or "EventShotJustOver" => ("射门方", "射门", "高出"),
-            "EventHeaderWide" => ("射门方", "头球射门", "偏出"),
-            "EventHeaderOver" => ("射门方", "头球射门", "高出"),
-            "EventShotHitsPost" => ("射门方", "射门", "击中门柱"),
-            "EventShotHitsBar" or "EventShotHitsCrossbar" => ("射门方", "射门", "击中横梁"),
-            "EventDefaultShot" => ("射门方", "射门", null),
-            "EventGoalScored" or "EventGoalScoredButBallDoesntHitBackOfNet" => ("游戏报告的进球队", "游戏报告进球", null),
+            _ when MatchCommentary.DirectScoringScene(signal.Code, signal.NativeAnyGoal) == CommentaryScene.OwnGoal =>
+                ("乌龙球方", "打入乌龙球", "乌龙球"),
+            _ when MatchCommentary.DirectScoringScene(signal.Code, signal.NativeAnyGoal) != null =>
+                ("游戏报告的进球队", "游戏报告进球", "报告进球"),
+            "EventMissedEasyChanceClose" or "EventMissedEasyChanceNotClose" or "EventMissedHatTrickEasyChance" or
+                "EventSoloGoalMissed" or "EventPlayerMissesBigChance" => ("射门方", "射门", "错失良机"),
+            "EventIntoSideNetting" => ("射门方", "射门", "击中边网"),
+            "EventPenaltyHitsBar" => ("主罚方", "主罚点球", "击中横梁"),
+            _ when MatchSignal.IsPenaltyMiss(signal.Code) => ("主罚方", "主罚点球", "罚失"),
+            "EventDefaultShot" or "EventShotLowDrive" or "EventShotBanana" or "EventShotHopeRightFoot" => ("射门方", "射门", null),
+            "EventShotVolley" or "EventShotVolleyLeftFoot" or "EventShotVolleyRightFoot" => ("射门方", "凌空射门", null),
+            "EventShotHalfVolley" => ("射门方", "半凌空射门", null),
+            "EventShotFreeKick" or "EventShotFromDistanceFreeKick" or "EventShotFromAngleFreeKick" => ("主罚方", "任意球射门", null),
+            var code when ShotResult(code) is { } outcome =>
+                ("射门方", code.StartsWith("EventHeader", StringComparison.Ordinal) ? "头球射门" : "射门", outcome),
+            var code when code.StartsWith("EventShot", StringComparison.Ordinal) && code.Contains("Header", StringComparison.Ordinal) =>
+                ("射门方", "头球射门", null),
+            var code when code.StartsWith("EventShotFromDistance", StringComparison.Ordinal) ||
+                code.StartsWith("EventShotDistance", StringComparison.Ordinal) => ("射门方", "远射", null),
+            "EventRestartPenalty" => ("获判方", "获得点球", null),
+            "EventGoalDisallowed" or "EventIllegalGoalScored" or "EventScoredIllegalPenalty" => (null, "进球判罚", "进球无效"),
+            _ when signal.NativeSendingOff || signal.Code.StartsWith("EventSentOff", StringComparison.Ordinal) =>
+                ("受罚方", "被罚下", "红牌"),
             "EventGoodIntercept" => ("拦截方", "拦截来球", null),
             "EventClearBall" => ("解围方", "解围", null),
             "EventHeadClear" => ("解围方", "头球解围", null),
@@ -179,36 +203,65 @@ internal sealed class TacticalCommentary
             "EventCrossHighFarPostFromRight" => ("传球方", "从右路高球传向后点", null),
             "EventCrossLowNearPostFromRight" => ("传球方", "从右路低球传向前点", null),
             "EventTakeCorner" => ("主罚方", "开出角球", null),
+            "EventPlayBallAheadAndRunOntoWithSkillMoveBasic" => ("持球方", "向前趟球", null),
+            "EventGoalkeeperClearBall" or "EventGoalkeeperClearanceFromHeld" => ("解围方", "门将解围", null),
+            "EventGoalkeeperThrowPass" => ("传球方", "门将手抛球", null),
             _ when MatchSignal.IsKickoff(signal.Code) => ("开球方", "开球", null),
             _ when MatchSignal.IsConfirmedSubstitution(signal.Code) => ("换人方", "换人", null),
             _ when MatchSignal.IsGoalVerdictOrReview(signal.Code) => (null, "进球或判罚复核记录", null),
-            _ when MatchSignal.IsLiveSave(signal.Code) => ("扑救方", "门将扑救", null),
             _ when MatchSignal.IsPenaltyTaken(signal.Code) => ("主罚方", "主罚点球", null),
             var code when code.StartsWith("EventPassShort", StringComparison.Ordinal) => ("传球方", "短传", null),
             var code when code.StartsWith("EventPassMedium", StringComparison.Ordinal) => ("传球方", "中距离传球", null),
             var code when code.StartsWith("EventPassLong", StringComparison.Ordinal) => ("传球方", "长传", null),
             _ => (null, (string)null, null),
         };
+
+    private static object DescribeObservation(MatchSignal signal, string home, string away, IReadOnlyList<MatchPlayer> players)
+    {
+        var (role, action, result) = EventFacts(signal);
+        var knownName = !string.IsNullOrWhiteSpace(signal.PlayerText);
         return new
         {
             时间刻 = signal.Clock, 比赛时间 = MatchTime(signal.Clock), 事件编号 = signal.Index >= 0 ? signal.Index : (int?)null,
             事件 = signal.Code, 球队 = EventTeam(signal.Team, home, away), 球队角色 = role,
-            球员 = string.IsNullOrWhiteSpace(signal.PlayerText) ? null : signal.PlayerText,
+            球员 = role == null && !knownName ? null : signal.PlayerId <= 0 && knownName && signal.IncomingPlayers.Length == 0
+                ? signal.PlayerText : EventPlayer(signal, players)?.Name,
             动作 = action, 结果 = result,
             上场球员 = signal.IncomingPlayers is { Length: > 0 } incoming
-                ? incoming.Select(player => player.Name).Where(name => !string.IsNullOrWhiteSpace(name)).ToArray() : null,
+                ? incoming.Select(player => MatchPlayer.Resolve(signal.Team, new[] { player.Id }, players)?.Name).Where(name => !string.IsNullOrWhiteSpace(name)).ToArray() : null,
         };
     }
 
-    private static string DescribeSave(MatchSignal signal, CommentaryScene initial) =>
-        MatchCommentary.AlignSaveWithDescription(initial, signal.DisplayText) switch
+    private static string ShotResult(string code)
+    {
+        if (MatchCommentary.WoodworkPosition(code) is { } position)
+            return position == "woodwork/bar" ? "击中横梁" : "击中门柱";
+        if (code.Contains("Woodwork", StringComparison.Ordinal)) return "击中门框";
+        if (!code.StartsWith("EventShot", StringComparison.Ordinal) && !code.StartsWith("EventHeader", StringComparison.Ordinal))
+            return null;
+        if (code.Contains("Deflected", StringComparison.Ordinal)) return "变向";
+        if (code.Contains("Wide", StringComparison.Ordinal)) return "偏出";
+        if (code.Contains("Over", StringComparison.Ordinal)) return "高出";
+        return null;
+    }
+
+    private static (string, string, string) DescribeSave(MatchSignal signal)
+    {
+        var code = signal.Code;
+        var initial = code.Contains("Tipped", StringComparison.Ordinal) ? CommentaryScene.TippedSave :
+            code.Contains("Parry", StringComparison.Ordinal) ? CommentaryScene.ParriedSave :
+            code.EndsWith("Held", StringComparison.Ordinal) ? CommentaryScene.HeldSave : CommentaryScene.ShotSaved;
+        return MatchCommentary.AlignSaveWithDescription(initial, signal.DisplayText) switch
         {
-            CommentaryScene.ParriedSave => "门将挡出射门",
-            CommentaryScene.HeldSave => "门将抱住射门来球",
-            CommentaryScene.KeeperSpill => "门将扑救后脱手",
-            CommentaryScene.TippedSave => "门将把射门托开",
-            _ => "门将扑救",
+            CommentaryScene.ParriedSave => ("扑救方", "门将挡出射门", "挡出"),
+            CommentaryScene.HeldSave => ("扑救方", "门将抱住射门来球", "抱住"),
+            CommentaryScene.KeeperSpill => ("扑救方", "门将扑救后脱手", "脱手"),
+            CommentaryScene.TippedSave => ("扑救方", "门将把射门托开",
+                code.EndsWith("TippedOver", StringComparison.Ordinal) ? "托出横梁" :
+                code.EndsWith("TippedWide", StringComparison.Ordinal) ? "托出底线" : "托开"),
+            _ => ("扑救方", "门将扑救", null),
         };
+    }
 
     private static object Describe(TacticalTeamStatistics statistics, IReadOnlyList<MatchPlayer> players) => new
     {
@@ -227,17 +280,34 @@ internal sealed class TacticalCommentary
         if (background == null) return null;
         if (frame.Mode == MatchMode.Replay || frame.FastForwarding || highlight != null && !MatchCommentary.IsConfirmedHighlight(highlight))
             return background.ForWriting(scope, 0);
+        if (highlight != null) return background.ForWriting(scope, HighlightPlayer(highlight, frame, players)?.Id ?? 0);
         var observed = observations.Values.Concat(frame.Signals).Where(s =>
-            highlight != null ? s.Index == (highlight.ShotAttempt?.Index ?? highlight.SignalIndex) &&
-                s.Clock == (highlight.ShotAttempt?.Clock ?? highlight.Clock) && (string.IsNullOrEmpty(highlight.Team) || highlight.Team == s.Team) :
-                s.Clock <= frame.Clock && frame.Clock - s.Clock <= 250 && (s.NativeAnyGoal || MatchSignal.IsConfirmedSubstitution(s.Code) ||
-                MatchSignal.IsLiveSave(s.Code) || MatchPlayer.PlayerUseForEvent(s.Code, false) is PlayerNameUse.Attack or PlayerNameUse.Penalty))
+            s.Clock <= frame.Clock && frame.Clock - s.Clock <= 250 && (s.NativeAnyGoal || MatchSignal.IsConfirmedSubstitution(s.Code) ||
+            MatchSignal.IsPenaltyTaken(s.Code) || EventFacts(s).Role is "射门方" or "防守方" or "扑救方" or "门将方" or "游戏报告的进球队" ||
+            s.NativeFreeKickTaken || s.Code is "EventPenaltyHitsBar" or "EventShotFreeKick" or "EventShotFromDistanceFreeKick" or "EventShotFromAngleFreeKick"))
             .OrderByDescending(s => s.Clock).ThenByDescending(s => s.Index).FirstOrDefault();
-        var id = observed.PlayerId;
-        if (id <= 0 && observed.IncomingPlayers is { Length: 1 }) id = observed.IncomingPlayers[0].Id;
-        var side = highlight?.Team ?? observed.Team;
-        var confirmed = id > 0 && players.Count(p => p.Id == id && (string.IsNullOrEmpty(side) || p.Side == side)) == 1;
-        return background.ForWriting(scope, confirmed ? id : 0);
+        return background.ForWriting(scope, EventPlayer(observed, players)?.Id ?? 0);
+    }
+
+    private static MatchPlayer? EventPlayer(MatchSignal signal, IReadOnlyList<MatchPlayer> players)
+    {
+        if (signal.IncomingPlayers is { Length: > 1 }) return null;
+        var id = signal.IncomingPlayers is { Length: 1 } incoming ? incoming[0].Id : signal.PlayerId;
+        return id > 0 ? MatchPlayer.Resolve(signal.Team, new[] { id }, players) : null;
+    }
+
+    private MatchPlayer? HighlightPlayer(CommentaryCue cue, MatchSnapshot frame, IReadOnlyList<MatchPlayer> players)
+    {
+        if (cue.Actor is { } actor)
+        {
+            if (actor.Team != cue.Team || actor.Role is CalloutRole.Defender or CalloutRole.Keeper && cue.Shooter?.Team == actor.Team)
+                return null;
+            if (actor.Id > 0) return MatchPlayer.Resolve(actor.Team, new[] { actor.Id }, players);
+        }
+        var key = (cue.SignalIndex, cue.Clock, cue.Source);
+        if (!observations.TryGetValue(key, out var signal))
+            signal = frame.Signals.FirstOrDefault(s => (s.Index, s.Clock, s.Code) == key);
+        return signal.Team == cue.Team ? EventPlayer(signal, players) : null;
     }
 
     internal async Task<LiveLine> WriteAsync(TextModelClient writer, ModelChoice model, MatchSnapshot frame,
@@ -263,7 +333,7 @@ internal sealed class TacticalCommentary
             本次确认镜头 = highlight is { } item ? new
             {
                 时间刻 = item.Cue.Clock, 事件 = item.Cue.Source, 球队 = item.Cue.Team,
-                球员 = item.Cue.Player, 原播报 = item.OriginalText,
+                球员 = HighlightPlayer(item.Cue, frame, players)?.Name ?? (item.Cue.Actor?.Id > 0 ? null : item.Cue.Player), 原播报 = item.OriginalText,
             } : null,
             主队 = fixture?.Home,
             客队 = fixture?.Away,
@@ -282,7 +352,7 @@ internal sealed class TacticalCommentary
             球员 = playerRows,
             精彩画面观察 = observations.Values.Where(signal => signal.Clock <= frame.Clock)
                 .OrderBy(signal => signal.Clock).ThenBy(signal => signal.Index)
-                .Select(signal => DescribeObservation(signal, fixture?.Home, fixture?.Away)),
+                .Select(signal => DescribeObservation(signal, fixture?.Home, fixture?.Away, players)),
             已观察到的阶段走势 = observedTrends.Where(trend => trend.Clock <= frame.Clock).OrderBy(trend => trend.Clock)
                 .Select(trend => new { 时间刻 = trend.Clock, 比赛时间 = MatchTime(trend.Clock),
                     球队 = EventTeam(trend.Team, fixture?.Home, fixture?.Away), 走势 = trend.Scene.ToString() }),

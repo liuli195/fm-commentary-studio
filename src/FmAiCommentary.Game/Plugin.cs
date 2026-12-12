@@ -1107,6 +1107,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
             total,
             atLineup || preparing ? ReadWeather() : "",
             needLeagueFixture ? ReadLeagueFixture() : null) { Stage = mode == MatchMode.Replay ? OpeningStage.Unknown : stage, PreparingLineup = preparing, FastForwarding = fastForwarding && !atLineup && !preparing, Identity = ReadMatchIdentity(matchController), AtFullTime = atFullTime, AggregatePending = aggregateScore.HasValue && !total.HasValue };
+        ObservePlayerCallouts(snapshot, now);
         if (tactics.Observe(snapshot))
         {
             DiscardUnplayedAnalysis();
@@ -1314,12 +1315,16 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
     private bool IsOpeningIntroductionPlaying() => commentary.IsOpeningIntroductionPlaying(speaker != null && speaker.isPlaying);
 
     [HideFromIl2Cpp]
+    private void ObservePlayerCallouts(MatchSnapshot snapshot, float now) =>
+        playerCallouts.Observe(snapshot, roster, ReadTacticalVoice(), usageLedger.MatchForFixture(voiceLock.MatchId),
+            calloutCareer, diagnostics, now);
+
+    [HideFromIl2Cpp]
     private void ObservePlayback(MatchSnapshot snapshot, float now, bool keepTacticalTiming = true, bool nativeFrame = false)
     {
         diagnosticFrame = snapshot;
+        if (!nativeFrame) ObservePlayerCallouts(snapshot, now);
         CaptureReplayInputs(snapshot, now, keepTacticalTiming, nativeFrame);
-        playerCallouts.Observe(snapshot, roster, ReadTacticalVoice(), usageLedger.MatchForFixture(voiceLock.MatchId),
-            calloutCareer, diagnostics, now);
         var statisticsRevision = tactics.CurrentStatisticsRevision(snapshot);
         if (!keepTacticalTiming || snapshot.Mode == MatchMode.Replay)
             tacticalPreparation.ForgetHighlight("进入回放或失去正常播放时机");

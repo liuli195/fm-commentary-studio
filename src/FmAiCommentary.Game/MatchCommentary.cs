@@ -111,9 +111,9 @@ internal readonly struct MatchSignal
     internal bool NativeFreeKickTaken { get; }
     internal bool NativeCornerTaken { get; }
     internal bool NativeAnyGoal { get; }
-    internal string PlayerText { get; }
-    internal int PlayerId { get; }
-    internal MatchPlayer[] IncomingPlayers { get; }
+    internal string PlayerText { get; init; }
+    internal int PlayerId { get; init; }
+    internal MatchPlayer[] IncomingPlayers { get; init; }
     internal int[] SubstitutionIds { get; init; } = null;
 
     internal static (string Display, string All) JoinDisplayParts(string[] parts)
@@ -221,7 +221,19 @@ internal sealed class MatchSnapshot
     internal int HomeGoals { get; }
     internal int AwayGoals { get; }
     internal MatchMode Mode { get; }
-    internal IReadOnlyList<MatchSignal> Signals { get; }
+    internal IReadOnlyList<MatchSignal> Signals { get; private set; }
+
+    internal void ConfirmIncoming(int index, MatchPlayer[] incoming)
+    {
+        var signals = Signals.ToArray();
+        signals[index] = signals[index] with
+        {
+            IncomingPlayers = incoming,
+            PlayerId = incoming.Length == 1 ? incoming[0].Id : 0,
+            PlayerText = incoming.Length == 1 ? incoming[0].Name : null,
+        };
+        Signals = signals;
+    }
     internal string Competition { get; }
     internal bool FastForwarding { get; init; }
     internal OpeningStage Stage { get; init; }
@@ -2988,7 +3000,7 @@ internal sealed class MatchCommentary
             ? CompositeGoal(signal.Clock, now) : scene;
     }
 
-    private static CommentaryScene? DirectScoringScene(string code, bool nativeAnyGoal) => code switch
+    internal static CommentaryScene? DirectScoringScene(string code, bool nativeAnyGoal) => code switch
     {
         "EventOwnGoal" or "EventGoalieOwnGoal" or "EventGoalkeeperOwnGoalReboundOffWoodwork" => CommentaryScene.OwnGoal,
         "EventHeaderDistanceGoal" => CommentaryScene.HeaderGoal,
@@ -3641,7 +3653,7 @@ internal sealed class MatchCommentary
         _ => code.Contains("Just", StringComparison.Ordinal) ? "shotmisssequence/close" : "shotmisssequence/normal",
     };
 
-    private static string WoodworkPosition(string code)
+    internal static string WoodworkPosition(string code)
     {
         if (code.Contains("Crossbar", StringComparison.OrdinalIgnoreCase) ||
             code.Contains("HitsBar", StringComparison.OrdinalIgnoreCase) || code.Contains("ClipsBar", StringComparison.OrdinalIgnoreCase))

@@ -10,7 +10,7 @@ internal static class TacticalCommentaryCheck
 {
     internal static async Task Run(ModelChoice testVoice, string speechResponse)
     {
-        var shot = new MatchSignal(7, 1880, "EventDefaultShot", team: "Home", playerText: "亚马尔");
+        var shot = new MatchSignal(7, 1880, "EventDefaultShot", team: "Home", playerId: 1);
         var frame = new MatchSnapshot(1900, 0, 1, MatchMode.Highlights, new[] { shot });
         var data = new TacticalCommentary();
         data.Observe(new MatchSnapshot(1900, 0, 1, MatchMode.Highlights,
@@ -25,7 +25,31 @@ internal static class TacticalCommentaryCheck
                 new MatchSignal(13, 1899, "EventHeaderOver", team: "Away"),
                 new MatchSignal(14, 1899, "EventGoodSaveHeld", "The goalkeeper spilled it", team: "Home"),
                 new MatchSignal(15, 1899, "EventGoodSaveHeld", team: "Home"),
+                new MatchSignal(16, 1899, "EventGreatSaveTippedOver", team: "Away", playerId: 2),
+                new MatchSignal(17, 1899, "EventBlockShot", team: "Away", playerId: 2),
+                new MatchSignal(18, 1899, "EventSoloGoalMissed", team: "Home", playerId: 1),
+                new MatchSignal(19, 1900, "EventShotClipsPost", team: "Home", playerId: 1),
             }));
+        var names = Enumerable.Range(1, 25).Select(id => new MatchPlayer(id, id is >= 12 and <= 22 ? "Away" : "Home",
+            "同名", id == 23 ? "新援" : "同名") { Starter = id <= 22 }).ToArray();
+        var calls = new PlayerCallouts(null, null, null);
+        var fixtureId = Guid.NewGuid();
+        calls.Observe(new MatchSnapshot(0, 0, 0, MatchMode.Idle, Array.Empty<MatchSignal>()) { Stage = OpeningStage.Lineup },
+            names, null, fixtureId, Guid.Empty);
+        var change = new MatchSnapshot(1900, 0, 1, MatchMode.Highlights, new[]
+        {
+            new MatchSignal(20, 1900, "EventSubstitution", team: "Home") { SubstitutionIds = new[] { 23, 1 } },
+            new MatchSignal(21, 1900, "EventDoubleSubstitutionAtHalfTime", team: "Home") { SubstitutionIds = new[] { 2, 24, 25, 3 } },
+            new MatchSignal(22, 1900, "EventShotOver", team: "Home"),
+            new MatchSignal(23, 1900, "EventShotFromDistanceFreeKick", team: "Home", playerId: 1),
+            new MatchSignal(24, 1900, "EventGreatSaveHeld", team: "Home", playerId: 2),
+            new MatchSignal(25, 1900, "EventDefaultShot", team: "Home", playerText: "布莱恩·希尔"),
+            new MatchSignal(26, 1900, "EventUnknown", team: "Home", playerId: 1),
+        });
+        calls.Observe(change, names, null, fixtureId, Guid.Empty);
+        data.Observe(change);
+        data.Observe(new MatchSnapshot(1900, 0, 1, MatchMode.Highlights,
+            new[] { new MatchSignal(22, 1900, "EventShotOver", team: "Home", playerId: 23) }));
         data.ObserveTrend(new CommentaryCue(CommentaryScene.RepeatedChances, "sample", 1885, 0) { Team = "Home" });
         var responseText = "巴塞罗那可以让亚马尔更早接球。";
         var speed = 1.12;
@@ -80,7 +104,13 @@ internal static class TacticalCommentaryCheck
                 throw new InvalidDataException("Optional prose must include available material without source numbers.");
             using var matchData = System.Text.Json.JsonDocument.Parse(prompt[(factsAt + 2)..(optional < 0 ? rulesAt : optional)]);
             var events = matchData.RootElement.GetProperty("精彩画面观察");
-            if (!verifiedInitialEvents && (events.GetArrayLength() != 9 ||
+            if (!verifiedInitialEvents && (events.GetArrayLength() != 20 ||
+                events[16].GetProperty("动作").GetString() != "任意球射门" ||
+                events[17].GetProperty("球员").GetString() != null || events[17].GetProperty("结果").GetString() != "抱住" ||
+                events[18].GetProperty("球员").GetString() != "布莱恩·希尔" || events[19].GetProperty("球员").GetString() != null ||
+                events[13].GetProperty("球员").GetString() != "新援" || events[13].GetProperty("上场球员")[0].GetString() != "新援" ||
+                events[14].GetProperty("球员").GetString() != null || events[14].GetProperty("上场球员").GetArrayLength() != 2 ||
+                events[15].GetProperty("球员").GetString() != "新援" ||
                 !events[0].TryGetProperty("事件编号", out var shotIndex) || shotIndex.GetInt32() != 7 ||
                 events[0].GetProperty("比赛时间").GetString() != "07:31" ||
                 events[0].GetProperty("球队").GetString() != "巴塞罗那" ||
@@ -99,7 +129,11 @@ internal static class TacticalCommentaryCheck
                 events[6].GetProperty("动作").GetString() != "头球射门" ||
                 events[6].GetProperty("结果").GetString() != "高出" ||
                 events[7].GetProperty("动作").GetString() != "门将扑救后脱手" ||
-                events[8].GetProperty("动作").GetString() != "门将扑救"))
+                events[8].GetProperty("结果").GetString() != "抱住" ||
+                events[9].GetProperty("结果").GetString() != "托出横梁" || events[9].GetProperty("球员").GetString() != "杜罗" ||
+                events[10].GetProperty("球队角色").GetString() != "防守方" || events[10].GetProperty("球员").GetString() != "杜罗" ||
+                events[11].GetProperty("结果").GetString() != "错失良机" || events[12].GetProperty("结果").GetString() != "击中门柱" ||
+                matchData.RootElement.GetProperty("本次确认镜头").GetProperty("球员").GetString() != "亚马尔"))
                 throw new InvalidDataException("Observed actions must carry their own time, team role, actor and known result.");
             verifiedInitialEvents = true;
             if ((matchData.RootElement.GetProperty("本次确认镜头").ValueKind == System.Text.Json.JsonValueKind.Object) != highlight.HasValue)
@@ -152,7 +186,7 @@ internal static class TacticalCommentaryCheck
         (string Text, string Reason) rejection = default;
         Task<LiveLine> Write() => data.WriteAsync(new TextModelClient(http), model, frame, "上半场",
             new FixtureDisplayNames("巴塞罗那", "瓦伦西亚", "示例赛事"),
-            new[] { new MatchPlayer(1, "Home", "拉明·亚马尔", "亚马尔"), new MatchPlayer(2, "Away", "杜罗"), new MatchPlayer(3, "Home", "替补") }, style: style, highlight: highlight, matchDate: "2026-10-10",
+            new[] { new MatchPlayer(1, "Home", "拉明·亚马尔", "亚马尔"), new MatchPlayer(2, "Away", "杜罗"), new MatchPlayer(3, "Home", "替补"), names[22], names[23], names[24] }, style: style, highlight: highlight, matchDate: "2026-10-10",
             materials: withBackground ? new(savedSample.For("2026-10-10", new[] { new MatchPlayer(1, "Home", "亚马尔") }), new[] { realSample }) : null,
             reportWritingInput: (facts, _) => writingFacts = facts,
             reportRejectedText: (text, reason) => rejection = (text, reason));
@@ -168,7 +202,7 @@ internal static class TacticalCommentaryCheck
         foreach (var selectedStyle in new[] { null, "测试解说风格" })
         {
             style = selectedStyle;
-            var highlightCue = new CommentaryCue(CommentaryScene.Woodwork, "EventShotHitsPost", 1900, 1) { Team = "Home", Player = "亚马尔" };
+            var highlightCue = new CommentaryCue(CommentaryScene.Woodwork, "EventShotClipsPost", 1900, 1) { Team = "Home", SignalIndex = 19 };
             highlight = (highlightCue, original);
             data.MarkFixedSpoken(highlightCue, original);
             await Write();

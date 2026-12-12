@@ -77,13 +77,16 @@ internal sealed class PlayerCallouts
             foreach (var key in clips.Keys.ToArray())
                 if (!confirmed.Contains((key.Id, key.Side))) Cancel(key);
         }
-        foreach (var signal in frame.Signals)
-            if (signal.Clock <= frame.Clock && MatchSignal.IsConfirmedSubstitution(signal.Code))
-            {
-                ConfirmSubstitution(signal, roster);
-                foreach (var player in signal.IncomingPlayers)
-                    if (player.Side == signal.Team) confirmed.Add((player.Id, player.Side));
-            }
+        for (var i = 0; i < frame.Signals.Count; i++)
+        {
+            var signal = frame.Signals[i];
+            if (signal.Clock > frame.Clock || !MatchSignal.IsConfirmedSubstitution(signal.Code)) continue;
+            var incoming = ConfirmSubstitution(signal, roster) ?? signal.IncomingPlayers;
+            if (incoming.Length == 0) continue;
+            frame.ConfirmIncoming(i, incoming);
+            foreach (var player in incoming)
+                if (player.Side == signal.Team) confirmed.Add((player.Id, player.Side));
+        }
         if (voice == null || confirmed.Count == 0) return;
         paused = false;
         var current = voice.VoiceSignature;
@@ -104,9 +107,9 @@ internal sealed class PlayerCallouts
         }
     }
 
-    private void ConfirmSubstitution(MatchSignal signal, MatchPlayer[] roster)
+    private MatchPlayer[] ConfirmSubstitution(MatchSignal signal, MatchPlayer[] roster)
     {
-        if (signal.SubstitutionIds == null || signal.Team is not ("Home" or "Away")) return;
+        if (signal.SubstitutionIds == null || signal.Team is not ("Home" or "Away")) return null;
         var count = signal.Code switch
         {
             "EventDoubleSubstitution" or "EventDoubleSubstitutionAtHalfTime" => 2,
@@ -114,16 +117,16 @@ internal sealed class PlayerCallouts
             _ => 1,
         };
         var ids = signal.SubstitutionIds.Where(id => id > 0).Distinct().ToArray();
-        if (ids.Length != count * 2 || ids.Any(substitutedOff.Contains)) return;
+        if (ids.Length != count * 2 || ids.Any(substitutedOff.Contains)) return null;
         foreach (var id in ids)
         {
             var matches = roster.Where(player => player.Id == id).ToArray();
-            if (matches.Length != 1 || matches[0].Side != signal.Team) return;
+            if (matches.Length != 1 || matches[0].Side != signal.Team) return null;
         }
         var outgoing = ids.Where(id => confirmed.Contains((id, signal.Team))).ToArray();
-        if (outgoing.Length != count) return;
+        if (outgoing.Length != count) return null;
         substitutedOff.UnionWith(outgoing);
-        foreach (var id in ids) confirmed.Add((id, signal.Team));
+        return roster.Where(player => ids.Contains(player.Id) && !outgoing.Contains(player.Id)).ToArray();
     }
 
     private async Task<Recording> Prepare(ModelChoice voice, MatchPlayer player, Guid match, Guid career, CancellationToken token,
