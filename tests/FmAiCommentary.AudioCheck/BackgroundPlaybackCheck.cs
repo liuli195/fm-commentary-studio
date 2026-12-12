@@ -12,9 +12,9 @@ namespace FmAiCommentary;
 internal static class BackgroundPlaybackCheck
 {
     internal static async Task<string> Write(MatchBackground background, BackgroundScope scope, int playerId, int limit = 500,
-        string name = "同名", string reply = "球队还在寻找机会。")
+        string name = "同名", string reply = "球队还在寻找机会。", string code = "EventDefaultShot")
     {
-        var signal = new MatchSignal(1, 500, "EventDefaultShot", team: "Home", playerText: name, playerId: playerId);
+        var signal = new MatchSignal(1, 500, code, team: "Home", playerText: name, playerId: playerId);
         var frame = new MatchSnapshot(500, 0, 0, MatchMode.Highlights, new[] { signal });
         var tactics = new TacticalCommentary();
         tactics.Observe(frame);

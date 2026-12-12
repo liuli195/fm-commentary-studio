@@ -89,7 +89,7 @@ internal sealed class TacticalCommentary
                 var key = (signal.Index, signal.Clock, signal.Code);
                 if (observations.TryAdd(key, signal)) continue;
                 var old = observations[key];
-                if (old.Team == signal.Team && (old.PlayerId <= 0 && signal.PlayerId > 0 ||
+                if (old.Team == signal.Team && (old.IncomingPlayers.Length == 0 && old.PlayerId <= 0 && signal.PlayerId > 0 ||
                     signal.IncomingPlayers.Length > old.IncomingPlayers.Length))
                     observations[key] = signal;
             }
@@ -188,8 +188,28 @@ internal sealed class TacticalCommentary
                 code.StartsWith("EventShotDistance", StringComparison.Ordinal) => ("射门方", "远射", null),
             "EventRestartPenalty" => ("获判方", "获得点球", null),
             "EventGoalDisallowed" or "EventIllegalGoalScored" or "EventScoredIllegalPenalty" => (null, "进球判罚", "进球无效"),
+            var code when code.StartsWith("EventShotFromAngle", StringComparison.Ordinal) => ("射门方", "斜角射门", null),
+            var code when code.StartsWith("EventSecondYellowCard", StringComparison.Ordinal) => ("受罚方", "领到第二张黄牌", "两黄变一红"),
             _ when signal.NativeSendingOff || signal.Code.StartsWith("EventSentOff", StringComparison.Ordinal) =>
                 ("受罚方", "被罚下", "红牌"),
+            "EventPlayerBookedMissesNextMatch" => (null, "下场停赛", null),
+            "EventYellowCard" or "EventPlayerDoneForDiving" => ("受罚方", "被警告", "黄牌"),
+            var code when code.Contains("Booked", StringComparison.Ordinal) || code.Contains("Booking", StringComparison.Ordinal) =>
+                ("受罚方", "被警告", "黄牌"),
+            "EventHandBall" or "EventHandBallPastTense" => ("犯规方", "手球", "犯规"),
+            var code when code.StartsWith("EventFoul", StringComparison.Ordinal) => ("犯规方", MatchCommentary.FoulScene(code) switch
+            {
+                CommentaryScene.TripFoul => "绊人",
+                CommentaryScene.ShirtPullFoul => "拉球衣",
+                CommentaryScene.TwoFootedFoul => "双脚铲球",
+                CommentaryScene.SlidingTackleFoul => "滑铲",
+                CommentaryScene.HighFootFoul => "抬脚过高",
+                CommentaryScene.PushFoul => "推人",
+                CommentaryScene.ObstructionFoul => "阻挡",
+                _ => "犯规",
+            }, "犯规"),
+            _ when signal.NativeCornerTaken => ("主罚方", "开出角球", null),
+            _ when signal.NativeFreeKickTaken => ("主罚方", "开出任意球", null),
             "EventGoodIntercept" => ("拦截方", "拦截来球", null),
             "EventClearBall" => ("解围方", "解围", null),
             "EventHeadClear" => ("解围方", "头球解围", null),
@@ -215,6 +235,24 @@ internal sealed class TacticalCommentary
             var code when code.StartsWith("EventPassLong", StringComparison.Ordinal) => ("传球方", "长传", null),
             _ => (null, (string)null, null),
         };
+
+    private static IEnumerable<MatchSignal> InMatchOrder(IEnumerable<MatchSignal> signals)
+    {
+        MatchSignal? shot = null;
+        foreach (var signal in signals.OrderBy(s => s.Clock).ThenBy(s => s.Index))
+        {
+            var facts = EventFacts(signal);
+            if (facts.Role == "射门方" && facts.Result == null || facts.Action == "任意球射门" || MatchSignal.IsPenaltyTaken(signal.Code))
+                shot = signal;
+            var defending = facts.Role is "扑救方" or "门将方" || signal.Code is "EventBlockShot" or "EventBlockShotHeader" or
+                "EventClearedOffLine" or "EventBlockedOnLine" or "EventKeyClearance";
+            if (defending && shot is { } attempt && attempt.Index >= 0 && signal.Index > attempt.Index &&
+                signal.Clock - attempt.Clock <= (MatchSignal.IsPenaltySave(signal.Code) ? 24 : 8) && signal.Team == attempt.Team)
+                yield return signal with { PlayerId = 0, PlayerText = null };
+            else
+                yield return signal;
+        }
+    }
 
     private static object DescribeObservation(MatchSignal signal, string home, string away, IReadOnlyList<MatchPlayer> players)
     {
@@ -281,11 +319,10 @@ internal sealed class TacticalCommentary
         if (frame.Mode == MatchMode.Replay || frame.FastForwarding || highlight != null && !MatchCommentary.IsConfirmedHighlight(highlight))
             return background.ForWriting(scope, 0);
         if (highlight != null) return background.ForWriting(scope, HighlightPlayer(highlight, frame, players)?.Id ?? 0);
-        var observed = observations.Values.Concat(frame.Signals).Where(s =>
-            s.Clock <= frame.Clock && frame.Clock - s.Clock <= 250 && (s.NativeAnyGoal || MatchSignal.IsConfirmedSubstitution(s.Code) ||
-            MatchSignal.IsPenaltyTaken(s.Code) || EventFacts(s).Role is "射门方" or "防守方" or "扑救方" or "门将方" or "游戏报告的进球队" ||
-            s.NativeFreeKickTaken || s.Code is "EventPenaltyHitsBar" or "EventShotFreeKick" or "EventShotFromDistanceFreeKick" or "EventShotFromAngleFreeKick"))
-            .OrderByDescending(s => s.Clock).ThenByDescending(s => s.Index).FirstOrDefault();
+        var recent = observations.Values.Concat(frame.Signals.Where(s => !observations.ContainsKey((s.Index, s.Clock, s.Code))))
+            .Where(s => s.Clock <= frame.Clock && frame.Clock - s.Clock <= 250);
+        var observed = InMatchOrder(recent).LastOrDefault(s => s.NativeAnyGoal ||
+            EventFacts(s).Role is "换人方" or "主罚方" or "射门方" or "防守方" or "扑救方" or "门将方" or "游戏报告的进球队");
         return background.ForWriting(scope, EventPlayer(observed, players)?.Id ?? 0);
     }
 
@@ -350,8 +387,7 @@ internal sealed class TacticalCommentary
                 比赛背景 = prematchFacts,
             } : null,
             球员 = playerRows,
-            精彩画面观察 = observations.Values.Where(signal => signal.Clock <= frame.Clock)
-                .OrderBy(signal => signal.Clock).ThenBy(signal => signal.Index)
+            精彩画面观察 = InMatchOrder(observations.Values.Where(signal => signal.Clock <= frame.Clock))
                 .Select(signal => DescribeObservation(signal, fixture?.Home, fixture?.Away, players)),
             已观察到的阶段走势 = observedTrends.Where(trend => trend.Clock <= frame.Clock).OrderBy(trend => trend.Clock)
                 .Select(trend => new { 时间刻 = trend.Clock, 比赛时间 = MatchTime(trend.Clock),

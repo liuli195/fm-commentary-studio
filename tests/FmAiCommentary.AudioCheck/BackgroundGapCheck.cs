@@ -154,6 +154,8 @@ internal static class BackgroundGapCheck
         var known = await BackgroundPlaybackCheck.Write(organizer, scope, 21);
         Check(known.StartsWith("\n可选背景：\n（存档截至2026-09-01）球员：球员往事。\n（现实资料）队史：队史0。") && known.Contains("队史7。") && known.Split("队史0。").Length == 2,
             "The writer must see the confirmed player's preferred story, followed by all eight distinct general stories.");
+        Check(await BackgroundPlaybackCheck.Write(organizer, scope, 21, code: "EventMissedPenaltyPlaced") == known,
+            "A missed penalty must retain the confirmed taker's background.");
         var ambiguous = await BackgroundPlaybackCheck.Write(organizer, scope, 0);
         Check(!ambiguous.Contains("球员往事。") && ambiguous.Contains("队史7。"), "Ambiguous names must get general material.");
         Check(await BackgroundPlaybackCheck.Write(organizer, scope, 21, 0) == "", "Zero must omit the entire optional block.");

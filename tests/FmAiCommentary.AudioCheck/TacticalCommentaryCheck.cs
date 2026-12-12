@@ -45,11 +45,21 @@ internal static class TacticalCommentaryCheck
             new MatchSignal(24, 1900, "EventGreatSaveHeld", team: "Home", playerId: 2),
             new MatchSignal(25, 1900, "EventDefaultShot", team: "Home", playerText: "布莱恩·希尔"),
             new MatchSignal(26, 1900, "EventUnknown", team: "Home", playerId: 1),
+            new MatchSignal(27, 1900, "EventBlockShotHeader", team: "Home", playerId: 1),
+            new MatchSignal(28, 1900, "EventGreatSaveTippedOver", team: "Home", playerId: 1),
+            new MatchSignal(29, 1900, "EventYellowCard", team: "Home", playerId: 1),
+            new MatchSignal(30, 1900, "EventSecondYellowCardForAbusingOfficial", team: "Away", playerId: 2),
+            new MatchSignal(31, 1900, "EventHandBallPastTense", team: "Home", playerId: 1),
+            new MatchSignal(32, 1900, "EventFoulTrip", team: "Home", playerId: 1),
+            new MatchSignal(33, 1900, "EventDelivery", team: "Home", nativeCornerTaken: true, playerId: 1),
+            new MatchSignal(34, 1900, "EventDelivery", team: "Home", nativeFreeKickTaken: true, playerId: 1),
+            new MatchSignal(35, 1900, "EventShotFromAngleHope", team: "Away", playerId: 2),
         });
         calls.Observe(change, names, null, fixtureId, Guid.Empty);
         data.Observe(change);
         data.Observe(new MatchSnapshot(1900, 0, 1, MatchMode.Highlights,
-            new[] { new MatchSignal(22, 1900, "EventShotOver", team: "Home", playerId: 23) }));
+            new[] { new MatchSignal(22, 1900, "EventShotOver", team: "Home", playerId: 23),
+                new MatchSignal(21, 1900, "EventDoubleSubstitutionAtHalfTime", team: "Home", playerId: 24, incomingPlayers: names[23..24]) }));
         data.ObserveTrend(new CommentaryCue(CommentaryScene.RepeatedChances, "sample", 1885, 0) { Team = "Home" });
         var responseText = "巴塞罗那可以让亚马尔更早接球。";
         var speed = 1.12;
@@ -104,7 +114,12 @@ internal static class TacticalCommentaryCheck
                 throw new InvalidDataException("Optional prose must include available material without source numbers.");
             using var matchData = System.Text.Json.JsonDocument.Parse(prompt[(factsAt + 2)..(optional < 0 ? rulesAt : optional)]);
             var events = matchData.RootElement.GetProperty("精彩画面观察");
-            if (!verifiedInitialEvents && (events.GetArrayLength() != 20 ||
+            if (!verifiedInitialEvents && (events.GetArrayLength() != 29 ||
+                events[22].GetProperty("结果").GetString() != "黄牌" || events[23].GetProperty("结果").GetString() != "两黄变一红" ||
+                events[24].GetProperty("动作").GetString() != "手球" || events[25].GetProperty("球队角色").GetString() != "犯规方" ||
+                events[26].GetProperty("动作").GetString() != "开出角球" || events[27].GetProperty("动作").GetString() != "开出任意球" ||
+                events[28].GetProperty("动作").GetString() != "斜角射门" || events[28].GetProperty("球员").GetString() != "杜罗" ||
+                events[20].GetProperty("球员").GetString() != null || events[21].GetProperty("球员").GetString() != null ||
                 events[16].GetProperty("动作").GetString() != "任意球射门" ||
                 events[17].GetProperty("球员").GetString() != null || events[17].GetProperty("结果").GetString() != "抱住" ||
                 events[18].GetProperty("球员").GetString() != "布莱恩·希尔" || events[19].GetProperty("球员").GetString() != null ||

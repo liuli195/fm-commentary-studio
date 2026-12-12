@@ -3624,7 +3624,7 @@ internal sealed class MatchCommentary
     private static bool IsInterception(string code) => code.Contains("Intercept", StringComparison.Ordinal) &&
         !code.Contains("MissedIntercept", StringComparison.Ordinal);
 
-    private static CommentaryScene FoulScene(string code)
+    internal static CommentaryScene FoulScene(string code)
     {
         var foul = code.AsSpan("EventFoul".Length);
         if (foul.StartsWith("Trip", StringComparison.Ordinal))

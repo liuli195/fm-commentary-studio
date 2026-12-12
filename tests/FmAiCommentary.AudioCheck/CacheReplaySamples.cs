@@ -54,6 +54,9 @@ internal static class CacheReplaySamples
             var tactical = new TacticalCommentary();
             var signals = Enumerable.Range(1, 255).Select(i => new MatchSignal(i, i * 10,
                 i == 255 ? "EventGoal" : "EventDefaultShot", team: "Home", playerText: "陈澄", playerId: 1)).ToArray();
+            signals[1] = new MatchSignal(2, 12, "EventGreatSaveHeld", team: "Home", playerId: 1, playerText: "陈澄");
+            signals[2] = new MatchSignal(3, 13, "EventBlockShot", team: "Home", playerId: 1);
+            signals[3] = new MatchSignal(4, 14, "EventGreatSaveHeld", team: "Away", playerId: 2);
             var kickoff = new MatchSnapshot(2600, 1, 0, MatchMode.Highlights, signals);
             tactical.Observe(kickoff);
             tactical.MarkFixedSpoken(new CommentaryCue(CommentaryScene.Goal, "EventGoal", 2550, 0), "固定录音样例。");
@@ -75,7 +78,7 @@ internal static class CacheReplaySamples
 
             var beforeRosterArrives = await Write(kickoff, teams, Array.Empty<MatchPlayer>());
             var before = await Write(kickoff, teams, roster);
-            var substitution = new MatchSignal(256, 3790, "EventSubstitution", team: "Home", playerText: "周淮", playerId: 3);
+            var substitution = new MatchSignal(256, 3790, "EventSubstitution", team: "Home", incomingPlayers: new[] { nextRoster[2] });
             var corrected = new MatchSignal(257, 3800, "EventGoalDisallowed", team: "Home", playerText: "陈澄", playerId: 1);
             var current = new MatchSnapshot(3800, 0, 0, MatchMode.Highlights, new[] { substitution, corrected });
             tactical.Observe(current);
@@ -124,7 +127,10 @@ internal static class CacheReplaySamples
             Check(string.Join('\n', after).Contains("\"统计\",2600,1,0,{\"shots\":255}") &&
                 after.Any(part => part.Contains("[\"镜头\",2550,\"10:12\",255,\"EventGoal\",\"远湾联合\",null,\"陈澄\",null,null,null]")) &&
                 after.Any(part => part.Contains("[\"镜头\",10,\"00:02\",1,\"EventDefaultShot\",\"远湾联合\",\"射门方\",\"陈澄\",\"射门\",null,null]")) &&
-                after.Any(part => part.Contains("EventSubstitution") && part.Contains("周淮")) &&
+                after.Any(part => part.Contains("\"EventGreatSaveHeld\",\"远湾联合\",\"扑救方\",null,")) &&
+                after.Any(part => part.Contains("\"EventBlockShot\",\"远湾联合\",\"防守方\",null,")) &&
+                after.Any(part => part.Contains("\"EventGreatSaveHeld\",\"峰林竞技\",\"扑救方\",\"许安\",")) &&
+                after.Any(part => part.Contains("\"EventSubstitution\",\"远湾联合\",\"换人方\",\"周淮\",\"换人\",null,[\"周淮\"]")) &&
                 after[^1].Contains("[\"上半场\",3800,\"15:12\",0,0,") && after[^1].Contains(original) &&
                 after[^1].Contains("EventGoalDisallowed") && after[^1].Contains(general) && after[^1].Contains(career) &&
                 next[2].Contains("海湾竞技") && !next[2].Contains("峰林竞技") && next.Length == 4,
