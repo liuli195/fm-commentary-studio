@@ -49,6 +49,22 @@ internal static class SentenceRepetitionCheck
         pending.Played("shot", "latest", phrase);
         if (pending.SentenceExposure(phrase) != 6 || pending.FinishedTotal != 6 || pending.CompletedMatches != 2)
             throw new InvalidDataException("Recover more pending entries than the recent window and extend the current one once.");
+        var beforeFailure = new PlaybackRepetition();
+        var secondPhrase = new SpokenLine(SpokenLine.TextKey("另一句"));
+        for (var i = 0; i < 5; i++)
+        {
+            beforeFailure.BeginMatch();
+            beforeFailure.Played("shot", "a", phrase);
+            beforeFailure.Played("shot", "b", secondPhrase);
+        }
+        var duringFailure = new PlaybackRepetition();
+        duringFailure.Played("shot", "a", phrase);
+        duringFailure.Played("shot", "b", secondPhrase);
+        duringFailure.Played("shot", "a", phrase);
+        duringFailure.Restore(beforeFailure.Export(), preserveCurrent: true);
+        duringFailure.Restore(duringFailure.Export());
+        if (duringFailure.SentenceRotations(1).First().RepeatedStatement != "a")
+            throw new InvalidDataException("Preserve the first qualifying play, not the last play, after delayed recovery.");
         var aliases = new PlaybackRepetition();
         aliases.Restore(new RepetitionState(1, new[] { new[] { new RepetitionPlay("shot", "first", true),
             new RepetitionPlay("shot", "second", true) } }, new()));
@@ -56,6 +72,16 @@ internal static class SentenceRepetitionCheck
         aliases.RegisterSentence("second", phrase.Full);
         if (aliases.SentenceExposure(phrase) != 1)
             throw new InvalidDataException("Legacy file identifiers must resolve to one matching body per entry.");
+
+        var oldMatches = Enumerable.Range(0, 6).Select(i =>
+            new[] { new RepetitionPlay("shot", i < 3 ? "a" : "b", true) }).ToArray();
+        var migrated = new PlaybackRepetition { CrossMatchWindow = 2 };
+        migrated.Restore(new RepetitionState(6, oldMatches, new()));
+        migrated.RegisterSentence("a", phrase.Full);
+        migrated.RegisterSentence("b", phrase.Full);
+        migrated.Restore(migrated.Export());
+        if (migrated.SentenceExposure(phrase) != 6 || migrated.CompletedMatches != 2)
+            throw new InvalidDataException("Resolve all known legacy entries before trimming recent detail.");
 
         var position = "test/pass";
         var shortage = new PlaybackRepetition();
@@ -380,7 +406,11 @@ internal static class SentenceRepetitionCheck
             throw new InvalidDataException("A renewal must not bypass a waiting first request or stall another position.");
         var backlog = new RepeatBacklog();
         var drafts = new AdaptiveBatchDrafts();
-        var queued = AdaptiveBatchTarget.From(waiting.SentenceRotations(combined, 2, 1).Single(item => item.Position == position));
+        var inFlight = waiting.SentenceRotations(combined, 2, 1).Single(item => item.Position == position);
+        var queued = AdaptiveBatchTarget.From(inFlight);
+        for (var attempt = 0; attempt < 4; attempt++)
+            if (combined.RotationDelay(inFlight, "voice", 1, 1, waiting, 2, blocked) != "先补首次缺口")
+                throw new InvalidDataException("A missing recording postpones an in-flight replacement without a draft failure.");
         drafts.Add(queued, new[] { new BaseVoiceLine(scene, "门前救险！", position, "自然。") });
         backlog.Replace("voice", plan);
         drafts.Retain(plan);
@@ -393,18 +423,23 @@ internal static class SentenceRepetitionCheck
             !blocked.Contains(position) || missing.PendingPositions("voice").Contains(position))
             throw new InvalidDataException("Pending repairs must invalidate the plan and stay scoped to one voice.");
         waiting.Add(scene, published, position);
+        if (combined.RotationDelay(inFlight, "voice", 1, 1, waiting, 2, missing.PendingPositions("voice")) != null)
+            throw new InvalidDataException("The postponed renewal must remain eligible after first publication.");
         reviews.Clear();
         if (waiting.SentenceRotations(combined, 2, 1, reviews, missing: missing.PendingPositions("voice")).Count() != 2 ||
             reviews.Single(item => item.Position == position).Reason != "计划换新")
             throw new InvalidDataException("Recheck the new first body before renewing the old one.");
         var cue = new CommentaryCue(scene, "EventGoalkeeperTippedWide", 500, 1);
+        var renewing = catalog.SentenceRotations(saves, 2, 1).Single();
         saves.RegisterUnserved(cue, position, catalog.SentenceKeys(position, scene, CalloutRole.Keeper), scene, CalloutRole.Keeper);
         reviews.Clear();
-        if (catalog.SentenceRotations(saves, 2, 1, reviews).Any() || reviews.Single().Reason != "先补单场缺口")
+        if (saves.RotationDelay(renewing, "voice", 1, 1, catalog, 2, pending: null) != "先补单场缺口" ||
+            catalog.SentenceRotations(saves, 2, 1, reviews).Any() || reviews.Single().Reason != "先补单场缺口")
             throw new InvalidDataException("Fill the single-match request first.");
         catalog.Add(scene, new Recording("new", audio, text: "稳稳拿到！", originalText: "{球员}稳稳拿到！"), position);
         reviews.Clear();
-        if (saves.PlanCurrent(catalog, 2).Length != 0 || catalog.SentenceRotations(saves, 2, 1, reviews).Single().Retired != dual.Name ||
+        if (saves.RotationDelay(renewing, "voice", 1, 1, catalog, 2, pending: null) != null ||
+            saves.PlanCurrent(catalog, 2).Length != 0 || catalog.SentenceRotations(saves, 2, 1, reviews).Single().Retired != dual.Name ||
             reviews.Single() is not { Applicable: 2, Reason: "计划换新" })
             throw new InvalidDataException("Adding a fresh keeper body leaves the old one due for renewal.");
         var endings = new RecordingCatalog(new Random(0));
@@ -439,6 +474,18 @@ internal static class SentenceRepetitionCheck
         if (endings.SentenceRotations(alternating, 2, 1).Single().Retired != dual.Name)
             throw new InvalidDataException("The first qualified closing retains priority after a reload.");
         var replacementPlan = endings.SentenceRotations(alternating, 2, 1).Single();
+        alternating.CrossMatchWindow = 8;
+        if (alternating.RotationDelay(replacementPlan, "voice", 1, 1, endings, 2, null) != "尚未达到换新门槛")
+            throw new InvalidDataException("Raising the threshold while preparing a replacement must postpone publication.");
+        alternating.MinimumShare = 0.75;
+        alternating.MarkRotated("voice");
+        alternating.BeginMatch();
+        alternating.Played("other", "entry");
+        if (alternating.RotationDelay(replacementPlan, "voice", 1, 2, endings, 2, null) != "换新间隔未到" ||
+            alternating.RotationDelay(replacementPlan, "voice", 1, 1, endings, 2, null) != null)
+            throw new InvalidDataException("Recheck an extended rotation interval before publishing a pending job.");
+        alternating.CrossMatchWindow = 6;
+        alternating.MinimumShare = 1;
         var nextClosing = new Recording("next", audio, adaptive: true, text: "下次再会！");
         if (endings.CanReplace(replacementPlan, dual.Text) || !endings.CanReplace(replacementPlan, nextClosing.Text))
             throw new InvalidDataException("Only a different, unpublished body can replace a current recording.");

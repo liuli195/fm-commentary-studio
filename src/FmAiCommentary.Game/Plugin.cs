@@ -3106,15 +3106,25 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         if (readingPreviousVoice != null || readingVoice != null && adaptiveVoiceSignature == requestedVoiceSignature)
             return false;
         var line = prepared.Line;
+        if (adaptiveIsRotation && adaptiveRequest.VoiceKey == repetitionVoice && requestedVoiceLibrary != null &&
+            repetition.RotationDelay(adaptiveRotationPlan, repetitionVoice, lastRepeatPlan.Gap,
+                configuration.CrossMatchRotationGap, requestedVoiceLibrary, configuration.SentencePlaysPerMatch,
+                missingAudio.PendingPositions(repetitionVoice)) is { } reason)
+        {
+            adaptiveCapacity.Complete(adaptiveJobProfile, line.Position, adaptiveRetired);
+            adaptiveDiagnostics?.InventoryJob(Time.unscaledTime, line.Position, true, "暂缓", failure: reason);
+            adaptiveRetry.Reset();
+            adaptiveDraft = null;
+            adaptivePrepared = null;
+            return true;
+        }
         if (adaptiveIsRotation && (adaptiveRequest.VoiceKey != repetitionVoice ||
             adaptiveStatisticsGeneration != repetitionGeneration || adaptiveVoiceSignature != requestedVoiceSignature ||
             line.Position != adaptiveRotationPlan.Position || line.Scene != adaptiveRotationPlan.Scene ||
-            requestedVoiceLibrary?.CanReplace(adaptiveRotationPlan, line.Text) != true ||
-            missingAudio.PendingPositions(repetitionVoice).Contains(line.Position) ||
-            repetition.CurrentAdditionsNeeded(line.Position, requestedVoiceLibrary, configuration.SentencePlaysPerMatch) > 0))
+            requestedVoiceLibrary?.CanReplace(adaptiveRotationPlan, line.Text) != true))
         {
             adaptiveCapacity.Complete(adaptiveJobProfile, line.Position, adaptiveRetired);
-            throw new InvalidDataException("换新目标已变化、存在待补缺口或正文重复，保留原录音。");
+            throw new InvalidDataException("换新目标已变化或正文重复，保留原录音。");
         }
         if (adaptiveRetired != null && (commentary.HasQueuedRecording(line.Position, adaptiveRetired) ||
             (speaker != null && speaker.isPlaying && playingFixed?.Body.Clip.Name == adaptiveRetired &&
