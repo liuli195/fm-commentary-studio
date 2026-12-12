@@ -8,6 +8,7 @@
     <EmbeddedResource Include="Assets/legacy-base-lines.zh-CN.tsv" LogicalName="FmAiCommentary.Tests.LegacyBaseLines" WithCulture="false" />
     <EmbeddedResource Include="../../src/FmAiCommentary.Game/Assets/starter-positions.tsv" LogicalName="FmAiCommentary.StarterPositions" WithCulture="false" />
     <Compile Include="../../src/FmAiCommentary.Game/StarterDrafts.cs" Link="StarterDrafts.cs" />
+    <Compile Include="../../src/FmAiCommentary.Game/PromptSettings.cs" Link="PromptSettings.cs" />
     <Compile Include="../../src/FmAiCommentary.Game/WavePcm.cs" Link="WavePcm.cs" />
     <Compile Include="../../src/FmAiCommentary.Game/VoiceAudioQuality.cs" Link="VoiceAudioQuality.cs" />
     <Compile Include="../../src/FmAiCommentary.Game/VoiceTranscriptClient.cs" Link="VoiceTranscriptClient.cs" />

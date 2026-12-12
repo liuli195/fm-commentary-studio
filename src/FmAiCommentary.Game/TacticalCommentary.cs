@@ -302,7 +302,9 @@ internal sealed class TacticalCommentary
         reportWritingInput?.Invoke(JsonNode.Parse(evidence), background);
         var cacheable = TextModelClient.UsesDeepSeekFlashCache(model?.Model, model?.Endpoint, model?.ApiType);
         var requestEvidence = highlight.HasValue || cacheable ? JsonNode.Parse(evidence).AsObject() : null;
-        var task = prematch ? "\n\n【本次写词任务】\n请写一段本场比赛的赛前介绍，先点明赛事和对阵双方，像电视直播那样讲出一个值得期待的看点。可以从球队近况、双方交锋或首发球员的赛季表现中自由选择一个切入点。只用资料中能核实的事实，数字要准确，不要罗列人名。" : WritingTask(highlight?.OriginalText, highlight.HasValue, background != null);
+        var settings = writer.Prompts?.ForTask(prematch ? "赛前介绍" : highlight.HasValue ? "精彩镜头点评" : "普通战术分析")
+            ?? PromptSettings.Defaults;
+        var task = WritingTask(settings, prematch, highlight?.OriginalText, highlight.HasValue, background != null);
         if (highlight is { } confirmed)
         {
             requestEvidence["本次确认镜头"].AsObject().Remove("原播报");
@@ -314,7 +316,7 @@ internal sealed class TacticalCommentary
             }
         }
         var prompt = FormatWritingPrompt(style, cacheable ? null : requestEvidence?.ToJsonString(readably) ?? evidence,
-            background, characterLimit, highlight.HasValue);
+            background, characterLimit, highlight.HasValue, settings);
         if (cacheable && playerRows.Length > 0) promptRoster ??= playerRows;
         var promptParts = cacheable ? CacheablePrompt(prompt, requestEvidence, background, frame.Clock,
             promptRoster ?? playerRows, playerRows, task) : null;
@@ -352,17 +354,18 @@ internal sealed class TacticalCommentary
             new SpokenLine(text), canDeferAcrossHighlight);
     }
 
-    private static string WritingTask(string originalText, bool followUp, bool withBackground)
+    private static string WritingTask(PromptSettings settings, bool prematch, string originalText, bool followUp, bool withBackground)
     {
-        var task = followUp
-            ? $"请针对这个精彩镜头写一段能自然接在「{originalText}」后面的战术分析或点评。" +
-                "不要用类似的解说台词复述已播台词的内容，要求已播台词+战术分析整段衔接流程自然。"
-            : "根据当前比赛数据和走势进行战术分析和点评，写一段符合解说风格的中文解说词。" +
-                (withBackground ? "可选背景用不用、用哪条，由你决定。" : "");
+        var task = prematch ? settings.赛前介绍 : settings.普通战术分析 +
+            (withBackground ? "可选背景用不用、用哪条，由你决定。" : "");
+        if (!prematch && followUp)
+            task = settings.精彩镜头点评.Contains("{原播报}", StringComparison.Ordinal)
+                ? settings.精彩镜头点评.Replace("{原播报}", originalText)
+                : $"原播报：「{originalText}」\n" + settings.精彩镜头点评;
         return "\n\n【本次写词任务】\n" + task;
     }
 
-    private static string FormatWritingPrompt(string style, string evidence, string background, int characterLimit, bool followUp)
+    private static string FormatWritingPrompt(string style, string evidence, string background, int characterLimit, bool followUp, PromptSettings settings)
     {
         var withBackground = background != null;
         var sceneInstructions = "【场景描述】\n\n你是这场比赛的中文直播解说员，按照上面的风格自然地解说比赛。" +
@@ -378,7 +381,7 @@ internal sealed class TacticalCommentary
         var delivery = $"正文最多 {promptCharacterLimit} 个字符，汉字、数字、字母、空格和标点各算 1 个。" +
             "无需播报时，text 填「无」。";
         return AdaptiveLineWriter.FormatPrompt(style,
-            evidence == null ? sceneInstructions : sceneInstructions + "\n\n" + evidence + background, delivery, tactical: true);
+            evidence == null ? sceneInstructions : sceneInstructions + "\n\n" + evidence + background, delivery, tactical: true, settings: settings);
     }
 
     private static IReadOnlyList<string> CacheablePrompt(string prompt, JsonObject current, string background, int clock,

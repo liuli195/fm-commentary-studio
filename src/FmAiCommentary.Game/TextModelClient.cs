@@ -54,8 +54,12 @@ internal sealed class TextModelClient
     private readonly Func<bool, string, Guid?, RecordTextDispatch> beginUsage;
     private readonly Action<string> report;
 
-    internal TextModelClient(HttpClient http, Func<bool, string, Guid?, RecordTextDispatch> beginUsage = null, Action<string> report = null)
+    internal PromptSettingsFile Prompts { get; }
+
+    internal TextModelClient(HttpClient http, Func<bool, string, Guid?, RecordTextDispatch> beginUsage = null, Action<string> report = null,
+        PromptSettingsFile prompts = null)
     {
+        Prompts = prompts;
         this.http = http;
         this.beginUsage = beginUsage;
         this.report = report;

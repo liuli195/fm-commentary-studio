@@ -19,6 +19,37 @@ internal static class SettingsCheck
         try
         {
             var first = PluginConfiguration.Load(path);
+            var promptPath = Path.Combine(temp.FullName, "prompts.json");
+            var errors = new List<string>();
+            var prompts = new PromptSettingsFile(temp.FullName, errors.Add);
+            Check(File.Exists(promptPath), "First launch should create prompts.json beside config.json.");
+            var editable = JsonNode.Parse(File.ReadAllText(promptPath));
+            Check(editable.AsObject().Count == 9 && editable["解说风格"] == null &&
+                (double)editable["球员点名"]["语速"] == 1.1 && (double)editable["球员点名"]["音量"] == 1 &&
+                (double)editable["球员点名"]["间隔秒数"] == 5 && (bool)editable["球员点名"]["关键事件例外"] &&
+                ((string)editable["点名正文衔接"]).Contains("{球员}"), "Provide nine independent settings, with no second global style.");
+            const string custom = """{"普通镜头写词":"跟上节奏。","球员点名":{"语速":1.5,"间隔秒数":0,"关键事件例外":false}}""";
+            File.WriteAllText(promptPath, custom);
+            var saved = prompts.Read();
+            Check(saved.普通镜头写词 == "跟上节奏。" && saved.球员点名 is { 语速: 1.5, 音量: 1, 间隔秒数: 0, 关键事件例外: false },
+                "Read saved prompt changes with nested defaults.");
+            Check(new PromptSettingsFile(temp.FullName, errors.Add).Read() == saved && File.ReadAllText(promptPath) == custom,
+                "Restart and upgrade must preserve prompt edits.");
+            foreach (var bad in new[] { ("{\n", "行"), ("""{"球员点名":{"语速":2.1}}""", "球员点名.语速"),
+                ("""{"球员点名":{"音量":0.4}}""", "球员点名.音量"), ("""{"球员点名":{"间隔秒数":-1}}""", "球员点名.间隔秒数"),
+                ("""{"球员点名":{"间隔秒数":1e999}}""", "球员点名.间隔秒数"), ("""{"写词情绪":{"智能解说":""}}""", "写词情绪.智能解说"),
+                ("""{"精彩镜头点评":"{原播报}重复{原播报}"}""", "精彩镜头点评"),
+                ("""{"普通镜头写词":"\uD800"}""", "普通镜头写词"),
+                ("""{"普通镜头写词":"新","普通镜头写词":"旧"}""", "普通镜头写词"), ("""{"普通战术分析":false}""", "普通战术分析") })
+            {
+                errors.Clear();
+                File.WriteAllText(promptPath, bad.Item1);
+                Check(prompts.Read() == saved && errors.Any(e => e.Contains(bad.Item2)), "Reject the whole edit at " + bad.Item2);
+                Check(new PromptSettingsFile(temp.FullName, errors.Add).Read() == PromptSettings.Defaults &&
+                    File.ReadAllText(promptPath) == bad.Item1, "A broken file survives a cold start.");
+            }
+            File.WriteAllText(promptPath, "{}");
+            Check(prompts.Read() == PromptSettings.Defaults, "A repaired prompt file must take effect without restart.");
             var stored = JsonNode.Parse(File.ReadAllText(path));
             Check(first.CommentaryStyle.Length > 100 && first.TacticalAnalysisMaxCharacters == 100 &&
                 first.MatchStreamingBudgetCharacters == 1000 &&

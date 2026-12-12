@@ -26,6 +26,8 @@ internal readonly record struct BaseVoiceLine(CommentaryScene Scene, string Text
     VoiceDelivery Delivery = default)
 {
     internal const string CommentaryBackground = "你是足球解说员，请保持激情和快速的解说风格。";
+    // Set only on the transient copy sent to the synthesizer, never on a library draft.
+    internal PromptSettings SpeechSettings { get; init; } = null;
     internal static bool IsLegacyPosition(string position) => position != null &&
         (position.StartsWith("names/", StringComparison.OrdinalIgnoreCase) ||
          position.StartsWith("named-fragments/", StringComparison.OrdinalIgnoreCase) ||
@@ -120,7 +122,8 @@ internal sealed class BaseVoiceRun : IDisposable
 }
 
 internal readonly record struct BaseVoiceProgress(int Ready, int Total, VoiceServiceFailure? Failure = null, int Generated = 0);
-internal sealed record PreparedAdaptiveAudio(BaseVoiceLine Line, byte[] Bytes, WavePcm Audio);
+internal sealed record RecordedPrompt(string Version, string Instruction, VoiceDelivery Delivery);
+internal sealed record PreparedAdaptiveAudio(BaseVoiceLine Line, byte[] Bytes, WavePcm Audio, RecordedPrompt Prompt = null);
 
 internal sealed class BaseVoiceCache
 {
@@ -131,14 +134,16 @@ internal sealed class BaseVoiceCache
     private const int MaxAttempts = 3;
     private static readonly JsonSerializerOptions DeliveryFormat = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
     private readonly string root;
+    private readonly PromptSettingsFile prompts;
     private readonly TimeSpan retryDelay;
     private readonly SemaphoreSlim prepareGate = new(1);
     private readonly Func<byte[], BaseVoiceLine, CancellationToken, Task> verifyTranscript;
     private long generalCapacity = PluginConfiguration.DefaultVoiceLibraryCapacityMb * 1_000_000L;
 
     internal BaseVoiceCache(string root, TimeSpan? retryDelay = null,
-        Func<byte[], BaseVoiceLine, CancellationToken, Task> verifyTranscript = null)
+        Func<byte[], BaseVoiceLine, CancellationToken, Task> verifyTranscript = null, PromptSettingsFile prompts = null)
     {
+        this.prompts = prompts;
         this.root = root;
         this.retryDelay = retryDelay ?? TimeSpan.FromSeconds(1);
         this.verifyTranscript = verifyTranscript;
@@ -287,9 +292,11 @@ internal sealed class BaseVoiceCache
     internal async Task<PreparedAdaptiveAudio> PrepareAdaptiveAudio(BaseVoiceLine line,
         Func<BaseVoiceLine, CancellationToken, Task<byte[]>> synthesize, CancellationToken cancellation)
     {
-        var bytes = await SynthesizeWithRetry(line, synthesize, cancellation).ConfigureAwait(false);
+        var settings = prompts?.Read();
+        var bytes = await SynthesizeWithRetry(line with { SpeechSettings = settings }, synthesize, cancellation).ConfigureAwait(false);
         var audio = await CheckGenerated(bytes, line, cancellation).ConfigureAwait(false);
-        return new PreparedAdaptiveAudio(line, bytes, audio);
+        return new PreparedAdaptiveAudio(line, bytes, audio, settings == null ? null :
+            new RecordedPrompt(settings.Version, settings.SpeechInstruction(line.Direction), line.Delivery));
     }
 
     internal Recording TryCommitAdaptive(string voiceSignature, PreparedAdaptiveAudio prepared, string retired,
@@ -326,6 +333,7 @@ internal sealed class BaseVoiceCache
                 try
                 {
                     var metadata = JsonSerializer.SerializeToNode(line).AsObject();
+                    if (prepared.Prompt != null) metadata["Prompt"] = JsonSerializer.SerializeToNode(prepared.Prompt);
                     if (supersededStarter != null)
                         metadata["SupersededStarter"] = supersededStarter;
                     if (oldPath != null)
@@ -669,7 +677,7 @@ internal sealed class BaseVoiceCache
         {
             EnsureGeneralCapacity(path, prepared.Bytes.LongLength);
             Directory.CreateDirectory(directory);
-            await Store(path, prepared.Bytes, token).ConfigureAwait(false);
+            await StoreStarter(path, prepared, token).ConfigureAwait(false);
             return Path.GetFileName(path);
         }
         finally
@@ -721,12 +729,11 @@ internal sealed class BaseVoiceCache
             try
             {
                 EnsureGeneralCapacity(Path.GetFullPath(item.Path), 46);
-                var bytes = await SynthesizeWithRetry(item.Line, synthesize, cancellation).ConfigureAwait(false);
-                var audio = await CheckGenerated(bytes, item.Line, cancellation).ConfigureAwait(false);
-                EnsureGeneralCapacity(Path.GetFullPath(item.Path), bytes.LongLength);
+                var prepared = await PrepareAdaptiveAudio(item.Line, synthesize, cancellation).ConfigureAwait(false);
+                EnsureGeneralCapacity(Path.GetFullPath(item.Path), prepared.Bytes.LongLength);
                 Directory.CreateDirectory(directory);
-                await Store(item.Path, bytes, cancellation).ConfigureAwait(false);
-                publish?.Invoke(item.Line, FromFile(item.Path, audio, item.Line.Text));
+                await StoreStarter(item.Path, prepared, cancellation).ConfigureAwait(false);
+                publish?.Invoke(item.Line, FromFile(item.Path, prepared.Audio, item.Line.Text));
             }
             catch (VoiceServiceException failure) when (failure.Failure == VoiceServiceFailure.InvalidAudio)
             {
@@ -774,6 +781,13 @@ internal sealed class BaseVoiceCache
 
     private Recording FromFile(string path, WavePcm audio, string text) =>
         new(Path.GetFileName(path), audio, text: text);
+
+    private async Task StoreStarter(string path, PreparedAdaptiveAudio prepared, CancellationToken cancellation)
+    {
+        if (prepared.Prompt != null)
+            await Store(path + ".prompt.json", JsonSerializer.SerializeToUtf8Bytes(prepared.Prompt), cancellation).ConfigureAwait(false);
+        await Store(path, prepared.Bytes, cancellation).ConfigureAwait(false);
+    }
 
     private async Task Store(string path, byte[] bytes, CancellationToken cancellation)
     {
@@ -841,6 +855,7 @@ internal sealed class BaseVoiceCache
 
     private static string LinePath(string directory, BaseVoiceLine line)
     {
+        // Keep the original lookup key across prompt edits. Only the recording metadata describes the actual request.
         var input = line.Position == null ? line.Text : line.Position + "\n" + line.Text;
         if (!string.IsNullOrEmpty(line.Direction) || line.Delivery != default)
             input += "\n" + BaseVoiceLine.CommentaryBackground + "\n" + line.Direction + "\n" +

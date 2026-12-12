@@ -28,10 +28,12 @@ internal sealed class DoubaoSpeechClient
     private readonly Action<SpeechRequestUsage> reportUsage;
 
     private readonly Func<SpeechRequestUsage, Action> prepareUsage;
+    private readonly PromptSettingsFile prompts;
 
     internal DoubaoSpeechClient(HttpClient http, Action<SpeechRequestUsage> reportUsage = null,
-        Func<SpeechRequestUsage, Action> prepareUsage = null)
+        Func<SpeechRequestUsage, Action> prepareUsage = null, PromptSettingsFile prompts = null)
     {
+        this.prompts = prompts;
         this.http = http;
         this.reportUsage = reportUsage;
         this.prepareUsage = prepareUsage;
@@ -39,12 +41,13 @@ internal sealed class DoubaoSpeechClient
 
     internal Task<byte[]> SynthesizeAsync(ModelChoice profile, BaseVoiceLine line, CancellationToken cancellation,
         SpeechPurpose purpose = SpeechPurpose.Recording, Guid? matchId = null) =>
-        SynthesizeAsync(profile, line.Text, cancellation, line.Direction, line.Delivery, purpose: purpose, matchId: matchId);
+        SynthesizeAsync(profile, line.Text, cancellation, line.Direction, line.Delivery, purpose: purpose, matchId: matchId,
+            settings: line.SpeechSettings);
 
     internal async Task<byte[]> SynthesizeAsync(ModelChoice profile, string text, CancellationToken cancellation,
         string direction = "", VoiceDelivery delivery = default,
         Action<byte[]> audioChunk = null, SpeechPurpose purpose = SpeechPurpose.Recording, Func<int, bool> allowDispatch = null,
-        Action<SpeechRequestUsage> onDispatch = null, Action<int> onUndispatched = null, Guid? matchId = null)
+        Action<SpeechRequestUsage> onDispatch = null, Action<int> onUndispatched = null, Guid? matchId = null, PromptSettings settings = null)
     {
         if (profile.Provider != Provider || profile.Model != Model || !delivery.IsValid ||
             !Regex.IsMatch(profile.Voice, @"\A[A-Za-z0-9_-]+\z") || string.IsNullOrWhiteSpace(text))
@@ -62,6 +65,9 @@ internal sealed class DoubaoSpeechClient
             throw new VoiceServiceException(VoiceServiceFailure.InvalidCredentials);
         }
         var requestId = Guid.NewGuid();
+        if (!string.IsNullOrWhiteSpace(direction) && prompts != null)
+            settings = prompts.ForTask($"普通解说配音 {requestId}", settings);
+        var instruction = (settings ?? PromptSettings.Defaults).SpeechInstruction(direction);
         request.Headers.Add("X-Request-Id", requestId.ToString());
         request.Content = new StringContent(JsonSerializer.Serialize(new
         {
@@ -73,9 +79,7 @@ internal sealed class DoubaoSpeechClient
             {
                 speed = delivery.Speed,
                 volume = delivery.Volume,
-                instructions = string.IsNullOrWhiteSpace(direction)
-                    ? Array.Empty<string>()
-                    : new[] { BaseVoiceLine.CommentaryBackground + " " + direction },
+                instructions = instruction == null ? Array.Empty<string>() : new[] { instruction },
             },
             enable_subtitle = false,
         }, RequestFormat), Encoding.UTF8, "application/json");

@@ -164,6 +164,59 @@ internal static class CacheReplaySamples
                 Check(line.Text == "精彩进球！", $"{format}: a formally requested recording must still accept the reply.");
             }
             const string batchAnswer = """[{"taskId":"01","text":"精彩进球！","direction":"兴奋","parameters":{}}]""";
+            var folder = Directory.CreateTempSubdirectory("fm-prompt-writer-");
+            try
+            {
+                var versions = new List<string>();
+                var settings = new PromptSettingsFile(folder.FullName, versions.Add);
+                var path = Path.Combine(folder.FullName, "prompts.json");
+                string sent = null;
+                void CapturePrompt(JsonNode body) => sent = body.ToJsonString(Json);
+                using var single = Capture("单条", format, 0, recordingAnswer, null, CapturePrompt);
+                using var batch = Capture("打底", format, 0, batchAnswer, null, CapturePrompt);
+                var singleWriter = new TextModelClient(single, prompts: settings);
+                File.WriteAllText(path, """{"精彩镜头写词":"亮点专用"}""");
+                await AdaptiveLineWriter.WriteAsync(singleWriter, choice, CommentaryScene.Goal, "goal", default, "整体风格");
+                Check(sent.Contains("亮点专用") && sent.Contains("整体风格") && !sent.Contains("精彩镜头：") &&
+                    sent.Contains("正文最多 90 个字符"), $"{format}: edited single highlight prompt missing.");
+                File.WriteAllText(path, """{"普通镜头写词":"常规专用","写词情绪":{"固定解说":"固定语气","智能解说":"智能语气"}}""");
+                await AdaptiveLineWriter.WriteAsync(new TextModelClient(batch, prompts: settings), choice,
+                    new[] { new AdaptiveWritingTask(CommentaryScene.ImportantChallenge, "importantchallenge", 1, null, Initial: true),
+                        new AdaptiveWritingTask(CommentaryScene.Goal, "goal", 1, null) }, default);
+                Check(sent.Contains("常规专用") && sent.Contains("精彩镜头：") && sent.Contains("正文最多 22 个字符") &&
+                    sent.Contains("固定语气") && !sent.Contains("智能语气") && !sent.Contains("亮点专用"),
+                    $"{format}: mixed batch should keep scene rules separate.");
+                await AdaptiveLineWriter.WriteAsync(singleWriter, choice, CommentaryScene.Goal, "goal", default);
+                Check(sent.Contains("固定语气") && !sent.Contains("常规专用"), $"{format}: edits must apply on the next request.");
+                Check(versions.Any(note => note.Contains("固定写词") && note.Contains(settings.Read().Version)),
+                    $"{format}: missing settings version for the actual writing task.");
+                using var live = Capture("智能解说", format, 0, WriterAnswer, null, CapturePrompt);
+                var liveWriter = new TextModelClient(live, prompts: settings);
+                foreach (var modelName in new[] { "deepseek-flash", "plain-writer" })
+                {
+                    var model = new ModelChoice("test", "test", new JsonObject
+                    { ["model"] = modelName, ["apiType"] = format, ["endpoint"] = endpoint, ["apiKey"] = "sample-only" });
+                    File.WriteAllText(path, """{"赛前介绍":"开场专用","普通战术分析":"定时专用","精彩镜头点评":"点评专用","写词情绪":{"固定解说":"固定语气","智能解说":"智能语气"}}""");
+                    var scene = new TacticalCommentary();
+                    await scene.WriteAsync(liveWriter, model, kickoff, "赛前", teams, roster);
+                    Check(sent.Contains("开场专用") && !sent.Contains("定时专用") && !sent.Contains("点评专用") &&
+                        sent.Contains("首发名单") && sent.Contains("智能语气") && !sent.Contains("固定语气"),
+                        $"{format}/{modelName}: edited introduction missing or mixed with another task.");
+                    await scene.WriteAsync(liveWriter, model, current, "上半场", teams, roster);
+                    Check(sent.Contains("定时专用") && !sent.Contains("开场专用") && !sent.Contains("点评专用") &&
+                        sent.Contains("智能语气") && sent.Contains("canDeferAcrossHighlight"), $"{format}: tactical prompt missing.");
+                    Check(versions.Any(note => note.Contains("普通战术分析") && note.Contains(settings.Read().Version)),
+                        $"{format}: missing tactical settings version.");
+                    foreach (var edit in new[] { "点评专用", "点评专用「{原播报}」" })
+                    {
+                        File.WriteAllText(path, new JsonObject { ["精彩镜头点评"] = edit }.ToJsonString());
+                        await scene.WriteAsync(liveWriter, model, current, "上半场", teams, roster, highlight: (cue, original));
+                        Check(sent.Contains("点评专用") && sent.Split(original).Length == 2 && !sent.Contains("{原播报}") &&
+                            !sent.Contains("定时专用") && !sent.Contains("智能语气"), $"{format}: keep actual previous speech exactly once.");
+                    }
+                }
+            }
+            finally { folder.Delete(true); }
             using (var http = Capture("批量固定录音写词", format, 0, batchAnswer, null, body => CheckSceneOnly(body.AsObject(), "batch recording")))
             {
                 var lines = await AdaptiveLineWriter.WriteAsync(new TextModelClient(http), choice,

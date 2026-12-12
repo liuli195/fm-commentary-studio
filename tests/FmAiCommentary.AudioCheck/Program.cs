@@ -3779,6 +3779,53 @@ finally
     modelChainFolder.Delete(recursive: true);
 }
 var sampleDelivery = packagedLines.Single(line => line.Scene == CommentaryScene.Goal);
+var promptVoiceFolder = Directory.CreateTempSubdirectory("fm-prompt-voice-");
+try
+{
+    var promptFile = Path.Combine(promptVoiceFolder.FullName, "prompts.json");
+    var promptSettings = new PromptSettingsFile(promptVoiceFolder.FullName, null);
+    var instructions = new List<string>();
+    using var voiceHttp = new HttpClient(new TestHttpHandler(async request =>
+    {
+        var body = JsonNode.Parse(await request.Content.ReadAsStringAsync());
+        instructions.Add(body["voice_settings"]["instructions"].AsArray().Single().GetValue<string>());
+        return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(completedResponse) };
+    }));
+    var voiceClient = new DoubaoSpeechClient(voiceHttp, prompts: promptSettings);
+    File.WriteAllText(promptFile, """{"普通解说配音":"正文语气","球员点名":{"提示词":"独立点名"}}""");
+    await voiceClient.SynthesizeAsync(doubaoProfile, sampleDelivery, default);
+    File.WriteAllText(promptFile, """{"普通解说配音":"直播语气"}""");
+    await voiceClient.SynthesizeAsync(doubaoProfile, "球进了！", default, "果断", audioChunk: _ => { });
+    if (!instructions.SequenceEqual(new[] { "正文语气 " + sampleDelivery.Direction, "直播语气 果断" }))
+        throw new InvalidDataException("Fixed and streamed audio must each use the latest speech prompt exactly once.");
+    var cache = new BaseVoiceCache(promptVoiceFolder.FullName, prompts: promptSettings);
+    var preparedVoice = await cache.PrepareAsync("测试音色", new[] { sampleDelivery }, (line, token) =>
+    {
+        File.WriteAllText(promptFile, """{"普通解说配音":"下次配音"}""");
+        return voiceClient.SynthesizeAsync(doubaoProfile, line, token);
+    });
+    var voiceFolder = Path.Combine(promptVoiceFolder.FullName, BaseVoiceCache.VoiceKey("测试音色"));
+    var originalAudio = Directory.GetFiles(voiceFolder, "*.wav").Single();
+    if (preparedVoice.Generated != 1 || instructions.Last() != "直播语气 " + sampleDelivery.Direction ||
+        !File.Exists(originalAudio + ".prompt.json"))
+        throw new InvalidDataException("Cache and synthesis must use the same prompt when edited during a recording task.");
+    var metadata = JsonNode.Parse(File.ReadAllText(originalAudio + ".prompt.json"));
+    if ((string)metadata["Instruction"] != instructions.Last() || string.IsNullOrEmpty((string)metadata["Version"]) ||
+        metadata["Delivery"].Deserialize<VoiceDelivery>() != sampleDelivery.Delivery)
+        throw new InvalidDataException("Record the instruction and voice settings used by the actual request.");
+    var restartedCache = new BaseVoiceCache(promptVoiceFolder.FullName, prompts: new PromptSettingsFile(promptVoiceFolder.FullName, null));
+    await restartedCache.PrepareAsync("测试音色", new[] { sampleDelivery }, (_, _) => throw new InvalidDataException("Do not re-record on edit."));
+    if (!JsonNode.DeepEquals(metadata, JsonNode.Parse(File.ReadAllText(originalAudio + ".prompt.json"))))
+        throw new InvalidDataException("Never relabel an existing recording with new settings.");
+    var extra = sampleDelivery with { Text = "又是一次精彩的破门！" };
+    var readyAudio = await cache.PrepareAdaptiveAudio(extra, (line, token) => voiceClient.SynthesizeAsync(doubaoProfile, line, token), default);
+    var installed = cache.TryCommitAdaptive("测试音色", readyAudio, null, default);
+    var extraInfo = JsonNode.Parse(File.ReadAllText(Path.Combine(voiceFolder, installed.Name + ".adaptive.json")));
+    if ((string)extraInfo["Prompt"]["Instruction"] != "下次配音 " + sampleDelivery.Direction ||
+        (string)extraInfo["Prompt"]["Version"] == (string)metadata["Version"])
+        throw new InvalidDataException("New supplemental recordings must use the new prompt and retain its version.");
+}
+finally { promptVoiceFolder.Delete(true); }
 var sampleDirection = sampleDelivery.Direction;
 var expectedInstruction = "你是足球解说员，请保持激情和快速的解说风格。 " + sampleDirection;
 var speechStatus = System.Net.HttpStatusCode.OK;

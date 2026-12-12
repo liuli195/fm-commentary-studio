@@ -25,9 +25,9 @@ internal static class AdaptiveLineWriter
     private const string ParameterField =
         "parameters：配音参数对象。只可填写 speed（语速，0.5 至 2）或 volume（音量，0.5 至 2）。使用默认设置时返回空对象 {}。音高使用服务默认值，语气指令也不要要求改变音高。";
 
-    private static readonly string DeliveryFields =
+    private static string DeliveryFields(PromptSettings settings) =>
         "text：实际播出的中文台词，按该任务的篇幅和名称要求填写。\n" +
-        $"direction：给配音模型的情绪指令，最多 {DirectionLimit} 个字符。用一两句话描述场上处境和整段想要的听感，不逐字指定重读或停顿，不指定人名、音色或配音服务。\n" +
+        $"direction：给配音模型的情绪指令，最多 {DirectionLimit} 个字符。{settings.写词情绪.固定解说}\n" +
         ParameterField;
 
     internal static async Task<BaseVoiceLine> WriteAsync(TextModelClient client, ModelChoice profile, CommentaryScene scene,
@@ -51,9 +51,10 @@ internal static class AdaptiveLineWriter
         var scenes = tasks.Select((task, index) =>
             (immediate ? "" : $"【任务 {taskIds[index]}｜需要 {task.Count} 条】\n") +
             $"【场景描述】\n\n{AdaptiveSceneDescription.Describe(task.Scene, task.Position)}");
-        var rules = tasks.Select((task, index) => (immediate ? "" : $"任务 {taskIds[index]}：") + WritingRules(task));
+        var settings = client.Prompts?.ForTask("固定写词") ?? PromptSettings.Defaults;
+        var rules = tasks.Select((task, index) => (immediate ? "" : $"任务 {taskIds[index]}：") + WritingRules(task, settings));
         var prompt = FormatPrompt(style, string.Join("\n\n", scenes),
-            Output + "\n\n" + string.Join("\n", rules), immediate);
+            Output + "\n\n" + string.Join("\n", rules), immediate, settings: settings);
         var output = await client.WriteAsync(profile, prompt, cancellation, backgroundWork: true, matchId: matchId).ConfigureAwait(false);
         try
         {
@@ -91,17 +92,18 @@ internal static class AdaptiveLineWriter
     }
 
     internal static string FormatPrompt(string style, string scenes, string output, bool immediate = true,
-        bool tactical = false)
+        bool tactical = false, PromptSettings settings = null)
     {
         var shape = immediate
             ? "只返回一个 JSON 对象，包含 text、direction、parameters 三项。对象外不加说明或代码框。"
             : "只返回一个 JSON 数组。每条包含 taskId、text、direction、parameters 四项。数组外不加说明或代码框。\n\n" +
               "taskId：原样返回任务标题中的编号字符串。同一任务需要多条时使用同一个编号。";
-        var fields = DeliveryFields;
+        settings ??= PromptSettings.Defaults;
+        var fields = DeliveryFields(settings);
         if (tactical)
         {
             shape = "只返回一个 JSON 对象，包含 text、direction、parameters 和 canDeferAcrossHighlight。对象外不加说明或代码框。";
-            fields = $"text：实际播出的中文台词。\ndirection：给配音模型的情绪指令，最多 {DirectionLimit} 个字符。\n" + ParameterField +
+            fields = $"text：实际播出的中文台词。\ndirection：{settings.写词情绪.智能解说}，最多 {DirectionLimit} 个字符。\n" + ParameterField +
                 "\ncanDeferAcrossHighlight：在比分和阶段不变时，再过一个精彩镜头仍可播出这句原话，填 true；否则或不确定时填 false。";
         }
         var selectedStyle = string.IsNullOrWhiteSpace(style) ? PluginConfiguration.DefaultStyle : style;
@@ -116,14 +118,12 @@ internal static class AdaptiveLineWriter
         return line;
     }
 
-    private static string WritingRules(AdaptiveWritingTask task)
+    private static string WritingRules(AdaptiveWritingTask task, PromptSettings settings)
     {
         var highlight = MatchCommentary.IsShotOutcome(task.Scene) ||
                 task.Scene is CommentaryScene.Penalty or CommentaryScene.PenaltyTaken or CommentaryScene.ShootoutScored or
                     CommentaryScene.ShootoutMissed or CommentaryScene.ShootoutFirstMiss;
-        var focus = highlight
-            ? "精彩镜头：让观众第一时间听清关键动作或已经确认的结果，把现场反应落在这一刻；结果未知就停在已看到的动作。具体措辞和语气由你决定。"
-            : "普通镜头：自然地跟着画面，把发生的事讲清楚。";
+        var focus = highlight ? settings.精彩镜头写词 : settings.普通镜头写词;
         var length = task.Initial
             ? $"首次打底，预先整句录制。正文最多 {InitialOrdinaryTextLimit} 个字符，不留通配符。"
             : $"正文最多 {TextLimit} 个字符，长度跟着镜头走，可以包含几个连贯的短句。";

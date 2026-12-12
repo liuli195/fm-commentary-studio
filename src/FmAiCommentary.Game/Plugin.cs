@@ -227,7 +227,8 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
             MaxResponseContentBufferSize = 64 * 1024,
         };
         transcriptClient = new VoiceTranscriptClient(transcriptHttp);
-        baseVoiceCache = new BaseVoiceCache(Path.Combine(directory, "voice-cache"), verifyTranscript: VerifyRecordingText);
+        var prompts = new PromptSettingsFile(directory, Record);
+        baseVoiceCache = new BaseVoiceCache(Path.Combine(directory, "voice-cache"), verifyTranscript: VerifyRecordingText, prompts: prompts);
         speechHttp = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false })
         {
             Timeout = TimeSpan.FromSeconds(25),
@@ -250,8 +251,8 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
                 : $"豆包用量：结束，{usage.RequestId}，{type}，{usage.Result}");
             if (usage.Diagnostic != null && usage.ResponseStatus is int status)
                 Record($"豆包错误：{usage.RequestId}，{type}，服务状态 {status}");
-        }, usageLedger.BeginSpeech);
-        adaptiveWriter = new TextModelClient(speechHttp, usageLedger.BeginText, Record);
+        }, usageLedger.BeginSpeech, prompts);
+        adaptiveWriter = new TextModelClient(speechHttp, usageLedger.BeginText, Record, prompts);
         voiceLock = new MatchVoiceLock(recordings, baseVoiceCache.RememberLastVoice);
         readingPreviousVoice = Task.Run(ReadPreviousStarters);
         commentary = new MatchCommentary(
