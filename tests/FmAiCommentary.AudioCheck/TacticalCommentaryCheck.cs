@@ -152,7 +152,7 @@ internal static class TacticalCommentaryCheck
         (string Text, string Reason) rejection = default;
         Task<LiveLine> Write() => data.WriteAsync(new TextModelClient(http), model, frame, "上半场",
             new FixtureDisplayNames("巴塞罗那", "瓦伦西亚", "示例赛事"),
-            new[] { new MatchPlayer(1, "Home", "亚马尔"), new MatchPlayer(2, "Away", "杜罗"), new MatchPlayer(3, "Home", "替补") }, style: style, highlight: highlight, matchDate: "2026-10-10",
+            new[] { new MatchPlayer(1, "Home", "拉明·亚马尔", "亚马尔"), new MatchPlayer(2, "Away", "杜罗"), new MatchPlayer(3, "Home", "替补") }, style: style, highlight: highlight, matchDate: "2026-10-10",
             materials: withBackground ? new(savedSample.For("2026-10-10", new[] { new MatchPlayer(1, "Home", "亚马尔") }), new[] { realSample }) : null,
             reportWritingInput: (facts, _) => writingFacts = facts,
             reportRejectedText: (text, reason) => rejection = (text, reason));

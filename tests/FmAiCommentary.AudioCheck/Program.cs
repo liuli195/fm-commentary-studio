@@ -4663,13 +4663,35 @@ if (!FixtureDisplayNames.TryMerge(ref boundFixture, partialFixture) ||
 
 var sameNamedPlayers = new[] { new MatchPlayer(11, "Home", "小林"), new MatchPlayer(22, "Away", "小林"),
     new MatchPlayer(33, "Home", "小林") };
-if (MatchPlayer.ReadSpokenName(" 张琳芃 ", "张") != "张琳芃" ||
+if (MatchPlayer.ReadSpokenName(" 张琳芃 ", "张") != "张" ||
+    MatchPlayer.ReadSpokenName("埃尔林·哈兰德", "哈兰德") != "哈兰德" ||
+    MatchPlayer.ReadSpokenName("拉明·亚马尔", "拉明·亚马尔") != "拉明·亚马尔" ||
+    MatchPlayer.ReadSpokenName(" 范·布雷蒙 ", "１２") != "范·布雷蒙" ||
+    MatchPlayer.ReadSpokenName("欧阳明", " · ") != "欧阳明" ||
+    !string.IsNullOrWhiteSpace(MatchPlayer.ReadSpokenName("123", " － ")) ||
     MatchPlayer.ReadSpokenName("Virgil van Dijk", " Van Dijk ") != "Van Dijk" ||
     MatchPlayer.ReadSpokenName("João Félix", "Félix") != "Félix" ||
-    !string.IsNullOrWhiteSpace(MatchPlayer.ReadSpokenName("Kevin De Bruyne", "")) ||
+    MatchPlayer.ReadSpokenName("Kevin De Bruyne", " ") != "Kevin De Bruyne" ||
     MatchPlayer.ReadSpokenName(null, "Salah") != "Salah")
-    throw new InvalidDataException("Use Chinese names in full and use the game's actual shirt name for Latin-script names.");
+    throw new InvalidDataException("Prefer a valid shirt name, then the intact display name, or skip naming.");
 var identified = MatchPlayer.Resolve("Home", new[] { 22, 11 }, sameNamedPlayers);
+var subsRoster = new[] { new MatchPlayer(11, "Home", "安东尼·戈登", "戈登"),
+    new MatchPlayer(22, "Home", "亚历克斯·戈登", "戈登"), new MatchPlayer(33, "Home", "欧阳明", "11") };
+var subsIds = new[] { 11, 22, 33 };
+if (!MatchPlayer.IncomingSubstitutes("Home", subsIds, subsRoster, "换上安东尼·戈登和欧阳明。").Select(p => p.Id).SequenceEqual(new[] { 11, 33 }) ||
+    MatchPlayer.IncomingSubstitute("Home", subsIds, subsRoster, "换上安东尼·戈登。") is not { Id: 11, Name: "戈登", NameSource: "球衣名" } ||
+    MatchPlayer.IncomingSubstitute("Home", new[] { 22 }, subsRoster, "换上安东尼·戈登。") != null)
+    throw new InvalidDataException("Match substitutions by event ID and original display name, even with identical shirt names.");
+if (MatchPlayer.ResolveSave("Home", new[] { 11 }, subsRoster, "安东尼·戈登扑出射门。") is not { Id: 11, Name: "戈登" } ||
+    MatchPlayer.ResolveSave("Home", new[] { 22 }, subsRoster, "安东尼·戈登扑出射门。") != null ||
+    MatchPlayer.ResolveSave("Home", subsIds, subsRoster, "安东尼·戈登扑出射门。") != null)
+    throw new InvalidDataException("A save needs one participant and matching original display text, not a shared shirt name.");
+var completeLineup = Enumerable.Range(1, 22).Select(id => new MatchPlayer(id, id <= 11 ? "Home" : "Away",
+    id == 1 ? "  " : "后卫", "10") { Starter = true }).ToArray();
+if (!MatchPlayer.ConfirmedLineup(completeLineup) || MatchPlayer.Resolve("Home", new[] { 1 }, completeLineup) != null ||
+    completeLineup[0] is not { Name: null, DisplayName: "  ", ShirtName: "10", NameSource: "无有效姓名" } ||
+    completeLineup[1] is not { Name: "后卫", NameSource: "显示名" })
+    throw new InvalidDataException("A player with no reliable name still counts towards the starting eleven.");
 var lateBench = MatchPlayer.UpdateRoster(sameNamedPlayers, new[]
 {
     new MatchPlayer(44, "Away", "后到的替补"), sameNamedPlayers[0] with { Name = "更新后的名字" },

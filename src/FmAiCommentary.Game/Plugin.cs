@@ -2415,11 +2415,13 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
                     var entity = entities[i];
                     if (entity.kind != SI.Match.EntityKind.Player || entity.uniqueID <= 0 || entity.teamIndex is not (0 or 1))
                         continue;
-                    var name = MatchPlayer.ReadSpokenName(entity.billboardName, entity.shirtName);
-                    if (!string.IsNullOrWhiteSpace(name))
-                        players.Add(new MatchPlayer(entity.uniqueID, entity.teamIndex == 0 ? "Home" : "Away", name)
-                            { KnownRealPlayer = !entity.isRegenerated, Captain = entity.isCaptain, Starter = !entity.isWearingTracksuit });
+                    players.Add(new MatchPlayer(entity.uniqueID, entity.teamIndex == 0 ? "Home" : "Away",
+                        entity.billboardName, entity.shirtName)
+                        { KnownRealPlayer = !entity.isRegenerated, Captain = entity.isCaptain, Starter = !entity.isWearingTracksuit });
                 }
+                var additions = players.Except(roster).ToArray();
+                foreach (var player in additions)
+                    Record($"球员姓名：{player.Side} {player.Id}，显示名「{player.DisplayName}」，球衣名「{player.ShirtName}」，播报名「{player.Name}」，来源：{player.NameSource}");
                 if (beforeStart)
                 {
                     if (MatchPlayer.ConfirmedLineup(roster) && !players.ToHashSet().SetEquals(roster))
@@ -2429,12 +2431,8 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
                     }
                     roster = players.ToArray();
                 }
-                else
-                {
-                    var additions = players.Except(roster).ToArray();
-                    if (additions.Length > 0)
-                        roster = MatchPlayer.UpdateRoster(roster, additions);
-                }
+                else if (additions.Length > 0)
+                    roster = MatchPlayer.UpdateRoster(roster, additions);
                 scanned = true;
                 nextRosterScan = now + 1f;
             }
@@ -2552,9 +2550,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
             else if (MatchSignal.IsLiveSave(code))
             {
                 // Accept a single event participant only when the game's own save commentary names that player.
-                resolved = MatchPlayer.Resolve(team, ids, roster, requireSingleParticipant: true);
-                if (resolved is { } keeper && !display.Replace("\u200b", "").Contains(keeper.Name, StringComparison.OrdinalIgnoreCase))
-                    resolved = null;
+                resolved = MatchPlayer.ResolveSave(team, ids, roster, display);
             }
             else
                 resolved = MatchPlayer.Resolve(team, ids, roster,

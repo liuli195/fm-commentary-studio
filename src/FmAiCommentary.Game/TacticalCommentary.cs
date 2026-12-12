@@ -235,11 +235,9 @@ internal sealed class TacticalCommentary
             .OrderByDescending(s => s.Clock).ThenByDescending(s => s.Index).FirstOrDefault();
         var id = observed.PlayerId;
         if (id <= 0 && observed.IncomingPlayers is { Length: 1 }) id = observed.IncomingPlayers[0].Id;
-        var name = highlight?.Player ?? observed.PlayerText;
         var side = highlight?.Team ?? observed.Team;
-        var candidates = players.Where(p => (id > 0 ? p.Id == id : !string.IsNullOrWhiteSpace(name) && p.Name == name) &&
-            (string.IsNullOrEmpty(side) || p.Side == side)).Take(2).ToArray();
-        return background.ForWriting(scope, candidates.Length == 1 ? candidates[0].Id : 0);
+        var confirmed = id > 0 && players.Count(p => p.Id == id && (string.IsNullOrEmpty(side) || p.Side == side)) == 1;
+        return background.ForWriting(scope, confirmed ? id : 0);
     }
 
     internal async Task<LiveLine> WriteAsync(TextModelClient writer, ModelChoice model, MatchSnapshot frame,

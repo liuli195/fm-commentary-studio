@@ -11,30 +11,32 @@ internal readonly record struct MatchPlayer(int Id, string Side, string Name)
     internal bool Starter { get; init; } = false;
     internal bool Captain { get; init; } = false;
     internal bool KnownRealPlayer { get; init; } = false;
+    internal string DisplayName { get; init; } = Name;
+    internal string ShirtName { get; init; } = null;
+    internal string NameSource => Name == null ? "无有效姓名" : ValidName(ShirtName) != null ? "球衣名" : "显示名";
+
+    internal MatchPlayer(int id, string side, string displayName, string shirtName)
+        : this(id, side, ReadSpokenName(displayName, shirtName))
+    {
+        DisplayName = displayName;
+        ShirtName = shirtName;
+    }
 
     internal static bool ConfirmedLineup(IReadOnlyList<MatchPlayer> players) =>
         players.Select(p => p.Id).Distinct().Count() == players.Count &&
         players.Count(p => p.Starter && p.Side == "Home") == 11 &&
         players.Count(p => p.Starter && p.Side == "Away") == 11;
 
-    internal static string ReadSpokenName(string displayName, string shirtName)
+    private static string ValidName(string value)
     {
-        var display = displayName?.Trim();
-        var shirt = shirtName?.Trim();
-        if (string.IsNullOrEmpty(display))
-            return shirt;
-        var latin = false;
-        foreach (var rune in display.EnumerateRunes())
-        {
-            var character = rune.Value;
-            if (character is >= 0x3400 and <= 0x9fff or >= 0x20000 and <= 0x323af)
-                return display;
-            if (Rune.IsLetter(rune) &&
-                character is >= 'A' and <= 'Z' or >= 'a' and <= 'z' or >= 0x00c0 and <= 0x024f or >= 0x1e00 and <= 0x1eff)
-                latin = true;
-        }
-        return latin ? shirt : display;
+        if (string.IsNullOrWhiteSpace(value)) return null;
+        foreach (var rune in value.EnumerateRunes())
+            if (Rune.IsLetter(rune)) return value.Trim();
+        return null;
     }
+
+    internal static string ReadSpokenName(string displayName, string shirtName) =>
+        ValidName(shirtName) ?? ValidName(displayName);
 
     internal static MatchPlayer? Resolve(string side, IEnumerable<int> eventPlayers, IReadOnlyList<MatchPlayer> roster,
         bool requireSingleParticipant = false)
@@ -81,27 +83,31 @@ internal readonly record struct MatchPlayer(int Id, string Side, string Name)
         return Resolve(side, new[] { goalPlayers[0] }, roster);
     }
 
+    private string EventName => ValidName(DisplayName)?.Replace("\u200b", "");
+
+    internal static MatchPlayer? ResolveSave(string team, IEnumerable<int> ids, IReadOnlyList<MatchPlayer> roster, string display)
+    {
+        var player = Resolve(team, ids, roster, requireSingleParticipant: true);
+        var text = FixtureDisplayNames.ReadName(display)?.Replace("\u200b", "");
+        if (player?.EventName is not { } name || text == null || !text.Contains(name, StringComparison.OrdinalIgnoreCase))
+            return null;
+        return roster.Any(other => other.Id != player.Value.Id && other.EventName is { } full &&
+            full.Contains(name, StringComparison.OrdinalIgnoreCase) && text.Contains(full, StringComparison.OrdinalIgnoreCase))
+            ? null : player;
+    }
+
     internal static MatchPlayer? IncomingSubstitute(string team, IEnumerable<int> ids, IReadOnlyList<MatchPlayer> roster, string display)
     {
-        if (string.IsNullOrWhiteSpace(display)) return null;
-        var text = FixtureDisplayNames.ReadName(display)?.Replace("\u200b", "");
-        var candidates = roster.Where(p => p.Side == team && ids.Contains(p.Id) && !string.IsNullOrWhiteSpace(p.Name) &&
-            roster.Count(other => other.Name == p.Name) == 1).Where(p =>
-        {
-            var name = Regex.Escape(p.Name);
-            return Regex.IsMatch(text ?? "", @"(?:换上|派上)\s*" + name + @"(?=[\s，。！、,!.]|$)|" +
-                name + @"\s*(?:替补登场|替补上场|上场换下)|(?<![\p{L}])" + name + @"\s+(?:comes on for|replaces)\s+",
-                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
-        }).Take(2).ToArray();
-        return candidates.Length == 1 ? candidates[0] : null;
+        var incoming = IncomingSubstitutes(team, ids, roster, display);
+        return incoming.Length == 1 ? incoming[0] : null;
     }
 
     internal static MatchPlayer[] IncomingSubstitutes(string team, IEnumerable<int> ids, IReadOnlyList<MatchPlayer> roster, string display)
     {
         var text = FixtureDisplayNames.ReadName(display)?.Replace("\u200b", "");
         if (string.IsNullOrWhiteSpace(text) || ids == null || team is not ("Home" or "Away")) return Array.Empty<MatchPlayer>();
-        var mentioned = roster.Where(p => !string.IsNullOrWhiteSpace(p.Name) && text.Contains(p.Name, StringComparison.OrdinalIgnoreCase))
-            .Select(p => p.Name).Distinct(StringComparer.OrdinalIgnoreCase).OrderByDescending(name => name.Length).Select(Regex.Escape).ToArray();
+        var mentioned = roster.Where(p => !string.IsNullOrWhiteSpace(p.EventName) && text.Contains(p.EventName, StringComparison.OrdinalIgnoreCase))
+            .Select(p => p.EventName).Distinct(StringComparer.OrdinalIgnoreCase).OrderByDescending(name => name.Length).Select(Regex.Escape).ToArray();
         if (mentioned.Length == 0) return Array.Empty<MatchPlayer>();
         var name = "(?<incoming>" + string.Join("|", mentioned) + ")";
         var chineseList = name + @"(?:\s*(?:、|和|与|及)\s*" + name + ")*";
@@ -113,8 +119,8 @@ internal readonly record struct MatchPlayer(int Id, string Side, string Name)
             @"(?:^|[.;!])\s*(?:at half[- ]time,\s*|double substitution:\s*)?" + englishList + @"\s+(?:come on for|replace)\b";
         var incoming = Regex.Matches(text, pattern, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)
             .SelectMany(match => match.Groups["incoming"].Captures.Select(capture => capture.Value)).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        return roster.Where(p => p.Side == team && ids.Contains(p.Id) && incoming.Contains(p.Name) &&
-            roster.Count(other => string.Equals(other.Name, p.Name, StringComparison.OrdinalIgnoreCase) || other.Id == p.Id) == 1).ToArray();
+        return roster.Where(p => p.Side == team && ids.Contains(p.Id) && incoming.Contains(p.EventName) &&
+            roster.Count(other => string.Equals(other.EventName, p.EventName, StringComparison.OrdinalIgnoreCase) || other.Id == p.Id) == 1).ToArray();
     }
 
     internal const string InterceptionEvent = "EventGoodIntercept";

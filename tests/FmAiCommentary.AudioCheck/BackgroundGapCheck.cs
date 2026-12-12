@@ -173,6 +173,8 @@ internal static class BackgroundGapCheck
         var lateText = await BackgroundPlaybackCheck.Write(organizer, expanded, 30, name: late.Name);
         Check(lateText.IndexOf("替补旧队") >= 0 && lateText.IndexOf("替补旧队") < lateText.IndexOf("队史0。"),
             "A later confirmed substitute must receive local saved history before general material.");
+        Check(!(await BackgroundPlaybackCheck.Write(organizer, expanded, 0, name: late.Name)).Contains("替补旧队"),
+            "Even a unique spoken name without an event ID cannot identify a player for the writer.");
         Check(calls == 1, "Enriching a known fixture or changing the writer must not restart preparation.");
         var mixedFolder = Path.Combine(directory, "partial");
         Directory.CreateDirectory(mixedFolder);
