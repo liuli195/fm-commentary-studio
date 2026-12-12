@@ -189,7 +189,9 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
     private FontDefinition settingsFontDefinition;
     private AudioSource speaker;
     private AudioClip playingClip;
-    private RecordingSelection playingSelection;
+    private readonly CalloutPolicy calloutPolicy = new();
+    private FixedPlayback playingFixed;
+    private Action onBodyHeard;
     private readonly RecentCommentary recentCommentary = new();
     private FMMatchUIComponent matchView;
     private bool competitionReadFailed;
@@ -403,10 +405,10 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
             {
                 recentCommentary.MarkEnded(now);
                 originalEndedThisFrame = tacticalPreparation.EndOriginal(playbackTimeline.Current,
-                    Time.realtimeSinceStartupAsDouble, fadeStarted < 0f);
+                    Time.realtimeSinceStartupAsDouble, fadeStarted < 0f && playingFixed?.BodyHeard == true);
                 if (originalEndedThisFrame)
                     nextPoll = now;
-                RecordPlaybackEnd(now, fadeStarted < 0f ? "播完" : PlaybackTimeline.FadeOutcome, natural: true);
+                RecordPlaybackEnd(now, fadeStarted < 0f ? "播完" : PlaybackTimeline.FadeOutcome, natural: fadeStarted < 0f);
             }
             try
             {
@@ -2099,40 +2101,56 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         var recording = selection.Clip;
 
         var name = recording.Name;
-        var decoded = recording.Audio;
-        var clip = AudioClip.Create(name, decoded.Samples.Length / decoded.Channels,
-            decoded.Channels, decoded.SampleRate, stream: false);
+        var decision = new CalloutDecision(default, cue.Actor, null, "非点名事件或未确认场次");
+        if (cue.Actor != null && mode != MatchMode.Replay && usageLedger.MatchForFixture(voiceLock.MatchId) is Guid owner)
+            decision = calloutPolicy.Choose(owner, cue, selection, roster,
+                player => playerCallouts.Ready(player, owner, ReadTacticalVoice()),
+                adaptiveWriter.Prompts.Read().球员点名, Time.realtimeSinceStartupAsDouble);
+        var playback = new FixedPlayback(selection, decision);
+        var clip = PrepareClip(playback.Audio, out var error);
+        if (clip == null && playback.NameSample.HasValue)
+        {
+            playback = new FixedPlayback(selection, decision with { Name = null, Reason = error });
+            clip = PrepareClip(playback.Audio, out error);
+        }
         if (clip == null)
         {
-            NoteRecordingPlayback(cue, now, "开播失败", "无法创建录音", selection);
+            NoteRecordingPlayback(cue, now, "开播失败", error, selection);
             commentary.RetryFailedRecording(cue, name, activeRecordings, now);
             return false;
         }
-        if (!clip.SetData(decoded.Samples, 0))
+
+        AudioClip PrepareClip(WavePcm decoded, out string failure)
         {
-            Destroy(clip);
-            NoteRecordingPlayback(cue, now, "开播失败", "无法写入录音数据", selection);
-            commentary.RetryFailedRecording(cue, name, activeRecordings, now);
-            return false;
+            var candidate = AudioClip.Create(name, decoded.Samples.Length / decoded.Channels,
+                decoded.Channels, decoded.SampleRate, stream: false);
+            failure = candidate == null ? "无法创建录音" : "无法写入录音数据";
+            if (candidate == null || candidate.SetData(decoded.Samples, 0))
+                return candidate;
+            Destroy(candidate);
+            return null;
         }
 
         NoteRecordingPlayback(cue, now, "交给播放器", "尝试播放", selection);
         if (StartPlayback(clip, now, replacement: cue))
         {
-            playingSelection = selection;
-            activeRecordings.MarkPlayed(selection);
-            if (recordRepetition && repetition.SentenceCount(selection.Speech) >= configuration.SentencePlaysPerMatch)
+            playingFixed = playback;
+            onBodyHeard = () =>
             {
-                var position = selection.Position;
-                if (repetition.RegisterUnserved(cue, position, activeRecordings.SentenceKeys(position), selection.Scene))
+                activeRecordings.MarkPlayed(selection);
+                recentCommentary.MarkStarted(selection, playback.Text);
+                if (recordRepetition)
+                {
+                    if (repetition.SentenceCount(selection.Speech) >= configuration.SentencePlaysPerMatch)
+                        repetition.RegisterUnserved(cue, selection.Position, activeRecordings.SentenceKeys(selection.Position), selection.Scene);
+                    repetition.Played(selection, selection.Scene ?? cue.Scene);
                     SaveRepetition();
-            }
-            if (recordRepetition)
-                repetition.Played(selection, selection.Scene ?? cue.Scene);
+                }
+                if (mode != MatchMode.Replay)
+                    tactics.MarkFixedSpoken(cue, playback.Text);
+            };
             CommitStartedPlayback(cue, selection.Speech, now, recordRepetition, selection);
-            tacticalPreparation.RememberHighlightText(cue, recording.Text);
-            if (mode != MatchMode.Replay)
-                tactics.MarkFixedSpoken(cue, recording.Text);
+            tacticalPreparation.RememberHighlightText(cue, playback.Text);
             Record($"已开播：{name}，{cue.Scene}，{cue.Source}，{cue.Clock}");
             if (selection.Scene is { } recordingScene && recordingScene != cue.Scene)
                 Record($"实播录音用途：{recordingScene}，{selection.Position}，{cue.Clock}");
@@ -2229,7 +2247,8 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         if (playingClip != null)
             Destroy(playingClip);
         playingClip = null;
-        playingSelection = null;
+        playingFixed = null;
+        onBodyHeard = null;
         fadeStarted = -1f;
     }
 
@@ -2243,14 +2262,17 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         var sentence = PlaybackTimeline.SentenceFingerprint(cue.LiveLine?.Text, speech);
         var group = MatchCommentary.RoutinePlaybackGroup(cue);
         var started = playbackTimeline.Begin(cue, now, DateTimeOffset.UtcNow, group,
-            $"{context}，台词指纹 {sentence}，录音 {recording?.Clip.Name ?? "实时配音"}", recording?.Clip.Text);
+            $"{context}，台词指纹 {sentence}，录音 {recording?.Clip.Name ?? "实时配音"}", playingFixed?.Text);
         playbackLog.EnqueueMatchText(cue.DiagnosticMatch ?? playbackTimeline.Match, started);
         RecordCueEvidence(cue, now, "开播", group, recording, counted: statisticsChanged);
-        audibleSample = recording == null ? null : FirstAudibleSample(recording.Clip.Audio);
+        if (recording != null)
+            CaptureFixedAudio(cue, now, playingFixed);
+        audibleSample = playingFixed?.NameSample ?? playingFixed?.BodySample;
         audioBeforeSound = now;
-        recentCommentary.MarkStarted(speech);
+        if (recording == null)
+            recentCommentary.MarkStarted(speech);
         commentary.MarkPlaybackStarted(cue, now, recording);
-        if (statisticsChanged)
+        if (recording == null && statisticsChanged)
             SaveRepetition();
     }
 
@@ -2973,8 +2995,8 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
             return false;
         var line = prepared.Line;
         if (adaptiveRetired != null && (commentary.HasQueuedRecording(line.Position, adaptiveRetired) ||
-            (speaker != null && speaker.isPlaying && playingSelection?.Clip.Name == adaptiveRetired &&
-                string.Equals(playingSelection.Position, line.Position, StringComparison.OrdinalIgnoreCase))))
+            (speaker != null && speaker.isPlaying && playingFixed?.Body.Clip.Name == adaptiveRetired &&
+                string.Equals(playingFixed.Body.Position, line.Position, StringComparison.OrdinalIgnoreCase))))
             return false;
         var recording = baseVoiceCache.TryCommitAdaptive(adaptiveVoiceSignature, prepared,
             adaptiveRetired, adaptiveStop.Token, adaptiveSupersededStarter);

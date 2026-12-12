@@ -57,6 +57,7 @@ internal sealed class RecentCommentary
 {
     private const double GapAfterLine = 1;
     private SpokenLine? lastSpeech;
+    private SpokenLine? lastBody;
     internal double? EndedAt { get; private set; }
     internal double? RepeatUntil => EndedAt + GapAfterLine;
 
@@ -64,21 +65,28 @@ internal sealed class RecentCommentary
     {
         var selection = catalog.Reserve(cue);
         rejected = null;
-        if (selection == null || !WouldRepeat(selection.Speech, now))
+        if (selection == null || !Repeats(selection.Speech, lastBody ?? lastSpeech, now))
             return selection;
         rejected = selection;
-        return catalog.Reserve(cue, lastSpeech.Value);
+        return catalog.Reserve(cue, (lastBody ?? lastSpeech).Value);
     }
 
-    internal bool WouldRepeat(SpokenLine speech, double now) =>
-        lastSpeech is { } previous && speech.Repeats(previous) &&
+    internal bool WouldRepeat(SpokenLine speech, double now) => Repeats(speech, lastSpeech, now);
+
+    private bool Repeats(SpokenLine speech, SpokenLine? last, double now) =>
+        last is { } previous && speech.Repeats(previous) &&
         (RepeatUntil is not double until || now <= until);
 
-    internal void MarkStarted(RecordingSelection selection) => MarkStarted(selection.Speech);
+    internal void MarkStarted(RecordingSelection selection, string text = null)
+    {
+        MarkStarted(new SpokenLine(SpokenLine.TextKey(text) ?? selection.Speech.Full));
+        lastBody = selection.Speech;
+    }
 
     internal void MarkStarted(SpokenLine speech)
     {
         lastSpeech = speech;
+        lastBody = null;
         EndedAt = null;
     }
 
@@ -91,6 +99,7 @@ internal sealed class RecentCommentary
     internal void Clear()
     {
         lastSpeech = null;
+        lastBody = null;
         EndedAt = null;
     }
 }

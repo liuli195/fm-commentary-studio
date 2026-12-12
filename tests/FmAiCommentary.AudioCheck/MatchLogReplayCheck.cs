@@ -77,6 +77,8 @@ internal static class MatchLogReplayCheck
                 throw new InvalidDataException("Historical diagnostic playback remains available with explicit limitations.");
             await CheckTacticalReplay(writer, folder.FullName, failedDuringPlayback: false);
             await CheckTacticalReplay(writer, folder.FullName, failedDuringPlayback: true);
+            await CheckTacticalReplay(writer, folder.FullName, failedDuringPlayback: false, joinedHeard: true);
+            await CheckTacticalReplay(writer, folder.FullName, failedDuringPlayback: false, joinedHeard: false);
             await CheckHighlightTakeover(writer, folder.FullName, usableRecording: true);
             await CheckHighlightTakeover(writer, folder.FullName, usableRecording: false);
             await CheckRejectedHighlightWriting(writer, folder.FullName);
@@ -146,7 +148,7 @@ internal static class MatchLogReplayCheck
             throw new InvalidDataException("An unavailable ownership marker must not block the actual match log.");
     }
 
-    private static async Task CheckTacticalReplay(PlaybackLog writer, string target, bool failedDuringPlayback)
+    private static async Task CheckTacticalReplay(PlaybackLog writer, string target, bool failedDuringPlayback, bool? joinedHeard = null)
     {
         var match = Guid.NewGuid();
         writer.EnqueueEvidence(match, 0, "match-start", new { selectionSeed = 4, openingObserved = true });
@@ -155,10 +157,22 @@ internal static class MatchLogReplayCheck
         {
             id = 1,
             inventory = new RecordingReplayInventory(false,
-                new[] { new RecordingReplayClip("vargoalconfirmed", "confirmed", "裁判确认进球有效。", false, null, 0.5, "confirmed") },
+                new[] { joinedHeard.HasValue
+                    ? new RecordingReplayClip("woodwork/post", "post", "打中门柱！", false, null, 0.5, "post")
+                    : new RecordingReplayClip("vargoalconfirmed", "confirmed", "裁判确认进球有效。", false, null, 0.5, "confirmed") },
                 Array.Empty<string>(), new(), Array.Empty<string>(), new()),
         });
-        var signal = new MatchSignal(1445, 18299, "EventVarResultRefIsGoal");
+        var signal = joinedHeard.HasValue ? new MatchSignal(1445, 18299, "EventShotHitsPost", team: "Home")
+            : new MatchSignal(1445, 18299, "EventVarResultRefIsGoal");
+        if (joinedHeard.HasValue)
+        {
+            writer.EnqueueEvidence(match, 30, "cue", new { cue = 7L, action = "开播", scene = "Woodwork",
+                signalIndex = 1445, text = "小林！打中门柱！", line = "post", counted = true });
+            writer.EnqueueEvidence(match, 30, "fixed-audio", new { cue = 7L, signal = 1445, clock = 18299,
+                source = signal.Code, scene = "Woodwork", line = "post", nameText = "小林！", seconds = 1.2 });
+            if (joinedHeard.Value)
+                writer.EnqueueEvidence(match, 30.75, "body-audible", new { cue = 7L });
+        }
         foreach (var second in failedDuringPlayback ? new[] { 30.0, 30.2, 30.4, 30.6 } : new[] { 30.0, 30.2, 30.4, 30.6, 31.0, 31.4, 32.0 })
         {
             var frame = new MatchSnapshot(18299, 1, 0, MatchMode.Highlights, new[] { signal });
@@ -189,6 +203,15 @@ internal static class MatchLogReplayCheck
         var source = MatchLogReplay.Read(await writer.ExportAsync(target));
         var replay = source.Run(match);
         var started = replay.Playback.Where(item => item.Kind == "开播").ToArray();
+        if (joinedHeard.HasValue)
+        {
+            if (source.Original(match).First(play => play.Kind == "开播").Counted != joinedHeard ||
+                started.Length != (joinedHeard.Value ? 2 : 1) || started[0].Text != "小林！打中门柱！" ||
+                started[0].Counted != joinedHeard || (joinedHeard.Value && started[1].Second < 31.2))
+                throw new InvalidDataException("Follow-up must wait for the joined clip and require a heard body. " +
+                    string.Join(", ", replay.Playback));
+            return;
+        }
         if (started.Length != 2 || started[0].Text != "裁判确认进球有效。" ||
             started[1].Text != "这个进球让他们取得领先。" || started[1].Signal != source.Original(match).Single(item => item.Kind == "开播").Signal ||
             started[1].Signal != 1445 || started[1].Second < 30.5)
@@ -227,9 +250,12 @@ internal static class MatchLogReplayCheck
                 replacementCue = 3L, replacementSignal = 3, replacementHighlight = true });
             writer.EnqueueEvidence(match, 3, "cue", new { cue = 1L, action = "结束", scene = "Kickoff",
                 signalIndex = 1, detail = "比赛事件接管" });
+            writer.EnqueueEvidence(match, 3, "fixed-audio", new { cue = 3L, signal = 3, clock = 370,
+                source = "EventShotHitsPost", scene = "Woodwork", line = "post", nameText = "小林！", seconds = 1.75 });
+            writer.EnqueueEvidence(match, 3.8, "body-audible", new { cue = 3L });
             writer.EnqueueEvidence(match, 3, "cue", new { cue = 3L, action = "开播", scene = "Woodwork",
-                signalIndex = 3, text = "球打在门柱上。", line = "post" });
-            writer.EnqueueEvidence(match, 4, "cue", new { cue = 3L, action = "结束", scene = "Woodwork",
+                signalIndex = 3, text = "小林！球打在门柱上。", line = "post" });
+            writer.EnqueueEvidence(match, 4.75, "cue", new { cue = 3L, action = "结束", scene = "Woodwork",
                 signalIndex = 3, detail = "播完" });
         }
         else
@@ -245,6 +271,9 @@ internal static class MatchLogReplayCheck
             throw new InvalidDataException("A routine corner must not take over an ongoing sentence.");
         if (usableRecording)
         {
+            if (!playback.Any(item => item.Scene == "Woodwork" && item.Kind == "结束" &&
+                item.Second == 4.75 && item.Text == "小林！球打在门柱上。"))
+                throw new InvalidDataException("Replay must include the joined name and its added duration.");
             if (end.Second != 3 || end.Reason != "比赛事件接管" ||
                 MatchLogReplayCommand.Compare(input.Original(match),
                     playback.Where(item => item.Scene is "Kickoff" or "Woodwork")).Length != 0)

@@ -11,6 +11,7 @@
     <Compile Include="../../src/FmAiCommentary.Game/PromptSettings.cs" Link="PromptSettings.cs" />
     <Compile Include="../../src/FmAiCommentary.Game/PlayerCallouts.cs" Link="PlayerCallouts.cs" />
     <Compile Include="../../src/FmAiCommentary.Game/CalloutPolicy.cs" Link="CalloutPolicy.cs" />
+    <Compile Include="../../src/FmAiCommentary.Game/FixedPlayback.cs" Link="FixedPlayback.cs" />
     <Compile Include="../../src/FmAiCommentary.Game/WavePcm.cs" Link="WavePcm.cs" />
     <Compile Include="../../src/FmAiCommentary.Game/VoiceAudioQuality.cs" Link="VoiceAudioQuality.cs" />
     <Compile Include="../../src/FmAiCommentary.Game/VoiceTranscriptClient.cs" Link="VoiceTranscriptClient.cs" />

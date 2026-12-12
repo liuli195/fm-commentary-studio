@@ -23,6 +23,28 @@ internal sealed class WavePcm
         Samples = samples;
     }
 
+    private static bool Audible(float sample) => Math.Abs(sample) >= AudibleSampleThreshold16Bit / 32768f;
+
+    internal int? FirstSound()
+    {
+        var index = Array.FindIndex(Samples, Audible);
+        return index < 0 ? null : index / Channels;
+    }
+
+    internal WavePcm WithName(WavePcm name, int bodyFirst, out int joinedBodyFirst)
+    {
+        var last = Array.FindLastIndex(name.Samples, Audible) / Channels;
+        var keep = (int)Math.Min(name.Samples.Length / Channels, last + 1L + SampleRate * 40L / 1000);
+        var skip = (int)Math.Max(0, bodyFirst - SampleRate * 30L / 1000);
+        var nameLength = keep * Channels;
+        var start = skip * Channels;
+        var joined = new float[checked(nameLength + (Samples.Length - start))];
+        Array.Copy(name.Samples, joined, nameLength);
+        Array.Copy(Samples, start, joined, nameLength, Samples.Length - start);
+        joinedBodyFirst = keep + bodyFirst - skip;
+        return new WavePcm(Channels, SampleRate, joined);
+    }
+
     internal static byte[] WrapMono16(MemoryStream samples, int sampleRate)
     {
         var size = checked((int)samples.Length);

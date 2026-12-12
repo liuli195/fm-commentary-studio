@@ -68,6 +68,8 @@ internal sealed class TacticalPreparation
 
     internal bool EndOriginal(CommentaryCue cue, double now, bool natural)
     {
+        if (!natural && highlight is { } pending && ReferenceEquals(pending.Cue, cue))
+            ForgetHighlight("原播报未自然结束");
         if (followUp is not { } state || !ReferenceEquals(state.Original, cue))
             return false;
         if (!natural)

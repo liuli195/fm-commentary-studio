@@ -222,7 +222,10 @@ internal sealed class MatchLogReplay
     {
         var openings = new Dictionary<long, MatchLogPlayback>();
         var playback = new List<MatchLogPlayback>();
-        foreach (var entry in Evidence(match).Where(entry => entry.Kind == "cue"))
+        var evidence = Evidence(match);
+        var fixedCues = evidence.Where(item => item.Kind == "fixed-audio").Select(item => item.Data.Long("cue")).ToHashSet();
+        var heard = evidence.Where(item => item.Kind == "body-audible").Select(item => item.Data.Long("cue")).ToHashSet();
+        foreach (var entry in evidence.Where(entry => entry.Kind == "cue"))
         {
             var play = new MatchLogPlayback(entry.Second, entry.Data.String("action"), entry.Data.String("scene"),
                 entry.Data.Int("signalIndex"), entry.Data.String("line"), entry.Data.String("text"), entry.Data.String("detail"),
@@ -231,6 +234,8 @@ internal sealed class MatchLogReplay
             {
                 if (play.Kind == "开播")
                 {
+                    if (fixedCues.Contains(cue) && !heard.Contains(cue))
+                        play = play with { Counted = false };
                     openings[cue] = play;
                     play = play with { Reason = null };
                 }
@@ -294,6 +299,9 @@ internal sealed class MatchLogRuleRunner
     private readonly HashSet<string> missing = new();
     private readonly MatchLogEntry[] inputs;
     private readonly MatchLogEntry[] failures;
+    private readonly ILookup<double, MatchLogEntry> fixedAudio;
+    private readonly ILookup<long?, MatchLogEntry> bodyStarts;
+    private (double? Second, Action Heard)? pendingBody;
     private readonly HashSet<long> failedAttempts = new();
     private RecordingCatalog recordings;
     private int inputIndex;
@@ -313,6 +321,8 @@ internal sealed class MatchLogRuleRunner
         inputs = entries.Where(entry => entry.Kind is "catalog" or "rules" or "selection-history" or "statistics" or "decision-budget")
             .OrderBy(entry => entry.Second).ThenBy(entry => entry.Order).ToArray();
         failures = entries.Where(entry => entry.Kind == "device-failure").ToArray();
+        fixedAudio = entries.Where(entry => entry.Kind == "fixed-audio").ToLookup(entry => entry.Second);
+        bodyStarts = entries.Where(entry => entry.Kind == "body-audible").ToLookup(entry => entry.Data.Long("cue"));
         if (failures.Length == 0 && entries.Any(entry => entry.Kind == "cue" &&
             entry.Data.String("action") == "开播失败" && entry.Data.String("line") != null))
             missing.Add("旧日志仅有提示播放失败的结果，缺少可独立模拟的设备失败输入。");
@@ -375,6 +385,7 @@ internal sealed class MatchLogRuleRunner
     {
         frames++;
         observedClock = entry.Second;
+        ObserveBody(entry.Second);
         ApplyInputs(entry.Second);
         EndFailedVoice(entry.Second);
         writing.Advance(entry.Second);
@@ -491,17 +502,26 @@ internal sealed class MatchLogRuleRunner
         }
         End(second, PlaybackTimeline.TakeoverOutcome(cue));
         var counted = frame.Mode != MatchMode.Replay || !match.HasFinished;
-        catalog.MarkPlayed(selection);
-        if (counted)
-            repetition.Played(selection, selection.Scene ?? cue.Scene);
-        recent.MarkStarted(selection);
+        var audio = fixedAudio[second].FirstOrDefault(item => item.Data.Int("signal") == cue.ReplaySignalIndex &&
+            item.Data.Int("clock") == cue.Clock && item.Data.String("source") == cue.Source &&
+            item.Data.String("scene") == cue.Scene.ToString() && item.Data.String("line") == clip.Name);
+        var text = FixedPlayback.SpokenText(clip, audio?.Data.String("nameText"));
+        double? bodyStart = audio == null ? second : bodyStarts[audio.Data.Long("cue")].FirstOrDefault()?.Second;
+        pendingBody = (bodyStart, () =>
+        {
+            catalog.MarkPlayed(selection);
+            if (counted)
+                repetition.Played(selection, selection.Scene ?? cue.Scene);
+            recent.MarkStarted(selection, text);
+            if (frame.Mode != MatchMode.Replay)
+                observations.MarkFixedSpoken(cue, text);
+        });
+        ObserveBody(second);
         match.MarkPlaybackStarted(cue, second, selection);
-        Report(cue, second, "开播", clip.Name, clip.Text, counted: counted);
-        tactical.RememberHighlightText(cue, clip.Text);
-        if (frame.Mode != MatchMode.Replay)
-            observations.MarkFixedSpoken(cue, clip.Text);
-        if (clip.Seconds is double duration && duration >= 0)
-            playing = (cue, clip.Name, clip.Text, second + duration);
+        Report(cue, second, "开播", clip.Name, text, counted: counted && bodyStart.HasValue);
+        tactical.RememberHighlightText(cue, text);
+        if ((audio?.Data.Number("seconds") ?? clip.Seconds) is double duration && duration >= 0)
+            playing = (cue, clip.Name, text, second + duration);
         else
             missing.Add($"比赛时刻 {cue.Clock} 缺少录音时长。");
     }
@@ -525,6 +545,15 @@ internal sealed class MatchLogRuleRunner
         }
     }
 
+    private void ObserveBody(double second)
+    {
+        if (pendingBody is { } body && body.Second <= second)
+        {
+            pendingBody = null;
+            body.Heard();
+        }
+    }
+
     private bool End(double second, string reason)
     {
         if (playing is not { } old)
@@ -534,7 +563,11 @@ internal sealed class MatchLogRuleRunner
         if (old.Cue.LiveLine != null)
             tactical.DetachSpeech()?.Dispose();
         else
-            endedOriginal = tactical.EndOriginal(old.Cue, second, natural: reason == "播完");
+        {
+            ObserveBody(second);
+            endedOriginal = tactical.EndOriginal(old.Cue, second, natural: reason == "播完" && pendingBody == null);
+            pendingBody = null;
+        }
         recent.MarkEnded(second);
         playing = null;
         fadeEnds = null;
