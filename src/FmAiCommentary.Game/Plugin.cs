@@ -437,7 +437,8 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
                 var commentaryEnabled = savedCareer.ShouldPollCommentary(configuration?.Enabled ?? false,
                     state.HasValue ? state is GameState.GameWorld or GameState.Match : null, state == GameState.MainMenu);
                 ObserveCareerChange();
-                if (!commentaryEnabled || savedCareer.Pending) playerCallouts.Reset();
+                if (savedCareer.Pending) playerCallouts.Reset();
+                else if (!commentaryEnabled) playerCallouts.Pause();
                 if (observingLoads && !savedCareer.Pending && commentaryEnabled && state == GameState.GameWorld && now >= nextUpcoming)
                     ObserveUpcoming(now);
                 else if (state == GameState.MainMenu && !savedCareer.Pending)
@@ -476,6 +477,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
             updated.TacticalAnalysisIntervalSeconds);
         tacticalBudget?.SetLimit(updated.MatchStreamingBudgetCharacters);
         configuration = updated;
+        if (!updated.Enabled) playerCallouts?.Pause();
         background?.Prepare(updated.Enabled ? backgroundScope : null, updated.Enabled ? updated.BackgroundSearch : null);
     }
 

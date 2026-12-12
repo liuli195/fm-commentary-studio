@@ -79,6 +79,12 @@ internal static class PlayerCalloutCheck
                 throw new InvalidDataException("Only confirmed incoming players may add names.");
 
             var first = calls.Ready(roster[0]);
+            var live = new MatchSnapshot(610, 0, 0, MatchMode.Highlights, Array.Empty<MatchSignal>());
+            calls.Pause();
+            calls.Observe(live, roster, voice, match, career);
+            await calls.Completion;
+            if (sent.Count != 24 || roster.Take(24).Any(p => calls.Ready(p) == null) || calls.Ready(roster[24]) != null)
+                throw new InvalidDataException("Re-enabling in live play lost confirmed starters or substitutes.");
             var path = Directory.GetFiles(folder.FullName, first.Name, SearchOption.AllDirectories).Single();
             var restarted = Open();
             career = Guid.NewGuid();
@@ -193,6 +199,47 @@ internal static class PlayerCalloutCheck
             await CheckFailure(3, false);
             await CheckFailure(4, false);
             await CheckFailure(5, true);
+
+            var entered = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var unblock = new TaskCompletionSource<byte[]>();
+            var paid = 0;
+            var paused = new PlayerCallouts(limited, (_, _, token, _) =>
+            {
+                if (System.Threading.Interlocked.Increment(ref paid) != 1) return Task.FromResult(validAudio);
+                token.Register(() =>
+                {
+                    unblock.TrySetCanceled(token);
+                    // Simulate the transport still closing after releasing its response.
+                    System.Threading.SpinWait.SpinUntil(() => System.Threading.Volatile.Read(ref paid) > 1, 200);
+                });
+                entered.TrySetResult(true);
+                return unblock.Task;
+            }, null);
+            var queued = one.ToArray();
+            queued[1] = queued[1] with { Name = "新名字甲" };
+            paused.Observe(opening, queued, voice, match, career);
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(2));
+            queued[22] = queued[22] with { Name = "新名字乙" };
+            paused.Observe(substitution, queued, voice, match, career);
+            var previous = paused.Completion;
+            paused.Pause();
+            try { await previous.WaitAsync(TimeSpan.FromSeconds(2)); }
+            finally { unblock.TrySetResult(validAudio); }
+            if (paid != 1) throw new InvalidDataException("Queued names dispatched while disabled.");
+            paused.Observe(live, queued, voice, match, career);
+            await paused.Completion;
+            if (paid != 3 || paused.Ready(queued[1]) == null || paused.Ready(queued[22]) == null)
+                throw new InvalidDataException("Paused starter requests were not resumed.");
+            paused.Pause();
+            paused.Observe(live, queued, voice, Guid.NewGuid(), career);
+            await paused.Completion;
+            if (paused.Ready(queued[1]) != null) throw new InvalidDataException("A different fixture retained the paused lineup.");
+            paused.Observe(opening, queued, voice, match, career);
+            await paused.Completion;
+            paused.Reset();
+            paused.Observe(live, queued, voice, match, Guid.NewGuid());
+            await paused.Completion;
+            if (paused.Ready(queued[1]) != null) throw new InvalidDataException("A load retained the paused lineup.");
         }
         finally { folder.Delete(true); }
     }

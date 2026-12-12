@@ -25,6 +25,7 @@ internal sealed class PlayerCallouts
     private readonly Dictionary<(int Id, string Side, string Name, bool Real), (CancellationTokenSource Stop, Task<Recording> Clip)> clips = new();
     private Guid owner;
     private string signature;
+    private volatile bool paused;
 
     internal Task Completion => Task.WhenAll(clips.Values.Select(job => job.Clip));
     internal Recording Ready(MatchPlayer player) =>
@@ -38,8 +39,18 @@ internal sealed class PlayerCallouts
         job.Stop.Dispose();
     }
 
+    internal void Pause()
+    {
+        if (paused) return;
+        // Cancelling an active request can release the next queued one before its own token is cancelled.
+        paused = true;
+        foreach (var key in clips.Keys.ToArray())
+            if (!clips[key].Clip.IsCompletedSuccessfully || clips[key].Clip.Result == null) Cancel(key);
+    }
+
     internal void Reset()
     {
+        paused = true;
         foreach (var key in clips.Keys.ToArray()) Cancel(key);
         confirmed.Clear();
         signature = null;
@@ -64,6 +75,7 @@ internal sealed class PlayerCallouts
                 foreach (var player in signal.IncomingPlayers)
                     if (player.Side == signal.Team) confirmed.Add((player.Id, player.Side));
         if (voice == null || confirmed.Count == 0) return;
+        paused = false;
         var current = voice.VoiceSignature;
         if (signature != current)
         {
@@ -86,11 +98,12 @@ internal sealed class PlayerCallouts
         try
         {
             var clip = await cache.PrepareCallout(voice.VoiceSignature, player, career,
-                (line, cancel) => synthesize(voice, line, cancel, match), token).ConfigureAwait(false);
+                (line, cancel) => paused ? throw new OperationCanceledException(cancel) :
+                    synthesize(voice, line, cancel, match), token).ConfigureAwait(false);
             report?.Invoke($"球员点名：场次 {match:N}，{player.Id}，{clip.Name}");
             return clip;
         }
-        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (OperationCanceledException) when (paused || token.IsCancellationRequested) { }
         catch (Exception error)
         {
             report?.Invoke($"球员点名未就绪：场次 {match:N}，{player.Id}，{(error as VoiceServiceException)?.Failure.ToString() ?? error.GetType().Name}");
