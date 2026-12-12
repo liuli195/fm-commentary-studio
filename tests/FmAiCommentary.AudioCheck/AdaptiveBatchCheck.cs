@@ -10,6 +10,44 @@ using FmAiCommentary;
 
 internal static class AdaptiveBatchCheck
 {
+    internal static async Task CheckCalloutFormat(ModelChoice profile)
+    {
+        var folder = Directory.CreateTempSubdirectory("fm-callout-script-");
+        try
+        {
+            var cache = new BaseVoiceCache(folder.FullName);
+            using var pcm = new MemoryStream(new byte[] { 80, 1, 100, 1, 130, 1 });
+            var audio = WavePcm.WrapMono16(pcm, 24000);
+            foreach (var body in new[] { "起脚打门！", "他将球扑出！", "哈兰德打进乌龙球！", "Haaland scores!", "10号染红！", "⚽ゴール！" })
+            {
+                var original = "{球员}" + body;
+                using var http = new HttpClient(new TestHttpHandler(async request =>
+                {
+                    var prompt = (string)JsonNode.Parse(await request.Content.ReadAsStringAsync())["messages"][0]["content"];
+                    if (!prompt.Contains("点名对象是进球者") || !prompt.Contains("两种播报方式") || !prompt.Contains("不要填写具体球员姓名"))
+                        throw new InvalidDataException("The model needs the subject and dual-use script instructions.");
+                    var content = JsonSerializer.Serialize(new { text = original, direction = "自然。", parameters = new { } });
+                    return new HttpResponseMessage(HttpStatusCode.OK)
+                    {
+                        Content = new StringContent(JsonSerializer.Serialize(new { choices = new[] { new { message = new { content } } } })),
+                    };
+                }));
+                var draft = await AdaptiveLineWriter.WriteAsync(new TextModelClient(http), profile, CommentaryScene.Goal, "goal", default);
+                var prepared = await cache.PrepareAdaptiveAudio(draft, (line, _) => line.Text == body ? Task.FromResult(audio) :
+                    throw new InvalidDataException("Speech must receive only the body."), default);
+                var signature = Guid.NewGuid().ToString();
+                cache.TryCommitAdaptive(signature, prepared, null, default);
+                var catalog = new RecordingCatalog(new Random(0));
+                var (saved, clip) = new BaseVoiceCache(folder.FullName).ReadAdaptive(signature).Single();
+                catalog.Add(saved.Scene, clip, saved.Position);
+                var selected = catalog.Reserve(new CommentaryCue(CommentaryScene.Goal, "EventGoal", 100, 1));
+                if (selected?.Subject != CalloutRole.Scorer || selected.Clip.Text != body || selected.Clip.OriginalText != original)
+                    throw new InvalidDataException("A valid slot must survive recording and selection: " + original);
+            }
+        }
+        finally { folder.Delete(true); }
+    }
+
     internal static async Task RunMixed(ModelChoice profile)
     {
         var ordinary = new AdaptiveWritingTask(CommentaryScene.OneTwoPass, "onetwopass", 1, null);

@@ -49,7 +49,7 @@ internal sealed record RecordingSelection(Recording Clip, string Position)
     internal CommentaryScene? Scene { get; init; }
     internal CalloutRole? Subject => Scene is { } scene && CalloutScript.Role(scene, Position) is { } role &&
         Clip.OriginalText?.StartsWith(CalloutScript.Slot, StringComparison.Ordinal) == true &&
-        AdaptiveLineWriter.NormalizeDraftText(Clip.OriginalText) == Clip.Text && CalloutScript.ValidBody(Clip.Text, role)
+        AdaptiveLineWriter.NormalizeDraftText(Clip.OriginalText) == Clip.Text && CalloutScript.HasBodyAfterSlot(Clip.Text)
             ? role : null;
 }
 

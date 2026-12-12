@@ -3490,96 +3490,8 @@ if (modelGoal.Scene != CommentaryScene.Goal || modelGoal.Text != "进了！全�
     modelGoal.Position != "goal" || modelGoal.Direction == modelDecision.Direction ||
     modelGoal.Delivery != new VoiceDelivery(Speed: 1.15, Volume: 1.05) || modelDecision.Delivery != default)
     throw new InvalidDataException("Writing must preserve the separate statement, scene direction and delivery parameters.");
-var subjectErrors = new List<string>();
-foreach (var (scene, body, expected) in new[]
-{
-    (CommentaryScene.Goal, "推射破门！", true),
-    (CommentaryScene.PenaltySave, "飞身扑出点球！", true),
-    (CommentaryScene.Goal, "飞身扑出点球！", false),
-    (CommentaryScene.Goal, "轻松打进！", true),
-    (CommentaryScene.GreatSave, "轻松打进！", false),
-    (CommentaryScene.GreatSave, "大力射门！", false),
-    (CommentaryScene.GoalLineClearance, "推射破门！", false),
-    (CommentaryScene.BlockedShot, "及时封堵了射门！", true),
-    (CommentaryScene.GreatSave, "及时封堵了射门！", false),
-    (CommentaryScene.ShotBlockedSequence, "起脚射门，被对方封堵！", true),
-    (CommentaryScene.BlockedShot, "起脚射门，被对方封堵！", false),
-    (CommentaryScene.Shot, "大力射门！门将飞身扑出！", true),
-    (CommentaryScene.GreatSave, "大力射门！门将飞身扑出！", false),
-    (CommentaryScene.PenaltyTaken, "这一脚被门将扑出！", true),
-    (CommentaryScene.PenaltySave, "这一脚被门将扑出！", false),
-    (CommentaryScene.GreatSave, "飞身扑出！对方跟上补射！", true),
-    (CommentaryScene.Shot, "飞身扑出！对方跟上补射！", false),
-    (CommentaryScene.GreatSave, "飞身将这脚射门扑出！", true),
-    (CommentaryScene.GreatSave, "将哈兰德的射门扑出！", false),
-    (CommentaryScene.GreatSave, "把苏小满的远射扑出！", false),
-    (CommentaryScene.GreatSave, "面对哈兰德的射门，飞身扑出！", false),
-    (CommentaryScene.PenaltySave, "把苏小满的点球扑出！", false),
-    (CommentaryScene.GreatSave, "飞身扑出！守住了自家球门！", true),
-    (CommentaryScene.GreatSave, "将对方的射门扑出！", true),
-    (CommentaryScene.GreatSave, "面对这脚势大力沉的远射，飞身扑出！", true),
-    (CommentaryScene.OwnGoal, "打进乌龙球！", true),
-    (CommentaryScene.OwnGoal, "不慎打入乌龙球！", true),
-    (CommentaryScene.OwnGoal, "踢入了一粒乌龙球！", true),
-    (CommentaryScene.OwnGoal, "打进了一记乌龙球！", true),
-    (CommentaryScene.Goal, "打进了一记乌龙球！", false),
-    (CommentaryScene.OwnGoal, "解围没踢好自摆乌龙！", true),
-    (CommentaryScene.GoalLineClearance, "解围没踢好自摆乌龙！", false),
-    (CommentaryScene.Goal, "没有踢入乌龙球！", false),
-    (CommentaryScene.GoalLineClearance, "解围险些自摆乌龙！", false),
-    (CommentaryScene.OwnGoal, "解围险些自摆乌龙！", false),
-    (CommentaryScene.GoalLineClearance, "解围疑似乌龙球！", false),
-    (CommentaryScene.Goal, "这球疑似乌龙球！", false),
-    (CommentaryScene.OwnGoal, "这球疑似乌龙球！", false),
-    (CommentaryScene.OwnGoal, "及时解围避免了乌龙球！", false),
-    (CommentaryScene.GoalLineClearance, "及时解围避免了乌龙球！", true),
-    (CommentaryScene.OwnGoal, "没有踢入乌龙球！", false),
-    (CommentaryScene.OwnGoal, "险些打入乌龙球！", false),
-    (CommentaryScene.OwnGoal, "险些把球踢进自家球门！", false),
-    (CommentaryScene.OwnGoal, "差点把球挡进自家球门！", false),
-    (CommentaryScene.OwnGoal, "几乎把球顶进本方球门！", false),
-    (CommentaryScene.OwnGoal, "避免了把球送进自家球门！", false),
-    (CommentaryScene.Goal, "不慎打入乌龙球！", false),
-    (CommentaryScene.OwnGoal, "解围时把球挡进自家球门！", true),
-    (CommentaryScene.Goal, "打进乌龙球！", false),
-    (CommentaryScene.OwnGoal, "大力射门！", false),
-    (CommentaryScene.OwnGoal, "起脚射门，造成对方乌龙！", false),
-    (CommentaryScene.Shot, "起脚射门，造成对方乌龙！", true),
-    (CommentaryScene.OwnGoal, "起脚射门造成对方乌龙！", false),
-    (CommentaryScene.OwnGoal, "起脚射门造成对方自摆乌龙！", false),
-    (CommentaryScene.RedCard, "带球突破让对手染红！", false),
-    (CommentaryScene.RedCard, "带球突破，造成对方红牌！", false),
-    (CommentaryScene.Dribble, "带球突破，造成对方红牌！", true),
-    (CommentaryScene.RedCard, "铲断犯规，被红牌罚下！", false),
-    (CommentaryScene.RedCard, "铲断犯规被红牌罚下！", true),
-    (CommentaryScene.RedCard, "被红牌罚下！", true),
-    (CommentaryScene.RedCard, "飞身扑出点球！", false),
-    (CommentaryScene.Goal, "飞身将这脚射门扑出！", false),
-    (CommentaryScene.BlockedShot, "及时把这脚射门封堵出去！", true),
-    (CommentaryScene.Shot, "及时把这脚射门封堵出去！", false),
-    (CommentaryScene.Shot, "大力射门！", true),
-    (CommentaryScene.HeaderGoal, "力压防守队员头球破门！", true),
-    (CommentaryScene.Goal, "转身低射破门！", true),
-    (CommentaryScene.GreatSave, "纵身一跃扑出了射门！", true),
-    (CommentaryScene.Goal, "哈兰德！球进了！", false),
-    (CommentaryScene.Goal, "哈兰德完成绝杀！", false),
-    (CommentaryScene.Goal, "苏小满！推射破门！", false),
-    (CommentaryScene.PenaltySave, "苏小满飞身扑出点球！", false),
-})
-{
-    var json = JsonSerializer.Serialize(new { text = "{球员}" + body, direction = "自然", parameters = new { } });
-    try
-    {
-        var result = AdaptiveLineWriter.Parse(scene, RecordingCatalog.DefaultPosition(scene), json);
-        if (!expected || result.Text != body) subjectErrors.Add("误收 " + body);
-    }
-    catch (InvalidDataException) { if (expected) subjectErrors.Add("误拒 " + body); }
-}
-if (subjectErrors.Count != 0) throw new InvalidDataException(string.Join(" / ", subjectErrors));
 foreach (var rejected in new[] { "进球了！", "起脚{球员}进了！", "{球员}", "{球员}，射门！", "{球员} ！进球！",
-    "{球员}{球员}进了！", "{球员}他进球了！", "{球员}这名球员起脚！", "{球员}哈兰德起脚打门！",
-    "{球员}门将扑出去了！", "{球员}起脚打门！哈兰德进了！", "{球员}Haaland打进了！",
-    "{球员}哈兰德打进了！", "{球员}射手果断起脚！", "{球员}射门！是哈兰德！" })
+    "{球员}{球员}进了！", "{球员}   ", "{球员},Goal!" })
 {
     try
     {
@@ -3738,6 +3650,7 @@ if (args.Contains("--prompt-samples", StringComparer.Ordinal))
 }
 await AdaptiveBatchCheck.Run(draftProfile);
 await AdaptiveBatchCheck.RunMixed(draftProfile);
+await AdaptiveBatchCheck.CheckCalloutFormat(draftProfile);
 await GeneratedStarterCheck.Run(draftProfile);
 using (var oversizedHttp = new System.Net.Http.HttpClient(new TestHttpHandler(request =>
     Task.FromResult(new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK)

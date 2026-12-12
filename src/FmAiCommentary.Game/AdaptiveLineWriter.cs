@@ -171,11 +171,11 @@ internal static class AdaptiveLineWriter
             throw InvalidResult();
         var original = statement.GetString().Trim();
         var text = original;
-        if (CalloutScript.Role(scene, position) is { } role)
+        if (CalloutScript.Role(scene, position).HasValue)
         {
             if (!original.StartsWith(CalloutScript.Slot, StringComparison.Ordinal)) throw InvalidResult();
             text = NormalizeDraftText(original);
-            if (text.Length > textLimit || !CalloutScript.ValidBody(text, role)) throw InvalidResult();
+            if (!CalloutScript.HasBodyAfterSlot(text)) throw InvalidResult();
         }
         var direction = cue.GetString().Trim();
         var silent = scene == CommentaryScene.TacticalAnalysis && text is "无" or "「无」";
