@@ -53,7 +53,18 @@ internal static class GeneratedStarterCheck
                 {
                     var task = active[i];
                     var id = (i + 1).ToString("D2", System.Globalization.CultureInfo.InvariantCulture);
-                    var text = task.Position == RecordingCatalog.GeneralSavePosition ? "门将扑到了这脚射门！" : "脚下有球，比赛继续！";
+                    var text = task.Scene switch
+                    {
+                        CommentaryScene.ShotSaved or CommentaryScene.PenaltySave or CommentaryScene.TippedSave => "{球员}扑到了这脚射门！",
+                        CommentaryScene.Goal or CommentaryScene.ShotGoalSequence or CommentaryScene.CounterAttackGoal or
+                            CommentaryScene.PenaltyGoal or CommentaryScene.ShootoutScored => "{球员}起脚打门！球进了！",
+                        CommentaryScene.ShotBlockedSequence or CommentaryScene.ShotMissSequence or CommentaryScene.ShootoutMissed or
+                            CommentaryScene.Woodwork => "{球员}没能把球打进！",
+                        CommentaryScene.Run or CommentaryScene.RunAtPace or CommentaryScene.Dribble or CommentaryScene.OneOnOneChance => "{球员}带球突进！",
+                        CommentaryScene.Interception or CommentaryScene.PassInterceptedSequence or CommentaryScene.Tackle => "{球员}断下了球！",
+                        CommentaryScene.RedCard => "{球员}被红牌罚下！",
+                        _ => "脚下有球，比赛继续！",
+                    };
                     replies.Add(new { taskId = id, text, direction = "像在现场自然解说。", parameters = new { } });
                 }
                 var result = partial ? replies.AsEnumerable().Reverse().Take(2).ToArray() : replies.AsEnumerable().Reverse().ToArray();
@@ -93,15 +104,29 @@ internal static class GeneratedStarterCheck
                 drafts.Publish(active, await AdaptiveLineWriter.WriteAsync(client, writer, active, default, style: style));
             if (drafts.Ordinary.Any(line => MatchIntroduction.IsLineupScene(line.Scene)) || drafts.Words != 88 || drafts.Ordinary.Any(line => line.Position == "shot") || drafts.Next().Length != 0 ||
                 drafts.Ordinary.Sum(line => line.Text.Length) > 2000)
-                throw new InvalidDataException("The generated library must satisfy the fixed starter quota and character limit.");
+                throw new InvalidDataException("Starter quota or character limit failed. Missing: " +
+                    string.Join(", ", drafts.Next().Select(task => task.Position)));
             var finalAudio = await audioCache.PrepareAsync("voice-a", drafts.Ordinary, Synthesize);
             if (finalAudio.Ready != 88 || audioCalls != 88)
                 throw new InvalidDataException("Only ordinary starter lines should submit speech requests, once per missing recording.");
+            drafts = new StarterDrafts(scratch.FullName, key);
             var catalogue = audioCache.ReadAvailable("voice-a", drafts.Ordinary);
+            var replay = JsonSerializer.SerializeToNode(catalogue.ReplayInventory());
+            var goal = replay["Clips"].AsArray().Single(row => (string)row["Position"] == "goal");
+            if ((string)goal["OriginalText"] != "{球员}起脚打门！球进了！" || (string)goal["Text"] != "起脚打门！球进了！")
+                throw new InvalidDataException("Starter replay lost the original script or playable body after restart.");
             var held = new CommentaryCue(CommentaryScene.HeldSave, "EventGoalkeeperHeld", 100, 1);
             var generic = catalogue.Select(held);
+            var unsafeLegacy = new RecordingCatalog(new Random(0), shareStarterRecordings: true);
+            unsafeLegacy.Add(CommentaryScene.HeldSave, new Recording("unsafe.wav", generic.Audio, text: "看{球员}扑出了射门！"));
+            unsafeLegacy.Add(CommentaryScene.ShotSaved, new Recording("plain.wav", generic.Audio, text: "救下来了！"),
+                RecordingCatalog.GeneralSavePosition);
+            if (unsafeLegacy.Reserve(held) is not { Clip.Name: "plain.wav", Subject: null } ||
+                catalogue.Reserve(held)?.Subject != CalloutRole.Keeper ||
+                RecordingCatalog.FromReplay(catalogue.ReplayInventory(), new Random(0)).Reserve(held)?.Subject != CalloutRole.Keeper)
+                throw new InvalidDataException("An old recording with an unresolved slot must yield to a safe general clip.");
             if (generic == null ||
-                generic.SpeechKey != SpokenLine.TextKey("门将扑到了这脚射门！") ||
+                generic.SpeechKey != SpokenLine.TextKey("扑到了这脚射门！") ||
                 catalogue.Select(CommentaryScene.KeeperSpill) != null || catalogue.Select(CommentaryScene.GoalLineClearance) != null ||
                 catalogue.Select(CommentaryScene.Goal)?.Name == generic.Name)
                 throw new InvalidDataException("A confirmed save must select the fixed generic clip, only for compatible events.");
@@ -131,7 +156,7 @@ internal static class GeneratedStarterCheck
             // Recreate a previously complete installation using its existing words and audio.
             var oldKick = drafts.Ordinary.First(line => line.Position == "goal") with { Scene = CommentaryScene.Shot, Position = "shot" };
             var oldWords = drafts.Ordinary.Where(line => line.Position != RecordingCatalog.GeneralSavePosition)
-                .Append(oldKick).ToArray();
+                .Append(oldKick).Select(line => line with { OriginalText = null }).ToArray();
             var upgradeKey = StarterDrafts.ProfileKey(writer, "升级样例");
             var upgradeDraftPath = Path.Combine(scratch.FullName, upgradeKey, "ordinary.json");
             StarterDrafts.Write(upgradeDraftPath, oldWords);

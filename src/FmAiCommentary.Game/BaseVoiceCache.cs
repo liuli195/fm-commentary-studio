@@ -26,6 +26,8 @@ internal readonly record struct BaseVoiceLine(CommentaryScene Scene, string Text
     VoiceDelivery Delivery = default)
 {
     internal const string CommentaryBackground = "你是足球解说员，请保持激情和快速的解说风格。";
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string OriginalText { get; init; } = null;
     // Set only on the transient copy sent to the synthesizer, never on a library draft.
     internal PromptSettings SpeechSettings { get; init; } = null;
     internal static bool IsLegacyPosition(string position) => position != null &&
@@ -253,7 +255,7 @@ internal sealed class BaseVoiceCache
             var line = new BaseVoiceLine(slot.Scene, "", slot.Position);
             var path = Path.Combine(directory, slot.LegacyFile);
             if (Read(path) is { } audio)
-                add(line, FromFile(path, audio, ""));
+                add(line, FromFile(path, audio, line));
         }
     }
 
@@ -399,7 +401,7 @@ internal sealed class BaseVoiceCache
                 TryDelete(oldPath + PromptSuffix);
             }
             return new Recording(Path.GetFileName(path), prepared.Audio, adaptive: true,
-                supersededStarter: supersededStarter, text: prepared.Line.Text);
+                supersededStarter: supersededStarter, text: prepared.Line.Text, originalText: prepared.Line.OriginalText);
         }
         finally
         {
@@ -575,7 +577,8 @@ internal sealed class BaseVoiceCache
             }
             return decoded.Where(item => item.Audio != null && !removed.Contains(item.Index.Path)).Select(item => (item.Index.Line,
                 new Recording(Path.GetFileName(item.Index.Path), item.Audio, adaptive: true,
-                    supersededStarter: item.Index.SupersededStarter, text: item.Index.Line.Text))).ToArray();
+                    supersededStarter: item.Index.SupersededStarter, text: item.Index.Line.Text,
+                    originalText: item.Index.Line.OriginalText))).ToArray();
         }
         finally
         {
@@ -643,7 +646,8 @@ internal sealed class BaseVoiceCache
                     continue;
                 using var metadata = JsonDocument.Parse(input);
                 var line = metadata.RootElement.Deserialize<BaseVoiceLine>();
-                if (string.IsNullOrWhiteSpace(line.Text) || string.IsNullOrWhiteSpace(line.Direction) ||
+                if (string.IsNullOrWhiteSpace(line.Text) || line.Text.Contains('{') || line.Text.Contains('}') ||
+                    string.IsNullOrWhiteSpace(line.Direction) ||
                     string.IsNullOrWhiteSpace(line.Position) || BaseVoiceLine.IsLegacyPosition(line.Position) || !line.Delivery.IsValid ||
                     !Enum.IsDefined(typeof(CommentaryScene), line.Scene))
                     continue;
@@ -678,7 +682,7 @@ internal sealed class BaseVoiceCache
     private Recording ReadExisting(string directory, BaseVoiceLine line)
     {
         var path = LinePath(directory, line);
-        return Read(path) is { } audio ? FromFile(path, audio, line.Text) : null;
+        return Read(path) is { } audio ? FromFile(path, audio, line) : null;
     }
 
     internal string RebuildStarterFileName(string signature, BaseVoiceLine line) =>
@@ -753,7 +757,7 @@ internal sealed class BaseVoiceCache
                 EnsureGeneralCapacity(Path.GetFullPath(item.Path), prepared.Bytes.LongLength);
                 Directory.CreateDirectory(directory);
                 await StoreStarter(item.Path, prepared, cancellation).ConfigureAwait(false);
-                publish?.Invoke(item.Line, FromFile(item.Path, prepared.Audio, item.Line.Text));
+                publish?.Invoke(item.Line, FromFile(item.Path, prepared.Audio, item.Line));
             }
             catch (VoiceServiceException failure) when (failure.Failure == VoiceServiceFailure.InvalidAudio)
             {
@@ -799,8 +803,8 @@ internal sealed class BaseVoiceCache
         }
     }
 
-    private Recording FromFile(string path, WavePcm audio, string text) =>
-        new(Path.GetFileName(path), audio, text: text);
+    private Recording FromFile(string path, WavePcm audio, BaseVoiceLine line) =>
+        new(Path.GetFileName(path), audio, text: line.Text, originalText: line.OriginalText);
 
     private async Task StoreStarter(string path, PreparedAdaptiveAudio prepared, CancellationToken cancellation)
     {

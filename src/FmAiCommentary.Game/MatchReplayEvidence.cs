@@ -21,7 +21,7 @@ internal static class ReplayRecordingIdentity
 }
 
 internal sealed record RecordingReplayClip(string Position, string Name, string Text, bool Adaptive,
-    string SupersededStarter, double Seconds, string ComparisonKey);
+    string SupersededStarter, double Seconds, string ComparisonKey, string OriginalText = null);
 internal sealed record RecordingReplayInventory(bool ShareStarterRecordings, RecordingReplayClip[] Clips,
     string[] Recent, System.Collections.Generic.Dictionary<string, string[]> PositionHistory,
     string[] RecentComparisonKeys, System.Collections.Generic.Dictionary<string, string[]> PositionComparisonKeys,

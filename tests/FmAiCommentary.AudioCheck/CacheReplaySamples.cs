@@ -157,13 +157,13 @@ internal static class CacheReplaySamples
                 CheckSceneOnly(request, modelName);
             }
 
-            const string recordingAnswer = """{"text":"精彩进球！","direction":"兴奋","parameters":{}}""";
+            const string recordingAnswer = """{"text":"{球员}精彩进球！","direction":"兴奋","parameters":{}}""";
             using (var http = Capture("单条固定录音写词", format, 0, recordingAnswer, null, body => CheckSceneOnly(body.AsObject(), "single recording")))
             {
                 var line = await AdaptiveLineWriter.WriteAsync(new TextModelClient(http), choice, CommentaryScene.Goal, "goal", default);
                 Check(line.Text == "精彩进球！", $"{format}: a formally requested recording must still accept the reply.");
             }
-            const string batchAnswer = """[{"taskId":"01","text":"精彩进球！","direction":"兴奋","parameters":{}}]""";
+            const string batchAnswer = """[{"taskId":"01","text":"{球员}精彩进球！","direction":"兴奋","parameters":{}}]""";
             var folder = Directory.CreateTempSubdirectory("fm-prompt-writer-");
             try
             {
@@ -175,19 +175,28 @@ internal static class CacheReplaySamples
                 using var single = Capture("单条", format, 0, recordingAnswer, null, CapturePrompt);
                 using var batch = Capture("打底", format, 0, batchAnswer, null, CapturePrompt);
                 var singleWriter = new TextModelClient(single, prompts: settings);
-                File.WriteAllText(path, """{"精彩镜头写词":"亮点专用"}""");
+                File.WriteAllText(path, """{"精彩镜头写词":"亮点专用","点名正文衔接":"点名专用{球员}"}""");
                 await AdaptiveLineWriter.WriteAsync(singleWriter, choice, CommentaryScene.Goal, "goal", default, "整体风格");
+                Check(sent.Split("点名专用{球员}").Length == 2, $"{format}: a goal must request the configured dual-use script once.");
                 Check(sent.Contains("亮点专用") && sent.Contains("整体风格") && !sent.Contains("精彩镜头：") &&
                     sent.Contains("正文最多 90 个字符"), $"{format}: edited single highlight prompt missing.");
                 File.WriteAllText(path, """{"普通镜头写词":"常规专用","写词情绪":{"固定解说":"固定语气","智能解说":"智能语气"}}""");
                 await AdaptiveLineWriter.WriteAsync(new TextModelClient(batch, prompts: settings), choice,
                     new[] { new AdaptiveWritingTask(CommentaryScene.ImportantChallenge, "importantchallenge", 1, null, Initial: true),
                         new AdaptiveWritingTask(CommentaryScene.Goal, "goal", 1, null) }, default);
+                Check(sent.Split("{球员}").Length == 2 && sent.IndexOf("{球员}", StringComparison.Ordinal) > sent.IndexOf("任务 02：", StringComparison.Ordinal),
+                    $"{format}: only the goal in this mixed batch should request a callout.");
                 Check(sent.Contains("常规专用") && sent.Contains("精彩镜头：") && sent.Contains("正文最多 22 个字符") &&
                     sent.Contains("固定语气") && !sent.Contains("智能语气") && !sent.Contains("亮点专用"),
                     $"{format}: mixed batch should keep scene rules separate.");
                 await AdaptiveLineWriter.WriteAsync(singleWriter, choice, CommentaryScene.Goal, "goal", default);
                 Check(sent.Contains("固定语气") && !sent.Contains("常规专用"), $"{format}: edits must apply on the next request.");
+                using var shot = Capture("射门被挡", format, 0, recordingAnswer.Replace("精彩进球！", "起脚打门被挡！"), null, CapturePrompt);
+                await AdaptiveLineWriter.WriteAsync(new TextModelClient(shot, prompts: settings), choice, CommentaryScene.BlockedShot, "shotblockedsequence", default);
+                Check(sent.Contains("点名对象是射门者"), $"{format}: shared blocked-shot pool must describe the shooter.");
+                using var block = Capture("封堵", format, 0, recordingAnswer.Replace("精彩进球！", "封堵了射门！"), null, CapturePrompt);
+                await AdaptiveLineWriter.WriteAsync(new TextModelClient(block, prompts: settings), choice, CommentaryScene.BlockedShot, "blockedshot", default);
+                Check(sent.Contains("点名对象是完成防守动作的球员"), $"{format}: dedicated block should name the defender.");
                 Check(versions.Any(note => note.Contains("固定写词") && note.Contains(settings.Read().Version)),
                     $"{format}: missing settings version for the actual writing task.");
                 using var live = Capture("智能解说", format, 0, WriterAnswer, null, CapturePrompt);

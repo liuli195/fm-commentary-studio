@@ -148,6 +148,75 @@ internal readonly record struct MatchPlayer(int Id, string Side, string Name)
 
 internal enum PlayerNameUse { Possession, Attack, Goal, Penalty }
 
+internal enum CalloutRole { Scorer, Shooter, Keeper, Defender, Attacker, PenaltyTaker, OwnGoal, SentOff }
+
+internal static class CalloutScript
+{
+    internal const string Slot = "{球员}";
+
+    // Screen obvious repeated subjects and apparent names, without inventing a roster for generic recordings.
+    private static readonly Regex ExtraSubject = new(
+        @"[a-zA-Z·•]|^(?:他|她|这名|那名|这位|那位|球员|队员|门将|守门员|前锋|后卫|射手|主罚者|进攻球员|防守球员)|" +
+        @"(?:^|[，。！？、；])\s*(?:(?:又是|是|来自)(?!一|个|这|那|好球)[\u3400-\u9fff]{2,7}(?:[！。]|$)|" +
+        @"(?!这|那|一|球|扑|挡|抱|封|化解|救|托|皮球|直接|果断|冷静|迅速|迎球|转身|跟上|突然|起脚|打门|射门|头球|禁区|门前|左脚|右脚|凌空|精彩|漂亮|完成|稳稳|成功)" +
+        @"[\u3400-\u9fff]{2,7}(?:起脚|打门|射门|破门|进球了|进了|扑出|扑住|得分|主罚|带球|过人|铲断|拦截))",
+        RegexOptions.CultureInvariant);
+
+    internal static bool ValidBody(string text, CalloutRole role)
+    {
+        if (string.IsNullOrEmpty(text) || !char.IsLetter(text, 0) || ExtraSubject.IsMatch(text)) return false;
+        return role switch
+        {
+            CalloutRole.Keeper => !Regex.IsMatch(text, "^(起脚|打门|射门|头球攻门|主罚)"),
+            CalloutRole.Defender => !Regex.IsMatch(text, "^(起脚|打门|射门|头球攻门|主罚|扑出)"),
+            CalloutRole.Shooter or CalloutRole.Scorer or CalloutRole.Attacker or CalloutRole.PenaltyTaker =>
+                !Regex.IsMatch(text, "^(扑出|扑住|抱住|封堵|挡出|铲断|拦截|解围)"),
+            _ => true,
+        };
+    }
+
+    // This is the subject of the recording. Shared pools still need an eligible event and a verified player.
+    internal static CalloutRole? Role(CommentaryScene scene, string position) =>
+        SubjectFor(AdaptiveSceneDescription.PoolScene(scene, position));
+
+    private static CalloutRole? SubjectFor(CommentaryScene scene) => scene switch
+    {
+        CommentaryScene.OwnGoal => CalloutRole.OwnGoal,
+        _ when MatchCommentary.IsScoredGoal(scene) => CalloutRole.Scorer,
+        _ when MatchCommentary.IsShotAction(scene) => CalloutRole.Shooter,
+        CommentaryScene.ShotMissSequence or CommentaryScene.ShotJustWide or CommentaryScene.ShotJustOver or
+            CommentaryScene.WaywardShot or CommentaryScene.SideNetting or CommentaryScene.Woodwork or
+            CommentaryScene.DeflectedShot or CommentaryScene.ShotBlockedSequence or CommentaryScene.MissedChance or
+            CommentaryScene.BigMiss or CommentaryScene.LateBigMiss => CalloutRole.Shooter,
+        CommentaryScene.HeldSave or CommentaryScene.TippedSave or CommentaryScene.ParriedSave or CommentaryScene.GreatSave or
+            CommentaryScene.DifficultSave or CommentaryScene.ShotSaved or CommentaryScene.ShotSaveSequence or
+            CommentaryScene.KeeperSpill or CommentaryScene.GoalkeeperError or CommentaryScene.PenaltySave => CalloutRole.Keeper,
+        CommentaryScene.Interception or CommentaryScene.PassInterceptedSequence or CommentaryScene.Tackle or
+            CommentaryScene.RunStopped or CommentaryScene.GoalLineClearance or CommentaryScene.BlockedShot => CalloutRole.Defender,
+        CommentaryScene.Run or CommentaryScene.Dribble or CommentaryScene.RunAtPace or CommentaryScene.RoundsKeeper or
+            CommentaryScene.OneOnOneChance => CalloutRole.Attacker,
+        _ when MatchCommentary.IsPenaltySetup(scene) => CalloutRole.PenaltyTaker,
+        CommentaryScene.PenaltyMissWoodwork or CommentaryScene.ShootoutFirstKick or CommentaryScene.ShootoutKick or
+            CommentaryScene.ShootoutMustScoreKick or CommentaryScene.ShootoutDecidingKick or CommentaryScene.ShootoutMatchPoint or
+            CommentaryScene.ShootoutScored or CommentaryScene.ShootoutMissed or CommentaryScene.ShootoutFirstMiss => CalloutRole.PenaltyTaker,
+        CommentaryScene.RedCard or CommentaryScene.RefereeRedAfterWarning => CalloutRole.SentOff,
+        _ => null,
+    };
+
+    internal static string Subject(CalloutRole role) => role switch
+    {
+        CalloutRole.Scorer => "进球者",
+        CalloutRole.Shooter => "射门者",
+        CalloutRole.Keeper => "门将",
+        CalloutRole.Defender => "完成防守动作的球员",
+        CalloutRole.Attacker => "持球进攻者",
+        CalloutRole.PenaltyTaker => "点球主罚者",
+        CalloutRole.OwnGoal => "打进乌龙球的球员",
+        CalloutRole.SentOff => "被罚下的球员",
+        _ => throw new ArgumentOutOfRangeException(nameof(role)),
+    };
+}
+
 internal readonly record struct FixtureDisplayNames(string Home, string Away, string Competition)
 {
     private static readonly Regex RichText = new(@"</?(?:link|style|color|b|i|size)(?:=[^<>]*)?>",

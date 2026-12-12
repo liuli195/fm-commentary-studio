@@ -7,12 +7,17 @@ internal static class AdaptiveSceneDescription
 {
     internal static string Describe(CommentaryScene scene, string position)
     {
+        scene = PoolScene(scene, position);
+        return DescribePosition(position) ?? DescribeVariant(scene, position) ?? DescribeScene(scene);
+    }
+
+    internal static CommentaryScene PoolScene(CommentaryScene scene, string position)
+    {
         // A shared pool describes what every event using its recording can safely say.
         if (Enum.TryParse<CommentaryScene>(position, ignoreCase: true, out var pool) &&
             string.Equals(position, RecordingCatalog.DefaultPosition(pool), StringComparison.OrdinalIgnoreCase))
-            scene = pool;
-
-        return DescribePosition(position) ?? DescribeVariant(scene, position) ?? DescribeScene(scene);
+            return pool;
+        return position == RecordingCatalog.GeneralSavePosition ? ShotSaved : scene;
     }
 
     internal static bool HasDedicatedFacts(CommentaryScene scene, string position)

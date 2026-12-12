@@ -124,10 +124,12 @@ internal static class AdaptiveLineWriter
                 task.Scene is CommentaryScene.Penalty or CommentaryScene.PenaltyTaken or CommentaryScene.ShootoutScored or
                     CommentaryScene.ShootoutMissed or CommentaryScene.ShootoutFirstMiss;
         var focus = highlight ? settings.精彩镜头写词 : settings.普通镜头写词;
+        var role = CalloutScript.Role(task.Scene, task.Position);
         var length = task.Initial
-            ? $"首次打底，预先整句录制。正文最多 {InitialOrdinaryTextLimit} 个字符，不留通配符。"
+            ? $"首次打底，预先整句录制。正文最多 {InitialOrdinaryTextLimit} 个字符" + (role.HasValue ? "。" : "，不留通配符。")
             : $"正文最多 {TextLimit} 个字符，长度跟着镜头走，可以包含几个连贯的短句。";
-        return focus + length;
+        return focus + length + (role.HasValue
+            ? $"本任务点名对象是{CalloutScript.Subject(role.Value)}，正文起句须与此人动作一致。\n{settings.点名正文衔接}" : "");
     }
 
     internal static BaseVoiceLine Parse(CommentaryScene scene, string position, string output) =>
@@ -167,7 +169,14 @@ internal static class AdaptiveLineWriter
             !root.TryGetProperty("parameters", out var parameters) || parameters.ValueKind != JsonValueKind.Object ||
             !UniqueFields(parameters, 3))
             throw InvalidResult();
-        var text = NormalizeDraftText(statement.GetString());
+        var original = statement.GetString().Trim();
+        var text = original;
+        if (CalloutScript.Role(scene, position) is { } role)
+        {
+            if (!original.StartsWith(CalloutScript.Slot, StringComparison.Ordinal)) throw InvalidResult();
+            text = NormalizeDraftText(original);
+            if (text.Length > textLimit || !CalloutScript.ValidBody(text, role)) throw InvalidResult();
+        }
         var direction = cue.GetString().Trim();
         var silent = scene == CommentaryScene.TacticalAnalysis && text is "无" or "「无」";
         if (!SingleLine(text, textLimit) ||
@@ -190,13 +199,14 @@ internal static class AdaptiveLineWriter
         }
         if (!delivery.IsValid)
             throw InvalidResult();
-        return new BaseVoiceLine(scene, text, position, direction, delivery);
+        return new BaseVoiceLine(scene, text, position, direction, delivery)
+            { OriginalText = text == original ? null : original };
     }
 
     internal static string NormalizeDraftText(string statement)
     {
         var text = statement.Trim();
-        return text.StartsWith("{球员}", StringComparison.Ordinal) ? text["{球员}".Length..].TrimStart() : text;
+        return text.StartsWith(CalloutScript.Slot, StringComparison.Ordinal) ? text[CalloutScript.Slot.Length..].TrimStart() : text;
     }
 
     private static bool UniqueFields(JsonElement element, int maximum)

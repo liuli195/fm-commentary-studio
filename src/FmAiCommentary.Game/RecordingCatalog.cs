@@ -12,17 +12,19 @@ internal sealed class Recording
     internal string SupersededStarter { get; }
     internal string SpeechKey { get; }
     internal string Text { get; }
+    internal string OriginalText { get; }
     internal double? Seconds { get; }
     internal string RecentKey { get; }
 
     internal Recording(string name, WavePcm audio, bool adaptive = false,
-        string supersededStarter = null, string text = null, double? seconds = null, string recentKey = null)
+        string supersededStarter = null, string text = null, double? seconds = null, string recentKey = null, string originalText = null)
     {
         Name = name;
         Audio = audio;
         Adaptive = adaptive;
         SupersededStarter = supersededStarter;
         Text = text;
+        OriginalText = originalText;
         Seconds = seconds ?? (audio == null ? null : (double)audio.Samples.Length / audio.Channels / audio.SampleRate);
         RecentKey = recentKey ?? name;
         SpeechKey = SpokenLine.TextKey(text) ?? "file:" + name;
@@ -45,6 +47,10 @@ internal sealed record RecordingSelection(Recording Clip, string Position)
 {
     internal SpokenLine Speech => new(Clip.SpeechKey);
     internal CommentaryScene? Scene { get; init; }
+    internal CalloutRole? Subject => Scene is { } scene && CalloutScript.Role(scene, Position) is { } role &&
+        Clip.OriginalText?.StartsWith(CalloutScript.Slot, StringComparison.Ordinal) == true &&
+        AdaptiveLineWriter.NormalizeDraftText(Clip.OriginalText) == Clip.Text && CalloutScript.ValidBody(Clip.Text, role)
+            ? role : null;
 }
 
 internal sealed class RecentCommentary
@@ -135,7 +141,7 @@ internal sealed class RecordingCatalog
         var clips = byPosition.SelectMany(pair => pair.Value.Select(clip => new RecordingReplayClip(
             pair.Key, ReplayRecordingIdentity.For(clip.Name), clip.Text, clip.Adaptive,
             ReplayRecordingIdentity.For(clip.SupersededStarter),
-            (double)clip.Audio.Samples.Length / clip.Audio.Channels / clip.Audio.SampleRate, KeyFor(clip.Name)))).ToArray();
+            (double)clip.Audio.Samples.Length / clip.Audio.Channels / clip.Audio.SampleRate, KeyFor(clip.Name), clip.OriginalText))).ToArray();
         return new RecordingReplayInventory(shareStarterRecordings, clips, recent.Select(ReplayRecordingIdentity.For).ToArray(),
             positionHistory.ToDictionary(pair => pair.Key, pair => pair.Value.Select(ReplayRecordingIdentity.For).ToArray()),
             recent.Select(KeyFor).ToArray(),
@@ -149,7 +155,7 @@ internal sealed class RecordingCatalog
             catalog.RegisterPosition(position);
         foreach (var clip in inventory.Clips)
             catalog.Add(default, new Recording(clip.Name, null, clip.Adaptive, clip.SupersededStarter,
-                clip.Text, clip.Seconds, clip.ComparisonKey), clip.Position);
+                clip.Text, clip.Seconds, clip.ComparisonKey, clip.OriginalText), clip.Position);
         foreach (var name in inventory.RecentComparisonKeys)
             catalog.recent.Enqueue(name);
         foreach (var (position, keys) in inventory.PositionComparisonKeys)
@@ -168,6 +174,7 @@ internal sealed class RecordingCatalog
 
     internal void Add(CommentaryScene scene, Recording recording, string position = null)
     {
+        if (recording.Text?.Contains('{') == true || recording.Text?.Contains('}') == true) return;
         position ??= DefaultPosition(scene);
         RegisterPosition(position);
         byPosition[position].Add(recording);

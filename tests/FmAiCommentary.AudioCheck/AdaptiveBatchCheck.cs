@@ -30,11 +30,11 @@ internal static class AdaptiveBatchCheck
                 await releaseBackground.Task;
                 if (!prompt.Contains("任务 01：普通镜头：", StringComparison.Ordinal) ||
                     !prompt.Contains("任务 02：精彩镜头：", StringComparison.Ordinal) ||
-                    prompt.Contains("{球员}", StringComparison.Ordinal))
-                    throw new InvalidDataException("Fixed recordings must use the ordinary and highlight rules without name slots.");
+                    prompt.Split("{球员}").Length != 2 || prompt.IndexOf("{球员}", StringComparison.Ordinal) < prompt.IndexOf("任务 02：", StringComparison.Ordinal))
+                    throw new InvalidDataException("Only the goal in a mixed batch should require a player slot.");
                 content = """
                     [
-                      {"taskId":"02","text":"球进网了！","direction":"兴奋。","parameters":{}},
+                      {"taskId":"02","text":"{球员}球进网了！","direction":"兴奋。","parameters":{}},
                       {"taskId":"01","text":"给出去，人往前，球又回来了！","direction":"跟着跑动推进。","parameters":{"speed":1.15,"volume":0.9,"pitch":-3}}
                     ]
                     """;
@@ -99,15 +99,15 @@ internal static class AdaptiveBatchCheck
                   {"taskId":"03","text":"给出去，人往前走，球又回来了！","direction":"跟着跑动推进。","parameters":{}},
                   {"taskId":"99","text":"未知任务。","direction":"测试。","parameters":{}},
                   {"taskId":"03","text":"{球员}给出去，人往前走，球又回来了！","direction":"重复台词。","parameters":{}},
-                  {"taskId":"01","text":"起脚！进了！这一脚把全场都点燃了！","direction":"结果确认后爆发。","parameters":{"speed":1.15}},
-                  {"taskId":"02","text":"这一脚砸中横梁！","direction":"意外。","parameters":{"speed":7}},
+                  {"taskId":"01","text":"{球员}起脚！进了！这一脚把全场都点燃了！","direction":"结果确认后爆发。","parameters":{"speed":1.15}},
+                  {"taskId":"02","text":"{球员}这一脚砸中横梁！","direction":"意外。","parameters":{"speed":7}},
                   {"taskId":"03","text":"传出去，再接回来，配合漂亮！","direction":"和旧台词重复。","parameters":{}},
                   {"taskId":"03","text":"他传完就跑，队友再把球送回去！","direction":"追着传跑节奏。","parameters":{}}
                 ]
                 """ : """
                 [
                   {"taskId":"02","text":"先给队友，再往防守身后钻，回球真及时！","direction":"传跑衔接很快。","parameters":{}},
-                  {"taskId":"01","text":"哎呀，横梁！这一声可真响！","direction":"打中横梁时遗憾又惊讶。","parameters":{}}
+                  {"taskId":"01","text":"{球员}这一脚砸中横梁！","direction":"打中横梁时遗憾又惊讶。","parameters":{}}
                 ]
                 """;
             var response = JsonSerializer.Serialize(new { choices = new[] { new { message = new { content } } } });

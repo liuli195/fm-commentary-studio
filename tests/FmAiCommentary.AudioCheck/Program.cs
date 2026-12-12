@@ -3481,7 +3481,7 @@ try
 }
 finally { transcriptRoot.Delete(recursive: true); }
 var modelGoal = AdaptiveLineWriter.Parse(CommentaryScene.Goal, "goal", """
-    {"text":"进了！全场一下子沸腾了！","direction":"看到球进了，兴奋地跟上现场欢呼。","parameters":{"speed":1.15,"volume":1.05}}
+    {"text":"{球员}进了！全场一下子沸腾了！","direction":"看到球进了，兴奋地跟上现场欢呼。","parameters":{"speed":1.15,"volume":1.05}}
     """);
 var modelDecision = AdaptiveLineWriter.Parse(CommentaryScene.DisallowedGoal, "disallowedgoal", """
     {"text":"等等，这球不算！裁判已经给了手势。","direction":"从刚才的兴奋收回来，听起来意外但清楚。","parameters":{}}
@@ -3490,11 +3490,23 @@ if (modelGoal.Scene != CommentaryScene.Goal || modelGoal.Text != "进了！全�
     modelGoal.Position != "goal" || modelGoal.Direction == modelDecision.Direction ||
     modelGoal.Delivery != new VoiceDelivery(Speed: 1.15, Volume: 1.05) || modelDecision.Delivery != default)
     throw new InvalidDataException("Writing must preserve the separate statement, scene direction and delivery parameters.");
+foreach (var rejected in new[] { "进球了！", "起脚{球员}进了！", "{球员}", "{球员}，射门！", "{球员} ！进球！",
+    "{球员}{球员}进了！", "{球员}他进球了！", "{球员}这名球员起脚！", "{球员}哈兰德起脚打门！",
+    "{球员}门将扑出去了！", "{球员}起脚打门！哈兰德进了！", "{球员}Haaland打进了！",
+    "{球员}哈兰德打进了！", "{球员}射手果断起脚！", "{球员}射门！是哈兰德！" })
+{
+    try
+    {
+        AdaptiveLineWriter.Parse(CommentaryScene.Goal, "goal", JsonSerializer.Serialize(new { text = rejected, direction = "兴奋", parameters = new { } }));
+        throw new InvalidOperationException("Invalid callout draft accepted: " + rejected);
+    }
+    catch (InvalidDataException) { }
+}
 foreach (var invalid in new[]
 {
-    """{"text":"进了！","direction":"激动。"}""",
-    """{"text":"进了！","direction":17,"parameters":{}}""",
-    """{"text":"进了！","direction":"激动。","parameters":{"speed":4}}""",
+    """{"text":"{球员}进了！","direction":"激动。"}""",
+    """{"text":"{球员}进了！","direction":17,"parameters":{}}""",
+    """{"text":"{球员}进了！","direction":"激动。","parameters":{"speed":4}}""",
     """{"text":"{球员}传给{球员}了！","direction":"自然。","parameters":{}}""",
 })
 {
@@ -3570,7 +3582,9 @@ using (var draftHttp = new System.Net.Http.HttpClient(new TestHttpHandler(async 
         {
             new
             {
-                message = new { content = """{"text":"这一下抢得漂亮！","direction":"利落地报出球权转换。","parameters":{"speed":1.12}}""" },
+                message = new { content = prompt.Contains("{球员}")
+                    ? """{"text":"{球员}起脚打门！","direction":"紧张。","parameters":{}}"""
+                    : """{"text":"这一下抢得漂亮！","direction":"利落地报出球权转换。","parameters":{"speed":1.12}}""" },
             },
         },
     });
@@ -3785,10 +3799,12 @@ try
     var promptFile = Path.Combine(promptVoiceFolder.FullName, "prompts.json");
     var promptSettings = new PromptSettingsFile(promptVoiceFolder.FullName, null);
     var instructions = new List<string>();
+    var submittedBodies = new List<string>();
     using var voiceHttp = new HttpClient(new TestHttpHandler(async request =>
     {
         var body = JsonNode.Parse(await request.Content.ReadAsStringAsync());
         instructions.Add(body["voice_settings"]["instructions"].AsArray().Single().GetValue<string>());
+        submittedBodies.Add((string)body["text"]);
         return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(completedResponse) };
     }));
     var voiceClient = new DoubaoSpeechClient(voiceHttp, prompts: promptSettings);
@@ -3817,7 +3833,18 @@ try
     await restartedCache.PrepareAsync("测试音色", new[] { sampleDelivery }, (_, _) => throw new InvalidDataException("Do not re-record on edit."));
     if (!JsonNode.DeepEquals(metadata, JsonNode.Parse(File.ReadAllText(originalAudio + ".prompt.json"))))
         throw new InvalidDataException("Never relabel an existing recording with new settings.");
-    var extra = sampleDelivery with { Position = "goal", Text = "又是一次精彩的破门！" };
+    using var goalHttp = new HttpClient(new TestHttpHandler(async request =>
+    {
+        var prompt = (string)JsonNode.Parse(await request.Content.ReadAsStringAsync())["messages"][0]["content"];
+        if (!prompt.Contains("{球员}") || !prompt.Contains("进球者"))
+            throw new InvalidDataException("The replacement writer must know which participant the script covers.");
+        var content = JsonSerializer.Serialize(new { text = submittedBodies.Count == 3 ? "{球员}起脚破门！" : "{球员}头球破门！",
+            direction = sampleDelivery.Direction, parameters = new { } });
+        return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(
+            new { choices = new[] { new { message = new { content } } } })) };
+    }));
+    var goalWriter = new TextModelClient(goalHttp);
+    var extra = await AdaptiveLineWriter.WriteAsync(goalWriter, draftProfile, CommentaryScene.Goal, "goal", default);
     var readyAudio = await cache.PrepareAdaptiveAudio(extra, (line, token) => voiceClient.SynthesizeAsync(doubaoProfile, line, token), default);
     var installed = cache.TryCommitAdaptive("测试音色", readyAudio, null, default);
     var extraInfo = JsonNode.Parse(File.ReadAllText(Path.Combine(voiceFolder, installed.Name + ".prompt.json")));
@@ -3826,12 +3853,16 @@ try
         throw new InvalidDataException("New supplemental recordings must use the new prompt and retain its version.");
     var longInstruction = new string('快', 1400);
     File.WriteAllText(promptFile, new JsonObject { ["普通解说配音"] = longInstruction }.ToJsonString());
-    var rotated = extra with { Text = "这球打得漂亮！" };
+    var rotated = await AdaptiveLineWriter.WriteAsync(goalWriter, draftProfile, CommentaryScene.Goal, "goal", default);
     var preparedRotation = await cache.PrepareAdaptiveAudio(rotated, (line, token) => voiceClient.SynthesizeAsync(doubaoProfile, line, token), default);
     var replacement = cache.TryCommitAdaptive("测试音色", preparedRotation, installed.Name, default);
     var reopened = new BaseVoiceCache(promptVoiceFolder.FullName).ReadAdaptive("测试音色");
     if (reopened.Count != 1 || reopened[0].Recording.Name != replacement.Name || reopened[0].Line.Text != rotated.Text)
         throw new InvalidDataException($"Restart lost a rotated recording after a long voice prompt. Found {reopened.Count}.");
+    if (!submittedBodies.Skip(3).SequenceEqual(new[] { "起脚破门！", "头球破门！" }) ||
+        installed.OriginalText != "{球员}起脚破门！" || reopened[0].Recording.OriginalText != "{球员}头球破门！" ||
+        reopened[0].Recording.SpeechKey != SpokenLine.TextKey("头球破门！"))
+        throw new InvalidDataException("Rotation must retain both original scripts and send only each body once.");
     var replacementInfo = JsonNode.Parse(File.ReadAllText(Path.Combine(voiceFolder, replacement.Name + ".prompt.json")));
     if ((string)replacementInfo["Instruction"] != longInstruction + " " + rotated.Direction ||
         (string)replacementInfo["Version"] != promptSettings.Read().Version ||
