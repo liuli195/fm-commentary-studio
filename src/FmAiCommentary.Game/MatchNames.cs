@@ -170,9 +170,15 @@ internal static class CalloutScript
         @"[\u3400-\u9fff](?:射|脚|身|力|速|步|跃|压|球|门)|[\u3400-\u9fff]{2,4}地$)",
         RegexOptions.CultureInvariant);
 
+    // A shot used as the object of a save may describe the ball or the opposing side, not a specific player.
+    private static readonly Regex GenericShot = new(
+        @"^(?:(?:对方|对手|进攻方|对面)(?:球员|前锋|队员)?的?)?(?:这|那)?(?:一)?(?:脚|次|记)?(?:来自)?(?:禁区外|禁区内|门前|近距离|远距离|正面|左侧|右侧)?" +
+        @"(?:势大力沉|角度刁钻|极具威胁|有威胁|突然|危险|强劲|强有力|大力|低平|迎面而来|近在咫尺|头球|凌空|直接)?的?$",
+        RegexOptions.CultureInvariant);
+
     // Match in reading order. A later save or rebound belongs to a different participant.
     private static readonly Regex FirstAction = new(
-        @"(?<object>(?:把|将|面对)[^，。！？、；,.!?;]{0,10}?(?:射门|攻门|远射|抽射|推射|补射))|" +
+        @"(?:把|(?<!门)将|面对)(?<object>[^，。！？、；,.!?;]{0,24}?)(?:射门|攻门|远射|抽射|推射|补射|点球)|" +
         @"(?<attack>(?:被|遭)[^，。！？、；,.!?;]{0,10}?(?:扑|封堵|挡|抱住|拦截|铲断)|" +
         @"起脚|打门|射门|攻门|[推抽低劲远补扫挑搓垫弹怒爆]射|破门|打进|主罚|带球|过人)|" +
         @"(?<keeper>扑出|扑住|扑到|扑救|扑下|扑开|扑走|抱住|托出|托开|没抱稳|脱手)|" +
@@ -184,9 +190,16 @@ internal static class CalloutScript
         if (string.IsNullOrEmpty(text) || !char.IsLetter(text, 0) || ExtraSubject.IsMatch(text)) return false;
         foreach (Match match in PossibleSubject.Matches(text))
             if (!FootballExpression.IsMatch(match.Groups["prefix"].Value)) return false;
-        var action = FirstAction.Match(text);
-        while (action.Success && action.Groups["object"].Success) action = action.NextMatch();
-        if (!action.Success) return true;
+        Match action = null;
+        foreach (Match match in FirstAction.Matches(text))
+        {
+            var obj = match.Groups["object"];
+            if (!obj.Success) action ??= match;
+            else if (!GenericShot.IsMatch(obj.Value)) return false;
+        }
+        if (Regex.IsMatch(text, "乌龙|自摆|(?:进|入|攻破)了?(?:自家|自己|本方)的?球门")) return role == CalloutRole.OwnGoal;
+        if (Regex.IsMatch(text, "红牌|罚下|染红|两黄变一红")) return role == CalloutRole.SentOff;
+        if (action == null) return true;
         if (action.Groups["keeper"].Success) return role == CalloutRole.Keeper;
         if (action.Groups["defence"].Success) return role == CalloutRole.Defender;
         if (action.Groups["block"].Success) return role is CalloutRole.Keeper or CalloutRole.Defender;
