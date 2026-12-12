@@ -3519,6 +3519,8 @@ foreach (var (scene, body, expected) in new[]
     (CommentaryScene.GreatSave, "将对方的射门扑出！", true),
     (CommentaryScene.GreatSave, "面对这脚势大力沉的远射，飞身扑出！", true),
     (CommentaryScene.OwnGoal, "打进乌龙球！", true),
+    (CommentaryScene.OwnGoal, "不慎打入乌龙球！", true),
+    (CommentaryScene.Goal, "不慎打入乌龙球！", false),
     (CommentaryScene.OwnGoal, "解围时把球挡进自家球门！", true),
     (CommentaryScene.Goal, "打进乌龙球！", false),
     (CommentaryScene.OwnGoal, "大力射门！", false),
