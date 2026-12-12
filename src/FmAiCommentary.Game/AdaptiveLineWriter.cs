@@ -31,15 +31,18 @@ internal static class AdaptiveLineWriter
         ParameterField;
 
     internal static async Task<BaseVoiceLine> WriteAsync(TextModelClient client, ModelChoice profile, CommentaryScene scene,
-        string position, CancellationToken cancellation, string style = null, Guid? matchId = null, bool rotation = false)
+        string position, CancellationToken cancellation, string style = null, Guid? matchId = null, bool rotation = false,
+        Action<Guid> onRequest = null)
     {
         var tasks = new[] { new AdaptiveWritingTask(scene, position, 1, null, Rotation: rotation) };
-        var lines = await WriteAsync(client, profile, tasks, cancellation, immediate: true, style: style, matchId: matchId).ConfigureAwait(false);
+        var lines = await WriteAsync(client, profile, tasks, cancellation, immediate: true, style: style,
+            matchId: matchId, onRequest: onRequest).ConfigureAwait(false);
         return lines[0].Length == 1 ? lines[0][0] : throw InvalidResult();
     }
 
     internal static async Task<BaseVoiceLine[][]> WriteAsync(TextModelClient client, ModelChoice profile,
-        IReadOnlyList<AdaptiveWritingTask> tasks, CancellationToken cancellation, bool immediate = false, string style = null, Guid? matchId = null)
+        IReadOnlyList<AdaptiveWritingTask> tasks, CancellationToken cancellation, bool immediate = false, string style = null,
+        Guid? matchId = null, Action<Guid> onRequest = null)
     {
         if (tasks.Count == 0)
             return Array.Empty<BaseVoiceLine[]>();
@@ -55,7 +58,7 @@ internal static class AdaptiveLineWriter
         var rules = tasks.Select((task, index) => (immediate ? "" : $"任务 {taskIds[index]}：") + WritingRules(task, settings));
         var prompt = FormatPrompt(style, string.Join("\n\n", scenes),
             Output + "\n\n" + string.Join("\n", rules), immediate, settings: settings);
-        var trace = new TextModelClient.WritingTrace(client, profile, settings.Version, new[] { prompt });
+        var trace = new TextModelClient.WritingTrace(client, profile, settings.Version, new[] { prompt }) { OnRequest = onRequest };
         var positions = immediate ? tasks[0].Position : string.Join(",", tasks.Select((task, index) =>
             $"{taskIds[index]}{(task.Rotation ? "换新" : "")}={task.Position}"));
         var purpose = tasks[0].Initial ? "首次打底" : immediate ? tasks[0].Rotation ? "换新单条" : "单条" : "批量";

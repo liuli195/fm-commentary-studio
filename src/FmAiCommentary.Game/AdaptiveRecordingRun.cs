@@ -41,8 +41,34 @@ internal static class AdaptiveRecordingRun
         value.Normalize(NormalizationForm.FormKC).Split((char[])null, StringSplitOptions.RemoveEmptyEntries));
 }
 
+internal sealed class AdaptiveStatus
+{
+    internal bool Paused { get; private set; }
+    internal string Message { get; private set; }
+
+    internal void Pause(string reason, Action<string> record = null)
+    {
+        Update($"已暂停通用补录。{reason}已有录音继续使用。", record);
+        Paused = true;
+    }
+
+    internal void Update(string message, Action<string> record = null)
+    {
+        if (Paused || Message == message) return;
+        Message = message;
+        if (message != null) record?.Invoke(message);
+    }
+
+    internal void Reset()
+    {
+        Paused = false;
+        Message = null;
+    }
+}
+
 internal sealed class AdaptiveRetry
 {
+    internal const int DelaySeconds = 30;
     private const int Limit = 3;
     private int failures;
     private float nextAttempt;
@@ -66,7 +92,7 @@ internal sealed class AdaptiveRetry
 
     internal bool Failed(float now)
     {
-        nextAttempt = now + 30;
+        nextAttempt = now + DelaySeconds;
         return ++failures >= Limit;
     }
 
@@ -110,7 +136,7 @@ internal sealed class AdaptiveDraftRetries
         else
         {
             if (!pending.TryGetValue(task, out var retry)) pending.Add(task, retry = new AdaptiveRetry());
-            stage = retry.Failed(now) ? "失败，停止" : "失败，等待30秒";
+            stage = retry.Failed(now) ? "失败，停止" : $"失败，等待{AdaptiveRetry.DelaySeconds}秒";
         }
         var purpose = task.Target.Rotation ? "换新" : task.Repeat ? "补足" : task.Callout.HasValue ? "点名补录" : "缺音补录";
         if (attempt > 1) stage = "重试" + stage;

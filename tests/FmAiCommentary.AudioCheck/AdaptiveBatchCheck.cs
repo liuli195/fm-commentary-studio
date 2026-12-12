@@ -12,6 +12,19 @@ internal static class AdaptiveBatchCheck
 {
     internal static void CheckRetry()
     {
+        var status = new AdaptiveStatus();
+        var denial = AdaptiveRetry.PauseReason(new HttpRequestException(null, null, HttpStatusCode.Unauthorized));
+        status.Pause(denial);
+        status.Update("暂时失败");
+        if (!status.Paused || !status.Message.Contains("401"))
+            throw new InvalidDataException("A concurrent retry must not lift a service pause.");
+        status.Update(null);
+        if (!status.Paused || !status.Message.Contains("401"))
+            throw new InvalidDataException("A concurrent publish must preserve the service pause reason.");
+        status.Reset();
+        if (status.Paused || status.Message != null)
+            throw new InvalidDataException("Reloading configuration must clear a service pause.");
+
         var missing = new MissingAudio();
         missing.Record("a", new CommentaryCue(CommentaryScene.Woodwork, "test", 1, 0, "woodwork/post"));
         var post = missing.Next("a").Value;
@@ -59,6 +72,7 @@ internal static class AdaptiveBatchCheck
 
     internal static async Task CheckCalloutFormat(ModelChoice profile)
     {
+        await CheckRequestIds(profile);
         var folder = Directory.CreateTempSubdirectory("fm-callout-script-");
         try
         {
@@ -93,6 +107,51 @@ internal static class AdaptiveBatchCheck
             }
         }
         finally { folder.Delete(true); }
+    }
+
+    private static async Task CheckRequestIds(ModelChoice profile)
+    {
+        var retries = new AdaptiveDraftRetries();
+        var task = AdaptiveDraftTask.Missing(new MissingRecording("a", CommentaryScene.Goal, "goal", 1));
+        foreach (var batch in new[] { false, true })
+        {
+            string sent = null;
+            Guid? received = null;
+            string log = null;
+            using var http = new HttpClient(new TestHttpHandler(request =>
+            {
+                sent = request.Headers.GetValues("X-Client-Request-Id").Single();
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("""{"choices":[{"message":{"content":"[]"}}]}""")
+                });
+            }));
+            var writer = new TextModelClient(http, (_, _, _) =>
+                new RecordTextDispatch(Guid.NewGuid(), () => (_, _, _, _, _) => { }, _ => { }));
+            if (batch)
+            {
+                var lines = await AdaptiveLineWriter.WriteAsync(writer, profile,
+                    new[] { new AdaptiveWritingTask(CommentaryScene.Goal, "goal", 2, null) }, default,
+                    onRequest: id => received = id);
+                new AdaptiveBatchDrafts().Accept("a", task.Target, 2, lines.Single(), retries, 0,
+                    request: received, record: message => log = message);
+            }
+            else
+            {
+                try
+                {
+                    await AdaptiveLineWriter.WriteAsync(writer, profile, CommentaryScene.Goal, "goal", default,
+                        onRequest: id => received = id);
+                    throw new Exception("Expected a malformed single draft.");
+                }
+                catch (InvalidDataException)
+                {
+                    retries.Result(task, 0, 0, 1, request: received, record: message => log = message);
+                }
+            }
+            if (sent == null || log == null || !log.Contains(sent) || !log.Contains("等待30秒"))
+                throw new InvalidDataException("Retry diagnostics must use the dispatched request outside a match.");
+        }
     }
 
     internal static async Task RunMixed(ModelChoice profile)

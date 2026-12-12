@@ -182,8 +182,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         return voiceLock.HasLockedRecordingsFor(retainedMatchVoiceKey) ? retainedMatchVoice : null;
     }
     private string voiceMessage;
-    private string adaptiveVoiceMessage;
-    private bool adaptivePaused;
+    private readonly AdaptiveStatus adaptiveStatus = new();
     private readonly HashSet<(int Index, int Clock, string Code)> reportedSignals = new();
     private PlaybackLog playbackLog;
     private string configPath;
@@ -534,8 +533,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
     [HideFromIl2Cpp]
     private void ResetAdaptiveConfiguration()
     {
-        adaptivePaused = false;
-        adaptiveVoiceMessage = null;
+        adaptiveStatus.Reset();
         adaptiveRetry.Reset();
         adaptiveBatchRetry.Reset();
         draftRetries.Reset();
@@ -2804,9 +2802,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
                 adaptiveRetry.Reset();
                 adaptiveDraft = null;
                 adaptivePrepared = null;
-                if (adaptiveVoiceMessage != AdaptiveCapacityMessage)
-                    Record(AdaptiveCapacityMessage);
-                adaptiveVoiceMessage = AdaptiveCapacityMessage;
+                adaptiveStatus.Update(AdaptiveCapacityMessage, Record);
                 return;
             }
             if (failure != null && adaptiveConfigurationGeneration == configurationGeneration)
@@ -2823,16 +2819,14 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
                 }
                 if (adaptiveRetry.Failed(now) && pauseReason == null)
                     pauseReason = "补录多次失败，请检查服务后重新选择模型或重启游戏。";
-                adaptivePaused = pauseReason != null;
-                var message = adaptivePaused ? $"已暂停通用补录。{pauseReason}已有录音继续使用。" :
-                    "通用补录暂未完成，原有录音继续使用。";
-                if (adaptiveVoiceMessage != message)
-                    Record(message);
-                adaptiveVoiceMessage = message;
+                if (pauseReason != null)
+                    adaptiveStatus.Pause(pauseReason, Record);
+                else
+                    adaptiveStatus.Update("通用补录暂未完成，原有录音继续使用。", Record);
             }
         }
         var textProfile = configuration?.SelectedTextModel;
-        if (adaptivePaused || !voiceGenerationEnabled || configuration?.Enabled != true || readingVoice != null ||
+        if (adaptiveStatus.Paused || !voiceGenerationEnabled || configuration?.Enabled != true || readingVoice != null ||
             string.IsNullOrWhiteSpace(textProfile?.Model) || string.IsNullOrWhiteSpace(textProfile.Endpoint) ||
             !adaptiveRetry.MayAttempt(now) || requestedVoiceSignature == null)
             return;
@@ -2939,7 +2933,8 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
                         adaptiveSingleDraft = true;
                         draft = await AdaptiveRecordingRun.WriteAsync(baseVoiceCache, signature, request,
                             (item, _, token) => TraceWriting($"{writingLabel}（{item.Position}）", () =>
-                                AdaptiveLineWriter.WriteAsync(adaptiveWriter, textProfile, item.Scene, item.Position, token, style, item.MatchId, rotation)),
+                                AdaptiveLineWriter.WriteAsync(adaptiveWriter, textProfile, item.Scene, item.Position, token, style,
+                                    item.MatchId, rotation, id => adaptiveWritingRequest = id)),
                             cancellation, starterTexts, retired).ConfigureAwait(false);
                     }
                     else
@@ -2952,7 +2947,6 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
             }
             catch (Exception error)
             {
-                adaptiveWritingRequest = activity?.LastRequest;
                 return (prepared, draft, error);
             }
         }, cancellation);
@@ -3017,16 +3011,18 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
             await CheckTranscriptReady(cancellation).ConfigureAwait(false);
             using var activity = trace?.Begin(now);
             BaseVoiceLine[][] lines;
+            Guid? writingRequest = null;
             try
             {
                 lines = await TraceWriting($"批量写词（{requested} 条）", () =>
-                    AdaptiveLineWriter.WriteAsync(adaptiveWriter, writer, tasks, cancellation, style: style)).ConfigureAwait(false);
+                    AdaptiveLineWriter.WriteAsync(adaptiveWriter, writer, tasks, cancellation, style: style,
+                        onRequest: id => writingRequest = id)).ConfigureAwait(false);
             }
             catch (Exception error) when (error is (InvalidDataException or JsonException) && AdaptiveRetry.PauseReason(error) == null)
             {
                 lines = tasks.Select(_ => Array.Empty<BaseVoiceLine>()).ToArray();
             }
-            return (blocked.ToArray(), available.Select((target, i) => (target, tasks[i].Count, lines[i])).ToArray(), activity?.LastRequest);
+            return (blocked.ToArray(), available.Select((target, i) => (target, tasks[i].Count, lines[i])).ToArray(), writingRequest);
         }, cancellation);
     }
 
@@ -3055,9 +3051,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
                 adaptiveCapacity.Defer((requestedVoiceSignature, writer?.Endpoint, writer?.Model), target.Position, target.Retired, null);
             if (blocked.Length > 0)
             {
-                if (adaptiveVoiceMessage != AdaptiveCapacityMessage)
-                    Record(AdaptiveCapacityMessage);
-                adaptiveVoiceMessage = AdaptiveCapacityMessage;
+                adaptiveStatus.Update(AdaptiveCapacityMessage, Record);
             }
             var key = BaseVoiceCache.VoiceKey(requestedVoiceSignature);
             foreach (var (target, count, lines) in drafts)
@@ -3071,15 +3065,12 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         }
         if (AdaptiveRetry.PauseReason(work.Exception?.GetBaseException()) is { } reason)
         {
-            adaptivePaused = true;
-            adaptiveVoiceMessage = $"已暂停通用补录。{reason}已有录音继续使用。";
-            Record(adaptiveVoiceMessage);
+            adaptiveStatus.Pause(reason, Record);
             return;
         }
         if (adaptiveBatchRetry.Failed(now))
         {
-            adaptiveVoiceMessage = "批量写词多次未完成，已有录音继续使用。重新载入设置后可重试。";
-            Record(adaptiveVoiceMessage);
+            adaptiveStatus.Update("批量写词多次未完成，已有录音继续使用。重新载入设置后可重试。", Record);
         }
     }
 
@@ -3104,7 +3095,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         {
             if (adaptiveSingleDraft)
                 draftRetries.Result(adaptiveTask, Time.unscaledTime, 1, 1, adaptiveDiagnostics, line.WritingRequest, Record);
-            adaptiveVoiceMessage = adaptiveCapacity.HasBlocked ? AdaptiveCapacityMessage : null;
+            adaptiveStatus.Update(adaptiveCapacity.HasBlocked ? AdaptiveCapacityMessage : null);
             adaptiveRetry.Reset();
             adaptiveDraft = null;
             adaptivePrepared = null;

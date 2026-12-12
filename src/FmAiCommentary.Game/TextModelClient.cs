@@ -76,6 +76,7 @@ internal sealed class TextModelClient
         private readonly string versions;
         private readonly string settings;
         internal Guid? Request { get; set; }
+        internal Action<Guid> OnRequest { get; init; }
         internal string Original { get; set; }
 
         internal WritingTrace(TextModelClient client, ModelChoice model, string settings, IEnumerable<string> messages)
@@ -190,7 +191,11 @@ internal sealed class TextModelClient
                 tracking = dispatch with { Sent = () =>
                 {
                     var finish = dispatch.Sent();
-                    if (trace != null) trace.Request = dispatch.Id;
+                    if (trace != null)
+                    {
+                        trace.Request = dispatch.Id;
+                        trace.OnRequest?.Invoke(dispatch.Id);
+                    }
                     job?.Request(dispatch.Id, dispatch.MatchId, "写词", loggedModel, messages,
                         new { api = choice.ApiType, options = body.Where(p => p.Key is not ("messages" or "input"))
                             .ToDictionary(p => p.Key, p => p.Key == "model" ? loggedModel : p.Value) });
