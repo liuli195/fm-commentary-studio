@@ -32,6 +32,7 @@ internal static class CalloutPolicyCheck
         CheckInterval();
         CheckSavePreference();
         CheckSaveRetry();
+        CheckConflictingShooters();
         foreach (var participants in new[] { new[] { 1, 3 }, new[] { 1, 2 }, new[] { 99 }, new[] { 3 }, Array.Empty<int>() })
         {
             var id = MatchPlayer.EventPlayerId("Home", participants, Roster);
@@ -101,6 +102,30 @@ internal static class CalloutPolicyCheck
                 throw new InvalidDataException("Do not guess the keeper or a same-side block.");
         }
     }
+    private static void CheckConflictingShooters()
+    {
+        var audio = WavePcm.Read(new MemoryStream(WavePcm.WrapMono16(new MemoryStream(new byte[] { 1, 60 }), 24000)));
+        var name = new Recording("name", audio, text: "小王");
+        var clip = new Recording("body", audio, text: "顶高了！", originalText: "{球员}顶高了！");
+        var result = Signal("EventShotWellOverHeader", 2, 98, 401);
+        foreach (var (attempt, named) in new (MatchSignal?, bool)[]
+        {
+            (Signal("EventShotHeader", 1, 97), false),
+            (new MatchSignal(97, 400, "EventShotHeader", team: "Away", playerId: 2), false),
+            (Signal("EventShotHeader", 2, 97), true),
+            (null, true),
+        })
+        {
+            var cue = attempt is { } shot ? Play(shot, result) : Play(result);
+            var body = new RecordingSelection(clip, RecordingCatalog.DefaultPosition(cue.Scene)) { Scene = cue.Scene };
+            var decision = new CalloutPolicy().Choose(Match, cue, body, Roster, _ => name, PromptSettings.Defaults.球员点名, 0);
+            var playback = new FixedPlayback(body, decision);
+            if (playback.NameSample.HasValue != named || !playback.BodySample.HasValue ||
+                !attempt.HasValue && cue.Shooter.HasValue)
+                throw new InvalidDataException($"The result must use only an uncontested shooter, attempt {attempt?.Team}/{attempt?.PlayerId}.");
+        }
+    }
+
     private static void CheckSavePreference()
     {
         var cue = Play(Signal("EventGoalkeeperHeld"));

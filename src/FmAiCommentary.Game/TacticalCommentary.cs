@@ -285,7 +285,9 @@ internal sealed class TacticalCommentary
                 signal.Code is "EventGoalieSpillsBall" or "EventGoalieSpillsBallWet" or "EventGoalieDropsBall" or
                     "EventKeeperDropsBallToPreventHandlingOutOfArea" or "EventGoalkeeperGivesBallAway" or
                     "EventBlockShot" or "EventBlockShotHeader" or "EventClearedOffLine" or "EventBlockedOnLine" or "EventKeyClearance";
-            if (defending && shot is { } attempt && signal.Team == attempt.Team)
+            if (shot is { } attempt && (defending ? signal.Team == attempt.Team :
+                EventFacts(signal).Role == "射门方" && MatchCommentary.ShotSequence.Conflicts(
+                    attempt.PlayerId, attempt.Team, signal.PlayerId, signal.Team)))
                 yield return signal with { PlayerId = 0, PlayerText = null };
             else
                 yield return signal;
@@ -379,6 +381,7 @@ internal sealed class TacticalCommentary
 
     private MatchPlayer? HighlightPlayer(CommentaryCue cue, MatchSnapshot frame, IReadOnlyList<MatchPlayer> players)
     {
+        if (cue.ConflictingShooter) return null;
         if (cue.Actor is { } actor)
         {
             if (actor.Team != cue.Team || actor.Role is CalloutRole.Defender or CalloutRole.Keeper && cue.Shooter?.Team == actor.Team)
@@ -414,7 +417,7 @@ internal sealed class TacticalCommentary
             本次确认镜头 = highlight is { } item ? new
             {
                 时间刻 = item.Cue.Clock, 事件 = item.Cue.Source, 球队 = item.Cue.Team,
-                球员 = HighlightPlayer(item.Cue, frame, players)?.Name ?? (item.Cue.Actor?.Id > 0 ? null : item.Cue.Player), 原播报 = item.OriginalText,
+                球员 = HighlightPlayer(item.Cue, frame, players)?.Name ?? (item.Cue.ConflictingShooter || item.Cue.Actor?.Id > 0 ? null : item.Cue.Player), 原播报 = item.OriginalText,
             } : null,
             主队 = fixture?.Home,
             客队 = fixture?.Away,

@@ -252,6 +252,20 @@ internal static class TacticalCommentaryCheck
             highlight = null;
             await Write();
         }
+        var conflicting = new MatchSnapshot(1900, 0, 1, MatchMode.Highlights, new[]
+        {
+            new MatchSignal(97, 1900, "EventShotHeader", team: "Home", playerId: 1),
+            new MatchSignal(98, 1900, "EventShotWellOverHeader", team: "Home", playerId: 23, playerText: "新援"),
+        });
+        data.Observe(conflicting);
+        highlight = (new MatchCommentary().Observe(conflicting, 1, false, _ => true).Next, original);
+        await Write();
+        var observations = writingFacts["精彩画面观察"].AsArray();
+        if (writingFacts["本次确认镜头"]["球员"] != null ||
+            observations.Single(item => (int?)item["事件编号"] == 98)["球员"] != null ||
+            (string)observations.Single(item => (int?)item["事件编号"] == 97)["球员"] != "亚马尔")
+            throw new InvalidDataException("A conflicting shooter must be absent from the result and the confirmed highlight.");
+        highlight = null;
         withBackground = false;
         var line = await Write();
         foreach (var optionalFlag in new[] { "", ",\"canDeferAcrossHighlight\":false", ",\"canDeferAcrossHighlight\":\"true\"" })

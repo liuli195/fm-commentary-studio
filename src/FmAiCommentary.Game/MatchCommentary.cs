@@ -347,6 +347,9 @@ internal sealed class CommentaryCue
     internal string Player { get; init; }
     internal CalloutActor? Actor { get; init; }
     internal CalloutActor? Shooter { get; init; }
+    internal bool ConflictingShooter => Actor is { Role: CalloutRole.Shooter } result &&
+        Shooter is { Role: CalloutRole.Shooter } shot &&
+        MatchCommentary.ShotSequence.Conflicts(shot.Id, shot.Team, result.Id, result.Team);
     internal int PossessionPhase { get; init; }
     internal int? FirstCoveredPass { get; init; }
     internal (int Clock, int SignalIndex)? ResolvedPass { get; init; }
@@ -3251,6 +3254,10 @@ internal sealed class MatchCommentary
             if (!start.HasValue) firstResult ??= (signal.Index, signal.Clock);
             return (start, firstResult);
         }
+
+        internal static bool Conflicts(int shotId, string shotTeam, int resultId, string resultTeam) =>
+            shotId > 0 && resultId > 0 && shotId != resultId ||
+            shotTeam is "Home" or "Away" && resultTeam is "Home" or "Away" && shotTeam != resultTeam;
 
         private static bool IsResultSignal(string code) =>
             MatchSignal.NeedsSaveDescription(code) || WoodworkPosition(code) != null ||

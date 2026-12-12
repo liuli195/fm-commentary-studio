@@ -41,6 +41,7 @@ internal sealed class CalloutPolicy
             heard.Clear();
         }
         if (cue.ReplayOf != null || cue.Actor is not { } actor) return new(match, null, null, "非点名事件");
+        if (cue.ConflictingShooter) return new(match, actor, null, "起脚人与射门结果身份不一致");
         if (cue.ShootoutKick.HasValue && selection?.Scene == CommentaryScene.ShootoutMatchPoint)
             return new(match, actor, null, "下一罚主罚者未确认");
         if (cue.Shooter is { } shooter && actor.Role is CalloutRole.Keeper or CalloutRole.Defender &&
