@@ -63,8 +63,8 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
     private readonly HashSet<RotationReview> lastRotationReviews = new();
     private Guid? lastRotationMatch;
     private CancellationTokenSource repeatPlanningStop;
-    private (string Key, long Revision, long Inventory, int Target, int CrossWindow, double Share, int Gap) repeatPlanInput;
-    private (string Key, long Revision, long Inventory, int Target, int CrossWindow, double Share, int Gap) lastRepeatPlan;
+    private (string Key, long Revision, long Inventory, int Target, int CrossWindow, double Share, int Gap, long Missing) repeatPlanInput;
+    private (string Key, long Revision, long Inventory, int Target, int CrossWindow, double Share, int Gap, long Missing) lastRepeatPlan;
     private long adaptiveInventoryRevision;
     private RecordingCatalog sentenceAliasCatalog;
     private long sentenceAliasRevision;
@@ -3143,7 +3143,8 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
     private bool UpdateRepeatPlan(string key)
     {
         var input = (key, repetition.Revision, Inventory: adaptiveInventoryRevision, configuration.SentencePlaysPerMatch,
-            configuration.CrossMatchWindow, configuration.CrossMatchRepeatRatio, configuration.CrossMatchRotationGap);
+            configuration.CrossMatchWindow, configuration.CrossMatchRepeatRatio, configuration.CrossMatchRotationGap,
+            Missing: missingAudio.Revision);
         if (repeatPlanning != null)
         {
             if (!repeatPlanning.IsCompleted)
@@ -3191,6 +3192,8 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         var canRotate = repetition.CanRotate(key, configuration.CrossMatchRotationGap);
         var priorInventoryInput = input;
         priorInventoryInput.Inventory = lastRepeatPlan.Inventory;
+        priorInventoryInput.Missing = lastRepeatPlan.Missing;
+        var missing = missingAudio.PendingPositions(key);
         var pendingRotations = canRotate ? null : priorInventoryInput == lastRepeatPlan
             ? repeatBacklog.RotatePositions(key) : new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         repeatPlanInput = input;
@@ -3199,8 +3202,8 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         repeatPlanning = Task.Run(() =>
         {
             var reviews = new List<RotationReview>();
-            var plan = recorded.PlanCurrent(catalog, target)
-                .Concat(catalog.SentenceRotations(recorded, target, share, reviews, pendingRotations)).ToArray();
+            var plan = recorded.PlanCurrent(catalog, target).Where(item => !missing.Contains(item.Position))
+                .Concat(catalog.SentenceRotations(recorded, target, share, reviews, pendingRotations, missing)).ToArray();
             return (plan, reviews);
         }, cancellation);
         return false;

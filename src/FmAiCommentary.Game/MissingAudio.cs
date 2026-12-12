@@ -12,6 +12,10 @@ internal sealed class MissingAudio
     private readonly Dictionary<(string Voice, string Position), MissingRecording> entries = new();
 
     internal IReadOnlyCollection<MissingRecording> Entries => entries.Values;
+    internal long Revision { get; private set; }
+
+    internal HashSet<string> PendingPositions(string voiceKey) => entries.Keys
+        .Where(key => key.Voice == voiceKey).Select(key => key.Position).ToHashSet(StringComparer.OrdinalIgnoreCase);
 
     internal static CalloutRole? CalloutFor(CommentaryCue cue)
     {
@@ -49,7 +53,9 @@ internal sealed class MissingAudio
         if (!entries.TryGetValue(key, out var entry)) return false;
         if (entry.Callout is { } role && (recording == null ||
             new RecordingSelection(recording, position) { Scene = entry.Scene }.Subject != role)) return false;
-        return entries.Remove(key);
+        entries.Remove(key);
+        Revision++;
+        return true;
     }
 
     internal static bool UsesExistingRecordingOnly(string position) =>
@@ -81,6 +87,7 @@ internal sealed class MissingAudio
         }
         var scene = callout.HasValue ? cue.RecordingScene ?? cue.Scene : cue.Scene;
         entries.Add(key, new MissingRecording(voiceKey, scene, position, 1, hasFallback, matchId, callout));
+        Revision++;
         if (callout.HasValue) diagnostics?.Register(now, cue, position, callout.Value, true);
         return true;
     }

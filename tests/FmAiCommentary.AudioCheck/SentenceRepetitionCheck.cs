@@ -263,6 +263,18 @@ internal static class SentenceRepetitionCheck
             return history;
         }
         var saves = Heard(dual);
+        var lastOld = new Recording("last-old", audio, text: dual.Text);
+        var sameBody = new RecordingCatalog(new Random(0));
+        sameBody.Add(scene, lastOld, position);
+        sameBody.Add(scene, dual, position);
+        var lastOldHistory = Heard(dual, lastOld);
+        foreach (var inventory in new[] { sameBody, catalog })
+            if (inventory.SentenceRotations(lastOldHistory, 2, 1).SingleOrDefault().Retired != dual.Name)
+                throw new InvalidDataException("A last-heard old copy, even if removed, cannot hide the same keeper body.");
+        var changed = new RecordingCatalog(new Random(0));
+        changed.Add(scene, new Recording(lastOld.Name, audio, text: "另一种说法。"), position);
+        if (changed.SentenceRotations(lastOldHistory, 2, 1).Any())
+            throw new InvalidDataException("A reused file name cannot retire a different body.");
         var legacy = new RecordingCatalog(new Random(0));
         legacy.Add(scene, old, position);
         legacy.Add(scene, new Recording("other", audio, text: "精彩！"), position);
@@ -285,6 +297,50 @@ internal static class SentenceRepetitionCheck
         pending.Add(position);
         if (!catalog.SentenceRotations(saves, 2, 1, pendingOnly: pending).Any())
             throw new InvalidDataException("Finish an already pending position during the gap.");
+        var missing = new MissingAudio();
+        var first = new CommentaryCue(scene, "EventGoalkeeperTippedWide", 100, 1, position, true)
+            { Actor = new CalloutActor(1, "Home", CalloutRole.Keeper, 1, "EventGoalkeeperTippedWide") };
+        missing.Record("voice", first);
+        var retry = new AdaptiveDraftRetries();
+        retry.Result(AdaptiveDraftTask.Missing(missing.Next("voice").Value), 0, 0, 1);
+        if (missing.Next("voice", eligible: entry => retry.Allows(AdaptiveDraftTask.Missing(entry), 1)) != null)
+            throw new InvalidDataException("The first body must still be waiting to retry.");
+        var waiting = new RecordingCatalog(new Random(0));
+        waiting.Add(scene, old, position);
+        waiting.Add(CommentaryScene.ShortPass, dual, "shortpass");
+        var combined = new PlaybackRepetition();
+        for (var i = 0; i < 6; i++)
+        {
+            combined.BeginMatch();
+            combined.Played(new RecordingSelection(old, position), scene);
+            combined.Played(new RecordingSelection(dual, "shortpass"), CommentaryScene.ShortPass);
+        }
+        reviews.Clear();
+        var before = missing.Revision;
+        var blocked = missing.PendingPositions("voice");
+        var plan = waiting.SentenceRotations(combined, 2, 1, reviews, missing: blocked).ToArray();
+        if (plan.Length != 1 || plan.Single().Position != "shortpass" ||
+            reviews.Single(item => item.Position == position).Reason != "先补首次缺口")
+            throw new InvalidDataException("A renewal must not bypass a waiting first request or stall another position.");
+        var backlog = new RepeatBacklog();
+        var drafts = new AdaptiveBatchDrafts();
+        var queued = AdaptiveBatchTarget.From(waiting.SentenceRotations(combined, 2, 1).Single(item => item.Position == position));
+        drafts.Add(queued, new[] { new BaseVoiceLine(scene, "门前救险！", position, "自然。") });
+        backlog.Replace("voice", plan);
+        drafts.Retain(plan);
+        if (drafts.Has(queued) || backlog.Next("voice")?.Position != "shortpass" ||
+            drafts.Plan(backlog.Pending("voice"), retry, "voice", 1).Single().Target.Position != "shortpass")
+            throw new InvalidDataException("Queued or batched renewals must not bypass the first repair.");
+        var published = new Recording("ready", audio, text: "门前救险！", originalText: "{球员}门前救险！");
+        if (waiting.SentenceRotations(combined, 2, 1, missing: missing.PendingPositions("other")).Count() != 2 ||
+            !missing.Complete("voice", position, published) || missing.Revision == before ||
+            !blocked.Contains(position) || missing.PendingPositions("voice").Contains(position))
+            throw new InvalidDataException("Pending repairs must invalidate the plan and stay scoped to one voice.");
+        waiting.Add(scene, published, position);
+        reviews.Clear();
+        if (waiting.SentenceRotations(combined, 2, 1, reviews, missing: missing.PendingPositions("voice")).Single().Position != "shortpass" ||
+            reviews.Single(item => item.Position == position).Reason != "另有可轮换正文")
+            throw new InvalidDataException("Recheck the new first body before renewing the old one.");
         var cue = new CommentaryCue(scene, "EventGoalkeeperTippedWide", 500, 1);
         saves.RegisterUnserved(cue, position, catalog.SentenceKeys(position, scene, CalloutRole.Keeper), scene, CalloutRole.Keeper);
         reviews.Clear();

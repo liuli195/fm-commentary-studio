@@ -9,7 +9,8 @@ internal readonly record struct RepetitionPlay(string Position, string Statement
     string Sentence = null);
 internal readonly record struct RepetitionPlanItem(CommentaryScene Scene, string Position, int Remaining,
     double AverageRepeats, bool Rotation = false, string Retired = null, string SupersededStarter = null);
-internal readonly record struct RotationCandidate(CommentaryScene Scene, string Position, string RepeatedStatement, double Share);
+internal readonly record struct RotationCandidate(CommentaryScene Scene, string Position, string RepeatedStatement, double Share,
+    string Sentence);
 internal sealed record RepetitionDemand(CommentaryScene Scene, int Count, string[] Inventory, CalloutRole? Role = null);
 internal sealed record RepetitionState(long FinishedTotal, RepetitionPlay[][] Matches,
     Dictionary<string, long> RotationMatches,
@@ -79,8 +80,8 @@ internal sealed class PlaybackRepetition
             sentenceAliases[statement] = sentence;
     }
 
-    private string SentenceOf(RepetitionPlay play) => play.Sentence ??
-        sentenceAliases.GetValueOrDefault(play.Statement) ?? "legacy:" + play.Statement;
+    private string KnownSentence(RepetitionPlay play) => play.Sentence ?? sentenceAliases.GetValueOrDefault(play.Statement);
+    private string SentenceOf(RepetitionPlay play) => KnownSentence(play) ?? "legacy:" + play.Statement;
 
     internal int SentenceCount(SpokenLine speech) => SentenceCount(speech.Full);
 
@@ -206,7 +207,7 @@ internal sealed class PlaybackRepetition
             .Select(group => (Play: group.Last(), Share: (double)group.Count() / matches.Length))
             .Where(candidate => candidate.Share >= minimumShare)
             .Select(candidate => new RotationCandidate(candidate.Play.Scene, candidate.Play.Position,
-                candidate.Play.Statement, candidate.Share))
+                candidate.Play.Statement, candidate.Share, KnownSentence(candidate.Play)))
             .ToArray();
     }
 

@@ -260,14 +260,14 @@ internal sealed class RecordingCatalog
     }
 
     internal IEnumerable<RepetitionPlanItem> SentenceRotations(PlaybackRepetition repetition, int limit, double share,
-        List<RotationReview> reviews = null, HashSet<string> pendingOnly = null)
+        List<RotationReview> reviews = null, HashSet<string> pendingOnly = null, HashSet<string> missing = null)
     {
         foreach (var group in repetition.SentenceRotations(share).GroupBy(item => item.Position, StringComparer.OrdinalIgnoreCase))
         {
             byPosition.TryGetValue(group.Key, out var pool);
-            var (candidate, clip) = group.Select(item => (Candidate: item,
-                    Clip: pool?.Find(recording => recording.Name == item.RepeatedStatement && !IsStandby(pool, recording))))
-                .Where(item => item.Clip != null)
+            var (candidate, clip) = group.SelectMany(item => pool?.Where(recording =>
+                    (item.Sentence != null ? recording.SpeechKey == item.Sentence : recording.Name == item.RepeatedStatement) &&
+                    !IsStandby(pool, recording)) ?? Enumerable.Empty<Recording>(), (item, recording) => (Candidate: item, Clip: recording))
                 .OrderByDescending(item => new RecordingSelection(item.Clip, group.Key) { Scene = item.Candidate.Scene }.Subject.HasValue)
                 .FirstOrDefault();
             if (clip == null) candidate = group.First();
@@ -275,11 +275,12 @@ internal sealed class RecordingCatalog
             var keys = SentenceKeys(candidate.Position, candidate.Scene, role).ToArray();
             var window = repetition.CrossMatchWindow;
             var skip = clip == null ? "原录音已退出候选" :
+                missing?.Contains(group.Key) == true ? "先补首次缺口" :
                 repetition.CurrentAdditionsNeeded(group.Key, this, limit) > 0 ? "先补单场缺口" :
                 keys.Any(key => key != clip.SpeechKey &&
                     (double)repetition.SentenceExposure(new SpokenLine(key)) / window < share) ? "另有可轮换正文" :
                 pendingOnly != null && !pendingOnly.Contains(group.Key) ? "换新间隔未到" : null;
-            reviews?.Add(new RotationReview(group.Key, ReplayRecordingIdentity.For(candidate.RepeatedStatement),
+            reviews?.Add(new RotationReview(group.Key, ReplayRecordingIdentity.For(clip?.Name ?? candidate.RepeatedStatement),
                 (int)Math.Round(candidate.Share * window), window, keys.Length, skip ?? "计划换新"));
             if (skip != null) continue;
             yield return new RepetitionPlanItem(candidate.Scene, candidate.Position, 1, 0, Rotation: true,
