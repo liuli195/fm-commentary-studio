@@ -226,7 +226,7 @@ internal static class MatchLogReplayCheck
 
     private static async Task CheckCalloutPreference(PlaybackLog writer, string target)
     {
-        foreach (var role in new[] { "Shooter", "Keeper", "JoinFailure", null })
+        foreach (var role in new[] { "Shooter", "Keeper", "JoinFailure", "Legacy", null })
         {
             var match = Guid.NewGuid();
             writer.EnqueueEvidence(match, 0, "match-start", new { selectionSeed = 11, openingObserved = true });
@@ -236,14 +236,20 @@ internal static class MatchLogReplayCheck
                 id = 1,
                 inventory = new RecordingReplayInventory(false, new[]
                 {
-                    new RecordingReplayClip("woodwork/post", "old", "门柱！", false, null, 1, "old"),
+                    new RecordingReplayClip("woodwork/post", "other", "击中立柱！", true, null, 1, "other", "{球员}击中立柱！"),
                     new RecordingReplayClip("woodwork/post", "new", "打中门柱！", true, null, 1, "new", "{球员}打中门柱！"),
+                    new RecordingReplayClip("woodwork/post", "old", "门柱！", false, null, 1, "old"),
                 }, Array.Empty<string>(), new(), Array.Empty<string>(), new()),
             });
             writer.EnqueueEvidence(match, 0, "selection-history", new
             {
                 history = new PlaybackRepetition().Export(),
-                current = new[] { new RepetitionPlay("woodwork/post", "new", true, Sentence: "text:打中门柱") },
+                current = role == "Legacy" ? Array.Empty<RepetitionPlay>() : new[]
+                {
+                    new RepetitionPlay("woodwork/post", "new", true, Sentence: "text:打中门柱"),
+                    new RepetitionPlay("woodwork/post", "other", true, Sentence: "text:击中立柱"),
+                    new RepetitionPlay("woodwork/post", "other", true, Sentence: "text:击中立柱"),
+                },
             });
             var frame = new MatchSnapshot(370, 0, 0, MatchMode.Highlights,
                 new[] { new MatchSignal(3, 370, "EventShotHitsPost", team: "Away", playerId: 42) });
@@ -252,11 +258,11 @@ internal static class MatchLogReplayCheck
             if (role != null)
                 writer.EnqueueEvidence(match, 3, "callout", new { cue = 3L, signal = 3, clock = 370,
                     source = "EventShotHitsPost", scene = "Woodwork", id = 42,
-                    role = role == "JoinFailure" ? "Shooter" : role, selected = role != "JoinFailure",
-                    eligibleRole = role == "JoinFailure" ? "Shooter" : null });
+                    role = role is "JoinFailure" or "Legacy" ? "Shooter" : role, selected = role != "JoinFailure",
+                    eligibleRole = role switch { "JoinFailure" => "Shooter", "Legacy" => null, _ => role } });
             writer.FinishMatch(match, 10, complete: true, reason: "测试完成");
             var playback = MatchLogReplay.Read(await writer.ExportAsync(target)).Run(match).Playback;
-            if (playback.Single(item => item.Kind == "开播").Text != (role is "Shooter" or "JoinFailure" ? "打中门柱！" : "门柱！"))
+            if (playback.Single(item => item.Kind == "开播").Text != (role is "Shooter" or "JoinFailure" or "Legacy" ? "打中门柱！" : "门柱！"))
                 throw new InvalidDataException("Replay must prefer a reusable body only for the recorded eligible role: " + role);
         }
     }

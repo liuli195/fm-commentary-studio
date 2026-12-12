@@ -548,8 +548,7 @@ internal sealed class MatchLogRuleRunner
             item.Data.Int("clock") == cue.Clock && item.Data.String("source") == cue.Source &&
             item.Data.String("scene") == cue.Scene.ToString());
         Predicate<RecordingSelection> prefer = null;
-        var eligibleRole = choice?.Data.String("eligibleRole") ??
-            (choice?.Data.Bool("selected") == true ? choice.Data.String("role") : null);
+        var eligibleRole = choice?.Data.String("eligibleRole");
         if (frame.Mode != MatchMode.Replay && Enum.TryParse<CalloutRole>(eligibleRole, out var role))
             prefer = body => body.Subject == role;
         var selection = repetition.Reserve(recent, catalog, cue, second, limit, out var rejected, out _, prefer);

@@ -278,13 +278,10 @@ internal sealed class RecordingCatalog
     internal RecordingSelection Reserve(CommentaryCue cue, SpokenLine? excludedSpeech = null,
         Predicate<RecordingSelection> prefer = null)
     {
-        Predicate<Recording> allowed = excludedSpeech.HasValue || cue.FailedRecordings != null
-            ? candidate => candidate.SpeechKey != excludedSpeech?.Full && cue.FailedRecordings?.Contains(candidate.Name) != true
-            : null;
         foreach (var position in CandidatePositions(cue))
         {
             var scene = ActualRecordingScene(cue, position);
-            if (Choose(position, scene, allowed, prefer) is { } clip)
+            if (Choose(position, scene, cue.FailedRecordings, excludedSpeech, prefer) is { } clip)
                 return new RecordingSelection(clip, position) { Scene = scene };
         }
         return null;
@@ -329,20 +326,20 @@ internal sealed class RecordingCatalog
     internal Recording Select(CommentaryScene scene, string position = null) =>
         Select(new CommentaryCue(scene, "", 0, 0, position));
 
-    private Recording Choose(string selectedPosition, CommentaryScene scene, Predicate<Recording> available,
-        Predicate<RecordingSelection> prefer)
+    private Recording Choose(string selectedPosition, CommentaryScene scene, HashSet<string> failed,
+        SpokenLine? excludedSpeech, Predicate<RecordingSelection> prefer)
     {
         if (!byPosition.TryGetValue(selectedPosition, out var pool) || pool.Count == 0)
             return null;
-        var recordings = pool;
+        var recordings = failed == null ? pool : pool.FindAll(clip => !failed.Contains(clip.Name));
         if (pool.Exists(clip => clip.SupersededStarter != null))
         {
             var ordinary = recordings.FindAll(clip => !IsStandby(pool, clip));
             if (ordinary.Count > 0)
                 recordings = ordinary;
         }
-        if (available != null)
-            recordings = recordings.FindAll(available);
+        if (excludedSpeech is { } excluded)
+            recordings = recordings.FindAll(clip => clip.SpeechKey != excluded.Full);
         if (recordings.Count == 0)
             return null;
         if (prefer != null)

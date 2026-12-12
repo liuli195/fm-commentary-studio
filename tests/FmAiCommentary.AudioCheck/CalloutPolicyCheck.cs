@@ -31,6 +31,7 @@ internal static class CalloutPolicyCheck
         CheckShootout();
         CheckInterval();
         CheckSavePreference();
+        CheckSaveRetry();
         foreach (var participants in new[] { new[] { 1, 3 }, new[] { 1, 2 }, new[] { 99 }, new[] { 3 }, Array.Empty<int>() })
         {
             var id = MatchPlayer.EventPlayerId("Home", participants, Roster);
@@ -123,6 +124,38 @@ internal static class CalloutPolicyCheck
         var specific = new Recording("specific", null, text: "稳稳拿住。");
         catalog.Add(cue.Scene, specific, cue.AudioPosition);
         if (Pick(12) != specific) throw new InvalidDataException("A shared callout displaced the specific save result.");
+    }
+
+    private static void CheckSaveRetry()
+    {
+        var cue = Play(Signal("EventGoalkeeperHeld"));
+        var catalog = new RecordingCatalog(new Random(1), shareStarterRecordings: true);
+        var old = new Recording("starter", null, text: "门将稳稳抱住。");
+        var replacement = new Recording("new", null, adaptive: true, supersededStarter: old.Name,
+            text: "接住了！", originalText: "{球员}接住了！");
+        const string position = RecordingCatalog.GeneralSavePosition;
+        catalog.Add(CommentaryScene.ShotSaved, old, position);
+        catalog.Add(CommentaryScene.ShotSaved, replacement, position);
+        var recent = new RecentCommentary();
+        var repetition = new PlaybackRepetition();
+        Recording Pick() => repetition.Reserve(recent, catalog, cue, 1, 2, out _, out _,
+            body => body.Subject == CalloutRole.Keeper)?.Clip;
+        if (Pick() != replacement) throw new InvalidDataException("A standby starter displaced a ready replacement.");
+        cue.FailedRecordings = new() { replacement.Name };
+        if (!catalog.HasRetryRecording(cue) || Pick() != old)
+            throw new InvalidDataException("A failed callout replacement left a usable standby silent.");
+        recent.MarkStarted(new RecordingSelection(old, position));
+        if (Pick() != null) throw new InvalidDataException("Retry repeated the adjacent standby.");
+        recent.Clear();
+        var ordinary = new Recording("other", null, text: "稳稳接住。");
+        catalog.Add(CommentaryScene.ShotSaved, ordinary, position);
+        recent.MarkStarted(new RecordingSelection(ordinary, position));
+        if (Pick() != null) throw new InvalidDataException("An adjacent repeat alone activated the standby.");
+        cue.FailedRecordings.Add(ordinary.Name);
+        if (Pick() != old) throw new InvalidDataException("The last available starter was not recovered.");
+        cue.FailedRecordings.Add(old.Name);
+        if (catalog.HasRetryRecording(cue) || Pick() != null)
+            throw new InvalidDataException("A failed standby was retried.");
     }
 
     private static void CheckGoals()
