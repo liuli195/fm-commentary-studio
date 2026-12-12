@@ -93,6 +93,7 @@ internal sealed class DoubaoSpeechClient
         if (allowDispatch != null && !allowDispatch(usage.Characters))
             throw new OperationCanceledException("本场流式配音额度不足。");
         var dispatched = false;
+        using var pendingResult = MatchDiagnostics.Current?.TrackRequest();
         var result = "异常中止";
         string diagnostic = null;
         int? responseStatus = null;
@@ -104,6 +105,14 @@ internal sealed class DoubaoSpeechClient
                 ? HttpCompletionOption.ResponseHeadersRead : HttpCompletionOption.ResponseContentRead, cancellation);
             dispatched = true;
             recordDispatch?.Invoke();
+            if (MatchDiagnostics.Current is { } job)
+            {
+                job.Settings = settings.Version;
+                job.Request(requestId, job.SpeechOwner ?? matchId, usage.Purpose.ToString(), Model,
+                    instruction == null ? Array.Empty<string>() : new[] { instruction },
+                    new { profile.Voice, delivery.Speed, delivery.Volume, language = "zh", format = "pcm", sampleRate = SampleRate, subtitle = false },
+                    usage.Characters, text);
+            }
             onDispatch?.Invoke(usage);
             reportUsage?.Invoke(usage);
             using var response = await pending.ConfigureAwait(false);
@@ -158,6 +167,7 @@ internal sealed class DoubaoSpeechClient
                 if (diagnostic == null && responseStatus.HasValue && result is not ("已收到完整音频" or "已取消"))
                     diagnostic = $"状态 {responseStatus}" + responseLog;
                 reportUsage?.Invoke(usage with { Result = result, Diagnostic = diagnostic, ResponseStatus = responseStatus });
+                MatchDiagnostics.Current?.Result(requestId, result);
             }
         }
     }

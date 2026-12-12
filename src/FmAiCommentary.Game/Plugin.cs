@@ -79,6 +79,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
     private BaseVoiceLine? adaptiveDraft;
     private PreparedAdaptiveAudio adaptivePrepared;
     private MissingRecording adaptiveRequest;
+    private MatchDiagnostics adaptiveDiagnostics;
     private bool adaptiveIsRepeat;
     private bool adaptiveIsRotation;
     private string adaptiveRetired;
@@ -1254,6 +1255,8 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         reportedFixture = null;
         diagnosticFrame = null;
         playbackTimeline.NextMatch();
+        adaptiveWriter.Prompts.Attach(null, 0);
+        diagnostics = null;
         evidenceCatalogs.Clear();
         evidenceConfiguration = null;
         evidenceMatchStarted = false;
@@ -1314,8 +1317,9 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
     private void ObservePlayback(MatchSnapshot snapshot, float now, bool keepTacticalTiming = true, bool nativeFrame = false)
     {
         diagnosticFrame = snapshot;
-        playerCallouts.Observe(snapshot, roster, ReadTacticalVoice(), usageLedger.MatchForFixture(voiceLock.MatchId), calloutCareer);
         CaptureReplayInputs(snapshot, now, keepTacticalTiming, nativeFrame);
+        playerCallouts.Observe(snapshot, roster, ReadTacticalVoice(), usageLedger.MatchForFixture(voiceLock.MatchId),
+            calloutCareer, diagnostics, now);
         var statisticsRevision = tactics.CurrentStatisticsRevision(snapshot);
         if (!keepTacticalTiming || snapshot.Mode == MatchMode.Replay)
             tacticalPreparation.ForgetHighlight("进入回放或失去正常播放时机");
@@ -1444,7 +1448,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
                 async (writingCue, topic, token, explainCancellation, finishSentRequest) =>
                 {
                     var diagnosticMatch = writingCue.DiagnosticMatch ?? playbackTimeline.Match;
-                    using var activity = playbackLog.TrackMatchActivity(diagnosticMatch);
+                    using var activity = diagnostics?.Begin(now, writingCue.DiagnosticId);
                     var elapsed = System.Diagnostics.Stopwatch.StartNew();
                     if (topic is { } item)
                         Record($"智能解说写词：精彩镜头，事件 {item.Cue.SignalIndex}，比赛时刻 {item.Cue.Clock}");
@@ -1461,7 +1465,8 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
                         token, configuration.CommentaryStyle, topic, limit,
                         matchDate.Date, materials, explainCancellation, finishSentRequest, configuration.MatchBackgroundMaxCharacters,
                         (facts, context) => playbackLog.EnqueueEvidence(diagnosticMatch,
-                            now, "writing-input", new { cue = writingCue.DiagnosticId, facts, context }),
+                            now, "writing-input", new { cue = writingCue.DiagnosticId, originalCue = topic?.Cue.DiagnosticId,
+                                previous = topic?.OriginalText, facts, context }),
                         (text, reason) =>
                         {
                             ReportLength(text, reason);
@@ -1492,6 +1497,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
 
         var capture = configuration?.CaptureLiveSpeech == true && tacticalTraceCount < 4;
         var budget = tacticalBudget;
+        using var activity = diagnostics?.Begin(now, cue.DiagnosticId);
         var audio = new LiveSpeechAudio(speech, voice, cue, line, capture,
             characters => ReserveTacticalSpeech(budget, line.Speech, characters),
             onUndispatched: characters => tacticalPreparation.ReleaseUnsentSpeech(line.Speech, budget, characters),
@@ -2080,7 +2086,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         if (mode != MatchMode.Replay && cue.Actor != null && voiceLock.ActiveVoiceKey is { } key &&
             (key != repairedMatchVoiceKey || !repairedMatchPositions.Contains(MissingAudio.Position(cue))) &&
             missingAudio.RecordCallout(key, cue, voiceLock.ForMatch(requestedVoiceSignature),
-                usageLedger.MatchForFixture(voiceLock.MatchId)))
+                usageLedger.MatchForFixture(voiceLock.MatchId), diagnostics, now))
             Record($"已登记点名正文补录：{cue.Scene}，{MissingAudio.Position(cue)}");
         if (shortagePosition != null)
         {
@@ -2111,10 +2117,14 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
 
         var name = recording.Name;
         var decision = new CalloutDecision(default, cue.Actor, null, "非点名事件或未确认场次");
+        PromptSettings settings = null;
         if (cue.Actor != null && mode != MatchMode.Replay && usageLedger.MatchForFixture(voiceLock.MatchId) is Guid owner)
+        {
+            settings = adaptiveWriter.Prompts.Read();
             decision = calloutPolicy.Choose(owner, cue, selection, roster,
                 player => playerCallouts.Ready(player, owner, ReadTacticalVoice()),
-                adaptiveWriter.Prompts.Read().球员点名, Time.realtimeSinceStartupAsDouble);
+                settings.球员点名, Time.realtimeSinceStartupAsDouble);
+        }
         var playback = new FixedPlayback(selection, decision);
         var clip = PrepareClip(playback.Audio, out var error);
         if (clip == null && playback.NameSample.HasValue)
@@ -2122,6 +2132,8 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
             playback = new FixedPlayback(selection, decision with { Name = null, Reason = error });
             clip = PrepareClip(playback.Audio, out error);
         }
+        if (mode != MatchMode.Replay)
+            diagnostics?.Decision(now, cue, playback.Decision, selection, roster, settings);
         if (clip == null)
         {
             NoteRecordingPlayback(cue, now, "开播失败", error, selection);
@@ -2693,7 +2705,8 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
             (requestedVoiceSignature == null ? null : BaseVoiceCache.VoiceKey(requestedVoiceSignature));
         if (voice == repairedMatchVoiceKey && repairedMatchPositions.Contains(MissingAudio.Position(cue)))
             return;
-        if (missingAudio.Record(voice, cue, fallback, usageLedger.MatchForFixture(ReadFixtureId(out _))))
+        if (missingAudio.Record(voice, cue, fallback, usageLedger.MatchForFixture(ReadFixtureId(out _)),
+            diagnostics: diagnostics, now: Time.unscaledTime))
         {
             var position = MissingAudio.Position(cue);
             var reason = fallback ? "本次可用通用录音" : "本次缺少适用录音";
@@ -2742,6 +2755,10 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
                     failure = error;
                 }
             }
+            if (canceled || failure != null || finishedAudio == null)
+                adaptiveDiagnostics?.Repair(now, adaptiveRequest.Position, canceled ? "取消" : "失败",
+                    failure: (failure as VoiceServiceException)?.Failure.ToString() ?? failure?.GetType().Name ?? "无可用录音");
+            adaptiveDiagnostics = null;
             adaptiveJob = null;
             adaptiveJobStop?.Dispose();
             adaptiveJobStop = null;
@@ -2853,8 +2870,13 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
                 adaptiveIsRotation, retired, adaptiveSupersededStarter)) : null;
         var writingLabel = adaptiveIsRepeat ? "补足批量尾项的单条写词" : "急用单条写词";
         adaptiveDraftKey = draftKey;
+        var trace = adaptiveDiagnostics = request.MatchId.HasValue &&
+            request.MatchId == usageLedger.MatchForFixture(voiceLock.MatchId) ? diagnostics : null;
+        var original = trace?.RepairCue(request.Position);
+        trace?.Repair(now, request.Position, "开始");
         adaptiveJob = Task.Run(async () =>
         {
+            using var activity = trace?.Begin(now, original, position: request.Position);
             try
             {
                 if (prepared == null)
@@ -3038,7 +3060,9 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
                 repetition.MarkRotated(adaptiveRequest.VoiceKey);
             SaveRepetition();
         }
-        missingAudio.Complete(adaptiveRequest.VoiceKey, adaptiveRequest.Position, recording);
+        var filled = missingAudio.Complete(adaptiveRequest.VoiceKey, adaptiveRequest.Position, recording);
+        adaptiveDiagnostics?.Repair(Time.unscaledTime, adaptiveRequest.Position, filled ? "完成" : "失败", recording,
+            filled ? null : "点名正文缺口仍存在");
         Record($"{(adaptiveIsRotation ? "换新" : "补录")}已就绪：{line.Scene}，{line.Position}");
         return true;
     }
@@ -3281,6 +3305,8 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
     {
         var now = time ?? Time.unscaledTime;
         var line = playbackTimeline.Note(cue, now, DateTimeOffset.UtcNow, action, detail);
+        if (action == "未播放" && cue.DiagnosticMatch == diagnostics?.Match)
+            diagnostics?.Skipped(now, cue, roster, detail);
         playbackLog.EnqueueMatchText(cue.DiagnosticMatch ?? playbackTimeline.Match, line);
         RecordCueEvidence(cue, now, action, detail);
     }

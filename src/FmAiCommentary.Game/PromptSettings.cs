@@ -68,10 +68,37 @@ internal sealed class PromptSettingsFile
     private static readonly JsonElement Template = JsonSerializer.SerializeToElement(PromptSettings.Defaults);
     private readonly object gate = new();
     private string lastContents;
+    private MatchDiagnostics diagnostics;
+    private double attachedAt;
+    private readonly System.Diagnostics.Stopwatch elapsed = new();
+    private string failure;
+
+    internal void Attach(MatchDiagnostics next, double now)
+    {
+        lock (gate)
+        {
+            if (diagnostics == next) return;
+            diagnostics = next;
+            attachedAt = now;
+            elapsed.Restart();
+            RecordSettings("加载", failure);
+        }
+    }
+
+    private void RecordSettings(string action, string error)
+    {
+        failure = error;
+        diagnostics?.Add(attachedAt + elapsed.Elapsed.TotalSeconds, "callout-settings", new
+        {
+            action, version = current.Version, fallback = error != null, error,
+            interval = current.球员点名.间隔秒数, exceptions = current.球员点名.关键事件例外,
+        });
+    }
 
     internal PromptSettings ForTask(string task, PromptSettings snapshot = null)
     {
         var settings = snapshot ?? Read();
+        if (MatchDiagnostics.Current is { } job) job.Settings = settings.Version;
         report?.Invoke($"提示词版本：{task}，{settings.Version}");
         return settings;
     }
@@ -96,17 +123,22 @@ internal sealed class PromptSettingsFile
                 if (!new VoiceDelivery(Volume: callout.音量).IsValid) throw new InvalidDataException("球员点名.音量");
                 if (!double.IsFinite(callout.间隔秒数) || callout.间隔秒数 < 0) throw new InvalidDataException("球员点名.间隔秒数");
                 current = next;
+                RecordSettings("生效", null);
             }
             catch (JsonException error)
             {
+                RecordSettings("回退", $"格式错误，第 {error.LineNumber + 1} 行，第 {error.BytePositionInLine + 1} 字节");
                 report?.Invoke($"prompts.json 第 {error.LineNumber + 1} 行，第 {error.BytePositionInLine + 1} 字节 {error.Path} 格式错误，沿用上一版有效提示词。");
             }
             catch (InvalidDataException error)
             {
+                RecordSettings("回退", "提示词设置无效");
                 report?.Invoke($"prompts.json {error.Message} 无效，沿用上一版有效提示词。");
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException)
             {
+                lastContents = null;
+                RecordSettings("回退", "无法读取提示词");
                 report?.Invoke("prompts.json 暂时无法读取，沿用上一版有效提示词。");
             }
             return current;

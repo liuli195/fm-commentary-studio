@@ -9,6 +9,7 @@ internal static class MatchLogDiagnosisCheck
 {
     internal static async Task Run()
     {
+        await CalloutDiagnosticCheck.Run();
         var folder = Directory.CreateTempSubdirectory("fm-log-diagnosis-");
         try
         {

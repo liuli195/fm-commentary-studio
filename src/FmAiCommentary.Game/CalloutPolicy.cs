@@ -14,7 +14,8 @@ internal readonly record struct CalloutActor(int Id, string Team, CalloutRole Ro
         return new(signal.PlayerId, signal.Team, role, signal.Index, signal.Code);
     }
 }
-internal readonly record struct CalloutDecision(Guid Match, CalloutActor? Actor, Recording Name, string Reason);
+internal readonly record struct CalloutDecision(Guid Match, CalloutActor? Actor, Recording Name, string Reason,
+    double? SinceLast = null, bool Bypass = false);
 
 internal sealed class CalloutPolicy
 {
@@ -55,8 +56,10 @@ internal sealed class CalloutPolicy
         var exception = settings.关键事件例外 && (MatchCommentary.IsScoredGoal(cue.Scene) ||
             cue.Scene == CommentaryScene.GreatSave || MatchSignal.IsPenaltySave(actor.Code) ||
             actor.Code is "EventGreatSaveTippedWide" or "EventClearedOffLine" or "EventBlockedOnLine");
-        if (!exception && heard.TryGetValue(actor.Id, out var last) && now < last + settings.间隔秒数)
-            return new(match, actor, null, "该球员点名间隔未到");
-        return new(match, actor, clip, null);
+        var previous = heard.TryGetValue(actor.Id, out var last);
+        var within = previous && now < last + settings.间隔秒数;
+        if (!exception && within)
+            return new(match, actor, null, "该球员点名间隔未到", now - last);
+        return new(match, actor, clip, null, previous ? now - last : null, within);
     }
 }

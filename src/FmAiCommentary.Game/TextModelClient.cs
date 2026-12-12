@@ -120,6 +120,17 @@ internal sealed class TextModelClient
             var reasoningField = apply ? SetReasoning(choice.Model, choice.ApiType, choice.ReasoningEffort, (name, value) => body[name] = value, report) : null;
             request.Content = new StringContent(JsonSerializer.Serialize(body), Encoding.UTF8, "application/json");
             var tracking = beginUsage?.Invoke(explicitMatch, choice.Model, usageMatch);
+            if (tracking != null && MatchDiagnostics.Current is { } job)
+            {
+                var dispatch = tracking;
+                tracking = dispatch with { Sent = () =>
+                {
+                    var finish = dispatch.Sent();
+                    job.Request(dispatch.Id, dispatch.MatchId, "写词", choice.Model, messages,
+                        new { api = choice.ApiType, options = body.Where(p => p.Key is not ("messages" or "input")).ToDictionary(p => p.Key, p => p.Value) });
+                    return finish;
+                }};
+            }
             if (!explicitMatch && tracking != null)
             {
                 usageMatch = tracking.MatchId;

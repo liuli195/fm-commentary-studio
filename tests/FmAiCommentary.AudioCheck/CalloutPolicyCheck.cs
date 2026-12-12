@@ -192,6 +192,9 @@ internal static class CalloutPolicyCheck
         foreach (var exempt in new[] { goal, save, tipped, Play(Signal("EventSavesPenalty")), Play(Signal("EventClearedOffLine")),
                      Play(Signal("EventBlockedOnLine")) })
         {
+            if (Try(exempt, 11) is not { Bypass: true, SinceLast: 1 } ||
+                Try(exempt, 17).Bypass || Try(exempt, 11, false).Bypass)
+                throw new InvalidDataException("Only record a bypass when the actual interval would prevent this callout.");
             if (Try(exempt, 11).Name == null || Try(exempt, 11, false).Name != null ||
                 policy.Choose(Match, exempt, Body(CommentaryScene.Run), Roster, _ => Name, settings, 11).Name != null ||
                 policy.Choose(Match, exempt, Body(exempt.Scene), Array.Empty<MatchPlayer>(), _ => Name, settings, 11).Name != null)

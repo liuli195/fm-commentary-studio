@@ -21,10 +21,11 @@ internal sealed class MissingAudio
         return CalloutScript.Role(scene, Position(cue));
     }
 
-    internal bool RecordCallout(string voiceKey, CommentaryCue cue, RecordingCatalog catalog, Guid? matchId)
+    internal bool RecordCallout(string voiceKey, CommentaryCue cue, RecordingCatalog catalog, Guid? matchId,
+        MatchDiagnostics diagnostics = null, double now = 0)
     {
         if (CalloutFor(cue) is not { } role || catalog.HasCallout(cue, role)) return false;
-        return Record(voiceKey, cue, true, matchId, role);
+        return Record(voiceKey, cue, true, matchId, role, diagnostics, now);
     }
 
     internal MissingRecording? Next(string voiceKey, Func<string, bool> allowed = null) => entries.Values
@@ -55,7 +56,7 @@ internal sealed class MissingAudio
     }
 
     internal bool Record(string voiceKey, CommentaryCue cue, bool hasFallback = false, Guid? matchId = null,
-        CalloutRole? callout = null)
+        CalloutRole? callout = null, MatchDiagnostics diagnostics = null, double now = 0)
     {
         if (string.IsNullOrEmpty(voiceKey))
             return false;
@@ -66,6 +67,7 @@ internal sealed class MissingAudio
         var key = (voiceKey, position);
         if (entries.TryGetValue(key, out var existing))
         {
+            if (callout.HasValue) diagnostics?.Register(now, cue, position, callout.Value, !existing.Callout.HasValue);
             entries[key] = existing with { Encounters = existing.Encounters + 1, HasFallback = hasFallback,
                 Callout = existing.Callout ?? callout,
                 MatchId = existing.MatchId == matchId ? matchId : null };
@@ -73,6 +75,7 @@ internal sealed class MissingAudio
         }
         var scene = callout.HasValue ? cue.RecordingScene ?? cue.Scene : cue.Scene;
         entries.Add(key, new MissingRecording(voiceKey, scene, position, 1, hasFallback, matchId, callout));
+        if (callout.HasValue) diagnostics?.Register(now, cue, position, callout.Value, true);
         return true;
     }
 }

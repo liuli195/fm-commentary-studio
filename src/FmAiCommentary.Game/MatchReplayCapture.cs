@@ -10,6 +10,7 @@ public sealed partial class MatchPlaybackProbe
     private readonly Dictionary<RecordingCatalog, int> evidenceCatalogs = new();
     private PluginConfiguration evidenceConfiguration;
     private bool evidenceMatchStarted;
+    private MatchDiagnostics diagnostics;
     private bool evidenceSawOpening;
     private bool evidenceAtFullTime;
     private MatchLogContinuity evidenceContinuity = new();
@@ -146,6 +147,7 @@ public sealed partial class MatchPlaybackProbe
             cue = cue.DiagnosticId, cue.Clock, cue.Source, scene = cue.Scene.ToString(), signal = cue.ReplaySignalIndex,
             line = ReplayRecordingIdentity.For(playback.Body.Clip.Name), nameText = playback.Decision.Name?.Text,
             playback.Seconds, playback.NameSample, playback.BodySample, playback.Audio.SampleRate,
+            script = diagnostics?.RecordingInfo(now, playback.Body.Clip),
         });
     }
 
@@ -167,6 +169,8 @@ public sealed partial class MatchPlaybackProbe
                 selectionSeed, fixture = voiceLock.MatchId, openingObserved = evidenceSawOpening,
                 plugin = Plugin.CurrentVersion, game = reportedGameVersion,
             });
+            diagnostics = new MatchDiagnostics(playbackLog, match);
+            adaptiveWriter.Prompts.Attach(diagnostics, now);
         }
         evidenceAtFullTime |= snapshot.AtFullTime;
         var budget = tacticalBudget?.ReadState();

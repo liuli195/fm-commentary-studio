@@ -13,6 +13,7 @@ internal sealed class Recording
     internal string SpeechKey { get; }
     internal string Text { get; }
     internal string OriginalText { get; }
+    internal RecordedPrompt Prompt { get; init; }
     internal double? Seconds { get; }
     internal string RecentKey { get; }
 

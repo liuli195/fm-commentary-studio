@@ -59,7 +59,8 @@ internal sealed class PlayerCallouts
         signature = null;
     }
 
-    internal void Observe(MatchSnapshot frame, MatchPlayer[] roster, ModelChoice voice, Guid? match, Guid career)
+    internal void Observe(MatchSnapshot frame, MatchPlayer[] roster, ModelChoice voice, Guid? match, Guid career,
+        MatchDiagnostics diagnostics = null, double now = 0)
     {
         if (frame.AtFullTime) { Reset(); return; }
         if (frame.Mode == MatchMode.Replay || match == null) return;
@@ -92,23 +93,39 @@ internal sealed class PlayerCallouts
             if (clips.ContainsKey(key)) continue;
             var stop = new CancellationTokenSource();
             var token = stop.Token;
-            clips.Add(key, (stop, Task.Run(() => Prepare(voice, player, match.Value, career, token))));
+            diagnostics?.Add(now, "name-queued", new { player.Id, player.Side, player.Name, player.NameSource, frame.Clock });
+            clips.Add(key, (stop, Task.Run(() => Prepare(voice, player, match.Value, career, token, diagnostics, now))));
         }
     }
 
-    private async Task<Recording> Prepare(ModelChoice voice, MatchPlayer player, Guid match, Guid career, CancellationToken token)
+    private async Task<Recording> Prepare(ModelChoice voice, MatchPlayer player, Guid match, Guid career, CancellationToken token,
+        MatchDiagnostics diagnostics, double now)
     {
+        using var job = diagnostics?.Begin(now, player: player.Id);
+        var generated = false;
+        void Record(string result, Recording clip = null, string reason = null) =>
+            diagnostics?.Add(job.Now, "name-audio", new
+            {
+                player.Id, player.Name, player.Side, voice.Model, voice.Voice, usageMatch = match,
+                result, reason, seconds = job.Now - now, request = job.LastRequest, audio = diagnostics.RecordingInfo(job.Now, clip),
+            });
         try
         {
             var clip = await cache.PrepareCallout(voice.VoiceSignature, player, career,
-                (line, cancel) => paused ? throw new OperationCanceledException(cancel) :
-                    synthesize(voice, line, cancel, match), token).ConfigureAwait(false);
+                (line, cancel) =>
+                {
+                    if (paused) throw new OperationCanceledException(cancel);
+                    generated = true;
+                    return synthesize(voice, line, cancel, match);
+                }, token).ConfigureAwait(false);
+            Record(generated ? "新录" : "复用", clip);
             report?.Invoke($"球员点名：场次 {match:N}，{player.Id}，{clip.Name}");
             return clip;
         }
-        catch (OperationCanceledException) when (paused || token.IsCancellationRequested) { }
+        catch (OperationCanceledException) when (paused || token.IsCancellationRequested) { Record("取消"); }
         catch (Exception error)
         {
+            Record("失败", reason: (error as VoiceServiceException)?.Failure.ToString() ?? error.GetType().Name);
             report?.Invoke($"球员点名未就绪：场次 {match:N}，{player.Id}，{(error as VoiceServiceException)?.Failure.ToString() ?? error.GetType().Name}");
         }
         return null;

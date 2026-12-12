@@ -273,6 +273,7 @@ internal sealed class UsageLedger
     {
         Entry entry;
         lock (gate) entry = new(Guid.NewGuid(), clock(), explicitMatch ? matchId : RequestMatch, "textSent", null, null, null, model);
+        var diagnostics = MatchDiagnostics.Current;
         return new(entry.Id, () =>
         {
             lock (gate)
@@ -282,6 +283,7 @@ internal sealed class UsageLedger
                 Add(entry);
             }
             Entry completed = null;
+            var pendingResult = diagnostics?.TrackRequest();
             return (input, output, reason, cacheRead, cacheWrite) =>
             {
                 var missingReason = input.HasValue && output.HasValue ? null : reason ?? "服务未返回完整用量";
@@ -293,6 +295,7 @@ internal sealed class UsageLedger
                     var merged = first ? report : MergeTextUsage(completed, report);
                     if (merged == completed) return;
                     Add(completed = merged);
+                    diagnostics?.Result(entry.Id, merged.UsageReason ?? "已返回用量", merged.Input, merged.Output, merged.CacheRead, merged.CacheWrite);
                     if (!first) return;
                 }
                 try
@@ -305,6 +308,7 @@ internal sealed class UsageLedger
                 }
                 finally
                 {
+                    pendingResult?.Dispose();
                     lock (gate)
                         if (--pendingTextCount == 0)
                         {
@@ -336,7 +340,12 @@ internal sealed class UsageLedger
             };
             entry = new(usage.RequestId, clock(), owner, "voice", null, null, usage.Characters, usage.Model);
         }
-        return () => { if (usage.Result == null) Add(entry); };
+        return () =>
+        {
+            if (usage.Result != null) return;
+            Add(entry);
+            if (MatchDiagnostics.Current is { } job) job.SpeechOwner = entry.Match;
+        };
     }
 
     private void Add(Entry entry)
