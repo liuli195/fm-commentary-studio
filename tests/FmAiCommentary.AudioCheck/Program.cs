@@ -3490,6 +3490,30 @@ if (modelGoal.Scene != CommentaryScene.Goal || modelGoal.Text != "进了！全�
     modelGoal.Position != "goal" || modelGoal.Direction == modelDecision.Direction ||
     modelGoal.Delivery != new VoiceDelivery(Speed: 1.15, Volume: 1.05) || modelDecision.Delivery != default)
     throw new InvalidDataException("Writing must preserve the separate statement, scene direction and delivery parameters.");
+var subjectErrors = new List<string>();
+foreach (var (scene, body, expected) in new[]
+{
+    (CommentaryScene.Goal, "推射破门！", true),
+    (CommentaryScene.PenaltySave, "飞身扑出点球！", true),
+    (CommentaryScene.Shot, "大力射门！", true),
+    (CommentaryScene.HeaderGoal, "力压防守队员头球破门！", true),
+    (CommentaryScene.Goal, "转身低射破门！", true),
+    (CommentaryScene.GreatSave, "纵身一跃扑出了射门！", true),
+    (CommentaryScene.Goal, "哈兰德！球进了！", false),
+    (CommentaryScene.Goal, "哈兰德完成绝杀！", false),
+    (CommentaryScene.Goal, "苏小满！推射破门！", false),
+    (CommentaryScene.PenaltySave, "苏小满飞身扑出点球！", false),
+})
+{
+    var json = JsonSerializer.Serialize(new { text = "{球员}" + body, direction = "自然", parameters = new { } });
+    try
+    {
+        var result = AdaptiveLineWriter.Parse(scene, RecordingCatalog.DefaultPosition(scene), json);
+        if (!expected || result.Text != body) subjectErrors.Add("误收 " + body);
+    }
+    catch (InvalidDataException) { if (expected) subjectErrors.Add("误拒 " + body); }
+}
+if (subjectErrors.Count != 0) throw new InvalidDataException(string.Join(" / ", subjectErrors));
 foreach (var rejected in new[] { "进球了！", "起脚{球员}进了！", "{球员}", "{球员}，射门！", "{球员} ！进球！",
     "{球员}{球员}进了！", "{球员}他进球了！", "{球员}这名球员起脚！", "{球员}哈兰德起脚打门！",
     "{球员}门将扑出去了！", "{球员}起脚打门！哈兰德进了！", "{球员}Haaland打进了！",

@@ -154,17 +154,27 @@ internal static class CalloutScript
 {
     internal const string Slot = "{球员}";
 
-    // Screen obvious repeated subjects and apparent names, without inventing a roster for generic recordings.
     private static readonly Regex ExtraSubject = new(
         @"[a-zA-Z·•]|^(?:他|她|这名|那名|这位|那位|球员|队员|门将|守门员|前锋|后卫|射手|主罚者|进攻球员|防守球员)|" +
-        @"(?:^|[，。！？、；])\s*(?:(?:又是|是|来自)(?!一|个|这|那|好球)[\u3400-\u9fff]{2,7}(?:[！。]|$)|" +
-        @"(?!这|那|一|球|扑|挡|抱|封|化解|救|托|皮球|直接|果断|冷静|迅速|迎球|转身|跟上|突然|起脚|打门|射门|头球|禁区|门前|左脚|右脚|凌空|精彩|漂亮|完成|稳稳|成功)" +
-        @"[\u3400-\u9fff]{2,7}(?:起脚|打门|射门|破门|进球了|进了|扑出|扑住|得分|主罚|带球|过人|铲断|拦截))",
+        @"(?:^|[，。！？、；])\s*(?:又是|是|来自)(?!一|个|这|那|好球)[\u3400-\u9fff]{2,7}(?:[！。]|$)",
+        RegexOptions.CultureInvariant);
+
+    // A short subject before an action or an isolated shout can introduce a second player.
+    // Distinguish shot types, movement and modifiers from subjects before rejecting a clause.
+    private static readonly Regex PossibleSubject = new(
+        @"(?:^|[，。！？、；,!;?])\s*(?<prefix>[\u3400-\u9fff]{2,7}?)(?=" +
+        @"起脚|打门|射门|破门|进球了|进了|扑出|扑住|得分|主罚|带球|过人|铲断|拦截|完成|绝杀|打进|[！!]\s*(?:球|皮球|起脚|打门|射门|进了|破门|\w射))",
+        RegexOptions.CultureInvariant);
+    private static readonly Regex FootballExpression = new(
+        @"^(?:[这那一球扑挡抱封救托进断抢铲跃冲绕过打没未]|皮球|化解|直接|果断|冷静|迅速|迎球|转身|跟上|突然|起脚|头球|禁区|门前|凌空|精彩|漂亮|完成|稳稳|成功|" +
+        @"[\u3400-\u9fff](?:射|脚|身|力|速|步|跃|压|球|门)|[\u3400-\u9fff]{2,4}地$)",
         RegexOptions.CultureInvariant);
 
     internal static bool ValidBody(string text, CalloutRole role)
     {
         if (string.IsNullOrEmpty(text) || !char.IsLetter(text, 0) || ExtraSubject.IsMatch(text)) return false;
+        foreach (Match match in PossibleSubject.Matches(text))
+            if (!FootballExpression.IsMatch(match.Groups["prefix"].Value)) return false;
         return role switch
         {
             CalloutRole.Keeper => !Regex.IsMatch(text, "^(起脚|打门|射门|头球攻门|主罚)"),
