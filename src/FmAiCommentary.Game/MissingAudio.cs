@@ -28,8 +28,10 @@ internal sealed class MissingAudio
         return Record(voiceKey, cue, true, matchId, role, diagnostics, now);
     }
 
-    internal MissingRecording? Next(string voiceKey, Func<string, bool> allowed = null) => entries.Values
+    internal MissingRecording? Next(string voiceKey, Func<string, bool> allowed = null,
+        Func<MissingRecording, bool> eligible = null) => entries.Values
         .Where(entry => !MatchIntroduction.IsLineupScene(entry.Scene) && entry.VoiceKey == voiceKey && (allowed == null || allowed(entry.Position)))
+        .Where(entry => eligible == null || eligible(entry))
         .OrderBy(entry => entry.HasFallback)
         .ThenByDescending(entry => MatchCommentary.Priority(entry.Scene) >= 85)
         .ThenByDescending(entry => entry.Encounters).ThenBy(entry => entry.Position, StringComparer.Ordinal)

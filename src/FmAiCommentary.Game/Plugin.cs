@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Net.Http;
 using System.Text;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using BepInEx;
@@ -93,7 +94,12 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
     private readonly AdaptiveCapacity adaptiveCapacity = new();
     private readonly AdaptiveRetry adaptiveBatchRetry = new();
     private readonly AdaptiveBatchDrafts adaptiveBatchDrafts = new();
-    private Task<(AdaptiveBatchTarget[] Blocked, (AdaptiveBatchTarget Target, BaseVoiceLine[] Lines)[] Drafts, int Requested)> adaptiveBatch;
+    private readonly AdaptiveDraftRetries draftRetries = new();
+    private AdaptiveDraftTask adaptiveTask;
+    private Guid? adaptiveWritingRequest;
+    private bool adaptiveSingleDraft;
+    private MatchDiagnostics adaptiveBatchDiagnostics;
+    private Task<(AdaptiveBatchTarget[] Blocked, (AdaptiveBatchTarget Target, int Count, BaseVoiceLine[] Lines)[] Drafts, Guid? Request)> adaptiveBatch;
     private CancellationTokenSource adaptiveBatchStop;
     private BaseVoiceCache baseVoiceCache;
     private IReadOnlyList<BaseVoiceLine> baseVoiceLines = Array.Empty<BaseVoiceLine>();
@@ -532,6 +538,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         adaptiveVoiceMessage = null;
         adaptiveRetry.Reset();
         adaptiveBatchRetry.Reset();
+        draftRetries.Reset();
         var voice = configuration?.SelectedVoice;
         var writer = configuration?.SelectedTextModel;
         var requestSettings = (configuration?.Enabled == true, StarterVoiceSignature(voice), voice?.ApiKey,
@@ -2770,6 +2777,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
             if (!adaptiveIsRepeat && (canceled || failure != null || finishedAudio == null))
                 adaptiveDiagnostics?.Repair(now, adaptiveRequest.Position, canceled ? "取消" : "失败",
                     failure: (failure as VoiceServiceException)?.Failure.ToString() ?? failure?.GetType().Name ?? "无可用录音");
+            var jobTrace = adaptiveDiagnostics;
             adaptiveDiagnostics = null;
             adaptiveJob = null;
             adaptiveJobStop?.Dispose();
@@ -2804,6 +2812,15 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
             if (failure != null && adaptiveConfigurationGeneration == configurationGeneration)
             {
                 var pauseReason = AdaptiveRetry.PauseReason(failure);
+                if (pauseReason == null && failure is (InvalidDataException or JsonException) &&
+                    (adaptiveDraft == null || finishedAudio != null || failure.Data["duplicateDraft"] is true))
+                {
+                    draftRetries.Result(adaptiveTask, now, 0, 1, jobTrace, adaptiveDraft?.WritingRequest ?? adaptiveWritingRequest, Record);
+                    adaptiveRetry.Reset();
+                    adaptiveDraft = null;
+                    adaptivePrepared = null;
+                    return;
+                }
                 if (adaptiveRetry.Failed(now) && pauseReason == null)
                     pauseReason = "补录多次失败，请检查服务后重新选择模型或重启游戏。";
                 adaptivePaused = pauseReason != null;
@@ -2827,7 +2844,8 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         {
             var missing = missingAudio.Next(key, position => !adaptiveAudioRejected.Contains(position) &&
                 adaptiveCapacity.Allows(position, null) &&
-                (starterDrafts?.IsStarterPosition(position) != true || starterAudioReady.Contains(position)));
+                (starterDrafts?.IsStarterPosition(position) != true || starterAudioReady.Contains(position)),
+                entry => draftRetries.Allows(AdaptiveDraftTask.Missing(entry), now));
             if (!missing.HasValue && starterDrafts != null && !StarterProfileReady)
                 return;
             if (!missing.HasValue && !UpdateRepeatPlan(key))
@@ -2844,20 +2862,23 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
                 {
                     if (adaptiveBatch != null)
                         return;
-                    var plan = adaptiveBatchDrafts.Plan(repeatBacklog.Pending(key).Where(CanPrepare));
+                    var plan = adaptiveBatchDrafts.Plan(repeatBacklog.Pending(key).Where(CanPrepare), draftRetries, key, now);
                     if (plan.Sum(item => item.Count) > 1)
                     {
                         if (adaptiveBatchRetry.MayAttempt(now))
                             StartAdaptiveBatch(plan, signature, textProfile, now);
                         return;
                     }
-                    repeating = repeatBacklog.Next(key, CanPrepare);
+                    repeating = repeatBacklog.Next(key, item => CanPrepare(item) &&
+                        draftRetries.Allows(new(key, AdaptiveBatchTarget.From(item), true), now));
                 }
             }
             if (!missing.HasValue && !repeating.HasValue)
                 return;
             adaptiveRequest = missing ?? new MissingRecording(key, repeating.Value.Scene, repeating.Value.Position, 0);
             adaptiveIsRepeat = repeating.HasValue;
+            adaptiveTask = repeating is { } item ? new(key, AdaptiveBatchTarget.From(item), true) :
+                AdaptiveDraftTask.Missing(adaptiveRequest);
             adaptiveIsRotation = repeating?.Rotation == true;
             adaptiveRetired = repeating?.Retired;
             adaptiveSupersededStarter = repeating?.SupersededStarter;
@@ -2880,6 +2901,11 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         var batchDraft = draft == null && prepared == null && adaptiveIsRepeat
             ? adaptiveBatchDrafts.Take(new AdaptiveBatchTarget(request.Scene, request.Position,
                 adaptiveIsRotation, retired, adaptiveSupersededStarter)) : null;
+        if (!adaptiveRetry.HasFailures)
+        {
+            adaptiveWritingRequest = null;
+            adaptiveSingleDraft = false;
+        }
         var writingLabel = adaptiveIsRepeat ? "补足批量尾项的单条写词" : "急用单条写词";
         adaptiveDraftKey = draftKey;
         var rotation = adaptiveIsRotation;
@@ -2904,14 +2930,18 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
                         if (known.Any(text => AdaptiveRecordingRun.Normalize(text) == AdaptiveRecordingRun.Normalize(candidate.Text)))
                         {
                             baseVoiceCache.ReportDuplicate(candidate, "配音前发现与已有录音重复");
-                            return (null, null, (Exception)null);
+                            return (null, candidate, new InvalidDataException("配音前发现与已有录音重复。")
+                                { Data = { ["duplicateDraft"] = true } });
                         }
                     }
                     else if (draft == null)
+                    {
+                        adaptiveSingleDraft = true;
                         draft = await AdaptiveRecordingRun.WriteAsync(baseVoiceCache, signature, request,
                             (item, _, token) => TraceWriting($"{writingLabel}（{item.Position}）", () =>
                                 AdaptiveLineWriter.WriteAsync(adaptiveWriter, textProfile, item.Scene, item.Position, token, style, item.MatchId, rotation)),
                             cancellation, starterTexts, retired).ConfigureAwait(false);
+                    }
                     else
                         baseVoiceCache.EnsureAdaptiveCapacity(signature, request.Position, retired);
                     prepared = await baseVoiceCache.PrepareAdaptiveAudio(draft.Value,
@@ -2922,6 +2952,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
             }
             catch (Exception error)
             {
+                adaptiveWritingRequest = activity?.LastRequest;
                 return (prepared, draft, error);
             }
         }, cancellation);
@@ -2957,7 +2988,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
     [HideFromIl2Cpp]
     private void StartAdaptiveBatch((AdaptiveBatchTarget Target, int Count)[] plan, string signature, ModelChoice writer, float now)
     {
-        var trace = diagnostics;
+        var trace = adaptiveBatchDiagnostics = diagnostics;
         var style = configuration.CommentaryStyle;
         adaptiveBatchStop = CancellationTokenSource.CreateLinkedTokenSource(adaptiveStop.Token);
         var cancellation = adaptiveBatchStop.Token;
@@ -2982,11 +3013,20 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
             }
             var requested = tasks.Sum(task => task.Count);
             if (requested < 2)
-                return (blocked.ToArray(), Array.Empty<(AdaptiveBatchTarget, BaseVoiceLine[])>(), 0);
+                return (blocked.ToArray(), Array.Empty<(AdaptiveBatchTarget, int, BaseVoiceLine[])>(), (Guid?)null);
             await CheckTranscriptReady(cancellation).ConfigureAwait(false);
-            var lines = await TraceWriting($"批量写词（{requested} 条）", () =>
-                AdaptiveLineWriter.WriteAsync(adaptiveWriter, writer, tasks, cancellation, style: style), trace, now).ConfigureAwait(false);
-            return (blocked.ToArray(), available.Zip(lines, (target, result) => (target, result)).ToArray(), requested);
+            using var activity = trace?.Begin(now);
+            BaseVoiceLine[][] lines;
+            try
+            {
+                lines = await TraceWriting($"批量写词（{requested} 条）", () =>
+                    AdaptiveLineWriter.WriteAsync(adaptiveWriter, writer, tasks, cancellation, style: style)).ConfigureAwait(false);
+            }
+            catch (Exception error) when (error is (InvalidDataException or JsonException) && AdaptiveRetry.PauseReason(error) == null)
+            {
+                lines = tasks.Select(_ => Array.Empty<BaseVoiceLine>()).ToArray();
+            }
+            return (blocked.ToArray(), available.Select((target, i) => (target, tasks[i].Count, lines[i])).ToArray(), activity?.LastRequest);
         }, cancellation);
     }
 
@@ -2996,6 +3036,8 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         if (adaptiveBatch?.IsCompleted != true)
             return;
         var work = adaptiveBatch;
+        var trace = adaptiveBatchDiagnostics;
+        adaptiveBatchDiagnostics = null;
         var canceled = adaptiveBatchStop.IsCancellationRequested;
         adaptiveBatch = null;
         adaptiveBatchStop.Dispose();
@@ -3007,7 +3049,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         }
         if (work.IsCompletedSuccessfully)
         {
-            var (blocked, drafts, requested) = work.Result;
+            var (blocked, drafts, request) = work.Result;
             var writer = configuration?.SelectedTextModel;
             foreach (var target in blocked)
                 adaptiveCapacity.Defer((requestedVoiceSignature, writer?.Endpoint, writer?.Model), target.Position, target.Retired, null);
@@ -3017,19 +3059,23 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
                     Record(AdaptiveCapacityMessage);
                 adaptiveVoiceMessage = AdaptiveCapacityMessage;
             }
-            foreach (var (target, lines) in drafts)
-                adaptiveBatchDrafts.Add(target, lines);
+            var key = BaseVoiceCache.VoiceKey(requestedVoiceSignature);
+            foreach (var (target, count, lines) in drafts)
+                adaptiveBatchDrafts.Accept(key, target, count, lines, draftRetries, now, trace, request, Record);
+            var requested = drafts.Sum(entry => entry.Count);
             var accepted = drafts.Sum(entry => entry.Lines.Length);
             if (requested > 0)
                 Record($"批量写词已接收 {accepted}/{requested} 条，剩余缺项仍在补录计划中。");
-            if (requested == 0 || accepted > 0)
-            {
-                adaptiveBatchRetry.Reset();
-                return;
-            }
+            adaptiveBatchRetry.Reset();
+            return;
         }
-        else
-            _ = work.Exception;
+        if (AdaptiveRetry.PauseReason(work.Exception?.GetBaseException()) is { } reason)
+        {
+            adaptivePaused = true;
+            adaptiveVoiceMessage = $"已暂停通用补录。{reason}已有录音继续使用。";
+            Record(adaptiveVoiceMessage);
+            return;
+        }
         if (adaptiveBatchRetry.Failed(now))
         {
             adaptiveVoiceMessage = "批量写词多次未完成，已有录音继续使用。重新载入设置后可重试。";
@@ -3056,6 +3102,8 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         adaptiveCapacity.Complete(adaptiveJobProfile, line.Position, adaptiveRetired);
         if (adaptiveConfigurationGeneration == configurationGeneration)
         {
+            if (adaptiveSingleDraft)
+                draftRetries.Result(adaptiveTask, Time.unscaledTime, 1, 1, adaptiveDiagnostics, line.WritingRequest, Record);
             adaptiveVoiceMessage = adaptiveCapacity.HasBlocked ? AdaptiveCapacityMessage : null;
             adaptiveRetry.Reset();
             adaptiveDraft = null;

@@ -10,6 +10,53 @@ using FmAiCommentary;
 
 internal static class AdaptiveBatchCheck
 {
+    internal static void CheckRetry()
+    {
+        var missing = new MissingAudio();
+        missing.Record("a", new CommentaryCue(CommentaryScene.Woodwork, "test", 1, 0, "woodwork/post"));
+        var post = missing.Next("a").Value;
+        var task = AdaptiveDraftTask.Missing(post);
+        var retries = new AdaptiveDraftRetries();
+        retries.Result(task, 0, 0, 1);
+        missing.Record("a", new CommentaryCue(CommentaryScene.Goal, "test", 2, 0, "goal"));
+        missing.Record("a", new CommentaryCue(CommentaryScene.HeldSave, "test", 3, 0, "heldsave"));
+        foreach (var scene in new[] { CommentaryScene.Goal, CommentaryScene.HeldSave })
+        {
+            var next = missing.Next("a", eligible: entry => retries.Allows(AdaptiveDraftTask.Missing(entry), 29));
+            if (next?.Scene != scene || !missing.Complete(next.Value))
+                throw new InvalidDataException("Other repairs must finish during the post retry delay.");
+        }
+        if (retries.Allows(task, 29) || !retries.Allows(task, 30) ||
+            !retries.Allows(task with { Voice = "b" }, 1) || !retries.Allows(task with { Repeat = true }, 1))
+            throw new InvalidDataException("A rejected draft must wait 30 seconds only for its own voice and purpose.");
+        retries.Result(task, 30, 0, 1);
+        retries.Result(task, 60, 0, 1);
+        if (retries.Allows(task, 3600)) throw new InvalidDataException("Stop after three rejected drafts.");
+        retries.Reset();
+        if (!retries.Allows(task, 61)) throw new InvalidDataException("Reload must allow a corrected draft.");
+        retries.Result(task, 61, 0, 1);
+        string restored = null;
+        retries.Result(task, 91, 1, 1, record: message => restored = message);
+        if (restored == null || !restored.Contains("第 2 次") || !restored.Contains("重试") || !restored.Contains("恢复成功"))
+            throw new InvalidDataException("Identify the retry attempt and recovery in the writing log.");
+        if (retries.Attempt(task) != 1) throw new InvalidDataException("Recovery must clear the failure count.");
+
+        var backlog = new RepeatBacklog();
+        var drafts = new AdaptiveBatchDrafts();
+        var rotation = new RepetitionPlanItem(post.Scene, post.Position, 2, 0, Rotation: true, Retired: "clip-a");
+        backlog.Replace("a", new[] { rotation });
+        var target = AdaptiveBatchTarget.From(rotation);
+        var ready = new BaseVoiceLine(post.Scene, "击中立柱！", post.Position, "自然。");
+        drafts.Accept("a", target, 2, Array.Empty<BaseVoiceLine>(), retries, 0);
+        drafts.Accept("a", target, 2, Array.Empty<BaseVoiceLine>(), retries, 30);
+        drafts.Accept("a", target, 2, new[] { ready }, retries, 60);
+        if (drafts.Plan(backlog.Pending("a"), retries, "a", 3600).Length != 0 ||
+            backlog.Next("a", item => drafts.Has(AdaptiveBatchTarget.From(item))) != rotation ||
+            drafts.Take(target) != ready ||
+            !retries.Allows(new("a", target with { Retired = "clip-b" }, true), 61))
+            throw new InvalidDataException("The final attempt must preserve valid replies and other replacement jobs.");
+    }
+
     internal static async Task CheckCalloutFormat(ModelChoice profile)
     {
         var folder = Directory.CreateTempSubdirectory("fm-callout-script-");
@@ -154,15 +201,16 @@ internal static class AdaptiveBatchCheck
         var writer = new TextModelClient(http);
         try
         {
-            async Task<int[]> WritePending()
+            var retries = new AdaptiveDraftRetries();
+            async Task<int[]> WritePending(float now)
             {
-                var plan = draftStore.Plan(backlog.Pending(key));
+                var plan = draftStore.Plan(backlog.Pending(key), retries, key, now);
                 var tasks = plan.Select(item => new AdaptiveWritingTask(item.Target.Scene, item.Target.Position, item.Count,
                     AdaptiveRecordingRun.ReadKnownStatements(cache, signature, item.Target.Position,
                         Starter(item.Target.Position), default))).ToArray();
                 var result = await AdaptiveLineWriter.WriteAsync(writer, profile, tasks, default);
                 for (var index = 0; index < result.Length; index++)
-                    draftStore.Add(plan[index].Target, result[index]);
+                    draftStore.Accept(key, plan[index].Target, plan[index].Count, result[index], retries, now);
                 return result.Select(lines => lines.Length).ToArray();
             }
 
@@ -184,16 +232,18 @@ internal static class AdaptiveBatchCheck
                 }
             }
 
-            var first = await WritePending();
+            var first = await WritePending(0);
             if (!first.SequenceEqual(new[] { 1, 0, 2 }) ||
                 draftStore.Plan(backlog.Pending(key)).Sum(item => item.Count) != 2)
                 throw new InvalidDataException("Valid shuffled replies, missing items and duplicates were handled incorrectly.");
             await PublishReady();
-            var remaining = draftStore.Plan(backlog.Pending(key));
+            if (draftStore.Plan(backlog.Pending(key), retries, key, 29).Length != 0)
+                throw new InvalidDataException("Only unavailable batch items must wait before writing again.");
+            var remaining = draftStore.Plan(backlog.Pending(key), retries, key, 30);
             if (speechCalls != 3 || remaining.Select(item => (item.Target.Position, item.Count))
                 .SequenceEqual(new[] { ("woodwork/bar", 1), ("onetwopass", 1) }) == false)
                 throw new InvalidDataException("The accepted lines were not published before requesting only the missing items.");
-            if (!(await WritePending()).SequenceEqual(new[] { 1, 1 }))
+            if (!(await WritePending(30)).SequenceEqual(new[] { 1, 1 }))
                 throw new InvalidDataException("The second reply must fill exactly the remaining tasks.");
             await PublishReady();
             if (writerCalls != 2 || speechCalls != 5 || backlog.Pending(key).Any() ||

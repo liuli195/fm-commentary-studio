@@ -96,6 +96,7 @@ internal sealed class TextModelClient
             }
             catch (Exception error)
             {
+                if (error is InvalidDataException && Request == null) error.Data["writingConfiguration"] = true;
                 var reason = error is InvalidDataException && Request == null ? "请求设置无效" :
                     UsageFailure(error, cancellation, (error as HttpRequestException)?.StatusCode);
                 Note("写词服务", reason, task, position, Original);

@@ -2747,6 +2747,10 @@ finally
 
 var missingAudio = new MissingAudio();
 var adaptiveRetry = new AdaptiveRetry();
+AdaptiveBatchCheck.CheckRetry();
+if (AdaptiveRetry.PauseReason(new InvalidDataException()) != null ||
+    AdaptiveRetry.PauseReason(new System.Text.Json.JsonException()) != null)
+    throw new InvalidDataException("One rejected draft must not pause other repairs.");
 if (!adaptiveRetry.MayAttempt(0) || adaptiveRetry.Failed(0) || adaptiveRetry.MayAttempt(29) ||
     !adaptiveRetry.MayAttempt(30) || adaptiveRetry.Failed(30) || !adaptiveRetry.MayAttempt(60) ||
     !adaptiveRetry.Failed(60) || adaptiveRetry.MayAttempt(3600))
