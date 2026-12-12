@@ -165,6 +165,21 @@ internal static class BackgroundGapCheck
             Check(materials.Selected.SequenceEqual(organizer.ForWriting(scope, 0).Selected),
                 $"A same-team save after {shot} cannot select player history when the shot is just outside the background window.");
         }
+        foreach (var code in new[] { "EventBlockShot", "EventGoalieSpillsBall" })
+        foreach (var parried in new[] { true, false })
+        {
+            var frame = new MatchSnapshot(500, 0, 0, MatchMode.Highlights, new[]
+            {
+                new MatchSignal(1, 480, "EventDefaultShot", team: "Home", playerId: 23),
+                new MatchSignal(2, 484, code, parried ? "The goalkeeper parried the ball" : "", team: "Away", playerId: 24),
+                new MatchSignal(3, 489, "EventGoalkeeperHeld", team: "Home", playerId: 21),
+            });
+            var tactics = new TacticalCommentary();
+            tactics.Observe(frame);
+            var materials = tactics.BackgroundAtOpening(organizer, scope, frame, null, "上半场", roster, saved);
+            Check(materials.Selected.SequenceEqual(organizer.ForWriting(scope, parried ? 0 : 21).Selected),
+                $"Only a confirmed parry from {code} links the ninth-slice hold to the original shooter.");
+        }
         var known = await BackgroundPlaybackCheck.Write(organizer, scope, 21);
         Check(known.StartsWith("\n可选背景：\n（存档截至2026-09-01）球员：球员往事。\n（现实资料）队史：队史0。") && known.Contains("队史7。") && known.Split("队史0。").Length == 2,
             "The writer must see the confirmed player's preferred story, followed by all eight distinct general stories.");

@@ -242,7 +242,7 @@ internal sealed class TacticalCommentary
         foreach (var signal in signals.OrderBy(s => s.Clock).ThenBy(s => s.Index))
         {
             var shot = shots.Observe(signal);
-            if (shot.HasValue && MatchSignal.IsSave(signal.Code)) shots.ConfirmResult(SaveResult(signal));
+            if (shot.HasValue && MatchSignal.NeedsSaveDescription(signal.Code)) shots.ConfirmResult(SaveResult(signal));
             var defending = MatchSignal.IsSave(signal.Code) || MatchSignal.IsPenaltySave(signal.Code) ||
                 signal.Code is "EventGoalieSpillsBall" or "EventGoalieSpillsBallWet" or "EventGoalieDropsBall" or
                     "EventKeeperDropsBallToPreventHandlingOutOfArea" or "EventGoalkeeperGivesBallAway" or
