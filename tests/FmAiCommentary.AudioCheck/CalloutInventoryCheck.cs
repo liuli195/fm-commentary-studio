@@ -383,6 +383,30 @@ internal static class CalloutInventoryCheck
 
     private static void CheckDedicatedSave(string key, Guid match, WavePcm audio)
     {
+        foreach (var (spentDual, spentOld) in new[] { (false, false), (true, false), (true, true) })
+        {
+            var stock = new RecordingCatalog(new Random(0), shareStarterRecordings: true);
+            var tipBody = new Recording("tip", audio, text: "托出横梁！");
+            var dual = new Recording("dual", audio, text: "扑了出来！", originalText: "{球员}扑了出来！");
+            var plain = new Recording("plain", audio, text: "好球！");
+            stock.Add(CommentaryScene.TippedSave, tipBody);
+            stock.Add(CommentaryScene.ShotSaved, dual, RecordingCatalog.GeneralSavePosition);
+            stock.Add(CommentaryScene.ShotSaved, plain, RecordingCatalog.GeneralSavePosition);
+            var cue = Event("EventGoalkeeperTippedWide", 1, stock);
+            var history = new PlaybackRepetition();
+            history.Played(new RecordingSelection(tipBody, "tippedsave"));
+            if (spentDual) history.Played(new RecordingSelection(dual, RecordingCatalog.GeneralSavePosition));
+            if (spentOld) history.Played(new RecordingSelection(plain, RecordingCatalog.GeneralSavePosition));
+            var gaps = new MissingAudio();
+            var selected = history.Reserve(new RecentCommentary(), stock, cue, 2, 1, out _, out var extra,
+                body => body.Subject == CalloutRole.Keeper);
+            gaps.RecordCallout(key, cue, stock, match, selection: selected, shortagePosition: extra);
+            if (history.SentenceCount(selected.Speech) >= 1)
+                history.RegisterUnserved(cue, selected.Position, stock.SentenceKeys(selected.Position), selected.Scene);
+            if (!spentOld && selected.Clip != (spentDual ? plain : dual) ||
+                gaps.Entries.Count + history.PlanCurrent(stock, 1).Length != (spentDual ? 1 : 0))
+                throw new InvalidDataException($"Shared fallback: spentDual={spentDual}, spentOld={spentOld}, extra={extra}.");
+        }
         foreach (var (dedicated, spentOld) in new[] { (true, false), (false, false), (false, true) })
         {
             var stock = new RecordingCatalog(new Random(0), shareStarterRecordings: true);
@@ -406,7 +430,7 @@ internal static class CalloutInventoryCheck
                 history.Played(new RecordingSelection(old, RecordingCatalog.GeneralSavePosition));
             }
             var selected = history.Reserve(new RecentCommentary(), stock, cue, 2, 2, out _, out var extra);
-            gaps.RecordCallout(key, cue, stock, match);
+            gaps.RecordCallout(key, cue, stock, match, selection: selected, shortagePosition: extra);
             if (history.SentenceCount(selected.Speech) >= 2)
                 history.RegisterUnserved(cue, selected.Position, stock.SentenceKeys(selected.Position), selected.Scene);
             if (!spentOld && selected.Clip.Name != (dedicated ? "tip" : "old") || extra != null || history.PlanCurrent(stock, 2).Length != 0 ||

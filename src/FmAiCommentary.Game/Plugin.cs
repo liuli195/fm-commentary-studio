@@ -2118,7 +2118,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         if (mode != MatchMode.Replay && cue.Actor != null && voiceLock.ActiveVoiceKey is { } key &&
             (key != repairedMatchVoiceKey || !repairedMatchPositions.Contains(MissingAudio.Position(cue))) &&
             missingAudio.RecordCallout(key, cue, voiceLock.ForMatch(requestedVoiceSignature),
-                usageLedger.MatchForFixture(voiceLock.MatchId), diagnostics, now))
+                usageLedger.MatchForFixture(voiceLock.MatchId), diagnostics, now, selection, shortagePosition))
             Record($"已登记点名正文补录：{cue.Scene}，{MissingAudio.Position(cue)}");
         if (shortagePosition != null)
         {
