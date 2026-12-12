@@ -199,7 +199,8 @@ internal static class TacticalCommentaryCheck
             PlayerRatings = new Dictionary<int, double> { [1] = 7.3, [2] = 6.8, [99] = 9.9 },
         };
         (string Text, string Reason) rejection = default;
-        Task<LiveLine> Write() => data.WriteAsync(new TextModelClient(http), model, frame, "上半场",
+        var writingNotes = new List<string>();
+        Task<LiveLine> Write() => data.WriteAsync(new TextModelClient(http, report: writingNotes.Add), model, frame, "上半场",
             new FixtureDisplayNames("巴塞罗那", "瓦伦西亚", "示例赛事"),
             new[] { new MatchPlayer(1, "Home", "拉明·亚马尔", "亚马尔"), new MatchPlayer(2, "Away", "杜罗"), new MatchPlayer(3, "Home", "替补"), names[22], names[23], names[24] }, style: style, highlight: highlight, matchDate: "2026-10-10",
             materials: withBackground ? new(savedSample.For("2026-10-10", new[] { new MatchPlayer(1, "Home", "亚马尔") }), new[] { realSample }) : null,
@@ -267,6 +268,8 @@ internal static class TacticalCommentaryCheck
             throw new Exception("The shared delivery validation must reject invalid tactical speed.");
         }
         catch (InvalidDataException) { }
+        if (!writingNotes.Any(note => note.Contains("普通战术分析") && note.Contains("speed") && note.Contains("配音参数")))
+            throw new InvalidDataException("Include the specific delivery field in live writing diagnostics.");
         if (rejection != (responseText, "写词格式或配音参数无效"))
             throw new InvalidDataException("A rejected delivery must still report the original generated text and the reason.");
         speed = 1.12;

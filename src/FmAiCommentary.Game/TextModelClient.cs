@@ -65,6 +65,61 @@ internal sealed class TextModelClient
         this.report = report;
     }
 
+    internal sealed class WritingTrace
+    {
+        private readonly Action<string> report;
+        private readonly ModelChoice model;
+        private readonly string versions;
+        private readonly string settings;
+        internal Guid? Request { get; set; }
+        internal string Original { get; set; }
+
+        internal WritingTrace(TextModelClient client, ModelChoice model, string settings, IEnumerable<string> messages)
+        {
+            this.model = model;
+            this.settings = settings;
+            report = client.report;
+            versions = string.Join(",", messages.Select(BaseVoiceCache.VoiceKey));
+        }
+
+        internal async Task<string> Receive(Task<string> response, string task, string position, CancellationToken cancellation)
+        {
+            try
+            {
+                var output = await response.ConfigureAwait(false);
+                Note("返回", "收到文稿", task, position, Original ?? output);
+                return output;
+            }
+            catch (Exception error)
+            {
+                var reason = error is InvalidDataException && Request == null ? "请求设置无效" :
+                    UsageFailure(error, cancellation, (error as HttpRequestException)?.StatusCode);
+                Note("写词服务", reason, task, position, Original);
+                throw;
+            }
+        }
+
+        internal void Rejected(InvalidDataException error, string task, string position, int? item = null) =>
+            Note(error.Data["stage"] as string ?? "格式", error.Data["reason"] as string ?? "文稿无法读取", task, position, item: item);
+
+        internal void Note(string stage, string reason, string task, string position, string output = null, int? item = null)
+        {
+            var content = output;
+            var key = model?.ApiKey;
+            if (!string.IsNullOrEmpty(key))
+                content = content?.Replace(key, "［已隐藏］", StringComparison.Ordinal);
+            var name = !string.IsNullOrEmpty(key) && model.Model?.Contains(key, StringComparison.Ordinal) == true
+                ? "（名称已隐藏）" : model?.Model;
+            if (MatchDiagnostics.Current is { } job)
+                job.Writing(new { request = Request, model = name, settings, versions, task, position, item, stage, reason, content });
+            else
+            {
+                report?.Invoke($"写词诊断：请求 {Request?.ToString() ?? "未发送"}，模型 {name}，设置 {settings}，提示词 {versions}，任务 {task}，位置 {position}，条目 {item}，{stage}，{reason}");
+                if (content != null) report?.Invoke($"写词文稿：请求 {Request}，{content}");
+            }
+        }
+    }
+
     internal static bool UsesDeepSeekFlashCache(string model, string address, string format)
     {
         if (model != "deepseek-flash" || !Uri.TryCreate(address, UriKind.Absolute, out var endpoint) ||
@@ -83,7 +138,7 @@ internal sealed class TextModelClient
     internal async Task<string> WriteAsync(ModelChoice choice, string prompt,
         CancellationToken cancellation = default, bool connectionTest = false, bool backgroundWork = false,
         Guid? matchId = null, Func<string> explainCancellation = null, Func<bool> finishSentRequest = null,
-        IReadOnlyList<string> promptParts = null)
+        IReadOnlyList<string> promptParts = null, WritingTrace trace = null)
     {
         if (choice == null || string.IsNullOrWhiteSpace(choice.Model) ||
             !Uri.TryCreate(choice.Endpoint, UriKind.Absolute, out var endpoint) ||
@@ -120,13 +175,15 @@ internal sealed class TextModelClient
             var reasoningField = apply ? SetReasoning(choice.Model, choice.ApiType, choice.ReasoningEffort, (name, value) => body[name] = value, report) : null;
             request.Content = new StringContent(JsonSerializer.Serialize(body), Encoding.UTF8, "application/json");
             var tracking = beginUsage?.Invoke(explicitMatch, choice.Model, usageMatch);
-            if (tracking != null && MatchDiagnostics.Current is { } job)
+            var job = MatchDiagnostics.Current;
+            if (tracking != null && (job != null || trace != null))
             {
                 var dispatch = tracking;
                 tracking = dispatch with { Sent = () =>
                 {
                     var finish = dispatch.Sent();
-                    job.Request(dispatch.Id, dispatch.MatchId, "写词", choice.Model, messages,
+                    if (trace != null) trace.Request = dispatch.Id;
+                    job?.Request(dispatch.Id, dispatch.MatchId, "写词", choice.Model, messages,
                         new { api = choice.ApiType, options = body.Where(p => p.Key is not ("messages" or "input")).ToDictionary(p => p.Key, p => p.Value) });
                     return finish;
                 }};
@@ -139,7 +196,7 @@ internal sealed class TextModelClient
             return await SendWithUsageAsync(http, request, choice.ApiType, tracking, cancellation,
                 (response, root) => RejectsReasoningSetting(response, root, reasoningField, reasoningField == "output_config" && body.ContainsKey("thinking"))
                     ? new ReasoningSettingRejected() : new TextModelRejection(choice, response.StatusCode),
-                (root, output) => ReadLine(choice.ApiType, root, output, connectionTest), explainCancellation, finishSentRequest,
+                (root, output) => ReadLine(choice.ApiType, root, output, connectionTest, trace), explainCancellation, finishSentRequest,
                 formatTiming: choice.ApiType == ModelChoice.Responses ? report : null).ConfigureAwait(false);
         }).ConfigureAwait(false);
     }
@@ -265,8 +322,15 @@ internal sealed class TextModelClient
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key);
     }
 
-    internal static string ReadLine(string format, JsonElement root, JsonElement[] output, bool connectionTest)
+    internal static string ReadLine(string format, JsonElement root, JsonElement[] output, bool connectionTest,
+        WritingTrace trace = null)
     {
+        string Draft(string content)
+        {
+            if (trace != null) trace.Original = content;
+            return content?.Trim();
+        }
+
         if (format == ModelChoice.Responses)
         {
             var status = ResponsesProtocol.StringAt(root, "status");
@@ -275,13 +339,13 @@ internal sealed class TextModelClient
                 ResponsesProtocol.StringAt(details, "reason") == "max_output_tokens";
             if (output == null || status != "completed" && !allowPartial)
                 throw new InvalidDataException("写词服务未返回完成的台词。");
-            var text = string.Concat(output.Where(item => ResponsesProtocol.StringAt(item, "type") == "message" &&
+            var text = Draft(string.Concat(output.Where(item => ResponsesProtocol.StringAt(item, "type") == "message" &&
                 ResponsesProtocol.StringAt(item, "role") == "assistant" &&
                 (ResponsesProtocol.StringAt(item, "status") is "completed" ||
                  allowPartial && ResponsesProtocol.StringAt(item, "status") == "incomplete"))
                 .SelectMany(item => ResponsesProtocol.ReadArray(item, "content"))
                 .Where(part => ResponsesProtocol.StringAt(part, "type") == "output_text")
-                .Select(part => ResponsesProtocol.StringAt(part, "text"))).Trim();
+                .Select(part => ResponsesProtocol.StringAt(part, "text"))));
             if (text.Length == 0 || connectionTest && !text.EnumerateRunes().Any(Rune.IsLetterOrDigit))
                 throw new InvalidDataException("写词服务没有返回可用台词。");
             return text;
@@ -290,9 +354,9 @@ internal sealed class TextModelClient
         {
             if (ResponsesProtocol.StringAt(root, "type") == "message" && ResponsesProtocol.StringAt(root, "role") == "assistant")
             {
-                var text = string.Concat(ResponsesProtocol.ReadArray(root, "content")
+                var text = Draft(string.Concat(ResponsesProtocol.ReadArray(root, "content")
                     .Where(part => ResponsesProtocol.StringAt(part, "type") == "text")
-                    .Select(part => ResponsesProtocol.StringAt(part, "text"))).Trim();
+                    .Select(part => ResponsesProtocol.StringAt(part, "text"))));
                 if (text.Length > 0) return text;
             }
         }
@@ -300,7 +364,7 @@ internal sealed class TextModelClient
             root.TryGetProperty("choices", out var choices) && choices.ValueKind == JsonValueKind.Array &&
             choices.GetArrayLength() > 0 && choices[0].ValueKind == JsonValueKind.Object &&
             choices[0].TryGetProperty("message", out var message) &&
-            ResponsesProtocol.StringAt(message, "content")?.Trim() is { Length: > 0 } line)
+            Draft(ResponsesProtocol.StringAt(message, "content")) is { Length: > 0 } line)
             return line;
         throw new InvalidDataException("写词服务没有返回可用台词。");
     }

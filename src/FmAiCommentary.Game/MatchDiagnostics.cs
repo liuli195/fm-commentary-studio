@@ -128,6 +128,7 @@ internal sealed class MatchDiagnostics
                 settings = Settings, versions, parameters, characters,
                 estimatedVoiceYuan = characters * MatchStreamingBudget.YuanPerCharacter, text });
         }
+        internal void Writing(object data) => owner.Add(Now, "writing-draft", data);
         internal void Result(Guid request, string result, int? input = null, int? output = null, int? cacheRead = null, int? cacheWrite = null) =>
             owner.Add(Now, "request-result", new { request, result, input, output, cacheRead, cacheWrite });
     }
@@ -192,7 +193,7 @@ internal sealed class MatchDiagnostics
             output = writing.Sum(e => (long)(e?.Data.Int("output") ?? 0)),
             missingUsage = writing.Count(e => e?.Data.Int("input") == null || e.Data.Int("output") == null),
             details = entries.Where(e => e.Kind is "cue" or "callout" or "audible" or "fixed-audio" or "body-audible" or
-                "writing-return" or "voice-result" or "callout-settings" or "prompt" or "request" or "request-result" or
+                "writing-draft" or "writing-return" or "voice-result" or "callout-settings" or "prompt" or "request" or "request-result" or
                 "name-audio" or "name-queued" or "repair" or "writing-input" or "writing-rejected")
                 .Select(e => new { e.Order, e.Second, e.Kind, e.Data }),
         };

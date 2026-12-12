@@ -53,6 +53,43 @@ internal static class CalloutDiagnosticCheck
             {
                 ["endpoint"] = "https://example.invalid/chat/completions", ["model"] = "sample-model", ["apiKey"] = "fixture-private-key"
             });
+            var local = new System.Collections.Generic.List<string>();
+            const string broken = "  {坏文稿\n  ";
+            using (var malformed = new HttpClient(new TestHttpHandler(_ => Task.FromResult(new HttpResponseMessage
+            {
+                Content = new StringContent(JsonSerializer.Serialize(new { privateField = "never-export",
+                    choices = new[] { new { message = new { content = broken } } } }))
+            }))))
+            {
+                try
+                {
+                    await AdaptiveLineWriter.WriteAsync(new TextModelClient(malformed, ledger.BeginText, local.Add),
+                        profile, CommentaryScene.Goal, "goal", default);
+                    throw new Exception("Expected an invalid draft.");
+                }
+                catch (InvalidDataException) { }
+                await ledger.FlushAsync();
+                var evidence = string.Join("", local);
+                if (!evidence.Contains(broken) || !evidence.Contains("格式") || !evidence.Contains("goal") ||
+                    !evidence.Contains("sample-model") || evidence.Contains("never-export") || evidence.Contains("fixture-private-key"))
+                    throw new InvalidDataException("Keep malformed model content and failure context in local diagnostics only.");
+            }
+            using (var rejected = new HttpClient(new TestHttpHandler(_ => Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.Unauthorized)
+                { Content = new StringContent("""{"error":"never-export"}""") }))))
+            {
+                local.Clear();
+                try
+                {
+                    await AdaptiveLineWriter.WriteAsync(new TextModelClient(rejected, ledger.BeginText, local.Add), profile,
+                        new[] { new AdaptiveWritingTask(CommentaryScene.Goal, "goal", 1, null, Initial: true) }, default);
+                    throw new Exception("Expected a rejected request.");
+                }
+                catch (TextModelRejection) { }
+                await ledger.FlushAsync();
+                if (!local.Any(e => e.Contains("首次打底") && e.Contains("goal") && e.Contains("401")) ||
+                    local.Any(e => e.Contains("never-export") || e.Contains("fixture-private-key")))
+                    throw new InvalidDataException("Report the service status and task without private response data.");
+            }
             var voice = new ModelChoice("mock", "配音", new JsonObject
             {
                 ["provider"] = "doubao-voice", ["model"] = DoubaoSpeechClient.Model, ["voice"] = "S_Test",
@@ -121,6 +158,44 @@ internal static class CalloutDiagnosticCheck
                 if (draftRequest == null || retry.Prompt?.WritingRequest != draftRequest)
                     throw new InvalidDataException("Voice retries must retain the request that wrote the draft.");
             }
+            using (diagnostics.Begin(5.55, 8, position: "goal"))
+            {
+                var request = new MissingRecording("fixture", draft.Scene, draft.Position, 1);
+                try
+                {
+                    await AdaptiveRecordingRun.WriteAsync(cache, "fixture", request, (_, _, _) => Task.FromResult(draft),
+                        default, new[] { draft.Text }, null);
+                    throw new Exception("Expected a duplicate.");
+                }
+                catch (InvalidDataException) { }
+                var audio = await cache.PrepareAdaptiveAudio(draft,
+                    (_, _) => Task.FromResult(WavePcm.WrapMono16(new MemoryStream(new byte[] { 1, 60 }), 24000)), default);
+                cache.TryCommitAdaptive("fixture", audio, null, default);
+                try
+                {
+                    cache.TryCommitAdaptive("fixture", audio, null, default);
+                    throw new Exception("Expected a duplicate file.");
+                }
+                catch (InvalidDataException) { }
+            }
+            const string mixed = """
+                [{"taskId":"01","text":"{球员}射门！","direction":"现场","parameters":{}},
+                 {"taskId":"01","text":"{球员}射门！","direction":"现场","parameters":{}},
+                 {"taskId":"02","text":"射门！","direction":"现场","parameters":{}},
+                 {"taskId":"02","text":"{球员}射门！","direction":"现场","parameters":{"speed":4}},
+                 {"taskId":"02","text":"{球员}射门！","parameters":{}},
+                 {"taskId":"03"}]
+                """;
+            using (var batch = new HttpClient(new TestHttpHandler(_ => Task.FromResult(new HttpResponseMessage
+                { Content = new StringContent(JsonSerializer.Serialize(new { choices = new[] { new { message = new { content = mixed } } } })) }))))
+            using (diagnostics.Begin(5.6))
+            {
+                var results = await AdaptiveLineWriter.WriteAsync(new TextModelClient(batch, ledger.BeginText), profile,
+                    new[] { new AdaptiveWritingTask(CommentaryScene.Goal, "goal", 2, null),
+                        new AdaptiveWritingTask(CommentaryScene.Woodwork, "woodwork/bar", 1, null) }, default);
+                if (results[0].Length != 1 || results[1].Length != 0)
+                    throw new InvalidDataException("Keep valid items from the same batch.");
+            }
             var player = new MatchPlayer(45, "Home", "小林") { KnownRealPlayer = true };
             using (diagnostics.Begin(5, player: 45))
             {
@@ -184,8 +259,21 @@ internal static class CalloutDiagnosticCheck
             var speech = MatchLogReplay.Read(path).Evidence(match).Single(e => e.Kind == "request" && e.Data.String("purpose") == "Streaming");
             if (streamingOwner == null || speech.Data.String("usageMatch") != streamingOwner.ToString())
                 throw new InvalidDataException("Streaming must use the match selected by the usage ledger.");
+            var drafts = report.GetProperty("details").EnumerateArray().Where(e => e.String("kind") == "writing-draft")
+                .Select(e => e.GetProperty("data")).ToArray();
+            var duplicates = drafts.Where(e => e.String("request") == draftRequest.ToString() && e.String("stage") == "重复").ToArray();
+            if (!duplicates.Any(e => e.String("reason").Contains("已有录音")) || !duplicates.Any(e => e.String("reason").Contains("文件")))
+                throw new InvalidDataException("Distinguish duplicate drafts from late file conflicts using the original request.");
+            var batchRequest = drafts.Single(e => e.String("content") == mixed).String("request");
+            var items = drafts.Where(e => e.String("request") == batchRequest).ToArray();
+            if (batchRequest == null || !items.Any(e => e.String("stage") == "重复" && e.Int("item") == 2) ||
+                !items.Any(e => e.String("stage") == "占位符" && e.String("position") == "woodwork/bar") ||
+                !items.Any(e => e.String("stage") == "配音参数" && e.String("reason").Contains("speed")) ||
+                !items.Any(e => e.String("stage") == "字段" && e.String("reason").Contains("direction")) ||
+                !items.Any(e => e.String("stage") == "任务编号" && e.Int("item") == 6))
+                throw new InvalidDataException("Trace each rejected batch item to its own reason and the original model content.");
             if (raw.Contains("fixture-private-key") || raw.Contains("example.invalid") ||
-                raw.Split("完整写词指令").Length != 2 || report.Int("requests") != 6 || report.Int("input") != 45 ||
+                raw.Split("完整写词指令").Length != 2 || report.Int("requests") != 7 || report.Int("input") != 45 ||
                 report.Int("output") != 16 || report.Int("characters") != DoubaoSpeechClient.EstimateBillableCharacters("小林！") +
                     DoubaoSpeechClient.EstimateBillableCharacters("这脚球！") ||
                 report.GetProperty("estimatedVoiceYuan").GetDecimal() != report.Int("characters") * MatchStreamingBudget.YuanPerCharacter)

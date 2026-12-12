@@ -414,7 +414,8 @@ internal sealed class TacticalCommentary
         reportWritingInput?.Invoke(JsonNode.Parse(evidence), background);
         var cacheable = TextModelClient.UsesDeepSeekFlashCache(model?.Model, model?.Endpoint, model?.ApiType);
         var requestEvidence = highlight.HasValue || cacheable ? JsonNode.Parse(evidence).AsObject() : null;
-        var settings = writer.Prompts?.ForTask(prematch ? "赛前介绍" : highlight.HasValue ? "精彩镜头点评" : "普通战术分析")
+        var purpose = prematch ? "赛前介绍" : highlight.HasValue ? "精彩镜头点评" : "普通战术分析";
+        var settings = writer.Prompts?.ForTask(purpose)
             ?? PromptSettings.Defaults;
         var task = WritingTask(settings, prematch, highlight?.OriginalText, highlight.HasValue, background != null);
         if (highlight is { } confirmed)
@@ -434,8 +435,10 @@ internal sealed class TacticalCommentary
             promptRoster ?? playerRows, playerRows, task) : null;
         if (!cacheable)
             prompt += task;
-        var output = await writer.WriteAsync(model, prompt, cancellation, matchId: usageMatch, explainCancellation: explainCancellation,
-            finishSentRequest: finishSentRequest, promptParts: promptParts).ConfigureAwait(false);
+        var trace = new TextModelClient.WritingTrace(writer, model, settings.Version, promptParts ?? new[] { prompt });
+        var output = await trace.Receive(writer.WriteAsync(model, prompt, cancellation, matchId: usageMatch, explainCancellation: explainCancellation,
+            finishSentRequest: finishSentRequest, promptParts: promptParts, trace: trace),
+            purpose, "tactics", cancellation).ConfigureAwait(false);
         BaseVoiceLine draft;
         bool canDeferAcrossHighlight;
         string candidateText = null;
@@ -444,8 +447,9 @@ internal sealed class TacticalCommentary
             draft = AdaptiveLineWriter.Parse(CommentaryScene.TacticalAnalysis, "tactics", output, out canDeferAcrossHighlight,
                 characterLimit, content => candidateText = content);
         }
-        catch (InvalidDataException)
+        catch (InvalidDataException error)
         {
+            trace.Rejected(error, purpose, "tactics");
             var reason = candidateText != null &&
                 DoubaoSpeechClient.EstimateBillableCharacters(AdaptiveLineWriter.NormalizeDraftText(candidateText)) > characterLimit
                 ? "正文超过计费字数上限" : "写词格式或配音参数无效";
@@ -459,6 +463,7 @@ internal sealed class TacticalCommentary
             highlight is { } source && SpokenLine.TextKey(text) == SpokenLine.TextKey(source.OriginalText) ? "正文重复精彩镜头原播报" : null;
         if (rejection != null)
         {
+            trace.Note("选用", rejection, purpose, "tactics");
             reportRejectedText?.Invoke(text, rejection);
             return null;
         }

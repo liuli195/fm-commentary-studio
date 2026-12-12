@@ -25,7 +25,10 @@ internal static class AdaptiveRecordingRun
             throw new InvalidDataException("补录台词与缺音位置不匹配。");
         var normalized = Normalize(line.Text);
         if (known.Any(statement => Normalize(statement) == normalized))
+        {
+            cache.ReportDuplicate(line, "与已有录音重复");
             throw new InvalidDataException("写词结果与已有录音重复。");
+        }
         return line;
     }
 

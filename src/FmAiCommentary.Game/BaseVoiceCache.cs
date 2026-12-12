@@ -140,6 +140,7 @@ internal sealed class BaseVoiceCache
     private static readonly JsonSerializerOptions DeliveryFormat = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
     private readonly string root;
     private readonly PromptSettingsFile prompts;
+    private readonly Action<string> reportWriting;
     private readonly TimeSpan retryDelay;
     private readonly SemaphoreSlim prepareGate = new(1);
     private readonly SemaphoreSlim calloutGate = new(1);
@@ -147,12 +148,22 @@ internal sealed class BaseVoiceCache
     private long generalCapacity = PluginConfiguration.DefaultVoiceLibraryCapacityMb * 1_000_000L;
 
     internal BaseVoiceCache(string root, TimeSpan? retryDelay = null,
-        Func<byte[], BaseVoiceLine, CancellationToken, Task> verifyTranscript = null, PromptSettingsFile prompts = null)
+        Func<byte[], BaseVoiceLine, CancellationToken, Task> verifyTranscript = null, PromptSettingsFile prompts = null,
+        Action<string> reportWriting = null)
     {
+        this.reportWriting = reportWriting;
         this.prompts = prompts;
         this.root = root;
         this.retryDelay = retryDelay ?? TimeSpan.FromSeconds(1);
         this.verifyTranscript = verifyTranscript;
+    }
+
+    internal void ReportDuplicate(BaseVoiceLine line, string reason)
+    {
+        if (MatchDiagnostics.Current is { } job)
+            job.Writing(new { request = line.WritingRequest, line.Position, stage = "重复", reason });
+        else
+            reportWriting?.Invoke($"写词诊断：请求 {line.WritingRequest}，位置 {line.Position}，重复，{reason}");
     }
 
     internal void SetGeneralCapacity(long bytes) => Interlocked.Exchange(ref generalCapacity, bytes);
@@ -362,7 +373,10 @@ internal sealed class BaseVoiceCache
             var oldPath = FindRetirableAdaptive(voiceSignature, line.Position, retired);
             var replace = File.Exists(path);
             if (replace && (!repairInvalid || Read(path) != null || !CanRemoveAdaptive(path)))
+            {
+                ReportDuplicate(line, "发布时通用录音文件已存在");
                 throw new InvalidDataException("通用录音文件已存在。");
+            }
             EnsureGeneralCapacity(replace ? path : oldPath, prepared.Bytes.LongLength);
             Directory.CreateDirectory(directory);
             var index = path + AdaptiveSuffix;

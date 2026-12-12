@@ -9,7 +9,7 @@ using System.Threading.Tasks;
 namespace FmAiCommentary;
 
 internal sealed record AdaptiveWritingTask(CommentaryScene Scene, string Position, int Count, IReadOnlyList<string> Existing,
-    bool Initial = false);
+    bool Initial = false, bool Rotation = false);
 
 internal static class AdaptiveLineWriter
 {
@@ -31,9 +31,9 @@ internal static class AdaptiveLineWriter
         ParameterField;
 
     internal static async Task<BaseVoiceLine> WriteAsync(TextModelClient client, ModelChoice profile, CommentaryScene scene,
-        string position, CancellationToken cancellation, string style = null, Guid? matchId = null)
+        string position, CancellationToken cancellation, string style = null, Guid? matchId = null, bool rotation = false)
     {
-        var tasks = new[] { new AdaptiveWritingTask(scene, position, 1, null) };
+        var tasks = new[] { new AdaptiveWritingTask(scene, position, 1, null, Rotation: rotation) };
         var lines = await WriteAsync(client, profile, tasks, cancellation, immediate: true, style: style, matchId: matchId).ConfigureAwait(false);
         return lines[0].Length == 1 ? lines[0][0] : throw InvalidResult();
     }
@@ -55,38 +55,63 @@ internal static class AdaptiveLineWriter
         var rules = tasks.Select((task, index) => (immediate ? "" : $"任务 {taskIds[index]}：") + WritingRules(task, settings));
         var prompt = FormatPrompt(style, string.Join("\n\n", scenes),
             Output + "\n\n" + string.Join("\n", rules), immediate, settings: settings);
-        var output = await client.WriteAsync(profile, prompt, cancellation, backgroundWork: true, matchId: matchId).ConfigureAwait(false);
+        var trace = new TextModelClient.WritingTrace(client, profile, settings.Version, new[] { prompt });
+        var positions = immediate ? tasks[0].Position : string.Join(",", tasks.Select((task, index) =>
+            $"{taskIds[index]}{(task.Rotation ? "换新" : "")}={task.Position}"));
+        var purpose = tasks[0].Initial ? "首次打底" : immediate ? tasks[0].Rotation ? "换新单条" : "单条" : "批量";
+        var output = await trace.Receive(client.WriteAsync(profile, prompt, cancellation, backgroundWork: true,
+            matchId: matchId, trace: trace), purpose, positions, cancellation).ConfigureAwait(false);
         try
         {
             using var document = JsonDocument.Parse(output);
             if (immediate)
-                return new[] { new[] { ReadDraft(tasks[0], document.RootElement, 3) } };
+                return new[] { new[] { ReadDraft(tasks[0], document.RootElement, 3, trace.Request) } };
             if (document.RootElement.ValueKind != JsonValueKind.Array)
-                throw InvalidResult();
+                throw InvalidResult("格式", "批量文稿应为数组");
             var lines = tasks.Select(_ => new List<BaseVoiceLine>()).ToArray();
             var seen = tasks.Select(task => (task.Existing ?? Array.Empty<string>())
                 .Select(AdaptiveRecordingRun.Normalize).ToHashSet(StringComparer.Ordinal)).ToArray();
+            var number = 0;
             foreach (var item in document.RootElement.EnumerateArray())
             {
-                if (item.ValueKind != JsonValueKind.Object || !item.TryGetProperty("taskId", out var identifier) ||
-                    identifier.ValueKind != JsonValueKind.String)
+                number++;
+                var index = item.ValueKind == JsonValueKind.Object && item.TryGetProperty("taskId", out var identifier) &&
+                    identifier.ValueKind == JsonValueKind.String ? Array.IndexOf(taskIds, identifier.GetString()) : -1;
+                if (index < 0)
+                {
+                    trace.Note("任务编号", "缺少有效的 taskId 或编号不在本批任务中", purpose, null, item: number);
                     continue;
-                var index = Array.IndexOf(taskIds, identifier.GetString());
-                if (index < 0 || lines[index].Count >= tasks[index].Count)
-                    continue;
+                }
                 var task = tasks[index];
+                var label = (task.Rotation ? "换新" : "") + purpose + " " + taskIds[index];
                 try
                 {
-                    var line = ReadDraft(task, item, 4);
-                    if (seen[index].Add(AdaptiveRecordingRun.Normalize(line.Text)))
-                        lines[index].Add(line);
+                    if (lines[index].Count >= task.Count)
+                        throw InvalidResult("数量", "该任务已收齐");
+                    var line = ReadDraft(task, item, 4, trace.Request);
+                    if (!seen[index].Add(AdaptiveRecordingRun.Normalize(line.Text)))
+                        throw InvalidResult("重复", "与已有录音或同批文稿重复");
+                    lines[index].Add(line);
+                    trace.Note("通过", "文稿可用", label, task.Position, item: number);
                 }
-                catch (InvalidDataException) { }
+                catch (InvalidDataException error)
+                {
+                    trace.Rejected(error, label, task.Position, number);
+                }
             }
+            for (var i = 0; i < tasks.Count; i++)
+                if (lines[i].Count < tasks[i].Count)
+                    trace.Note("数量", $"可用 {lines[i].Count}/{tasks[i].Count} 条", purpose + " " + taskIds[i], tasks[i].Position);
             return lines.Select(items => items.ToArray()).ToArray();
+        }
+        catch (InvalidDataException error)
+        {
+            trace.Rejected(error, purpose, positions);
+            throw;
         }
         catch (JsonException)
         {
+            trace.Note("格式", "文稿不是有效的 JSON", purpose, positions);
             throw InvalidResult();
         }
     }
@@ -110,12 +135,12 @@ internal static class AdaptiveLineWriter
         return $"【解说风格】\n\n{selectedStyle}\n\n{scenes}\n\n【输出规范】\n\n{output}\n\n{shape}\n\n{fields}";
     }
 
-    private static BaseVoiceLine ReadDraft(AdaptiveWritingTask task, JsonElement item, int fieldCount)
+    private static BaseVoiceLine ReadDraft(AdaptiveWritingTask task, JsonElement item, int fieldCount, Guid? request)
     {
         var line = ParseLine(task.Scene, task.Position, item, fieldCount);
         if (task.Initial && line.Text.Length > InitialOrdinaryTextLimit)
-            throw InvalidResult();
-        return line with { WritingRequest = MatchDiagnostics.Current?.LastRequest };
+            throw InvalidResult("正文", $"首次打底超过 {InitialOrdinaryTextLimit} 个字符");
+        return line with { WritingRequest = request };
     }
 
     private static string WritingRules(AdaptiveWritingTask task, PromptSettings settings)
@@ -163,42 +188,44 @@ internal static class AdaptiveLineWriter
 
     private static BaseVoiceLine ParseLine(CommentaryScene scene, string position, JsonElement root, int fieldCount, int textLimit = TextLimit)
     {
-        if (root.ValueKind != JsonValueKind.Object || !UniqueFields(root, fieldCount) ||
-            !root.TryGetProperty("text", out var statement) || statement.ValueKind != JsonValueKind.String ||
-            !root.TryGetProperty("direction", out var cue) || cue.ValueKind != JsonValueKind.String ||
-            !root.TryGetProperty("parameters", out var parameters) || parameters.ValueKind != JsonValueKind.Object ||
-            !UniqueFields(parameters, 3))
-            throw InvalidResult();
+        if (root.ValueKind != JsonValueKind.Object)
+            throw InvalidResult("格式", "文稿应为对象");
+        var statement = Required(root, "text", JsonValueKind.String);
+        var cue = Required(root, "direction", JsonValueKind.String);
+        var parameters = Required(root, "parameters", JsonValueKind.Object);
+        if (!UniqueFields(root, fieldCount))
+            throw InvalidResult("字段", "文稿字段重复或过多");
+        if (!UniqueFields(parameters, 3))
+            throw InvalidResult("配音参数", "参数重复或过多");
         var original = statement.GetString().Trim();
         var text = original;
         if (CalloutScript.Role(scene, position).HasValue)
         {
-            if (!original.StartsWith(CalloutScript.Slot, StringComparison.Ordinal)) throw InvalidResult();
+            if (!original.StartsWith(CalloutScript.Slot, StringComparison.Ordinal)) throw InvalidResult("占位符", "开头缺少{球员}");
             text = NormalizeDraftText(original);
-            if (!CalloutScript.HasBodyAfterSlot(text)) throw InvalidResult();
+            if (!CalloutScript.HasBodyAfterSlot(text)) throw InvalidResult("占位符", "占位符后缺少有效正文");
         }
         var direction = cue.GetString().Trim();
         var silent = scene == CommentaryScene.TacticalAnalysis && text is "无" or "「无」";
-        if (!SingleLine(text, textLimit) ||
-            scene == CommentaryScene.TacticalAnalysis && DoubaoSpeechClient.EstimateBillableCharacters(text) > textLimit || !(silent && direction.Length == 0) && !SingleLine(direction, DirectionLimit))
-            throw InvalidResult();
+        CheckLine(text, textLimit, "正文");
+        if (scene == CommentaryScene.TacticalAnalysis && DoubaoSpeechClient.EstimateBillableCharacters(text) > textLimit)
+            throw InvalidResult("正文", "超过计费字数上限");
+        if (!(silent && direction.Length == 0))
+            CheckLine(direction, DirectionLimit, "语气");
         var delivery = new VoiceDelivery();
         foreach (var field in parameters.EnumerateObject())
         {
             // Older writing prompts allowed pitch; accept the field without applying it.
             if (field.NameEquals("pitch"))
                 continue;
-            if (field.Value.ValueKind != JsonValueKind.Number)
-                throw InvalidResult();
-            delivery = field.Name switch
-            {
-                "speed" when field.Value.TryGetDouble(out var speed) => delivery with { Speed = speed },
-                "volume" when field.Value.TryGetDouble(out var volume) => delivery with { Volume = volume },
-                _ => throw InvalidResult(),
-            };
+            if (!field.NameEquals("speed") && !field.NameEquals("volume"))
+                throw InvalidResult("配音参数", "不支持的参数名");
+            if (field.Value.ValueKind != JsonValueKind.Number || !field.Value.TryGetDouble(out var value))
+                throw InvalidResult("配音参数", field.Name + " 须为数字");
+            delivery = field.NameEquals("speed") ? delivery with { Speed = value } : delivery with { Volume = value };
+            if (!delivery.IsValid)
+                throw InvalidResult("配音参数", field.Name + " 超出 0.5 至 2");
         }
-        if (!delivery.IsValid)
-            throw InvalidResult();
         return new BaseVoiceLine(scene, text, position, direction, delivery)
             { OriginalText = text == original ? null : original };
     }
@@ -218,8 +245,21 @@ internal static class AdaptiveLineWriter
         return true;
     }
 
-    private static bool SingleLine(string value, int limit) =>
-        value.Length > 0 && value.Length <= limit && value.IndexOfAny(new[] { '\r', '\n', '{', '}', '<', '>' }) < 0;
+    private static JsonElement Required(JsonElement root, string name, JsonValueKind kind)
+    {
+        if (!root.TryGetProperty(name, out var field)) throw InvalidResult("字段", "缺少 " + name);
+        if (field.ValueKind != kind) throw InvalidResult("字段", name + " 类型不符");
+        return field;
+    }
 
-    private static InvalidDataException InvalidResult() => new("写词结果缺少可用的台词、语气或配音参数。");
+    private static void CheckLine(string value, int limit, string stage)
+    {
+        if (value.Length == 0) throw InvalidResult(stage, "内容为空");
+        if (value.Length > limit) throw InvalidResult(stage, $"超过 {limit} 个字符");
+        if (value.IndexOfAny(new[] { '\r', '\n', '{', '}', '<', '>' }) >= 0)
+            throw InvalidResult(stage, "含换行、花括号或尖括号");
+    }
+
+    private static InvalidDataException InvalidResult(string stage = "格式", string reason = "文稿不是有效的 JSON") =>
+        new("写词结果无效。") { Data = { ["stage"] = stage, ["reason"] = reason } };
 }
