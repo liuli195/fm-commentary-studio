@@ -44,7 +44,7 @@ internal static class TacticalCommentaryCheck
             new MatchSignal(23, 1900, "EventShotFromDistanceFreeKick", team: "Home", playerId: 1),
             new MatchSignal(24, 1900, "EventGreatSaveHeld", team: "Home", playerId: 2),
             new MatchSignal(25, 1900, "EventDefaultShot", team: "Home", playerText: "布莱恩·希尔"),
-            new MatchSignal(26, 1900, "EventUnknown", team: "Home", playerId: 1),
+            new MatchSignal(26, 1900, "EventGreatMove", team: "Home", playerId: 1),
             new MatchSignal(27, 1900, "EventBlockShotHeader", team: "Home", playerId: 1),
             new MatchSignal(28, 1900, "EventGreatSaveTippedOver", team: "Home", playerId: 1),
             new MatchSignal(29, 1900, "EventYellowCard", team: "Home", playerId: 1),

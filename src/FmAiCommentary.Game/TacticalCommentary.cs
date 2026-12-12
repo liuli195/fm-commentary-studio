@@ -41,6 +41,9 @@ internal sealed class TacticalCommentary
     private TacticalTeamStatistics teamStatistics;
     private TacticalTeamStatistics invalidatedStatistics;
     private int lastObservedClock;
+    private MatchMode lastMode;
+    private bool awaitingCut;
+    private readonly HashSet<(int Index, int Clock, string Code)> shotBoundaries = new();
     private PlayerIdentity[] promptRoster;
 
     private sealed record PlayerIdentity(string 球队, int 球员编号, string 姓名);
@@ -68,6 +71,8 @@ internal sealed class TacticalCommentary
 
     internal bool Observe(MatchSnapshot frame)
     {
+        awaitingCut |= frame.Mode != lastMode || frame.Clock < lastObservedClock;
+        lastMode = frame.Mode;
         if (frame.Mode == MatchMode.Replay)
             return false;
         var rewound = frame.Clock < lastObservedClock;
@@ -80,14 +85,20 @@ internal sealed class TacticalCommentary
             foreach (var sample in statisticsBySegment.Where(sample => sample.Value.Clock >= frame.Clock).ToArray())
                 statisticsBySegment.Remove(sample.Key);
             observedTrends.RemoveWhere(trend => trend.Clock > frame.Clock);
+            shotBoundaries.RemoveWhere(key => key.Clock > frame.Clock);
             fixedSpoken.Clear();
         }
         lastObservedClock = frame.Clock;
-        foreach (var signal in frame.Signals)
+        foreach (var signal in frame.Signals.OrderBy(s => s.Clock).ThenBy(s => s.Index))
             if (signal.Clock <= frame.Clock)
             {
                 var key = (signal.Index, signal.Clock, signal.Code);
-                if (observations.TryAdd(key, signal)) continue;
+                if (observations.TryAdd(key, signal))
+                {
+                    if (awaitingCut) shotBoundaries.Add(key);
+                    awaitingCut = false;
+                    continue;
+                }
                 var old = observations[key];
                 if (old.Team == signal.Team && (old.IncomingPlayers.Length == 0 && old.PlayerId <= 0 && signal.PlayerId > 0 ||
                     signal.IncomingPlayers.Length > old.IncomingPlayers.Length))
@@ -99,6 +110,9 @@ internal sealed class TacticalCommentary
     internal void Reset()
     {
         observations.Clear();
+        shotBoundaries.Clear();
+        awaitingCut = false;
+        lastMode = MatchMode.Idle;
         observedTrends.Clear();
         spoken.Clear();
         fixedSpoken.Clear();
@@ -254,13 +268,13 @@ internal sealed class TacticalCommentary
             _ => (null, (string)null, null),
         };
 
-    private static IEnumerable<MatchSignal> InMatchOrder(IEnumerable<MatchSignal> signals)
+    private IEnumerable<MatchSignal> InMatchOrder(IEnumerable<MatchSignal> signals)
     {
         var shots = new MatchCommentary.ShotSequence();
         foreach (var signal in signals.OrderBy(s => s.Clock).ThenBy(s => s.Index))
         {
-            var shot = shots.Observe(signal);
-            if (shot.HasValue && MatchSignal.NeedsSaveDescription(signal.Code)) shots.ConfirmResult(SaveResult(signal));
+            if (shotBoundaries.Contains((signal.Index, signal.Clock, signal.Code))) shots.Reset();
+            var shot = shots.Observe(signal).Attempt;
             var defending = MatchSignal.IsSave(signal.Code) || MatchSignal.IsPenaltySave(signal.Code) ||
                 signal.Code is "EventGoalieSpillsBall" or "EventGoalieSpillsBallWet" or "EventGoalieDropsBall" or
                     "EventKeeperDropsBallToPreventHandlingOutOfArea" or "EventGoalkeeperGivesBallAway" or

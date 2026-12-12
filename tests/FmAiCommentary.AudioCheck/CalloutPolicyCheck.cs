@@ -70,6 +70,21 @@ internal static class CalloutPolicyCheck
             if (Play(Signal(code)) is { } ordinary && Choose(ordinary).Name != null)
                 throw new InvalidDataException("An ordinary action gained a name: " + code);
 
+        foreach (var code in new[] { "EventShotMadeSure", "EventShotHope", "EventShotHopeLeftFoot",
+            "EventShotHalfVolleyRightFoot", "EventShotHalfVolleyLeftFoot", "EventShotFromAngleHalfVolley",
+            "EventShotFromAngleBanana", "EventShotFromAngleChip", "EventShotChip", "EventShotChipGoalie" })
+        {
+            foreach (var id in new[] { 0, 2 })
+            {
+                var block = Play(Signal("EventDefaultShot", 1, 150), Signal("EventLooseBallInArea", 1, 154),
+                    Signal(code, id, 155), Signal("EventSilentHalfChance", 1, 156), Signal("EventBlockShot", 3, 157));
+                var selection = Choose(block, CommentaryScene.ShotBlockedSequence);
+                if (block.ShotAttempt != (155, 400) || (id == 0 ? selection.Name != null :
+                    selection.Name == null || selection.Actor?.Id != id))
+                    throw new InvalidDataException($"A rebound from {code} cannot borrow the earlier shooter or chance participant.");
+            }
+        }
+
         foreach (var code in new[] { "EventDefaultShot", "EventShotFromDistanceBanana", "EventShotHeader", "EventShotVolley", "EventShotHalfVolley" })
         {
             var shot = Signal(code);

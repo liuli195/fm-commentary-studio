@@ -157,13 +157,28 @@ internal static class BackgroundGapCheck
             var signals = new List<MatchSignal> { new(1, 249, shot, team: "Home", playerId: 23) };
             if (shot == "EventShotFromDistanceChip")
                 signals.Add(new MatchSignal(2, 258, "EventShotHitsBar", team: "Home"));
-            signals.Add(new MatchSignal(3, signals.Count == 1 ? 251 : 267, "EventGoalkeeperHeld", team: "Home", playerId: 21));
+            signals.Add(new MatchSignal(signals.Count + 1, signals.Count == 1 ? 251 : 267, "EventGoalkeeperHeld", team: "Home", playerId: 21));
             var frame = new MatchSnapshot(500, 0, 0, MatchMode.Highlights, signals.ToArray());
             var tactics = new TacticalCommentary();
             tactics.Observe(frame);
             var materials = tactics.BackgroundAtOpening(organizer, scope, frame, null, "上半场", roster, saved);
             Check(materials.Selected.SequenceEqual(organizer.ForWriting(scope, 0).Selected),
                 $"A same-team save after {shot} cannot select player history when the shot is just outside the background window.");
+        }
+        foreach (var mode in new[] { MatchMode.Idle, MatchMode.Replay, MatchMode.Highlights })
+        {
+            var tactics = new TacticalCommentary();
+            var attempt = new MatchSignal(1, 480, "EventDefaultShot", team: "Home", playerId: 23);
+            tactics.Observe(new MatchSnapshot(485, 0, 0, MatchMode.Highlights, new[] { attempt }));
+            tactics.Observe(new MatchSnapshot(mode == MatchMode.Highlights ? 481 : 485, 0, 0, mode, Array.Empty<MatchSignal>()));
+            var frame = new MatchSnapshot(500, 0, 0, MatchMode.Highlights, new[]
+            {
+                attempt, new MatchSignal(2, 489, "EventGoalkeeperHeld", team: "Home", playerId: 21),
+            });
+            tactics.Observe(frame);
+            var materials = tactics.BackgroundAtOpening(organizer, scope, frame, null, "上半场", roster, saved);
+            Check(materials.Selected.SequenceEqual(organizer.ForWriting(scope, 21).Selected),
+                $"A cut or rewind through {mode} must detach a repeated earlier attempt from the keeper.");
         }
         foreach (var code in new[] { "EventBlockShot", "EventGoalieSpillsBall" })
         foreach (var parried in new[] { true, false })
@@ -177,8 +192,8 @@ internal static class BackgroundGapCheck
             var tactics = new TacticalCommentary();
             tactics.Observe(frame);
             var materials = tactics.BackgroundAtOpening(organizer, scope, frame, null, "上半场", roster, saved);
-            Check(materials.Selected.SequenceEqual(organizer.ForWriting(scope, parried ? 0 : 21).Selected),
-                $"Only a confirmed parry from {code} links the ninth-slice hold to the original shooter.");
+            Check(materials.Selected.SequenceEqual(organizer.ForWriting(scope, 0).Selected),
+                $"An uninterrupted hold after {code} must stay linked regardless of its description.");
         }
         var known = await BackgroundPlaybackCheck.Write(organizer, scope, 21);
         Check(known.StartsWith("\n可选背景：\n（存档截至2026-09-01）球员：球员往事。\n（现实资料）队史：队史0。") && known.Contains("队史7。") && known.Split("队史0。").Length == 2,

@@ -123,7 +123,7 @@ internal static class LiveSpeechTransitionCheck
             throw new InvalidDataException("An already reserved line must be allowed after the save even if the budget is spent.");
         paidMatch.MarkPlaybackStarted(paidCue, 8);
         var newShot = new MatchSnapshot(4480, 1, 0, MatchMode.Highlights,
-            new[] { new MatchSignal(406, 4480, "EventShotHitsPost") });
+            new[] { new MatchSignal(406, 4479, "EventDefaultShot"), new MatchSignal(407, 4480, "EventShotHitsPost") });
         if (paidMatch.Observe(newShot, 8.7, true, _ => true, allowTactics: false).Next?.Scene != CommentaryScene.Woodwork ||
             paidMatch.Observe(nextGap, 10, false, _ => true, allowTactics: false).Next?.Scene == CommentaryScene.TacticalAnalysis)
             throw new InvalidDataException("A played tactical line yields to a new shot and must never return to the queue.");
