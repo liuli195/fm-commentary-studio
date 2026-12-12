@@ -63,7 +63,8 @@ internal sealed class MatchDiagnostics
             Decision(now, cue, new(default, cue.Actor, null, reason), null, roster, null);
     }
     internal void Decision(double now, CommentaryCue cue, CalloutDecision decision, RecordingSelection body,
-        IReadOnlyList<MatchPlayer> roster, PromptSettings settings, double? decisionAt = null, string candidate = null)
+        IReadOnlyList<MatchPlayer> roster, PromptSettings settings, double? decisionAt = null, string candidate = null,
+        CalloutRole? eligibleRole = null)
     {
         if (decision.Actor is not { } actor || cue.ReplayOf != null) return;
         decided.Add(cue.DiagnosticId);
@@ -76,7 +77,7 @@ internal sealed class MatchDiagnostics
             body?.Position, subject = body?.Subject?.ToString(), script = RecordingInfo(now, body?.Clip),
             nameAudio = RecordingInfo(now, decision.Name), selected = decision.Name != null, decision.Reason,
             interval = settings?.球员点名.间隔秒数, exceptions = settings?.球员点名.关键事件例外,
-            decision.SinceLast, decision.Bypass, settings = settings?.Version, decisionAt, candidate,
+            decision.SinceLast, decision.Bypass, settings = settings?.Version, decisionAt, candidate, eligibleRole = eligibleRole?.ToString(),
         });
     }
     internal object RecordingInfo(double now, Recording clip)

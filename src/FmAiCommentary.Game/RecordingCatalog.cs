@@ -62,14 +62,15 @@ internal sealed class RecentCommentary
     internal double? EndedAt { get; private set; }
     internal double? RepeatUntil => EndedAt + GapAfterLine;
 
-    internal RecordingSelection Reserve(RecordingCatalog catalog, CommentaryCue cue, double now, out RecordingSelection rejected)
+    internal RecordingSelection Reserve(RecordingCatalog catalog, CommentaryCue cue, double now, out RecordingSelection rejected,
+        Predicate<RecordingSelection> prefer = null)
     {
-        var selection = catalog.Reserve(cue);
+        var selection = catalog.Reserve(cue, prefer: prefer);
         rejected = null;
         if (selection == null || !Repeats(selection.Speech, lastBody ?? lastSpeech, now))
             return selection;
         rejected = selection;
-        return catalog.Reserve(cue, (lastBody ?? lastSpeech).Value);
+        return catalog.Reserve(cue, (lastBody ?? lastSpeech).Value, prefer);
     }
 
     internal bool WouldRepeat(SpokenLine speech, double now) => Repeats(speech, lastSpeech, now);
@@ -274,15 +275,17 @@ internal sealed class RecordingCatalog
         return selection.Clip;
     }
 
-    internal RecordingSelection Reserve(CommentaryCue cue, SpokenLine? excludedSpeech = null)
+    internal RecordingSelection Reserve(CommentaryCue cue, SpokenLine? excludedSpeech = null,
+        Predicate<RecordingSelection> prefer = null)
     {
         Predicate<Recording> allowed = excludedSpeech.HasValue || cue.FailedRecordings != null
             ? candidate => candidate.SpeechKey != excludedSpeech?.Full && cue.FailedRecordings?.Contains(candidate.Name) != true
             : null;
         foreach (var position in CandidatePositions(cue))
         {
-            if (Choose(position, allowed) is { } clip)
-                return new RecordingSelection(clip, position) { Scene = ActualRecordingScene(cue, position) };
+            var scene = ActualRecordingScene(cue, position);
+            if (Choose(position, scene, allowed, prefer) is { } clip)
+                return new RecordingSelection(clip, position) { Scene = scene };
         }
         return null;
     }
@@ -326,7 +329,8 @@ internal sealed class RecordingCatalog
     internal Recording Select(CommentaryScene scene, string position = null) =>
         Select(new CommentaryCue(scene, "", 0, 0, position));
 
-    private Recording Choose(string selectedPosition, Predicate<Recording> available)
+    private Recording Choose(string selectedPosition, CommentaryScene scene, Predicate<Recording> available,
+        Predicate<RecordingSelection> prefer)
     {
         if (!byPosition.TryGetValue(selectedPosition, out var pool) || pool.Count == 0)
             return null;
@@ -341,6 +345,14 @@ internal sealed class RecordingCatalog
             recordings = recordings.FindAll(available);
         if (recordings.Count == 0)
             return null;
+        if (prefer != null)
+        {
+            var preferred = recordings.FindAll(clip =>
+                (MatchSentenceCount == null || MatchSentenceCount(new SpokenLine(clip.SpeechKey)) < MatchSentenceLimit) &&
+                prefer(new RecordingSelection(clip, selectedPosition) { Scene = scene }));
+            if (preferred.Count > 0)
+                recordings = preferred;
+        }
         if (MatchSentenceCount != null)
         {
             var minimum = recordings.Min(recording => MatchSentenceCount(new SpokenLine(recording.SpeechKey)));

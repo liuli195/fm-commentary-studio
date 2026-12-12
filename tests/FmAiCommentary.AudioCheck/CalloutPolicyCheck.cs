@@ -30,6 +30,7 @@ internal static class CalloutPolicyCheck
         CheckGoals();
         CheckShootout();
         CheckInterval();
+        CheckSavePreference();
         foreach (var participants in new[] { new[] { 1, 3 }, new[] { 1, 2 }, new[] { 99 }, new[] { 3 }, Array.Empty<int>() })
         {
             var id = MatchPlayer.EventPlayerId("Home", participants, Roster);
@@ -84,6 +85,46 @@ internal static class CalloutPolicyCheck
                 throw new InvalidDataException("Do not guess the keeper or a same-side block.");
         }
     }
+    private static void CheckSavePreference()
+    {
+        var cue = Play(Signal("EventGoalkeeperHeld"));
+        var catalog = new RecordingCatalog(new Random(1), shareStarterRecordings: true);
+        var dual = Body(CommentaryScene.ShotSaved) with { Position = RecordingCatalog.GeneralSavePosition };
+        var old = new Recording("old", null, text: "门将稳稳抱住。");
+        catalog.Add(dual.Scene.Value, dual.Clip, dual.Position);
+        catalog.Add(dual.Scene.Value, old, dual.Position);
+        var recent = new RecentCommentary();
+        var repetition = new PlaybackRepetition();
+        repetition.Played(dual);
+        var policy = new CalloutPolicy();
+        var settings = PromptSettings.Defaults.球员点名;
+        CalloutDecision Decide(RecordingSelection body, double now, bool ready) =>
+            policy.Choose(Match, cue, body, Roster, _ => ready ? Name : null, settings, now);
+        Recording Pick(double now, bool ready = true) =>
+            repetition.Reserve(recent, catalog, cue, now, 2, out _, out _,
+                body => Decide(body, now, ready).Name != null)?.Clip;
+
+        policy.NameAudible(Decide(dual, 1, true), 1);
+        if (Pick(5.99) != old || Pick(6, false) != old || Pick(6) != dual.Clip || repetition.SentenceCount(dual.Speech) != 1)
+            throw new InvalidDataException("A shared save needs a ready same-voice name and a completed interval before preference.");
+        recent.MarkStarted(dual, "小林！现场！");
+        if (Pick(7) != old) throw new InvalidDataException("Callout preference repeated an adjacent body.");
+        recent.Clear();
+        cue.FailedRecordings = new() { dual.Clip.Name };
+        if (Pick(8) != old) throw new InvalidDataException("A failed recording was selected again.");
+        cue.FailedRecordings = null;
+        repetition.Played(dual);
+        if (Pick(10) != old) throw new InvalidDataException("A callout exceeded the sentence limit.");
+        var legacy = new RecordingSelection(old, dual.Position);
+        repetition.Played(legacy);
+        repetition.Played(legacy);
+        repetition.Played(dual);
+        if (Pick(11) != old) throw new InvalidDataException("A required save must retain the least-played fallback after exhaustion.");
+        var specific = new Recording("specific", null, text: "稳稳拿住。");
+        catalog.Add(cue.Scene, specific, cue.AudioPosition);
+        if (Pick(12) != specific) throw new InvalidDataException("A shared callout displaced the specific save result.");
+    }
+
     private static void CheckGoals()
     {
         foreach (var (buildUp, goal, scene) in new[]

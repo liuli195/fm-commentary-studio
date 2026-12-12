@@ -366,6 +366,7 @@ internal sealed class MatchLogRuleRunner
     private readonly MatchLogEntry[] inputs;
     private readonly MatchLogEntry[] failures;
     private readonly ILookup<double, MatchLogEntry> fixedAudio;
+    private readonly ILookup<double, MatchLogEntry> calloutChoices;
     private readonly ILookup<long?, MatchLogEntry> bodyStarts;
     private (double? Second, Action Heard)? pendingBody;
     private readonly HashSet<long> failedAttempts = new();
@@ -387,6 +388,7 @@ internal sealed class MatchLogRuleRunner
         inputs = entries.Where(entry => entry.Kind is "catalog" or "rules" or "selection-history" or "statistics" or "decision-budget")
             .OrderBy(entry => entry.Second).ThenBy(entry => entry.Order).ToArray();
         failures = entries.Where(entry => entry.Kind == "device-failure").ToArray();
+        calloutChoices = entries.Where(entry => entry.Kind == "callout").ToLookup(entry => entry.Second);
         fixedAudio = entries.Where(entry => entry.Kind == "fixed-audio").ToLookup(entry => entry.Second);
         bodyStarts = entries.Where(entry => entry.Kind == "body-audible").ToLookup(entry => entry.Data.Long("cue"));
         if (failures.Length == 0 && entries.Any(entry => entry.Kind == "cue" &&
@@ -542,7 +544,15 @@ internal sealed class MatchLogRuleRunner
     private void Play(CommentaryCue cue, MatchSnapshot frame, double second)
     {
         var catalog = cue.Recordings ?? recordings;
-        var selection = repetition.Reserve(recent, catalog, cue, second, limit, out var rejected, out _);
+        var choice = calloutChoices[second].FirstOrDefault(item => item.Data.Int("signal") == cue.ReplaySignalIndex &&
+            item.Data.Int("clock") == cue.Clock && item.Data.String("source") == cue.Source &&
+            item.Data.String("scene") == cue.Scene.ToString());
+        Predicate<RecordingSelection> prefer = null;
+        var eligibleRole = choice?.Data.String("eligibleRole") ??
+            (choice?.Data.Bool("selected") == true ? choice.Data.String("role") : null);
+        if (frame.Mode != MatchMode.Replay && Enum.TryParse<CalloutRole>(eligibleRole, out var role))
+            prefer = body => body.Subject == role;
+        var selection = repetition.Reserve(recent, catalog, cue, second, limit, out var rejected, out _, prefer);
         if (selection == null)
         {
             if (rejected != null && frame.Mode != MatchMode.Replay && MatchCommentary.IsShotOutcome(cue.Scene))

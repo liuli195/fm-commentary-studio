@@ -91,12 +91,12 @@ internal sealed class PlaybackRepetition
         match.Any(play => play.IsBody && SentenceOf(play) == speech.Full));
 
     internal RecordingSelection Reserve(RecentCommentary recent, RecordingCatalog catalog, CommentaryCue cue, double now,
-        int limit, out RecordingSelection rejected, out string shortagePosition)
+        int limit, out RecordingSelection rejected, out string shortagePosition, Predicate<RecordingSelection> prefer = null)
     {
         catalog.MatchSentenceCount = SentenceCount;
         catalog.MatchSentenceExposure = SentenceExposure;
         catalog.MatchSentenceLimit = limit;
-        var selection = recent.Reserve(catalog, cue, now, out rejected);
+        var selection = recent.Reserve(catalog, cue, now, out rejected, prefer);
         shortagePosition = null;
         if (selection != null)
             return selection;
@@ -104,13 +104,15 @@ internal sealed class PlaybackRepetition
         if (MatchCommentary.IsRequiredPlayback(cue))
         {
             catalog.MatchSentenceLimit = int.MaxValue;
-            selection = recent.Reserve(catalog, cue, now, out rejected);
+            Predicate<RecordingSelection> preferWithinLimit = prefer == null ? null :
+                body => SentenceCount(body.Speech) < limit && prefer(body);
+            selection = recent.Reserve(catalog, cue, now, out rejected, preferWithinLimit);
             if (selection == null && MatchCommentary.IsScoredGoal(cue.Scene))
             {
                 for (var fallback = cue.PlaybackFallback; fallback != null && selection == null; fallback = fallback.PlaybackFallback)
                 {
                     fallback.FailedRecordings = cue.FailedRecordings;
-                    selection = recent.Reserve(catalog, fallback, now, out _);
+                    selection = recent.Reserve(catalog, fallback, now, out _, preferWithinLimit);
                 }
                 selection ??= rejected;
                 rejected = null;

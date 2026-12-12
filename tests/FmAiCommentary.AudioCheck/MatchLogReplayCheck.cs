@@ -79,6 +79,7 @@ internal static class MatchLogReplayCheck
             await CheckTacticalReplay(writer, folder.FullName, failedDuringPlayback: true);
             await CheckTacticalReplay(writer, folder.FullName, failedDuringPlayback: false, joinedHeard: true);
             await CheckTacticalReplay(writer, folder.FullName, failedDuringPlayback: false, joinedHeard: false);
+            await CheckCalloutPreference(writer, folder.FullName);
             await CheckHighlightTakeover(writer, folder.FullName, usableRecording: true);
             await CheckHighlightTakeover(writer, folder.FullName, usableRecording: true, missingDuration: true);
             await CheckHighlightTakeover(writer, folder.FullName, usableRecording: false);
@@ -221,6 +222,43 @@ internal static class MatchLogReplayCheck
         if (failedDuringPlayback ? Math.Abs(ending.Second - 31) > 0.0001 || ending.Reason != source.Original(match).Single(item => item.Kind == "结束").Reason :
             !replay.Complete || ending.Reason != "播完")
             throw new InvalidDataException("A recorded voice service failure must release playback at the failure, without reporting natural completion.");
+    }
+
+    private static async Task CheckCalloutPreference(PlaybackLog writer, string target)
+    {
+        foreach (var role in new[] { "Shooter", "Keeper", "JoinFailure", null })
+        {
+            var match = Guid.NewGuid();
+            writer.EnqueueEvidence(match, 0, "match-start", new { selectionSeed = 11, openingObserved = true });
+            writer.EnqueueEvidence(match, 0, "rules", new MatchReplayRules("测试", 0, 0, 0, 1, 2, 0, 6));
+            writer.EnqueueEvidence(match, 0, "catalog", new
+            {
+                id = 1,
+                inventory = new RecordingReplayInventory(false, new[]
+                {
+                    new RecordingReplayClip("woodwork/post", "old", "门柱！", false, null, 1, "old"),
+                    new RecordingReplayClip("woodwork/post", "new", "打中门柱！", true, null, 1, "new", "{球员}打中门柱！"),
+                }, Array.Empty<string>(), new(), Array.Empty<string>(), new()),
+            });
+            writer.EnqueueEvidence(match, 0, "selection-history", new
+            {
+                history = new PlaybackRepetition().Export(),
+                current = new[] { new RepetitionPlay("woodwork/post", "new", true, Sentence: "text:打中门柱") },
+            });
+            var frame = new MatchSnapshot(370, 0, 0, MatchMode.Highlights,
+                new[] { new MatchSignal(3, 370, "EventShotHitsPost", team: "Away", playerId: 42) });
+            writer.EnqueueEvidence(match, 3, "frame", new MatchReplayObservation(
+                MatchReplayFrame.From(frame, true), "Highlight", 1, null, null, false, false));
+            if (role != null)
+                writer.EnqueueEvidence(match, 3, "callout", new { cue = 3L, signal = 3, clock = 370,
+                    source = "EventShotHitsPost", scene = "Woodwork", id = 42,
+                    role = role == "JoinFailure" ? "Shooter" : role, selected = role != "JoinFailure",
+                    eligibleRole = role == "JoinFailure" ? "Shooter" : null });
+            writer.FinishMatch(match, 10, complete: true, reason: "测试完成");
+            var playback = MatchLogReplay.Read(await writer.ExportAsync(target)).Run(match).Playback;
+            if (playback.Single(item => item.Kind == "开播").Text != (role is "Shooter" or "JoinFailure" ? "打中门柱！" : "门柱！"))
+                throw new InvalidDataException("Replay must prefer a reusable body only for the recorded eligible role: " + role);
+        }
     }
 
     private static async Task CheckHighlightTakeover(PlaybackLog writer, string target, bool usableRecording, bool missingDuration = false)

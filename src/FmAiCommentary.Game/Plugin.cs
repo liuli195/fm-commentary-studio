@@ -2091,8 +2091,29 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
     {
         var recordRepetition = mode != MatchMode.Replay || !commentary.HasFinished;
         RefreshSentenceAliases(activeRecordings);
+        PromptSettings settings = null;
+        Recording candidate = null;
+        double? decisionAt = null;
+        Func<RecordingSelection, CalloutDecision> decide = null;
+        if (cue.Actor != null && mode != MatchMode.Replay && usageLedger.MatchForFixture(voiceLock.MatchId) is Guid owner)
+        {
+            settings = adaptiveWriter.Prompts.Read();
+            decisionAt = Time.realtimeSinceStartupAsDouble;
+            var voice = ReadTacticalVoice();
+            decide = body => calloutPolicy.Choose(owner, cue, body, roster,
+                player => candidate = playerCallouts.Ready(player, owner, voice),
+                settings.球员点名, decisionAt.Value);
+        }
+        CalloutRole? eligibleRole = null;
+        bool Prefer(RecordingSelection body)
+        {
+            if (body.Subject is not { } role || decide(body).Name == null) return false;
+            eligibleRole = role;
+            return true;
+        }
         var selection = repetition.Reserve(recentCommentary, activeRecordings, cue, now,
-            configuration.SentencePlaysPerMatch, out var rejected, out var shortagePosition);
+            configuration.SentencePlaysPerMatch, out var rejected, out var shortagePosition,
+            decide == null ? null : Prefer);
         if (mode != MatchMode.Replay && cue.Actor != null && voiceLock.ActiveVoiceKey is { } key &&
             (key != repairedMatchVoiceKey || !repairedMatchPositions.Contains(MissingAudio.Position(cue))) &&
             missingAudio.RecordCallout(key, cue, voiceLock.ForMatch(requestedVoiceSignature),
@@ -2126,18 +2147,8 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         var recording = selection.Clip;
 
         var name = recording.Name;
-        var decision = new CalloutDecision(default, cue.Actor, null, "非点名事件或未确认场次");
-        PromptSettings settings = null;
-        Recording candidate = null;
-        double? decisionAt = null;
-        if (cue.Actor != null && mode != MatchMode.Replay && usageLedger.MatchForFixture(voiceLock.MatchId) is Guid owner)
-        {
-            settings = adaptiveWriter.Prompts.Read();
-            decisionAt = Time.realtimeSinceStartupAsDouble;
-            decision = calloutPolicy.Choose(owner, cue, selection, roster,
-                player => candidate = playerCallouts.Ready(player, owner, ReadTacticalVoice()),
-                settings.球员点名, decisionAt.Value);
-        }
+        candidate = null;
+        var decision = decide?.Invoke(selection) ?? new CalloutDecision(default, cue.Actor, null, "非点名事件或未确认场次");
         var playback = new FixedPlayback(selection, decision);
         var clip = PrepareClip(playback.Audio, out var error);
         if (clip == null && playback.NameSample.HasValue)
@@ -2147,7 +2158,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         }
         if (mode != MatchMode.Replay)
             diagnostics?.Decision(now, cue, playback.Decision, selection, roster, settings, decisionAt,
-                decision.Name != null && playback.Decision.Name == null ? null : candidate?.Text);
+                decision.Name != null && playback.Decision.Name == null ? null : candidate?.Text, eligibleRole);
         if (clip == null)
         {
             NoteRecordingPlayback(cue, now, "开播失败", error, selection);
