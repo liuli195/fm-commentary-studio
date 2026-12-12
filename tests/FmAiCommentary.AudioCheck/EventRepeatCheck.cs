@@ -419,6 +419,51 @@ internal static class EventRepeatCheck
                 failures.Add("An explicit new penalty at the same clock must get its own result.");
         }
 
+        foreach (var together in new[] { true, false })
+        {
+            preparation.Reset();
+            match.Reset();
+            var shot = new MatchSignal(1, 3000, "EventDefaultShot");
+            var miss = new MatchSignal(2, 3007, "EventShotWide");
+            var kick = new MatchSignal(3, 3010, "EventRestartGoalKick");
+            var first = Observe(together ? 3010 : 3007, 1, false,
+                together ? new[] { shot, miss, kick } : new[] { shot, miss }).Next;
+            if (first?.Scene != CommentaryScene.ShotMissSequence)
+                throw new InvalidDataException("The shot wide must remain the selected result.");
+            match.MarkPlaybackStarted(first, 1);
+            if (Observe(3010, 1.5, false, kick).Next != null ||
+                Observe(3011, 2, false, new MatchSignal(4, 3011, "EventGoalkeeperHeld")).Next?.Scene != CommentaryScene.HeldSave)
+                failures.Add($"The goal kick must complete the miss without another line (same read: {together}).");
+        }
+
+        foreach (var save in new[] { new MatchSignal(2, 3004, "EventGoalkeeperParryUsingHands"),
+            new MatchSignal(2, 3004, "EventGoodSaveHeld", "The goalkeeper parried the ball") })
+        {
+            preparation.Reset();
+            match.Reset();
+            var first = Observe(3004, 1, false, new MatchSignal(1, 3000, "EventDefaultShot"), save).Next;
+            if (first?.Scene != CommentaryScene.ParriedSave)
+                throw new InvalidDataException("The first result must be a parry.");
+            match.MarkPlaybackStarted(first, 1);
+            var hold = Observe(3009, 1.5, true, new MatchSignal(3, 3006, "EventGreatMove"),
+                new MatchSignal(4, 3009, "EventGoalkeeperHeld"));
+            if (hold.Next != null || hold.StopCurrent || hold.FadeCurrent || Observe(3010, 2, false).Next != null)
+                failures.Add($"A move description cannot disconnect the hold from {save.Code}.");
+        }
+
+        foreach (var action in new[] { "EventHeaderBackToKeeper", "EventPerfectSlideTackle", "EventClearBall" })
+        {
+            preparation.Reset();
+            match.Reset();
+            var first = Observe(3002, 1, false, new MatchSignal(1, 3000, "EventDefaultShot"),
+                new MatchSignal(2, 3002, "EventGoalkeeperParryUsingHands")).Next;
+            match.MarkPlaybackStarted(first, 1);
+            var afterAction = Observe(3008, 2, false, new MatchSignal(3, 3006, action),
+                new MatchSignal(4, 3008, "EventGoalkeeperHeld")).Next;
+            if (afterAction?.Scene != CommentaryScene.HeldSave || afterAction.ShotAttempt.HasValue)
+                failures.Add($"The hold after {action} must not belong to the earlier shot.");
+        }
+
         foreach (var interruption in new[] { null, "EventRestartCorner", "EventPass", "EventRunPastOpponent", "EventDefaultShot" })
         {
             preparation.Reset();

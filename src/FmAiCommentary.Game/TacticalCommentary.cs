@@ -242,6 +242,7 @@ internal sealed class TacticalCommentary
         foreach (var signal in signals.OrderBy(s => s.Clock).ThenBy(s => s.Index))
         {
             var shot = shots.Observe(signal);
+            if (shot.HasValue && MatchSignal.IsSave(signal.Code)) shots.ConfirmResult(SaveResult(signal));
             var defending = MatchSignal.IsSave(signal.Code) || MatchSignal.IsPenaltySave(signal.Code) ||
                 signal.Code is "EventGoalieSpillsBall" or "EventGoalieSpillsBallWet" or "EventGoalieDropsBall" or
                     "EventKeeperDropsBallToPreventHandlingOutOfArea" or "EventGoalkeeperGivesBallAway" or
@@ -282,13 +283,19 @@ internal sealed class TacticalCommentary
         return null;
     }
 
-    private static (string, string, string) DescribeSave(MatchSignal signal)
+    private static CommentaryScene SaveResult(MatchSignal signal)
     {
         var code = signal.Code;
         var initial = code.Contains("Tipped", StringComparison.Ordinal) ? CommentaryScene.TippedSave :
             code.Contains("Parry", StringComparison.Ordinal) ? CommentaryScene.ParriedSave :
             code.EndsWith("Held", StringComparison.Ordinal) ? CommentaryScene.HeldSave : CommentaryScene.ShotSaved;
-        return MatchCommentary.AlignSaveWithDescription(initial, signal.DisplayText) switch
+        return MatchCommentary.AlignSaveWithDescription(initial, signal.DisplayText);
+    }
+
+    private static (string, string, string) DescribeSave(MatchSignal signal)
+    {
+        var code = signal.Code;
+        return SaveResult(signal) switch
         {
             CommentaryScene.ParriedSave => ("扑救方", "门将挡出射门", "挡出"),
             CommentaryScene.HeldSave => ("扑救方", "门将抱住射门来球", "抱住"),

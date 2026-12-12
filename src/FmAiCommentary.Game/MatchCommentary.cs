@@ -1266,6 +1266,7 @@ internal sealed class MatchCommentary
                 continue;
             var actor = CalloutActor.From(signal, scene.Value);
             scene = AlignSaveWithDescription(scene.Value, signal.DisplayText);
+            if (relatedShot.HasValue) resultShots.ConfirmResult(scene.Value);
             foreach (var flowScene in matchFlow.Observe(scene.Value, signal, frame))
                 QueueFlow(flowScene, signal.Clock, now, hasRecording);
             if (scene == CommentaryScene.RefereeCallsPlayerOver)
@@ -1349,7 +1350,10 @@ internal sealed class MatchCommentary
             if (scene is CommentaryScene.ShotMissSequence or CommentaryScene.ShotJustWide or CommentaryScene.ShotJustOver or
                 CommentaryScene.WaywardShot or CommentaryScene.SideNetting or CommentaryScene.MissedChance or
                 CommentaryScene.BigMiss or CommentaryScene.LateBigMiss)
+            {
                 lastMissClock = signal.Clock;
+                resultShots.Missed = relatedShot.HasValue;
+            }
             if (IsInterception(signal.Code))
                 lastInterceptionClock = signal.Clock;
             if (scene == CommentaryScene.Kickoff)
@@ -3129,10 +3133,18 @@ internal sealed class MatchCommentary
     {
         private MatchSignal? start;
         private int? reboundClock;
+        internal bool Missed { get; set; }
+
+        internal void ConfirmResult(CommentaryScene scene)
+        {
+            // 扑开再抱稳沿用原来从起脚算九刻的限制。
+            if (scene == CommentaryScene.ParriedSave) reboundClock = start?.Clock;
+        }
 
         internal void Reset()
         {
             start = null;
+            Missed = false;
             reboundClock = null;
         }
 
@@ -3143,19 +3155,22 @@ internal sealed class MatchCommentary
                 code.StartsWith("EventRestart", StringComparison.Ordinal) || MatchSignal.IsHalftimeResult(code) ||
                 MatchSignal.IsPass(code) || IsFoul(code) || IsInterception(code) || IsCrossEvent(code) ||
                 IsLongPass(code) || IsThroughBall(code) || IsKeeperClaim(code) || signal.NativeSendingOff ||
+                code.Contains("BackToKeeper", StringComparison.Ordinal) || code.Contains("Tackle", StringComparison.Ordinal) ||
+                IsClearance(code) && code != "EventKeyClearance" ||
                 code is "EventRunPastOpponent" or "EventRunPastOpponentWithPace" or "EventAttemptPassFloor" or
                     "EventCreateSpaceWithSkillMove" or "EventPlayBallAheadAndRunOntoWithSkillMoveBasic" ||
                 signal.NativeCornerTaken || code is "EventTakeGoalKick" or "EventTakeThrowIn" or "EventTakeFreeKick" or
                     "EventShortFreeKick" or "EventPickUpFreeBall" or "EventGoalkeeperThrowPass")
             {
+                var missedShot = Missed && code == "EventRestartGoalKick" ? start : null;
                 Reset();
-                return null;
+                return missedShot;
             }
             if (ShotAction(code) != null || code is "EventShotFromAngleHope" or "EventShotFromAngleVolley" ||
                 MatchSignal.IsPenaltyTaken(code))
             {
+                Reset();
                 start = signal;
-                reboundClock = null;
                 return null;
             }
             if (start is not { Index: >= 0 } shot || signal.Index <= shot.Index) return null;
@@ -3163,17 +3178,12 @@ internal sealed class MatchCommentary
                 return MatchSignal.IsPenaltySave(code) && WithinWindow(signal.Clock, shot.Clock, 24) ? shot : null;
             if (code is "EventGoalkeeperHeld" or "EventGoodSaveHeld" && WithinWindow(signal.Clock, reboundClock, 9))
                 return shot;
-            if (code != "EventGreatGoalDenied" || signal.Clock != reboundClock)
-                reboundClock = null;
             if (WoodworkPosition(code) != null && WithinWindow(signal.Clock, shot.Clock, 9))
             {
                 reboundClock = signal.Clock;
                 return shot;
             }
-            if (!WithinWindow(signal.Clock, shot.Clock, 8)) return null;
-            // 扑开再抱稳沿用原来从起脚算九刻的限制。
-            if (code.Contains("Parry", StringComparison.Ordinal)) reboundClock = shot.Clock;
-            return shot;
+            return WithinWindow(signal.Clock, shot.Clock, 8) ? shot : null;
         }
     }
 
