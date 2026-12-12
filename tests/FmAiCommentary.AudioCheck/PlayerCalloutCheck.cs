@@ -289,6 +289,12 @@ internal static class PlayerCalloutCheck
             await prepared.Completion;
             if (paid != 26 || prepared.Ready(side[23]) == null || prepared.Ready(side[24]) == null)
                 throw new InvalidDataException("A confirmed substitute can come off in a later double substitution.");
+            side[2] = side[2] with { Name = null };
+            side = side.Append(new MatchPlayer(27, "Home", "替补乙")).Append(new MatchPlayer(28, "Home", null)).ToArray();
+            Substitute(1151, "EventDoubleSubstitution", "Home", 3, 27, 4, 28);
+            await prepared.Completion;
+            if (paid != 27 || prepared.Ready(side[26]) == null || prepared.Ready(side[27]) != null)
+                throw new InvalidDataException("Missing names must not block another confirmed substitute's recording.");
         }
         finally { folder.Delete(true); }
     }

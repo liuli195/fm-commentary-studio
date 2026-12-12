@@ -114,8 +114,12 @@ internal sealed class PlayerCallouts
             _ => 1,
         };
         var ids = signal.SubstitutionIds.Where(id => id > 0).Distinct().ToArray();
-        if (ids.Length != count * 2 || ids.Any(id => substitutedOff.Contains(id) ||
-            MatchPlayer.Resolve(signal.Team, new[] { id }, roster) == null)) return;
+        if (ids.Length != count * 2 || ids.Any(substitutedOff.Contains)) return;
+        foreach (var id in ids)
+        {
+            var matches = roster.Where(player => player.Id == id).ToArray();
+            if (matches.Length != 1 || matches[0].Side != signal.Team) return;
+        }
         var outgoing = ids.Where(id => confirmed.Contains((id, signal.Team))).ToArray();
         if (outgoing.Length != count) return;
         substitutedOff.UnionWith(outgoing);
