@@ -114,6 +114,7 @@ internal readonly struct MatchSignal
     internal string PlayerText { get; }
     internal int PlayerId { get; }
     internal MatchPlayer[] IncomingPlayers { get; }
+    internal int[] SubstitutionIds { get; init; } = null;
 
     internal static (string Display, string All) JoinDisplayParts(string[] parts)
     {

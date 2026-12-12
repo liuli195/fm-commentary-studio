@@ -22,6 +22,7 @@ internal sealed class PlayerCallouts
 
     // Only the game thread owns these tables. Background work returns a clip to its original task.
     private readonly HashSet<(int Id, string Side)> confirmed = new();
+    private readonly HashSet<int> substitutedOff = new();
     private readonly Dictionary<(int Id, string Side, string Name, bool Real), (CancellationTokenSource Stop, Task<Recording> Clip)> clips = new();
     private Guid owner;
     private string signature;
@@ -56,6 +57,7 @@ internal sealed class PlayerCallouts
         paused = true;
         foreach (var key in clips.Keys.ToArray()) Cancel(key);
         confirmed.Clear();
+        substitutedOff.Clear();
         signature = null;
     }
 
@@ -69,6 +71,7 @@ internal sealed class PlayerCallouts
         {
             if (!MatchPlayer.ConfirmedLineup(roster)) { Reset(); return; }
             confirmed.Clear();
+            substitutedOff.Clear();
             foreach (var player in roster)
                 if (player.Starter) confirmed.Add((player.Id, player.Side));
             foreach (var key in clips.Keys.ToArray())
@@ -76,8 +79,11 @@ internal sealed class PlayerCallouts
         }
         foreach (var signal in frame.Signals)
             if (signal.Clock <= frame.Clock && MatchSignal.IsConfirmedSubstitution(signal.Code))
+            {
+                ConfirmSubstitution(signal, roster);
                 foreach (var player in signal.IncomingPlayers)
                     if (player.Side == signal.Team) confirmed.Add((player.Id, player.Side));
+            }
         if (voice == null || confirmed.Count == 0) return;
         paused = false;
         var current = voice.VoiceSignature;
@@ -96,6 +102,24 @@ internal sealed class PlayerCallouts
             diagnostics?.Add(now, "name-queued", new { player.Id, player.Side, player.Name, player.NameSource, frame.Clock });
             clips.Add(key, (stop, Task.Run(() => Prepare(voice, player, match.Value, career, token, diagnostics, now))));
         }
+    }
+
+    private void ConfirmSubstitution(MatchSignal signal, MatchPlayer[] roster)
+    {
+        if (signal.SubstitutionIds == null || signal.Team is not ("Home" or "Away")) return;
+        var count = signal.Code switch
+        {
+            "EventDoubleSubstitution" or "EventDoubleSubstitutionAtHalfTime" => 2,
+            "EventTripleSubstitution" or "EventTripleSubstitutionAtHalfTime" => 3,
+            _ => 1,
+        };
+        var ids = signal.SubstitutionIds.Where(id => id > 0).Distinct().ToArray();
+        if (ids.Length != count * 2 || ids.Any(id => substitutedOff.Contains(id) ||
+            MatchPlayer.Resolve(signal.Team, new[] { id }, roster) == null)) return;
+        var outgoing = ids.Where(id => confirmed.Contains((id, signal.Team))).ToArray();
+        if (outgoing.Length != count) return;
+        substitutedOff.UnionWith(outgoing);
+        foreach (var id in ids) confirmed.Add((id, signal.Team));
     }
 
     private async Task<Recording> Prepare(ModelChoice voice, MatchPlayer player, Guid match, Guid career, CancellationToken token,

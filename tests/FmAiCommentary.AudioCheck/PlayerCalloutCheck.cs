@@ -252,6 +252,43 @@ internal static class PlayerCalloutCheck
             paused.Observe(live, queued, voice, match, Guid.NewGuid());
             await paused.Completion;
             if (paused.Ready(queued[1]) != null) throw new InvalidDataException("A load retained the paused lineup.");
+
+            var side = roster.Append(new MatchPlayer(26, "Away", "替补甲")).ToArray();
+            var prepared = new PlayerCallouts(new BaseVoiceCache(Path.Combine(folder.FullName, "event-ids")),
+                (_, _, _, _) => { System.Threading.Interlocked.Increment(ref paid); return Task.FromResult(validAudio); }, null);
+            paid = 0;
+            void Substitute(int index, string code, string team, params int[] ids)
+            {
+                var signal = new MatchSignal(index, 11000, code, team: team) { SubstitutionIds = ids };
+                prepared.Observe(new MatchSnapshot(11000, 0, 0, MatchMode.Idle, new[] { signal }), side, voice, match, career);
+            }
+            Substitute(898, "EventSubstitution", "Home", 1, 23);
+            await prepared.Completion;
+            if (paid != 0) throw new InvalidDataException("An event without a confirmed lineup cannot identify a new player.");
+            prepared.Observe(opening, side, voice, match, career);
+            await prepared.Completion;
+            Substitute(899, "EventSubstitutionAtHalfTime", "Away", 26, 12, 0, 0);
+            Substitute(899, "EventSubstitutionAtHalfTime", "Away", 26, 12, 0, 0);
+            Substitute(1143, "EventSubstitution", "Home", 1, 23);
+            Substitute(1143, "EventSubstitution", "Home", 1, 23);
+            await prepared.Completion;
+            if (paid != 24 || prepared.Ready(side[25]) == null || prepared.Ready(side[22]) == null ||
+                prepared.Ready(side[0]) == null || prepared.Ready(side[11]) == null)
+                throw new InvalidDataException("Confirmed halftime and regular substitutions must queue each new ID once regardless of event slot order.");
+            Substitute(1144, "EventSubstitution", "Home", 24);
+            Substitute(1145, "EventSubstitution", "Home", 24, 25);
+            Substitute(1146, "EventSubstitution", "Home", 24, 1);
+            Substitute(1147, "EventSubstitution", "Home", 24, 13);
+            Substitute(1148, "EventSubstitution", "Home", 24, 2, 9999);
+            Substitute(1149, "EventDoubleSubstitution", "Home", 2, 24);
+            await prepared.Completion;
+            if (paid != 24 || prepared.Ready(side[23]) != null || prepared.Ready(side[24]) != null)
+                throw new InvalidDataException("Incomplete, wrong-team, off-field and ambiguous participants cannot authorize names.");
+            Substitute(1150, "EventDoubleSubstitution", "Home", 24, 23, 2, 25);
+            Substitute(1150, "EventDoubleSubstitution", "Home", 25, 2, 23, 24);
+            await prepared.Completion;
+            if (paid != 26 || prepared.Ready(side[23]) == null || prepared.Ready(side[24]) == null)
+                throw new InvalidDataException("A confirmed substitute can come off in a later double substitution.");
         }
         finally { folder.Delete(true); }
     }
