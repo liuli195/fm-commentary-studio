@@ -26,8 +26,8 @@ internal sealed class MissingAudio
     internal bool RecordCallout(string voiceKey, CommentaryCue cue, RecordingCatalog catalog, Guid? matchId,
         MatchDiagnostics diagnostics = null, double now = 0, RecordingSelection selection = null, string shortagePosition = null)
     {
-        if (CalloutFor(cue) is not { } role || selection?.Subject == role || shortagePosition == Position(cue) ||
-            catalog.HasCallout(cue, role) ||
+        if (CalloutFor(cue) is not { } role || shortagePosition == Position(cue) ||
+            catalog.HasCallout(cue, role, selection?.Position) ||
             cue.DedicatedMissing && entries.ContainsKey((voiceKey, Position(cue)))) return false;
         return Record(voiceKey, cue, true, matchId, role, diagnostics, now);
     }

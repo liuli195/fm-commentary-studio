@@ -194,21 +194,20 @@ internal sealed class RecordingCatalog
 
     internal bool HasRecording(CommentaryCue cue) => HasRecordingAt(PositionFor(cue));
 
-    internal bool HasCallout(CommentaryCue cue, CalloutRole role)
+    private IEnumerable<string> CalloutPositions(CommentaryCue cue, string selectedPosition)
     {
         foreach (var position in CandidatePositions(cue))
         {
-            if (!byPosition.TryGetValue(position, out var pool)) continue;
-            var scene = ActualRecordingScene(cue, position);
-            if (pool.Exists(clip => !IsStandby(pool, clip) &&
-                new RecordingSelection(clip, position) { Scene = scene }.Subject == role)) return true;
-            if (IsDedicatedPosition(cue, position)) return false;
+            yield return position;
+            // A shared pool can cover this result only if selection reached it.
+            if (position == selectedPosition || selectedPosition == null && position == MissingAudio.Position(cue) &&
+                AdaptiveSceneDescription.HasDedicatedFacts(cue.Scene, cue.AudioPosition)) yield break;
         }
-        return false;
     }
 
-    private static bool IsDedicatedPosition(CommentaryCue cue, string position) =>
-        position == MissingAudio.Position(cue) && AdaptiveSceneDescription.HasDedicatedFacts(cue.Scene, cue.AudioPosition);
+    internal bool HasCallout(CommentaryCue cue, CalloutRole role, string selectedPosition) =>
+        CalloutPositions(cue, selectedPosition).Any(position =>
+            SentenceKeys(position, ActualRecordingScene(cue, position), role).Any());
 
     internal bool HasRetryRecording(CommentaryCue cue) => CandidatePositions(cue)
         .Any(position => byPosition.TryGetValue(position, out var clips) &&
@@ -237,7 +236,7 @@ internal sealed class RecordingCatalog
         if (cue.Actor is not { } actor || cue.ReplayOf != null || cue.DedicatedMissing ||
             actor.Role is CalloutRole.Keeper or CalloutRole.Defender && cue.Shooter is { } shooter && shooter.Team == actor.Team)
             yield break;
-        foreach (var position in CandidatePositions(cue))
+        foreach (var position in CalloutPositions(cue, selectedPosition))
         {
             var scene = ActualRecordingScene(cue, position);
             if (CalloutScript.Role(scene, position) is { } role &&
@@ -247,10 +246,7 @@ internal sealed class RecordingCatalog
             {
                 var keys = SentenceKeys(position, scene, role).ToArray();
                 if (keys.Length > 0) yield return (position, scene, role, keys);
-                else if (IsDedicatedPosition(cue, position)) yield break;
             }
-            // A specific result already selected within the limit takes precedence over shared audio.
-            if (position == selectedPosition) yield break;
         }
     }
 
