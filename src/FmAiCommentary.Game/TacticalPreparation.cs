@@ -66,7 +66,7 @@ internal sealed class TacticalPreparation
         highlight = null;
     }
 
-    internal bool EndOriginal(CommentaryCue cue, double now, bool natural)
+    internal bool EndOriginal(CommentaryCue cue, double now, bool natural, double? completedAt = null)
     {
         if (!natural && highlight is { } pending && ReferenceEquals(pending.Cue, cue))
             ForgetHighlight("原播报未自然结束");
@@ -74,10 +74,12 @@ internal sealed class TacticalPreparation
             return false;
         if (!natural)
             CancelFollowUp("原播报未自然结束");
+        else if (completedAt is double finish && now > finish + state.Seconds)
+            CancelFollowUp("超过接话窗口");
         else if (state.Seconds == 0 && Speech is not { Ready: true })
             CancelFollowUp("原播报结束时声音未就绪");
         else
-            followUp = (cue, state.Seconds, now + state.Seconds);
+            followUp = (cue, state.Seconds, (completedAt ?? now) + state.Seconds);
         return true;
     }
 

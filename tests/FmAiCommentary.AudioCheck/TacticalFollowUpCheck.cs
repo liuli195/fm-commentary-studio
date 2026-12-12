@@ -439,6 +439,27 @@ internal static class TacticalFollowUpCheck
                     "Neither the follow-up nor skipped ordinary cues can be replayed.");
         }
 
+        foreach (var (window, resumed, eligible) in new[] { (0.0, 12.2, false), (1.0, 13.2, false), (1.0, 12.8, true) })
+        {
+            var flow = new TacticalPreparation();
+            var selector = new MatchCommentary(reportHighlightQueued: flow.OfferHighlight);
+            var frame = Frame(1700, 1, "EventShotHitsPost");
+            var original = flow.Observe(selector, frame, 10, false, _ => true, _ => true, true, true, out _).Next;
+            selector.MarkPlaybackStarted(original, 10);
+            flow.RememberHighlightText(original, "小林！打中门柱！");
+            flow.TryStartWriting(selector, frame, 10, 0, (_, _) => Task.FromResult(line), window);
+            flow.AdvanceWriting(selector, frame, 10.2, 0,
+                cue => new LiveSpeechAudio(cue, Task.FromResult(Array.Empty<byte>()), () => true),
+                _ => throw new InvalidOperationException());
+            using var audio = flow.Speech;
+            Check(audio.Ready, "The reply is ready when the stalled frame resumes.");
+            var ended = flow.EndOriginal(original, resumed, natural: true, completedAt: 12);
+            var next = flow.Observe(selector, Frame(1701), resumed, false, _ => true, _ => true, true, true, out _,
+                followUpNow: ended && flow.FollowUpHasNoWait ? flow.FollowUpDeadline : resumed).Next;
+            Check((next?.Scene == CommentaryScene.TacticalAnalysis) == eligible,
+                $"A recovered finish at 12 cannot reopen a {window}s window at {resumed}.");
+        }
+
         var choiceFlow = new TacticalPreparation();
         var sameRound = new MatchCommentary(reportHighlightQueued: choiceFlow.OfferHighlight);
         var twoResults = new MatchSnapshot(1812, 0, 0, MatchMode.Highlights, new[]

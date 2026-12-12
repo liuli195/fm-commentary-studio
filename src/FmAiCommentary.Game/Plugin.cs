@@ -403,15 +403,18 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
             originalEndedThisFrame = false;
             if (speaker != null && !speaker.isPlaying && liveSpeech?.Started != true)
             {
+                double? completedAt = null;
                 if (playingFixed is { BodyHeard: false } playback && playbackTimeline.Current is { } cue &&
                     playback.CompletedSamples(fadeStarted < 0f && speaker.isActiveAndEnabled &&
                         playingClip != null && speaker.clip == playingClip && !AudioListener.pause,
                         speaker.timeSamples, AudioSettings.dspTime) is { } end)
-                    ObservePlaybackSamples(cue, now, end.Samples,
-                        Time.realtimeSinceStartupAsDouble - end.SecondsSinceEnd, "natural-end");
+                {
+                    completedAt = Time.realtimeSinceStartupAsDouble - end.SecondsSinceEnd;
+                    ObservePlaybackSamples(cue, now, end.Samples, completedAt.Value, "natural-end");
+                }
                 recentCommentary.MarkEnded(now);
                 originalEndedThisFrame = tacticalPreparation.EndOriginal(playbackTimeline.Current,
-                    Time.realtimeSinceStartupAsDouble, fadeStarted < 0f && playingFixed?.BodyHeard == true);
+                    Time.realtimeSinceStartupAsDouble, fadeStarted < 0f && playingFixed?.BodyHeard == true, completedAt);
                 if (originalEndedThisFrame)
                     nextPoll = now;
                 RecordPlaybackEnd(now, fadeStarted < 0f ? "播完" : PlaybackTimeline.FadeOutcome, natural: fadeStarted < 0f);
