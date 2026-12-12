@@ -3701,6 +3701,7 @@ const string completedResponse = """
     {"event":"final","is_final":true,"reason":"TTS_STREAM_FINAL_REASON_CLOSED"}
     """;
 CalloutPolicyCheck.Run();
+await CalloutInventoryCheck.Run();
 await PlayerCalloutCheck.Run(doubaoProfile, completedResponse);
 var modelChainFolder = Directory.CreateTempSubdirectory("fm-model-chain-");
 try

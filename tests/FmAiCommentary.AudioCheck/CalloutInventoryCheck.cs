@@ -1,0 +1,175 @@
+using System;
+using System.IO;
+using System.Linq;
+using System.Threading.Tasks;
+using FmAiCommentary;
+
+internal static class CalloutInventoryCheck
+{
+    private static CommentaryCue Event(string code, int id, RecordingCatalog catalog)
+    {
+        var frame = new MatchSnapshot(500, 0, 0, MatchMode.Highlights, new[]
+        {
+            new MatchSignal(10, 500, code, team: "Home", playerId: id)
+        });
+        var engine = new MatchCommentary();
+        return engine.Observe(frame, 1, false, catalog.HasRecording).Next ??
+            engine.Observe(frame, 1.8, false, catalog.HasRecording).Next ??
+            throw new InvalidDataException("No cue for " + code);
+    }
+
+    internal static async Task Run()
+    {
+        const string signature = "callout-library";
+        var key = BaseVoiceCache.VoiceKey(signature);
+        var match = Guid.NewGuid();
+        var gaps = new MissingAudio();
+        var library = new RecordingCatalog(new Random(0), shareStarterRecordings: true);
+        using var pcm = new MemoryStream(new byte[] { 40, 1, 100, 1 });
+        var bytes = WavePcm.WrapMono16(pcm, 24000);
+        var legacy = new Recording("old.wav", WavePcm.Read(new MemoryStream(bytes)), text: "断得漂亮！");
+        library.Add(CommentaryScene.Tackle, legacy);
+        var voices = new MatchVoiceLock(library);
+        voices.Offer(signature, library, true);
+        var active = voices.ForMatch(signature);
+        var ordinary = Event("EventTackle", 1, active);
+        if (active.Reserve(ordinary)?.Clip != legacy || gaps.RecordCallout(key, ordinary, active, match) || gaps.Entries.Count != 0)
+            throw new InvalidDataException("A regular tackle triggered callout preparation.");
+        var cue = Event("EventPerfectSlideTackle", 1, active);
+        if (active.Reserve(cue)?.Clip != legacy || !gaps.RecordCallout(key, cue, active, match) ||
+            gaps.RecordCallout(key, cue, active, match) || gaps.Entries.Count != 1 ||
+            gaps.Next(key) is not { Position: "tackle", HasFallback: true } request || request.MatchId != match ||
+            gaps.Next("other") != null)
+            throw new InvalidDataException("One legacy body must remain playable and register one voice-specific callout gap.");
+        if (gaps.Record(key, cue, true, match) || gaps.Complete(key, request.Position, legacy) ||
+            gaps.Complete(request) || gaps.Entries.Count != 1)
+            throw new InvalidDataException("Ordinary publication or a second encounter cleared a callout gap.");
+
+        var folder = Directory.CreateTempSubdirectory("fm-callout-stock-");
+        try
+        {
+            var cache = new BaseVoiceCache(folder.FullName, TimeSpan.Zero);
+            var written = 0;
+            var spoken = 0;
+            Task<(BaseVoiceLine Line, Recording Recording)> Prepare() =>
+                AdaptiveRecordingCheck.PrepareAsync(cache, signature, gaps.Next(key).Value,
+                    (job, _, _) =>
+                    {
+                        written++;
+                        return Task.FromResult(AdaptiveLineWriter.Parse(job.Scene, job.Position,
+                            """{"text":"{球员}漂亮的铲断！","direction":"干脆。","parameters":{}}"""));
+                    }, (line, _) =>
+                    {
+                        spoken++;
+                        if (line.Text != "漂亮的铲断！") throw new InvalidDataException("The name entered the body recording.");
+                        if (spoken == 1) throw new VoiceServiceException(VoiceServiceFailure.TryAgain);
+                        return Task.FromResult(bytes);
+                    }, default, new[] { legacy.Text });
+            cache.SetGeneralCapacity(1);
+            try
+            {
+                await Prepare();
+                throw new InvalidDataException("Capacity should prevent a request.");
+            }
+            catch (VoiceServiceException failure) when (failure.Failure == VoiceServiceFailure.Capacity) { }
+            if (written != 0 || gaps.Next(key) == null) throw new InvalidDataException("Capacity failure lost pending demand.");
+            cache.SetGeneralCapacity(100000);
+            var (line, clip) = await Prepare();
+            if (written != 1 || spoken != 2 || gaps.Complete("other", line.Position, clip) ||
+                !gaps.Complete(key, line.Position, clip) || gaps.Entries.Count != 0)
+                throw new InvalidDataException("The retry must fill only the matching voice's gap.");
+            voices.PublishRecording(signature, line, clip);
+            var current = voices.ForMatch(signature);
+            var next = Event("EventPerfectSlideTackle", 2, current);
+            next.FailedRecordings = new() { legacy.Name };
+            if (current.Reserve(next)?.Subject != CalloutRole.Defender || gaps.RecordCallout(key, next, current, match) ||
+                gaps.RecordCallout(key, Event("EventPerfectSlideTackle", 0, current), current, match) ||
+                current.RecordingCount(line.Position) != 2 || active.RecordingCount(line.Position) != 1)
+                throw new InvalidDataException("A fresh body must be playable immediately and stop further callout requests.");
+            CheckRepetition(folder.FullName, key, clip);
+            CheckSharedSave(key, match, clip.Audio);
+        }
+        finally { folder.Delete(true); }
+    }
+
+    private static void CheckRepetition(string folder, string key, Recording body)
+    {
+        var catalog = new RecordingCatalog(new Random(0));
+        catalog.Add(CommentaryScene.Tackle, body);
+        var roster = new[] { new MatchPlayer(1, "Home", "小林"), new MatchPlayer(2, "Home", "小王") };
+        var policy = new CalloutPolicy();
+        var repetition = new PlaybackRepetition();
+        var gaps = new MissingAudio();
+        var match = Guid.NewGuid();
+        var plays = 0;
+        RecordingSelection Play(int id, bool expectName)
+        {
+            var cue = Event("EventPerfectSlideTackle", id, catalog);
+            var selection = catalog.Reserve(cue);
+            var now = ++plays;
+            var pick = policy.Choose(match, cue, selection, roster,
+                player => new Recording(player.Name, body.Audio), PromptSettings.Defaults.球员点名, now);
+            if (pick.Name?.Name != (expectName ? roster[id - 1].Name : null) ||
+                gaps.RecordCallout(key, cue, catalog, match))
+                throw new InvalidDataException("Changing the player or waiting on the interval must not request more bodies.");
+            if (expectName) policy.NameAudible(pick, now);
+            repetition.Played(selection, cue.Scene);
+            return selection;
+        }
+        var first = Play(1, true);
+        Play(2, true);
+        var next = Event("EventPerfectSlideTackle", 2, catalog);
+        if (repetition.SentenceCount(first.Speech) != 2 ||
+            repetition.Reserve(new RecentCommentary(), catalog, next, 3, 2, out _, out var shortage) != null ||
+            shortage != first.Position || repetition.PlanCurrent(catalog, 2).Length != 1 ||
+            repetition.Reserve(new RecentCommentary(), catalog, next, 3, 3, out _, out _) == null)
+            throw new InvalidDataException("Two names must share one body limit and respect a custom limit.");
+        Play(2, false);
+        if (repetition.SentenceCount(first.Speech) != 3)
+            throw new InvalidDataException("An unnamed use must count against the same sentence.");
+        for (var i = 1; i < 6; i++)
+        {
+            match = Guid.NewGuid();
+            repetition.BeginMatch();
+            Play(i % 2 + 1, true);
+        }
+        repetition.MarkRotated(key);
+        var store = new RepetitionStore(folder);
+        store.Write(key, repetition.Export());
+        repetition = new PlaybackRepetition();
+        repetition.Restore(store.Read(key));
+        if (repetition.SentenceRotations(1).Length != 1 || repetition.CanRotate(key, 1))
+            throw new InvalidDataException("The six-match threshold and rotation gap must survive restart.");
+        repetition.BeginMatch();
+        repetition.Played("other", "different.wav");
+        if (!repetition.CanRotate(key, 1) || repetition.CanRotate(key, 2) ||
+            repetition.SentenceRotations(1).Length != 0 || repetition.SentenceRotations(0.8).Length != 1)
+            throw new InvalidDataException("A skipped match must break a six-match run.");
+    }
+
+    private static void CheckSharedSave(string key, Guid match, WavePcm audio)
+    {
+        var catalog = new RecordingCatalog(new Random(0), shareStarterRecordings: true);
+        var old = new Recording("plain.wav", audio, text: "救下来了！");
+        catalog.Add(CommentaryScene.ShotSaved, old, RecordingCatalog.GeneralSavePosition);
+        var cue = Event("EventGreatSaveHeldWindy", 1, catalog);
+        var gaps = new MissingAudio();
+        if (!gaps.Record(key, cue, true, match) || gaps.RecordCallout(key, cue, catalog, match) ||
+            gaps.Entries.Single().Callout != CalloutRole.Keeper || gaps.Complete(key, "greatsave", old))
+            throw new InvalidDataException("Dedicated and callout requests should merge without being cleared by legacy clips.");
+        var eligible = new Recording("dual.wav", audio, text: "扑出了射门！", originalText: "{球员}扑出了射门！");
+        catalog.Add(CommentaryScene.ShotSaved, eligible, RecordingCatalog.GeneralSavePosition);
+        var fresh = new MissingAudio();
+        if (fresh.RecordCallout(key, cue, catalog, match) || fresh.Entries.Count != 0)
+            throw new InvalidDataException("An eligible shared save body should not start a separate request.");
+        var history = new PlaybackRepetition();
+        for (var i = 0; i < 4; i++)
+        {
+            var picked = history.Reserve(new RecentCommentary(), catalog, cue, i, 2, out _, out _);
+            history.Played(picked, cue.Scene);
+        }
+        if (history.Reserve(new RecentCommentary(), catalog, cue, 5, 2, out _, out var position) == null ||
+            position != RecordingCatalog.GeneralSavePosition || fresh.RecordCallout(key, cue, catalog, match))
+            throw new InvalidDataException("Keep playing important saves and use normal sentence shortage handling.");
+    }
+}

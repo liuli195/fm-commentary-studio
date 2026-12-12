@@ -631,7 +631,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
                         PublishToMatch(line, recording);
                     return;
                 }
-                missingAudio.Complete(key, position);
+                missingAudio.Complete(key, position, recording);
                 if (key == voiceLock.ActiveVoiceKey)
                 {
                     repairedMatchVoiceKey = key;
@@ -2066,6 +2066,11 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         RefreshSentenceAliases(activeRecordings);
         var selection = repetition.Reserve(recentCommentary, activeRecordings, cue, now,
             configuration.SentencePlaysPerMatch, out var rejected, out var shortagePosition);
+        if (mode != MatchMode.Replay && cue.Actor != null && voiceLock.ActiveVoiceKey is { } key &&
+            (key != repairedMatchVoiceKey || !repairedMatchPositions.Contains(MissingAudio.Position(cue))) &&
+            missingAudio.RecordCallout(key, cue, voiceLock.ForMatch(requestedVoiceSignature),
+                usageLedger.MatchForFixture(voiceLock.MatchId)))
+            Record($"已登记点名正文补录：{cue.Scene}，{MissingAudio.Position(cue)}");
         if (shortagePosition != null)
         {
             SaveRepetition();
@@ -2669,7 +2674,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
     {
         if (requestedVoiceSignature != null)
             missingAudio.Complete(BaseVoiceCache.VoiceKey(requestedVoiceSignature),
-                line.Position ?? RecordingCatalog.DefaultPosition(line.Scene));
+                line.Position ?? RecordingCatalog.DefaultPosition(line.Scene), recording);
         voiceLock.PublishRecording(requestedVoiceSignature, line, recording);
     }
 
@@ -3001,7 +3006,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
                 repetition.MarkRotated(adaptiveRequest.VoiceKey);
             SaveRepetition();
         }
-        missingAudio.Complete(adaptiveRequest);
+        missingAudio.Complete(adaptiveRequest.VoiceKey, adaptiveRequest.Position, recording);
         Record($"{(adaptiveIsRotation ? "换新" : "补录")}已就绪：{line.Scene}，{line.Position}");
         return true;
     }

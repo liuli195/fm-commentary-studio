@@ -183,6 +183,18 @@ internal sealed class RecordingCatalog
 
     internal bool HasRecording(CommentaryCue cue) => HasRecordingAt(PositionFor(cue));
 
+    internal bool HasCallout(CommentaryCue cue, CalloutRole role)
+    {
+        foreach (var position in CandidatePositions(cue))
+        {
+            if (!byPosition.TryGetValue(position, out var pool)) continue;
+            var scene = ActualRecordingScene(cue, position);
+            if (pool.Exists(clip => !IsStandby(pool, clip) &&
+                new RecordingSelection(clip, position) { Scene = scene }.Subject == role)) return true;
+        }
+        return false;
+    }
+
     internal bool HasRetryRecording(CommentaryCue cue) => CandidatePositions(cue)
         .Any(position => byPosition.TryGetValue(position, out var clips) &&
             clips.Exists(clip => cue.FailedRecordings?.Contains(clip.Name) != true));
