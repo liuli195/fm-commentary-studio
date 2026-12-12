@@ -190,7 +190,7 @@ internal sealed class MatchDiagnostics
             var first = uses[line].FirstOrDefault(e => e.Order > repair.Order);
             return new { line, originalCue = repair.Data.Long("cue"), cue = first?.Data.Long("cue"), first?.Second };
         }).Where(use => use.cue.HasValue);
-        if (decisions.Length == 0 && !entries.Any(e => e.Kind is "callout-settings" or "request" or "writing-draft"))
+        if (decisions.Length == 0 && !entries.Any(e => e.Kind is "callout-settings" or "request" or "writing-draft" or "rotation"))
             return null;
         return new
         {
@@ -213,7 +213,7 @@ internal sealed class MatchDiagnostics
             missingUsage = usageMatch == null ? (int?)null : writing.Count(e => e?.Data.Int("input") == null || e.Data.Int("output") == null),
             details = entries.Where(e => e.Kind is "cue" or "callout" or "audible" or "fixed-audio" or "body-audible" or
                 "writing-draft" or "writing-return" or "voice-result" or "callout-settings" or "prompt" or "request" or "request-result" or
-                "name-audio" or "name-queued" or "repair" or "writing-input" or "writing-rejected")
+                "name-audio" or "name-queued" or "repair" or "rotation" or "writing-input" or "writing-rejected")
                 .Select(e => new { e.Order, e.Second, e.Kind, e.Data }),
         };
     }

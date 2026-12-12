@@ -59,7 +59,9 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
     private long repetitionGeneration;
     private RepetitionStore repetitionStore;
     private readonly RepeatBacklog repeatBacklog = new();
-    private Task<RepetitionPlanItem[]> repeatPlanning;
+    private Task<(RepetitionPlanItem[] Plan, List<RotationReview> Reviews)> repeatPlanning;
+    private readonly HashSet<RotationReview> lastRotationReviews = new();
+    private Guid? lastRotationMatch;
     private CancellationTokenSource repeatPlanningStop;
     private (string Key, long Revision, long Inventory, int Target, int CrossWindow, double Share, int Gap) repeatPlanInput;
     private (string Key, long Revision, long Inventory, int Target, int CrossWindow, double Share, int Gap) lastRepeatPlan;
@@ -3152,7 +3154,17 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
             }
             if (repeatPlanning.IsCompletedSuccessfully && repeatPlanInput == input)
             {
-                var plan = repeatPlanning.Result;
+                var (plan, reviews) = repeatPlanning.Result;
+                if (lastRepeatPlan.Key != key || lastRotationMatch != diagnostics?.Match) lastRotationReviews.Clear();
+                lastRotationMatch = diagnostics?.Match;
+                foreach (var review in reviews)
+                {
+                    if (lastRotationReviews.Contains(review)) continue;
+                    if (diagnostics != null) diagnostics.Add(Time.unscaledTime, "rotation", review);
+                    else Record($"跨场换新：{review.Position}，{review.Line}，出现 {review.Matches}/{review.Window} 场，适用正文 {review.Applicable} 条，{review.Reason}。");
+                }
+                lastRotationReviews.Clear();
+                lastRotationReviews.UnionWith(reviews);
                 repeatBacklog.Replace(key, plan);
                 adaptiveBatchDrafts.Retain(plan);
                 lastRepeatPlan = input;
@@ -3179,15 +3191,18 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         var canRotate = repetition.CanRotate(key, configuration.CrossMatchRotationGap);
         var priorInventoryInput = input;
         priorInventoryInput.Inventory = lastRepeatPlan.Inventory;
-        var pendingRotations = !canRotate && priorInventoryInput == lastRepeatPlan ? repeatBacklog.RotatePositions(key) : null;
+        var pendingRotations = canRotate ? null : priorInventoryInput == lastRepeatPlan
+            ? repeatBacklog.RotatePositions(key) : new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         repeatPlanInput = input;
         repeatPlanningStop = CancellationTokenSource.CreateLinkedTokenSource(adaptiveStop.Token);
         var cancellation = repeatPlanningStop.Token;
-        repeatPlanning = Task.Run(() => recorded.PlanCurrent(catalog, target)
-            .Concat(canRotate || pendingRotations?.Count > 0
-                ? catalog.SentenceRotations(recorded, target, share).Where(item => canRotate || pendingRotations.Contains(item.Position))
-                : Array.Empty<RepetitionPlanItem>())
-            .ToArray(), cancellation);
+        repeatPlanning = Task.Run(() =>
+        {
+            var reviews = new List<RotationReview>();
+            var plan = recorded.PlanCurrent(catalog, target)
+                .Concat(catalog.SentenceRotations(recorded, target, share, reviews, pendingRotations)).ToArray();
+            return (plan, reviews);
+        }, cancellation);
         return false;
     }
 

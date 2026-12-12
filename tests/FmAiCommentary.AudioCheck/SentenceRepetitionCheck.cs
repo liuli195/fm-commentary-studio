@@ -200,6 +200,7 @@ internal static class SentenceRepetitionCheck
         if (catalog.Reserve(opportunity)?.Clip.Name != "new-same-match.wav")
             throw new InvalidDataException("A newly published sentence must be usable in the same match.");
 
+        CheckRotationStock(audio);
         var across = new PlaybackRepetition();
         for (var match = 0; match < 6; match++)
         {
@@ -237,5 +238,84 @@ internal static class SentenceRepetitionCheck
         if (frequent.PlanCurrent(frequentCatalog, 2).Length != 0 || frequentCatalog.SentenceRotations(frequent, 2, 1).Any())
             throw new InvalidDataException("The new sentence supplies variety without commissioning a further renewal.");
         Console.WriteLine("Sentence repetition: global body keys, per-sentence two-play balance, deduplicated demand, supplied-stock credit, live publication, and six-match persistence verified.");
+    }
+
+    private static void CheckRotationStock(WavePcm audio)
+    {
+        const string position = RecordingCatalog.GeneralSavePosition;
+        const CommentaryScene scene = CommentaryScene.TippedSave;
+        var old = new Recording("old", audio, text: "救下来了！");
+        var dual = new Recording("dual", audio, adaptive: true, supersededStarter: "starter",
+            text: "扑出了射门！", originalText: "{球员}扑出了射门！");
+        var catalog = new RecordingCatalog(new Random(0));
+        catalog.Add(scene, old, position);
+        catalog.Add(scene, dual, position);
+        catalog.Add(scene, new Recording("starter", audio, text: "飞身一扑！", originalText: "{球员}飞身一扑！"), position);
+        catalog.Add(scene, new Recording("duplicate", audio, text: dual.Text, originalText: dual.OriginalText), position);
+        PlaybackRepetition Heard(params Recording[] clips)
+        {
+            var history = new PlaybackRepetition();
+            for (var match = 0; match < 6; match++)
+            {
+                history.BeginMatch();
+                foreach (var clip in clips) history.Played(new RecordingSelection(clip, position), scene);
+            }
+            return history;
+        }
+        var saves = Heard(dual);
+        var legacy = new RecordingCatalog(new Random(0));
+        legacy.Add(scene, old, position);
+        legacy.Add(scene, new Recording("other", audio, text: "精彩！"), position);
+        if (legacy.SentenceRotations(Heard(old), 2, 1).SingleOrDefault() is not
+            { Scene: scene, SupersededStarter: "old", Remaining: 1 } replacement ||
+            CalloutScript.Role(replacement.Scene, replacement.Position) != CalloutRole.Keeper)
+            throw new InvalidDataException("A repeated old save must be replaced with a keeper script.");
+        if (catalog.SentenceRotations(Heard(old, dual), 2, 1).SingleOrDefault().Retired != dual.Name)
+            throw new InvalidDataException("Prefer the repeated dual body when both saves qualify.");
+        var reviews = new System.Collections.Generic.List<RotationReview>();
+        if (catalog.SentenceRotations(saves, 2, 1, reviews).SingleOrDefault() is not
+            { Rotation: true, Retired: "dual", SupersededStarter: "starter", Position: position })
+            throw new InvalidDataException("Old, standby and duplicate saves cannot replace a repeated keeper body.");
+        if (reviews.Single() is not { Matches: 6, Window: 6, Applicable: 1, Reason: "计划换新" })
+            throw new InvalidDataException("Record the applicable stock and heard matches for the planned replacement.");
+        var pending = new System.Collections.Generic.HashSet<string>();
+        reviews.Clear();
+        if (catalog.SentenceRotations(saves, 2, 1, reviews, pending).Any() || reviews.Single().Reason != "换新间隔未到")
+            throw new InvalidDataException("A new renewal cannot start during the gap.");
+        pending.Add(position);
+        if (!catalog.SentenceRotations(saves, 2, 1, pendingOnly: pending).Any())
+            throw new InvalidDataException("Finish an already pending position during the gap.");
+        var cue = new CommentaryCue(scene, "EventGoalkeeperTippedWide", 500, 1);
+        saves.RegisterUnserved(cue, position, catalog.SentenceKeys(position, scene, CalloutRole.Keeper), scene, CalloutRole.Keeper);
+        reviews.Clear();
+        if (catalog.SentenceRotations(saves, 2, 1, reviews).Any() || reviews.Single().Reason != "先补单场缺口")
+            throw new InvalidDataException("Fill the single-match request first.");
+        catalog.Add(scene, new Recording("new", audio, text: "稳稳拿到！", originalText: "{球员}稳稳拿到！"), position);
+        reviews.Clear();
+        if (saves.PlanCurrent(catalog, 2).Length != 0 || catalog.SentenceRotations(saves, 2, 1, reviews).Any() ||
+            reviews.Single() is not { Applicable: 2, Reason: "另有可轮换正文" })
+            throw new InvalidDataException("Use a fresh keeper body before renewing.");
+        var endings = new RecordingCatalog(new Random(0));
+        const CommentaryScene closing = CommentaryScene.FullTimeSignoff;
+        const string end = "fulltimesignoff";
+        endings.Add(closing, old);
+        var closingHistory = new PlaybackRepetition();
+        var alternating = new PlaybackRepetition();
+        for (var i = 0; i < 6; i++)
+        {
+            closingHistory.BeginMatch();
+            alternating.BeginMatch();
+            closingHistory.Played(new RecordingSelection(old, end), closing);
+            alternating.Played(new RecordingSelection(i % 2 == 0 ? dual : old, end), closing);
+        }
+        if (closingHistory.PlanCurrent(endings, 2).Length != 0 ||
+            endings.SentenceRotations(closingHistory, 2, 1).SingleOrDefault().SupersededStarter != old.Name ||
+            endings.SentenceRotations(alternating, 2, 1).Any())
+            throw new InvalidDataException("Only the closing repeated in all six matches should rotate.");
+        closingHistory.BeginMatch();
+        closingHistory.Played("other", "different");
+        if (endings.SentenceRotations(closingHistory, 2, 1).Any() ||
+            !endings.SentenceRotations(closingHistory, 2, 5d / 6).Any())
+            throw new InvalidDataException("A missed closing must honor the configured share.");
     }
 }

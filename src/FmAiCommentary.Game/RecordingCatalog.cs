@@ -106,6 +106,8 @@ internal sealed class RecentCommentary
     }
 }
 
+internal sealed record RotationReview(string Position, string Line, int Matches, int Window, int Applicable, string Reason);
+
 internal sealed class RecordingCatalog
 {
     private const int GlobalHistory = 20;
@@ -257,21 +259,29 @@ internal sealed class RecordingCatalog
                 repetition.RegisterSentence(clip.Name, clip.SpeechKey);
     }
 
-    internal IEnumerable<RepetitionPlanItem> SentenceRotations(PlaybackRepetition repetition, int limit, double share)
+    internal IEnumerable<RepetitionPlanItem> SentenceRotations(PlaybackRepetition repetition, int limit, double share,
+        List<RotationReview> reviews = null, HashSet<string> pendingOnly = null)
     {
-        var planned = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var candidate in repetition.SentenceRotations(share))
+        foreach (var group in repetition.SentenceRotations(share).GroupBy(item => item.Position, StringComparer.OrdinalIgnoreCase))
         {
-            if (planned.Contains(candidate.Position) ||
-                repetition.CurrentAdditionsNeeded(candidate.Position, this, limit) > 0)
-                continue;
-            if (!byPosition.TryGetValue(candidate.Position, out var pool))
-                continue;
-            var clip = pool.Find(item => item.Name == candidate.RepeatedStatement && !IsStandby(pool, item));
-            if (clip == null || pool.Any(item => !IsStandby(pool, item) && item.SpeechKey != clip.SpeechKey &&
-                repetition.SentenceExposure(new SpokenLine(item.SpeechKey)) < Math.Ceiling(repetition.CrossMatchWindow * share)))
-                continue;
-            planned.Add(candidate.Position);
+            byPosition.TryGetValue(group.Key, out var pool);
+            var (candidate, clip) = group.Select(item => (Candidate: item,
+                    Clip: pool?.Find(recording => recording.Name == item.RepeatedStatement && !IsStandby(pool, recording))))
+                .Where(item => item.Clip != null)
+                .OrderByDescending(item => new RecordingSelection(item.Clip, group.Key) { Scene = item.Candidate.Scene }.Subject.HasValue)
+                .FirstOrDefault();
+            if (clip == null) candidate = group.First();
+            var role = CalloutScript.Role(candidate.Scene, candidate.Position);
+            var keys = SentenceKeys(candidate.Position, candidate.Scene, role).ToArray();
+            var window = repetition.CrossMatchWindow;
+            var skip = clip == null ? "原录音已退出候选" :
+                repetition.CurrentAdditionsNeeded(group.Key, this, limit) > 0 ? "先补单场缺口" :
+                keys.Any(key => key != clip.SpeechKey &&
+                    (double)repetition.SentenceExposure(new SpokenLine(key)) / window < share) ? "另有可轮换正文" :
+                pendingOnly != null && !pendingOnly.Contains(group.Key) ? "换新间隔未到" : null;
+            reviews?.Add(new RotationReview(group.Key, ReplayRecordingIdentity.For(candidate.RepeatedStatement),
+                (int)Math.Round(candidate.Share * window), window, keys.Length, skip ?? "计划换新"));
+            if (skip != null) continue;
             yield return new RepetitionPlanItem(candidate.Scene, candidate.Position, 1, 0, Rotation: true,
                 Retired: clip.Adaptive ? clip.Name : null, SupersededStarter: clip.Adaptive ? clip.SupersededStarter : clip.Name);
         }
