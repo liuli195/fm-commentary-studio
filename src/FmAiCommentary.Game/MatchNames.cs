@@ -155,7 +155,7 @@ internal static class CalloutScript
     internal const string Slot = "{球员}";
 
     internal static bool HasBodyAfterSlot(string body) =>
-        !string.IsNullOrEmpty(body) && "，,！!。.…、？?；;：:".IndexOf(body[0]) < 0;
+        !string.IsNullOrEmpty(body) && "，,！!。.…、？?；;：:—".IndexOf(body[0]) < 0;
 
     // This is the subject of the recording. Shared pools still need an eligible event and a verified player.
     internal static CalloutRole? Role(CommentaryScene scene, string position) =>

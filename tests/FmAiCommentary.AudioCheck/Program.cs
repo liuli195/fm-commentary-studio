@@ -3491,7 +3491,7 @@ if (modelGoal.Scene != CommentaryScene.Goal || modelGoal.Text != "进了！全�
     modelGoal.Delivery != new VoiceDelivery(Speed: 1.15, Volume: 1.05) || modelDecision.Delivery != default)
     throw new InvalidDataException("Writing must preserve the separate statement, scene direction and delivery parameters.");
 foreach (var rejected in new[] { "进球了！", "起脚{球员}进了！", "{球员}", "{球员}，射门！", "{球员} ！进球！",
-    "{球员}{球员}进了！", "{球员}   ", "{球员},Goal!" })
+    "{球员}{球员}进了！", "{球员}   ", "{球员},Goal!", "{球员}——射门！" })
 {
     try
     {
