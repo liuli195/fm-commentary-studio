@@ -50,6 +50,7 @@ internal static class CalloutInventoryCheck
         var folder = Directory.CreateTempSubdirectory("fm-callout-stock-");
         try
         {
+            await CheckFirstSave(folder.FullName, key, match, legacy.Audio);
             var cache = new BaseVoiceCache(folder.FullName, TimeSpan.Zero);
             var written = 0;
             var spoken = 0;
@@ -96,6 +97,31 @@ internal static class CalloutInventoryCheck
 
     private static void CheckGoalDetails(string key, Guid match, Recording legacy)
     {
+        foreach (var (code, team, id, eligible) in new[]
+        {
+            ("EventGoalScored", "Home", 1, true), ("EventGoalScored", "Home", 0, true),
+            ("EventGoalScored", null, 2, false), ("EventOwnGoal", "Away", 2, false)
+        })
+        {
+            var stock = new RecordingCatalog(new Random(0));
+            stock.Add(CommentaryScene.GoAheadGoal, legacy);
+            var requests = new MissingAudio();
+            long? candidate = null;
+            var engine = new MatchCommentary(reportDedicatedMissing: (cue, fallback) =>
+            {
+                requests.Record(key, cue, fallback, match);
+                candidate = cue.DiagnosticId;
+            });
+            engine.Observe(new MatchSnapshot(18999, 1, 1, MatchMode.Highlights, Array.Empty<MatchSignal>()),
+                0, false, stock.HasRecording);
+            var goal = new MatchSnapshot(19000, 2, 1, MatchMode.Highlights,
+                new[] { new MatchSignal(1, 19000, code, team: team, playerId: id) });
+            var played = engine.ObserveAfterGoalDetails(goal, 1, false, stock.HasRecording).Next;
+            if (played?.AudioPosition != "goaheadgoal" ||
+                requests.Entries.Single() is not { Position: "goaheadgoal/late", HasFallback: true } request ||
+                request.Callout != (eligible ? CalloutRole.Scorer : null) || eligible && candidate != played.DiagnosticId)
+                throw new InvalidDataException($"Late lead repair: {code}, {team}, {id}, {played?.AudioPosition}, {requests.Next(key)}, {candidate}, {played?.DiagnosticId}.");
+        }
         foreach (var (scene, position) in new[]
         {
             (CommentaryScene.QuickEqualiser, "quickequaliser"),
@@ -158,7 +184,6 @@ internal static class CalloutInventoryCheck
                     { Scene = CommentaryScene.ShootoutMatchPoint }.Subject != null)
                     throw new InvalidDataException("A match point describes the next kick.");
         }
-        CheckFirstSave(audio);
         const string position = "shootoutmatchpoint/result-scored";
         var previous = new CommentaryCue(CommentaryScene.ShootoutScored, "EventShootoutScored", 30011, 1, position, true)
         {
@@ -181,32 +206,48 @@ internal static class CalloutInventoryCheck
             throw new InvalidDataException("A confirmed deciding kick must still allow callout preparation.");
     }
 
-    private static void CheckFirstSave(WavePcm audio)
+    private static async Task CheckFirstSave(string folder, string key, Guid match, WavePcm audio)
     {
         const string old = "shootoutfirstmiss/result-saved";
         const string current = "shootoutfirstmiss/result-saved-keeper";
         var stock = new RecordingCatalog(new Random(0), shareStarterRecordings: true);
         stock.Add(CommentaryScene.ShootoutFirstMiss,
             new Recording("old", audio, text: "罚丢了！", originalText: "{球员}罚丢了！"), old);
+        var log = new PlaybackLog(Path.Combine(folder, "save.log"), _ => { }, wholeMatches: true);
+        var diagnostics = new MatchDiagnostics(log, match);
+        var gaps = new MissingAudio();
+        var keeper = new Recording("new", audio, text: "扑出来了！", originalText: "{球员}扑出来了！");
+        long original = 0;
         foreach (var ready in new[] { false, true })
         {
-            if (ready)
-                stock.Add(CommentaryScene.ShootoutFirstMiss,
-                    new Recording("new", audio, text: "扑出来了！", originalText: "{球员}扑出来了！"), current);
-            var requested = false;
             var engine = new MatchCommentary(reportDedicatedMissing: (cue, fallback) =>
-                requested |= cue.AudioPosition == current && fallback);
+                gaps.Record(key, cue, fallback, match, diagnostics: diagnostics, now: 1));
             engine.Observe(new MatchSnapshot(30000, 1, 1, MatchMode.Idle,
                 new[] { new MatchSignal(1, 30000, "EventAnnouncePenalties") }), 0, false, stock.HasRecording);
             var frame = new MatchSnapshot(30002, 1, 1, MatchMode.Idle,
                 new[] { new MatchSignal(2, 30002, "EventSavesPenalty", team: "Away", playerId: 3) });
             var save = engine.Observe(frame, 1, false, stock.HasRecording).Next ??
                 engine.Observe(frame, 1.3, false, stock.HasRecording).Next;
-            if (save?.Actor is not { Role: CalloutRole.Keeper, Id: 3 } || requested == ready ||
+            if (save?.Actor is not { Role: CalloutRole.Keeper, Id: 3 } ||
                 save.AudioPosition != (ready ? current : old) ||
-                stock.Reserve(save)?.Subject != (ready ? CalloutRole.Keeper : null))
+                stock.Reserve(save)?.Subject != (ready ? CalloutRole.Keeper : null) ||
+                gaps.RecordCallout(key, save, stock, match) || ready && gaps.Entries.Count != 0)
                 throw new InvalidDataException("Keep the old first miss unnamed until the keeper body is ready.");
+            if (ready) continue;
+            original = save.DiagnosticId;
+            if (gaps.Entries.Single() is not { Position: current, HasFallback: true, Callout: CalloutRole.Keeper } ||
+                diagnostics.RepairCue(current) != original || gaps.Complete(key, old, stock.Reserve(save).Clip))
+                throw new InvalidDataException("The keeper's repair must refer to the actual first-save cue.");
+            diagnostics.Repair(2, current, "失败", failure: "retry");
+            if (!gaps.Complete(key, current, keeper)) throw new InvalidDataException("Missing keeper repair.");
+            diagnostics.Repair(3, current, "完成", keeper);
+            stock.Add(CommentaryScene.ShootoutFirstMiss, keeper, current);
         }
+        log.FinishMatch(match, 4, true, "完成");
+        var repairs = MatchLogReplay.Read(await log.ExportAsync(folder)).Evidence(match).Where(e => e.Kind == "repair").ToArray();
+        if (!repairs.Select(e => e.Data.String("stage")).SequenceEqual(new[] { "触发", "登记", "失败", "完成" }) ||
+            repairs.Any(e => e.Data.GetProperty("cue").GetInt64() != original))
+            throw new InvalidDataException("First save repair history must stay with one candidate.");
     }
 
     private static void CheckRepetition(string folder, string key, Recording body)

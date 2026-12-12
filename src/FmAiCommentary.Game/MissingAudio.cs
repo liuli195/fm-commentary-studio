@@ -67,7 +67,7 @@ internal sealed class MissingAudio
         var position = Position(cue);
         if (BaseVoiceLine.IsLegacyPosition(position))
             return false;
-        if (!hasFallback) callout = CalloutFor(cue);
+        if (!hasFallback || cue.RecordingScene.HasValue) callout ??= CalloutFor(cue);
         var key = (voiceKey, position);
         if (entries.TryGetValue(key, out var existing))
         {

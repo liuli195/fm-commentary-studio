@@ -2544,6 +2544,7 @@ internal sealed class MatchCommentary
     private CommentaryCue QueuePreferred(CommentaryCue outcome, Func<CommentaryCue, bool> hasRecording,
         params CommentaryCue[] alternatives)
     {
+        List<CommentaryCue> missing = null;
         foreach (var preferred in alternatives)
         {
             if (preferred == null)
@@ -2557,7 +2558,7 @@ internal sealed class MatchCommentary
                 available = !preferred.ExactPositionOnly && position != defaultPosition &&
                     hasRecording(ExactPositionCue(preferred.Scene, preferred.Source, preferred.Clock,
                         preferred.QueuedAt, defaultPosition));
-                ReportDedicatedMissing(preferred, available || hasRecording(outcome));
+                (missing ??= new()).Add(preferred);
                 position = defaultPosition;
             }
             if (!available)
@@ -2576,6 +2577,27 @@ internal sealed class MatchCommentary
                 Actor = outcome.Actor,
                 Shooter = outcome.Shooter,
             };
+        }
+        // A later alternative can still replace the cue that will actually play.
+        if (missing != null)
+        {
+            var fallback = hasRecording(outcome);
+            foreach (var detail in missing)
+            {
+                var request = detail;
+                if (fallback && outcome.Actor is { } actor &&
+                    CalloutScript.Role(detail.Scene, detail.AudioPosition) == actor.Role)
+                    request = new CommentaryCue(detail.Scene, detail.Source, detail.Clock, detail.QueuedAt,
+                        detail.AudioPosition, detail.ExactPositionOnly)
+                    {
+                        DiagnosticId = outcome.DiagnosticId,
+                        DiagnosticEventIndex = outcome.ReplaySignalIndex,
+                        RecordingScene = detail.Scene,
+                        Actor = actor,
+                        ShootoutKick = outcome.ShootoutKick,
+                    };
+                ReportDedicatedMissing(request, fallback);
+            }
         }
         Queue(outcome, hasRecording);
         return outcome;
