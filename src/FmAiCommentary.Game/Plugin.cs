@@ -2113,7 +2113,8 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         }
         var selection = repetition.Reserve(recentCommentary, activeRecordings, cue, now,
             configuration.SentencePlaysPerMatch, out var rejected, out var shortagePosition,
-            decide == null ? null : Prefer);
+            decide == null ? null : Prefer, cue.Actor == null ? null : voiceLock.ForMatch(requestedVoiceSignature),
+            mode == MatchMode.Replay);
         if (mode != MatchMode.Replay && cue.Actor != null && voiceLock.ActiveVoiceKey is { } key &&
             (key != repairedMatchVoiceKey || !repairedMatchPositions.Contains(MissingAudio.Position(cue))) &&
             missingAudio.RecordCallout(key, cue, voiceLock.ForMatch(requestedVoiceSignature),
@@ -3121,8 +3122,8 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         voiceLock.PublishRecording(adaptiveVoiceSignature, line, recording, adaptiveRetired);
         if (adaptiveRequest.VoiceKey == repetitionVoice && adaptiveStatisticsGeneration == repetitionGeneration)
         {
-            repetition.CurrentAdditionsNeeded(line.Position, requestedVoiceLibrary?.SentenceKeys(line.Position) ??
-                Array.Empty<string>(), configuration.SentencePlaysPerMatch);
+            if (requestedVoiceLibrary != null)
+                repetition.CurrentAdditionsNeeded(line.Position, requestedVoiceLibrary, configuration.SentencePlaysPerMatch);
             if (adaptiveIsRepeat)
                 repeatBacklog.Complete(adaptiveRequest.VoiceKey, adaptiveRequest.Position);
             if (adaptiveIsRotation)

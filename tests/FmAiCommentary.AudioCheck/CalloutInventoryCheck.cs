@@ -91,6 +91,7 @@ internal static class CalloutInventoryCheck
                 throw new InvalidDataException("A fresh body must be playable immediately and stop further callout requests.");
             CheckRepetition(folder.FullName, key, clip);
             CheckSharedSave(key, match, clip.Audio);
+            CheckSpentSave(folder.FullName, key, clip.Audio);
         }
         finally { folder.Delete(true); }
     }
@@ -238,14 +239,16 @@ internal static class CalloutInventoryCheck
             if (gaps.Entries.Single() is not { Position: current, HasFallback: true, Callout: CalloutRole.Keeper } ||
                 diagnostics.RepairCue(current) != original || gaps.Complete(key, old, stock.Reserve(save).Clip))
                 throw new InvalidDataException("The keeper's repair must refer to the actual first-save cue.");
+            diagnostics.Repair(1.5, current, "开始");
             diagnostics.Repair(2, current, "失败", failure: "retry");
+            diagnostics.Repair(2.5, current, "开始");
             if (!gaps.Complete(key, current, keeper)) throw new InvalidDataException("Missing keeper repair.");
             diagnostics.Repair(3, current, "完成", keeper);
             stock.Add(CommentaryScene.ShootoutFirstMiss, keeper, current);
         }
         log.FinishMatch(match, 4, true, "完成");
         var repairs = MatchLogReplay.Read(await log.ExportAsync(folder)).Evidence(match).Where(e => e.Kind == "repair").ToArray();
-        if (!repairs.Select(e => e.Data.String("stage")).SequenceEqual(new[] { "触发", "登记", "失败", "完成" }) ||
+        if (!repairs.Select(e => e.Data.String("stage")).SequenceEqual(new[] { "触发", "登记", "开始", "失败", "开始", "完成" }) ||
             repairs.Any(e => e.Data.GetProperty("cue").GetInt64() != original))
             throw new InvalidDataException("First save repair history must stay with one candidate.");
     }
@@ -305,6 +308,78 @@ internal static class CalloutInventoryCheck
             throw new InvalidDataException("A skipped match must break a six-match run.");
     }
 
+    private static void CheckSpentSave(string folder, string key, WavePcm audio)
+    {
+        var stock = new RecordingCatalog(new Random(0), shareStarterRecordings: true);
+        var scene = CommentaryScene.TippedSave;
+        var dual = new Recording("dual", audio, text: "托出去了！", originalText: "{球员}托出去了！");
+        stock.Add(scene, dual);
+        stock.Add(scene, new Recording("old", audio, text: "球出界了。"));
+        stock.Add(scene, new Recording("older", audio, text: "化险为夷。"));
+        stock.Add(CommentaryScene.ShotSaved, new Recording("plain", audio, text: "漂亮！"), RecordingCatalog.GeneralSavePosition);
+        var history = new PlaybackRepetition();
+        RecordingSelection Pick(int index, out string shortage, bool ready = true, int limit = 2)
+        {
+            var cue = new CommentaryCue(scene, "EventGoalkeeperTippedWide", index, index)
+            {
+                SignalIndex = index, Actor = new CalloutActor(index, "Home", CalloutRole.Keeper, index, "EventGoalkeeperTippedWide")
+            };
+            return history.Reserve(new RecentCommentary(), stock, cue, index, limit, out _, out shortage,
+                body => ready && body.Subject == CalloutRole.Keeper);
+        }
+        Pick(33, out var notReady, false);
+        foreach (var index in new[] { 34, 46 })
+        {
+            var picked = Pick(index, out var early);
+            if (picked?.Clip != dual || early != null) throw new InvalidDataException("Use the existing save twice.");
+            history.Played(picked);
+        }
+        Pick(53, out var higherLimit, limit: 3);
+        if (notReady != null || higherLimit != null || history.PlanCurrent(stock, 2).Length != 0)
+            throw new InvalidDataException("No eligible callout shortage yet.");
+        if (Pick(67, out var position) is not { Subject: null } || position != "tippedsave")
+            throw new InvalidDataException("A legacy save must still play and report spent callout stock.");
+        Pick(67, out var duplicate);
+        Pick(212, out _, false);
+        if (duplicate != null || history.PlanCurrent(stock, 2).Single() is not
+            { Position: "tippedsave", Scene: CommentaryScene.TippedSave, Remaining: 1, AverageRepeats: 2 })
+            throw new InvalidDataException("Two distinct opportunities need one additional save.");
+        var store = new RepetitionStore(folder);
+        store.Write(key, history.Export());
+        var restored = new PlaybackRepetition();
+        restored.Restore(store.Read(key));
+        stock.Add(scene, new Recording("plain-later", audio, text: "球被扑出。"));
+        stock.Add(scene, new Recording("reserve", audio, text: "飞身一扑！", originalText: "{球员}飞身一扑！"));
+        stock.Add(scene, new Recording("replacement", audio, adaptive: true, supersededStarter: "reserve", text: "过关。"));
+        if (restored.PlanCurrent(stock, 2).Single().Remaining != 1 || history.Snapshot().PlanCurrent(stock, 2).Single().Remaining != 1)
+            throw new InvalidDataException("Legacy and standby recordings must not clear restored callout demand.");
+        var queued = stock.Snapshot();
+        var fresh = new Recording("fresh", audio, text: "单掌一托！", originalText: "{球员}单掌一托！");
+        stock.Add(scene, fresh);
+        if (restored.PlanCurrent(stock, 2).Length != 0 || history.PlanCurrent(stock, 2).Length != 0 ||
+            Pick(220, out var filled)?.Clip != fresh || filled != null)
+            throw new InvalidDataException("A new save must cover the existing demand and be preferred immediately.");
+        var waiting = new CommentaryCue(scene, "EventGoalkeeperTippedWide", 219, 219)
+            { Actor = new CalloutActor(3, "Away", CalloutRole.Keeper, 219, "EventGoalkeeperTippedWide") };
+        if (history.Reserve(new RecentCommentary(), queued, waiting, 219, 2, out _, out var stale,
+                currentStock: stock)?.Clip == fresh || stale != null)
+            throw new InvalidDataException("A queued save must keep its original audio without reopening a filled request.");
+        history.Played(new RecordingSelection(fresh, position));
+        history.Played(new RecordingSelection(fresh, position));
+        if (history.Reserve(new RecentCommentary(), stock, waiting, 220, 2, out _, out var replay, replay: true) == null ||
+            replay != null || history.PlanCurrent(stock, 2).Length != 0)
+            throw new InvalidDataException("A replay must not request another callout.");
+        stock.Add(CommentaryScene.ShotSaved, new Recording("shared", audio, text: "扑救成功！",
+            originalText: "{球员}扑救成功！"), RecordingCatalog.GeneralSavePosition);
+        if (Pick(221, out var specific)?.Position != position || specific != position)
+            throw new InvalidDataException("A shared save cannot displace a specific result or hide its callout shortage.");
+        var exhausted = new CommentaryCue(scene, "EventGoalkeeperTippedWide", 221, 221)
+            { SignalIndex = 221, Actor = waiting.Actor };
+        if (history.RegisterUnserved(exhausted, RecordingCatalog.GeneralSavePosition,
+                stock.SentenceKeys(RecordingCatalog.GeneralSavePosition)))
+            throw new InvalidDataException("One event cannot register another shortage on its fallback position.");
+    }
+
     private static void CheckSharedSave(string key, Guid match, WavePcm audio)
     {
         var catalog = new RecordingCatalog(new Random(0), shareStarterRecordings: true);
@@ -326,7 +401,8 @@ internal static class CalloutInventoryCheck
             var picked = history.Reserve(new RecentCommentary(), catalog, cue, i, 2, out _, out _);
             history.Played(picked, cue.Scene);
         }
-        if (history.Reserve(new RecentCommentary(), catalog, cue, 5, 2, out _, out var position) == null ||
+        var nextSave = new CommentaryCue(cue.Scene, cue.Source, 600, 5) { Actor = cue.Actor, SignalIndex = 11 };
+        if (history.Reserve(new RecentCommentary(), catalog, nextSave, 5, 2, out _, out var position) == null ||
             position != RecordingCatalog.GeneralSavePosition || fresh.RecordCallout(key, cue, catalog, match))
             throw new InvalidDataException("Keep playing important saves and use normal sentence shortage handling.");
     }

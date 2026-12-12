@@ -220,9 +220,34 @@ internal sealed class RecordingCatalog
 
     internal string PositionFor(CommentaryCue cue) => cue.ExactPositionOnly ? cue.AudioPosition ?? DefaultPosition(cue.Scene) : ResolvePosition(cue.Scene, cue.AudioPosition);
 
-    internal IEnumerable<string> SentenceKeys(string position) => byPosition.TryGetValue(position, out var clips)
-        ? clips.Where(clip => !IsStandby(clips, clip)).Select(clip => clip.SpeechKey).Distinct(StringComparer.Ordinal)
+    internal IEnumerable<string> SentenceKeys(string position, CommentaryScene scene = default, CalloutRole? role = null) =>
+        byPosition.TryGetValue(position, out var clips)
+        ? clips.Where(clip => !IsStandby(clips, clip) && (role == null ||
+            new RecordingSelection(clip, position) { Scene = scene }.Subject == role))
+            .Select(clip => clip.SpeechKey).Distinct(StringComparer.Ordinal)
         : Array.Empty<string>();
+
+    internal IEnumerable<(string Position, CommentaryScene Scene, CalloutRole Role, string[] Keys)> CalloutStock(
+        CommentaryCue cue, string selectedPosition)
+    {
+        if (cue.Actor is not { } actor || cue.ReplayOf != null ||
+            actor.Role is CalloutRole.Keeper or CalloutRole.Defender && cue.Shooter is { } shooter && shooter.Team == actor.Team)
+            yield break;
+        foreach (var position in CandidatePositions(cue))
+        {
+            var scene = ActualRecordingScene(cue, position);
+            if (CalloutScript.Role(scene, position) is { } role &&
+                (role == actor.Role || role == CalloutRole.Shooter && cue.Shooter?.Role == role && actor.Team is "Home" or "Away" &&
+                    cue.Scene is CommentaryScene.BlockedShot or CommentaryScene.ShotBlockedSequence) &&
+                !(cue.ShootoutKick.HasValue && scene == CommentaryScene.ShootoutMatchPoint))
+            {
+                var keys = SentenceKeys(position, scene, role).ToArray();
+                if (keys.Length > 0) yield return (position, scene, role, keys);
+            }
+            // A specific result already selected within the limit takes precedence over shared audio.
+            if (position == selectedPosition) yield break;
+        }
+    }
 
     internal void RegisterSentenceKeys(PlaybackRepetition repetition)
     {
@@ -237,7 +262,7 @@ internal sealed class RecordingCatalog
         foreach (var candidate in repetition.SentenceRotations(share))
         {
             if (planned.Contains(candidate.Position) ||
-                repetition.CurrentAdditionsNeeded(candidate.Position, SentenceKeys(candidate.Position), limit) > 0)
+                repetition.CurrentAdditionsNeeded(candidate.Position, this, limit) > 0)
                 continue;
             if (!byPosition.TryGetValue(candidate.Position, out var pool))
                 continue;

@@ -551,7 +551,8 @@ internal sealed class MatchLogRuleRunner
         var eligibleRole = choice?.Data.String("eligibleRole");
         if (frame.Mode != MatchMode.Replay && Enum.TryParse<CalloutRole>(eligibleRole, out var role))
             prefer = body => body.Subject == role;
-        var selection = repetition.Reserve(recent, catalog, cue, second, limit, out var rejected, out _, prefer);
+        var selection = repetition.Reserve(recent, catalog, cue, second, limit, out var rejected, out _, prefer,
+            recordings, frame.Mode == MatchMode.Replay);
         if (selection == null)
         {
             if (rejected != null && frame.Mode != MatchMode.Replay && MatchCommentary.IsShotOutcome(cue.Scene))

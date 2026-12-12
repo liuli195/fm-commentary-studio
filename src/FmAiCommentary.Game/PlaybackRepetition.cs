@@ -10,7 +10,7 @@ internal readonly record struct RepetitionPlay(string Position, string Statement
 internal readonly record struct RepetitionPlanItem(CommentaryScene Scene, string Position, int Remaining,
     double AverageRepeats, bool Rotation = false, string Retired = null, string SupersededStarter = null);
 internal readonly record struct RotationCandidate(CommentaryScene Scene, string Position, string RepeatedStatement, double Share);
-internal sealed record RepetitionDemand(CommentaryScene Scene, int Count, string[] Inventory);
+internal sealed record RepetitionDemand(CommentaryScene Scene, int Count, string[] Inventory, CalloutRole? Role = null);
 internal sealed record RepetitionState(long FinishedTotal, RepetitionPlay[][] Matches,
     Dictionary<string, long> RotationMatches,
     Dictionary<string, RepetitionDemand> PendingDemand = null,
@@ -22,7 +22,7 @@ internal sealed class PlaybackRepetition
     private List<RepetitionPlay> current = new();
     private readonly Queue<List<RepetitionPlay>> sentenceMatches = new();
     private readonly Dictionary<string, string> sentenceAliases = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, (CommentaryScene Scene, int Count)> unmet = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, (CommentaryScene Scene, int Count, CalloutRole? Role)> unmet = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, HashSet<string>> shortageInventory = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<(string Position, string Source, int Clock, int Index)> unmetEvents = new();
     private int crossMatchWindow = PluginConfiguration.DefaultCrossMatchWindow;
@@ -91,13 +91,24 @@ internal sealed class PlaybackRepetition
         match.Any(play => play.IsBody && SentenceOf(play) == speech.Full));
 
     internal RecordingSelection Reserve(RecentCommentary recent, RecordingCatalog catalog, CommentaryCue cue, double now,
-        int limit, out RecordingSelection rejected, out string shortagePosition, Predicate<RecordingSelection> prefer = null)
+        int limit, out RecordingSelection rejected, out string shortagePosition, Predicate<RecordingSelection> prefer = null,
+        RecordingCatalog currentStock = null, bool replay = false)
     {
         catalog.MatchSentenceCount = SentenceCount;
         catalog.MatchSentenceExposure = SentenceExposure;
         catalog.MatchSentenceLimit = limit;
         var selection = recent.Reserve(catalog, cue, now, out rejected, prefer);
         shortagePosition = null;
+        if (!replay && cue.Actor != null)
+        {
+            var stock = (currentStock ?? catalog).CalloutStock(cue, selection?.Position).ToArray();
+            if (stock.Length > 0 && stock.All(pool => pool.Keys.All(key => SentenceCount(key) >= limit)))
+            {
+                var first = stock[0];
+                if (RegisterUnserved(cue, first.Position, first.Keys, first.Scene, first.Role))
+                    shortagePosition = first.Position;
+            }
+        }
         if (selection != null)
             return selection;
 
@@ -121,7 +132,7 @@ internal sealed class PlaybackRepetition
 
         var position = (selection ?? rejected)?.Position ?? catalog.PositionFor(cue);
         var sentences = catalog.SentenceKeys(position).ToArray();
-        if ((rejected == null || MatchCommentary.IsShotOutcome(cue.Scene)) &&
+        if (shortagePosition == null && (rejected == null || MatchCommentary.IsShotOutcome(cue.Scene)) &&
             sentences.Length > 0 && sentences.All(sentence => SentenceCount(sentence) >= limit) &&
             RegisterUnserved(cue, position, sentences, selection?.Scene))
             shortagePosition = position;
@@ -129,17 +140,25 @@ internal sealed class PlaybackRepetition
     }
 
     internal bool RegisterUnserved(CommentaryCue cue, string position, IEnumerable<string> existingSentences,
-        CommentaryScene? selectionScene = null)
+        CommentaryScene? selectionScene = null, CalloutRole? role = null)
     {
+        // An exhausted callout and its audible fallback represent the same opportunity.
+        var eventPosition = cue.Actor == null ? position : RecordingCatalog.DefaultPosition(cue.Scene);
         if (MissingAudio.UsesExistingRecordingOnly(position) ||
-            !unmetEvents.Add((position, cue.Source, cue.Clock, cue.SignalIndex)))
+            !unmetEvents.Add((eventPosition, cue.Source, cue.Clock, cue.SignalIndex)))
             return false;
         if (!shortageInventory.ContainsKey(position))
             shortageInventory[position] = new HashSet<string>(existingSentences, StringComparer.Ordinal);
         var previous = unmet.GetValueOrDefault(position);
-        unmet[position] = (selectionScene ?? cue.RecordingScene ?? cue.Scene, previous.Count + 1);
+        unmet[position] = (selectionScene ?? cue.RecordingScene ?? cue.Scene, previous.Count + 1, role ?? previous.Role);
         Revision++;
         return true;
+    }
+
+    internal int CurrentAdditionsNeeded(string position, RecordingCatalog catalog, int limit)
+    {
+        if (!unmet.TryGetValue(position, out var demand)) return 0;
+        return CurrentAdditionsNeeded(position, catalog.SentenceKeys(position, demand.Scene, demand.Role), limit);
     }
 
     internal int CurrentAdditionsNeeded(string position, IEnumerable<string> sentences, int limit)
@@ -161,7 +180,7 @@ internal sealed class PlaybackRepetition
             }
             else
             {
-                unmet[position] = (unmet[position].Scene, demand);
+                unmet[position] = (unmet[position].Scene, demand, unmet[position].Role);
                 baseline.UnionWith(supplied);
             }
         }
@@ -171,7 +190,7 @@ internal sealed class PlaybackRepetition
     internal RepetitionPlanItem[] PlanCurrent(RecordingCatalog catalog, int limit) => unmet.ToArray()
         .Where(pair => !pair.Key.StartsWith("live/", StringComparison.Ordinal))
         .Select(pair => new RepetitionPlanItem(pair.Value.Scene, pair.Key,
-            CurrentAdditionsNeeded(pair.Key, catalog.SentenceKeys(pair.Key), limit), pair.Value.Count))
+            CurrentAdditionsNeeded(pair.Key, catalog, limit), pair.Value.Count))
         .Where(item => item.Remaining > 0).OrderByDescending(item => item.AverageRepeats)
         .ThenBy(item => item.Position, StringComparer.Ordinal).ToArray();
 
@@ -229,7 +248,7 @@ internal sealed class PlaybackRepetition
         sentenceMatches.Select(match => match.ToArray()).ToArray(),
         new Dictionary<string, long>(rotationMatches, StringComparer.Ordinal),
         unmet.ToDictionary(pair => pair.Key, pair => new RepetitionDemand(pair.Value.Scene, pair.Value.Count,
-            shortageInventory[pair.Key].ToArray()), StringComparer.OrdinalIgnoreCase));
+            shortageInventory[pair.Key].ToArray(), pair.Value.Role), StringComparer.OrdinalIgnoreCase));
 
     internal void Restore(RepetitionState state, bool preserveCurrent = false)
     {
@@ -258,7 +277,8 @@ internal sealed class PlaybackRepetition
         {
             if (MissingAudio.UsesExistingRecordingOnly(position))
                 continue;
-            unmet[position] = (demand.Scene, demand.Count + unmet.GetValueOrDefault(position).Count);
+            var pending = unmet.GetValueOrDefault(position);
+            unmet[position] = (demand.Scene, demand.Count + pending.Count, demand.Role ?? pending.Role);
             if (shortageInventory.TryGetValue(position, out var pendingInventory))
                 pendingInventory.UnionWith(demand.Inventory);
             else
