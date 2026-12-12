@@ -3817,13 +3817,26 @@ try
     await restartedCache.PrepareAsync("测试音色", new[] { sampleDelivery }, (_, _) => throw new InvalidDataException("Do not re-record on edit."));
     if (!JsonNode.DeepEquals(metadata, JsonNode.Parse(File.ReadAllText(originalAudio + ".prompt.json"))))
         throw new InvalidDataException("Never relabel an existing recording with new settings.");
-    var extra = sampleDelivery with { Text = "又是一次精彩的破门！" };
+    var extra = sampleDelivery with { Position = "goal", Text = "又是一次精彩的破门！" };
     var readyAudio = await cache.PrepareAdaptiveAudio(extra, (line, token) => voiceClient.SynthesizeAsync(doubaoProfile, line, token), default);
     var installed = cache.TryCommitAdaptive("测试音色", readyAudio, null, default);
-    var extraInfo = JsonNode.Parse(File.ReadAllText(Path.Combine(voiceFolder, installed.Name + ".adaptive.json")));
-    if ((string)extraInfo["Prompt"]["Instruction"] != "下次配音 " + sampleDelivery.Direction ||
-        (string)extraInfo["Prompt"]["Version"] == (string)metadata["Version"])
+    var extraInfo = JsonNode.Parse(File.ReadAllText(Path.Combine(voiceFolder, installed.Name + ".prompt.json")));
+    if ((string)extraInfo["Instruction"] != "下次配音 " + sampleDelivery.Direction ||
+        (string)extraInfo["Version"] == (string)metadata["Version"])
         throw new InvalidDataException("New supplemental recordings must use the new prompt and retain its version.");
+    var longInstruction = new string('快', 1400);
+    File.WriteAllText(promptFile, new JsonObject { ["普通解说配音"] = longInstruction }.ToJsonString());
+    var rotated = extra with { Text = "这球打得漂亮！" };
+    var preparedRotation = await cache.PrepareAdaptiveAudio(rotated, (line, token) => voiceClient.SynthesizeAsync(doubaoProfile, line, token), default);
+    var replacement = cache.TryCommitAdaptive("测试音色", preparedRotation, installed.Name, default);
+    var reopened = new BaseVoiceCache(promptVoiceFolder.FullName).ReadAdaptive("测试音色");
+    if (reopened.Count != 1 || reopened[0].Recording.Name != replacement.Name || reopened[0].Line.Text != rotated.Text)
+        throw new InvalidDataException($"Restart lost a rotated recording after a long voice prompt. Found {reopened.Count}.");
+    var replacementInfo = JsonNode.Parse(File.ReadAllText(Path.Combine(voiceFolder, replacement.Name + ".prompt.json")));
+    if ((string)replacementInfo["Instruction"] != longInstruction + " " + rotated.Direction ||
+        (string)replacementInfo["Version"] != promptSettings.Read().Version ||
+        File.Exists(Path.Combine(voiceFolder, installed.Name + ".prompt.json")))
+        throw new InvalidDataException("Retain only the active recording's actual prompt and version after rotation.");
 }
 finally { promptVoiceFolder.Delete(true); }
 var sampleDirection = sampleDelivery.Direction;

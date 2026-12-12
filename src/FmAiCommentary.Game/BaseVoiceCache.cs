@@ -128,6 +128,7 @@ internal sealed record PreparedAdaptiveAudio(BaseVoiceLine Line, byte[] Bytes, W
 internal sealed class BaseVoiceCache
 {
     private const string AdaptiveSuffix = ".adaptive.json";
+    private const string PromptSuffix = ".prompt.json";
     private static readonly Regex AdaptiveTemporary = new(
         @"\A[a-z0-9]+-[0-9a-f]{64}\.wav\.adaptive-(?<owner>[0-9]+)-[0-9a-f]{32}\.tmp(?:\.json)?\z",
         RegexOptions.CultureInvariant);
@@ -321,6 +322,7 @@ internal sealed class BaseVoiceCache
             var previousIndex = prior.Path != null ? File.ReadAllBytes(index) : null;
             var temporary = path + ".adaptive-" + Environment.ProcessId + "-" + Guid.NewGuid().ToString("N") + ".tmp";
             var indexed = false;
+            var promptInstalled = false;
             var installed = false;
             try
             {
@@ -333,7 +335,6 @@ internal sealed class BaseVoiceCache
                 try
                 {
                     var metadata = JsonSerializer.SerializeToNode(line).AsObject();
-                    if (prepared.Prompt != null) metadata["Prompt"] = JsonSerializer.SerializeToNode(prepared.Prompt);
                     if (supersededStarter != null)
                         metadata["SupersededStarter"] = supersededStarter;
                     if (oldPath != null)
@@ -360,6 +361,19 @@ internal sealed class BaseVoiceCache
                     indexed = true;
                 }
                 finally { TryDelete(pendingIndex); }
+                // Keep unbounded prompt text out of the size-limited recording index.
+                if (prepared.Prompt != null)
+                {
+                    var pendingPrompt = temporary + ".json";
+                    try
+                    {
+                        using (var file = new FileStream(pendingPrompt, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                            JsonSerializer.Serialize(file, prepared.Prompt);
+                        File.Move(pendingPrompt, path + PromptSuffix, overwrite: true);
+                        promptInstalled = true;
+                    }
+                    finally { TryDelete(pendingPrompt); }
+                }
                 File.Move(temporary, path, overwrite: replace);
                 installed = true;
                 if (oldPath != null)
@@ -369,6 +383,8 @@ internal sealed class BaseVoiceCache
             {
                 if (installed)
                     TryDelete(path);
+                if (promptInstalled)
+                    TryDelete(path + PromptSuffix);
                 if (indexed)
                 {
                     if (previousIndex == null) TryDelete(index);
@@ -378,7 +394,10 @@ internal sealed class BaseVoiceCache
             }
             finally { TryDelete(temporary); }
             if (oldPath != null)
+            {
                 TryDelete(oldPath + AdaptiveSuffix);
+                TryDelete(oldPath + PromptSuffix);
+            }
             return new Recording(Path.GetFileName(path), prepared.Audio, adaptive: true,
                 supersededStarter: supersededStarter, text: prepared.Line.Text);
         }
@@ -546,6 +565,7 @@ internal sealed class BaseVoiceCache
                     // A shutdown can leave both files. Keep the replacement only if it passes audio checks.
                     File.Delete(discard);
                     TryDelete(discard + AdaptiveSuffix);
+                    TryDelete(discard + PromptSuffix);
                     removed.Add(discard);
                 }
                 catch (Exception error) when (error is IOException or UnauthorizedAccessException)
@@ -785,8 +805,16 @@ internal sealed class BaseVoiceCache
     private async Task StoreStarter(string path, PreparedAdaptiveAudio prepared, CancellationToken cancellation)
     {
         if (prepared.Prompt != null)
-            await Store(path + ".prompt.json", JsonSerializer.SerializeToUtf8Bytes(prepared.Prompt), cancellation).ConfigureAwait(false);
-        await Store(path, prepared.Bytes, cancellation).ConfigureAwait(false);
+            await Store(path + PromptSuffix, JsonSerializer.SerializeToUtf8Bytes(prepared.Prompt), cancellation).ConfigureAwait(false);
+        try
+        {
+            await Store(path, prepared.Bytes, cancellation).ConfigureAwait(false);
+        }
+        catch
+        {
+            if (prepared.Prompt != null) TryDelete(path + PromptSuffix);
+            throw;
+        }
     }
 
     private async Task Store(string path, byte[] bytes, CancellationToken cancellation)
