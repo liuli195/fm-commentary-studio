@@ -57,6 +57,11 @@ internal static class CacheReplaySamples
             signals[1] = new MatchSignal(2, 12, "EventGreatSaveHeld", team: "Home", playerId: 1, playerText: "陈澄");
             signals[2] = new MatchSignal(3, 13, "EventBlockShot", team: "Home", playerId: 1);
             signals[3] = new MatchSignal(4, 14, "EventGreatSaveHeld", team: "Away", playerId: 2);
+            signals[4] = new MatchSignal(5, 50, "EventCrossLowNearPostFromLeftFirstTime", team: "Away", playerId: 2);
+            signals[5] = new MatchSignal(6, 60, "EventSilentClearCutChance", team: "Away", playerId: 2);
+            signals[6] = new MatchSignal(7, 70, "EventGoalScored", team: "Away");
+            signals[7] = new MatchSignal(8, 80, "EventGreatAssist", team: "Away", playerId: 2);
+            signals[8] = new MatchSignal(9, 90, "EventHeadIt", team: "Away", playerId: 2);
             var kickoff = new MatchSnapshot(2600, 1, 0, MatchMode.Highlights, signals);
             tactical.Observe(kickoff);
             tactical.MarkFixedSpoken(new CommentaryCue(CommentaryScene.Goal, "EventGoal", 2550, 0), "固定录音样例。");
@@ -118,6 +123,12 @@ internal static class CacheReplaySamples
                 withRemoval[^1].Contains("\"补充\":[{\"球队\":\"Away\",\"球员编号\":4,\"姓名\":\"莫平\"}]"),
                 $"{format}: send both removal and replacement against the initial list.");
             var afterHistory = after.Skip(3).SkipLast(1).ToArray();
+            Check(afterHistory[4].EndsWith("\"传球方\",\"许安\",\"从左路第一时间低球传向前点\",null,null]") &&
+                afterHistory[5].EndsWith("\"机会方\",\"许安\",\"获得绝佳机会\",null,null]") &&
+                afterHistory[6].EndsWith("\"游戏报告的进球队\",null,\"游戏报告进球\",\"报告进球\",null]") &&
+                afterHistory[7].EndsWith("\"助攻方\",\"许安\",\"精彩助攻\",null,null]") &&
+                afterHistory[8].EndsWith("\"触球方\",\"许安\",\"头球触球\",null,null]"),
+                $"{format}: keep the verified actors separate from the unknown scorer.");
             Check(afterHistory.Take(255).SequenceEqual(before.Skip(3).SkipLast(1)),
                 $"{format}: keep earlier history in the same positions past 256 records.");
             Check(afterHistory.Length == 257 && afterHistory.Take(256).All(part => !part.Contains('\n')) &&

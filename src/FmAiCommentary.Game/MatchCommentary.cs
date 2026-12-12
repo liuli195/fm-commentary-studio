@@ -3110,7 +3110,7 @@ internal sealed class MatchCommentary
 
     private static bool IsCounterAttack(string code) => code is "EventTeamOnCounter" or "EventTeamOnCounterNoVsNo";
 
-    private static bool IsCrossEvent(string code) => code.StartsWith("EventCross", StringComparison.Ordinal) ||
+    internal static bool IsCrossEvent(string code) => code.StartsWith("EventCross", StringComparison.Ordinal) ||
         code.Contains("DevastatingCross", StringComparison.Ordinal);
 
     private static bool IsLongPass(string code) => code is "EventLongBall" or "EventAttemptPassLongHigh" or "EventAttemptPassLongMid" ||
@@ -3378,7 +3378,7 @@ internal sealed class MatchCommentary
         bool Mentions(string term) => text.Contains(term, StringComparison.OrdinalIgnoreCase);
     }
 
-    private static CommentaryScene CrossScene(string code)
+    internal static CommentaryScene CrossScene(string code)
     {
         if (code.Contains("FirstTime", StringComparison.Ordinal))
             return CommentaryScene.FirstTimeCross;

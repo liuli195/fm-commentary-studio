@@ -233,6 +233,24 @@ internal sealed class TacticalCommentary
             var code when code.StartsWith("EventPassShort", StringComparison.Ordinal) => ("传球方", "短传", null),
             var code when code.StartsWith("EventPassMedium", StringComparison.Ordinal) => ("传球方", "中距离传球", null),
             var code when code.StartsWith("EventPassLong", StringComparison.Ordinal) => ("传球方", "长传", null),
+            "EventGreatAssist" => ("助攻方", "精彩助攻", null),
+            "EventFindsAGap" => ("进攻方", "发现空当", null),
+            "EventSilentClearCutChance" => ("机会方", "获得绝佳机会", null),
+            "EventSilentHalfChance" => ("机会方", "获得机会", null),
+            "EventHeadIt" => ("触球方", "头球触球", null),
+            "EventInterceptThroughBall" => ("拦截方", "拦截直塞球", null),
+            "EventWait" => ("持球方", "持球观察", null),
+            "EventCrossLowNearPostFromLeftFirstTime" => ("传球方", "从左路第一时间低球传向前点", null),
+            var code when MatchCommentary.IsCrossEvent(code) => ("传球方", MatchCommentary.CrossScene(code) switch
+            {
+                CommentaryScene.HighCrossLeft => "从左路高球传中",
+                CommentaryScene.HighCrossRight => "从右路高球传中",
+                CommentaryScene.LowCrossLeft => "从左路低球传中",
+                CommentaryScene.LowCrossRight => "从右路低球传中",
+                CommentaryScene.FirstTimeCross => "第一时间传中",
+                _ => "传中",
+            }, null),
+            var code when MatchSignal.IsPass(code) => ("传球方", "传球", null),
             _ => (null, (string)null, null),
         };
 

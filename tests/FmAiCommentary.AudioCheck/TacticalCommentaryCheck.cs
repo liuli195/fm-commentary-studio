@@ -54,6 +54,17 @@ internal static class TacticalCommentaryCheck
             new MatchSignal(33, 1900, "EventDelivery", team: "Home", nativeCornerTaken: true, playerId: 1),
             new MatchSignal(34, 1900, "EventDelivery", team: "Home", nativeFreeKickTaken: true, playerId: 1),
             new MatchSignal(35, 1900, "EventShotFromAngleHope", team: "Away", playerId: 2),
+            new MatchSignal(43, 1900, "EventCrossLowNearPostFromLeftFirstTime", team: "Away", playerId: 2),
+            new MatchSignal(44, 1900, "EventFindsAGap", team: "Away", playerId: 5),
+            new MatchSignal(45, 1900, "EventSilentClearCutChance", team: "Away", playerId: 5),
+            new MatchSignal(46, 1900, "EventGoalScored", team: "Away"),
+            new MatchSignal(49, 1900, "EventGreatAssist", team: "Away", playerId: 2),
+            new MatchSignal(50, 1900, "EventSilentHalfChance", team: "Away", playerId: 5),
+            new MatchSignal(51, 1900, "EventHeadIt", team: "Away", playerId: 5),
+            new MatchSignal(52, 1900, "EventHeaderPass", team: "Away", playerId: 2),
+            new MatchSignal(53, 1900, "EventStartMatchOneObservingManagerAtMatch", team: "Away", playerId: 2),
+            new MatchSignal(54, 1900, "EventInterceptThroughBall", team: "Away", playerId: 2),
+            new MatchSignal(55, 1900, "EventWait", team: "Away", playerId: 5),
         });
         calls.Observe(change, names, null, fixtureId, Guid.Empty);
         data.Observe(change);
@@ -65,6 +76,7 @@ internal static class TacticalCommentaryCheck
         var speed = 1.12;
         var expectCurrentStatistics = true;
         var verifiedInitialEvents = false;
+        var verifiedOrdinaryEvents = false;
         (int Clock, int AwayGoals)? expectedHistory = null;
         int? expectedEarlierSegment = 500;
         var withBackground = true;
@@ -114,7 +126,18 @@ internal static class TacticalCommentaryCheck
                 throw new InvalidDataException("Optional prose must include available material without source numbers.");
             using var matchData = System.Text.Json.JsonDocument.Parse(prompt[(factsAt + 2)..(optional < 0 ? rulesAt : optional)]);
             var events = matchData.RootElement.GetProperty("精彩画面观察");
-            if (!verifiedInitialEvents && (events.GetArrayLength() != 29 ||
+            if (!verifiedOrdinaryEvents && (
+                events.GetArrayLength() != 40 ||
+                events[29].GetProperty("球员").GetString() != "杜罗" || events[29].GetProperty("动作").GetString() != "从左路第一时间低球传向前点" ||
+                events[30].GetProperty("球员").GetString() != "佩雷斯" || events[30].GetProperty("动作").GetString() != "发现空当" ||
+                events[31].GetProperty("球员").GetString() != "佩雷斯" || events[31].GetProperty("动作").GetString() != "获得绝佳机会" ||
+                events[32].GetProperty("球员").GetString() != null || events[33].GetProperty("球员").GetString() != "杜罗" ||
+                events[33].GetProperty("球队角色").GetString() != "助攻方" || events[34].GetProperty("动作").GetString() != "获得机会" ||
+                events[35].GetProperty("动作").GetString() != "头球触球" || events[36].GetProperty("球员").GetString() != "杜罗" ||
+                events[37].GetProperty("球员").GetString() != null ||
+                events[38].GetProperty("动作").GetString() != "拦截直塞球" || events[39].GetProperty("动作").GetString() != "持球观察"))
+                throw new InvalidDataException("The attack must retain each verified participant without inferring the scorer.");
+            if (!verifiedInitialEvents && (
                 events[22].GetProperty("结果").GetString() != "黄牌" || events[23].GetProperty("结果").GetString() != "两黄变一红" ||
                 events[24].GetProperty("动作").GetString() != "手球" || events[25].GetProperty("球队角色").GetString() != "犯规方" ||
                 events[26].GetProperty("动作").GetString() != "开出角球" || events[27].GetProperty("动作").GetString() != "开出任意球" ||
@@ -151,6 +174,7 @@ internal static class TacticalCommentaryCheck
                 matchData.RootElement.GetProperty("本次确认镜头").GetProperty("球员").GetString() != "亚马尔"))
                 throw new InvalidDataException("Observed actions must carry their own time, team role, actor and known result.");
             verifiedInitialEvents = true;
+            if (!highlight.HasValue) verifiedOrdinaryEvents = true;
             if ((matchData.RootElement.GetProperty("本次确认镜头").ValueKind == System.Text.Json.JsonValueKind.Object) != highlight.HasValue)
                 throw new InvalidDataException("Confirmed highlights must be passed in the match data.");
             var board = matchData.RootElement.GetProperty("完整统计看板");
@@ -202,7 +226,7 @@ internal static class TacticalCommentaryCheck
         var writingNotes = new List<string>();
         Task<LiveLine> Write() => data.WriteAsync(new TextModelClient(http, report: writingNotes.Add), model, frame, "上半场",
             new FixtureDisplayNames("巴塞罗那", "瓦伦西亚", "示例赛事"),
-            new[] { new MatchPlayer(1, "Home", "拉明·亚马尔", "亚马尔"), new MatchPlayer(2, "Away", "杜罗"), new MatchPlayer(3, "Home", "替补"), names[22], names[23], names[24] }, style: style, highlight: highlight, matchDate: "2026-10-10",
+            new[] { new MatchPlayer(1, "Home", "拉明·亚马尔", "亚马尔"), new MatchPlayer(2, "Away", "杜罗"), new MatchPlayer(5, "Away", "佩雷斯"), new MatchPlayer(3, "Home", "替补"), names[22], names[23], names[24] }, style: style, highlight: highlight, matchDate: "2026-10-10",
             materials: withBackground ? new(savedSample.For("2026-10-10", new[] { new MatchPlayer(1, "Home", "亚马尔") }), new[] { realSample }) : null,
             reportWritingInput: (facts, _) => writingFacts = facts,
             reportRejectedText: (text, reason) => rejection = (text, reason));
