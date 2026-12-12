@@ -91,7 +91,7 @@ internal readonly record struct MatchPlayer(int Id, string Side, string Name)
         var text = FixtureDisplayNames.ReadName(display)?.Replace("\u200b", "");
         if (player?.EventName is not { } name || text == null || !text.Contains(name, StringComparison.OrdinalIgnoreCase))
             return null;
-        return roster.Any(other => other.Id != player.Value.Id && other.EventName is { } full &&
+        return roster.Any(other => other.Id != player.Value.Id && other.EventName is { } full && full.Length > name.Length &&
             full.Contains(name, StringComparison.OrdinalIgnoreCase) && text.Contains(full, StringComparison.OrdinalIgnoreCase))
             ? null : player;
     }
@@ -119,8 +119,9 @@ internal readonly record struct MatchPlayer(int Id, string Side, string Name)
             @"(?:^|[.;!])\s*(?:at half[- ]time,\s*|double substitution:\s*)?" + englishList + @"\s+(?:come on for|replace)\b";
         var incoming = Regex.Matches(text, pattern, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)
             .SelectMany(match => match.Groups["incoming"].Captures.Select(capture => capture.Value)).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        return roster.Where(p => p.Side == team && ids.Contains(p.Id) && incoming.Contains(p.EventName) &&
-            roster.Count(other => string.Equals(other.EventName, p.EventName, StringComparison.OrdinalIgnoreCase) || other.Id == p.Id) == 1).ToArray();
+        var participants = roster.Where(p => p.Side == team && ids.Contains(p.Id)).ToArray();
+        return participants.Where(p => incoming.Contains(p.EventName) && roster.Count(other => other.Id == p.Id) == 1 &&
+            participants.Count(other => string.Equals(other.EventName, p.EventName, StringComparison.OrdinalIgnoreCase)) == 1).ToArray();
     }
 
     internal const string InterceptionEvent = "EventGoodIntercept";

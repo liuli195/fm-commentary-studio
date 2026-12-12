@@ -4675,6 +4675,16 @@ if (MatchPlayer.ReadSpokenName(" 张琳芃 ", "张") != "张" ||
     MatchPlayer.ReadSpokenName(null, "Salah") != "Salah")
     throw new InvalidDataException("Prefer a valid shirt name, then the intact display name, or skip naming.");
 var identified = MatchPlayer.Resolve("Home", new[] { 22, 11 }, sameNamedPlayers);
+var sameNameRoster = sameNamedPlayers.Append(new MatchPlayer(44, "Away", "小林明")).ToArray();
+var namedSave = MatchPlayer.ResolveSave("Home", new[] { 11 }, sameNameRoster, "小林扑出射门。");
+var namedSub = MatchPlayer.IncomingSubstitute("Home", new[] { 22, 33 }, sameNameRoster, "换上小林。");
+if (namedSave?.Id != 11 || namedSub?.Id != 33 ||
+    MatchPlayer.IncomingSubstitute("Away", new[] { 22 }, sameNameRoster, "换上小林。")?.Id != 22 ||
+    MatchPlayer.ResolveSave("Home", new[] { 11, 33 }, sameNameRoster, "小林扑出射门。") != null ||
+    MatchPlayer.IncomingSubstitutes("Home", new[] { 11, 33 }, sameNameRoster, "换上小林。").Length != 0 ||
+    MatchPlayer.ResolveSave("Home", new[] { 11 }, sameNameRoster, "小林明扑出射门。") != null ||
+    MatchPlayer.IncomingSubstitute("Home", new[] { 11 }, sameNameRoster, "换上小林明。") != null)
+    throw new InvalidDataException($"Use event identities for namesakes. Save expected 11, got {namedSave?.Id}; substitute expected 33, got {namedSub?.Id}.");
 var subsRoster = new[] { new MatchPlayer(11, "Home", "安东尼·戈登", "戈登"),
     new MatchPlayer(22, "Home", "亚历克斯·戈登", "戈登"), new MatchPlayer(33, "Home", "欧阳明", "11") };
 var subsIds = new[] { 11, 22, 33 };
@@ -4694,7 +4704,7 @@ if (!MatchPlayer.ConfirmedLineup(completeLineup) || MatchPlayer.Resolve("Home", 
     throw new InvalidDataException("A player with no reliable name still counts towards the starting eleven.");
 var lateBench = MatchPlayer.UpdateRoster(sameNamedPlayers, new[]
 {
-    new MatchPlayer(44, "Away", "后到的替补"), sameNamedPlayers[0] with { Name = "更新后的名字" },
+    new MatchPlayer(44, "Away", "后到的替补"), new MatchPlayer(11, "Home", "更新后的名字"),
 });
 if (lateBench.Length != 4 || MatchPlayer.Resolve("Away", new[] { 44 }, lateBench)?.Name != "后到的替补" ||
     MatchPlayer.Resolve("Home", new[] { 11 }, lateBench)?.Name != "更新后的名字" ||
