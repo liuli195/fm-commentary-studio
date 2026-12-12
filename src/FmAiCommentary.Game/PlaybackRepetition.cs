@@ -11,7 +11,8 @@ internal readonly record struct RepetitionPlanItem(CommentaryScene Scene, string
     double AverageRepeats, bool Rotation = false, string Retired = null, string SupersededStarter = null, string TargetSentence = null);
 internal readonly record struct RotationCandidate(CommentaryScene Scene, string Position, string RepeatedStatement, double Share,
     string Sentence, long QualifiedOrder);
-internal sealed record SentenceTotal(RepetitionPlay Play, int Matches, long LastMatch, long LastOrder, long QualifiedOrder);
+internal sealed record SentenceTotal(RepetitionPlay Play, int Matches, long LastMatch, long LastOrder, long QualifiedOrder,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Dictionary<long, long> LegacyEntries = null);
 internal sealed record RepetitionDemand(CommentaryScene Scene, int Count, string[] Inventory, CalloutRole? Role = null);
 internal sealed record RepetitionState(long FinishedTotal, RepetitionPlay[][] Matches,
     Dictionary<string, long> RotationMatches,
@@ -126,7 +127,9 @@ internal sealed class PlaybackRepetition
                 foreach (var (entry, first) in existing)
                     entries[entry] = Math.Min(first, entries.GetValueOrDefault(entry, long.MaxValue));
             legacyEntries[sentence] = entries;
-            known = Math.Max(known, entries.Count);
+            // Plays after migration are disjoint from the old ordinals, even after another restart.
+            var later = (previous?.Matches ?? 0) - (existing?.Count ?? 0);
+            known = Math.Max(known, entries.Count + later);
             firstQualified = entries.Values.OrderBy(value => value)
                 .Where((_, index) => (double)(index + 1) / CrossMatchWindow >= MinimumShare).FirstOrDefault();
             if (!legacyEntries.Keys.Any(key => key.StartsWith("legacy:", StringComparison.Ordinal))) legacyEntries = null;
@@ -375,7 +378,9 @@ internal sealed class PlaybackRepetition
         new Dictionary<string, long>(rotationMatches, StringComparer.Ordinal),
         unmet.ToDictionary(pair => pair.Key, pair => new RepetitionDemand(pair.Value.Scene, pair.Value.Count,
             shortageInventory[pair.Key].ToArray(), pair.Value.Role), StringComparer.OrdinalIgnoreCase),
-        Totals: totals.Values.ToArray());
+        // Keep migration evidence on each body, so replay needs no extra file identifiers.
+        Totals: totals.Select(pair => legacyEntries != null && legacyEntries.TryGetValue(pair.Key, out var entries)
+            ? pair.Value with { LegacyEntries = new Dictionary<long, long>(entries) } : pair.Value).ToArray());
 
     internal void Restore(RepetitionState state, bool preserveCurrent = false)
     {
@@ -397,9 +402,20 @@ internal sealed class PlaybackRepetition
         {
             foreach (var total in state.Totals)
             {
-                totals[SentenceOf(total.Play)] = total;
+                var key = SentenceOf(total.Play);
+                if (total.LegacyEntries != null)
+                {
+                    key = total.Play.Sentence ?? "legacy:" + total.Play.Statement;
+                    legacyEntries ??= new(StringComparer.Ordinal);
+                    legacyEntries[key] = new Dictionary<long, long>(total.LegacyEntries);
+                }
+                totals[key] = total with { LegacyEntries = null };
                 order = Math.Max(order, Math.Max(total.LastOrder, total.QualifiedOrder));
             }
+            if (legacyEntries != null)
+                foreach (var total in state.Totals)
+                    if (total.Play.Sentence == null && sentenceAliases.TryGetValue(total.Play.Statement, out var sentence))
+                        RegisterSentence(total.Play.Statement, sentence);
         }
         else
         {
@@ -463,6 +479,7 @@ internal sealed class PlaybackRepetition
         var snapshot = new PlaybackRepetition { CrossMatchWindow = CrossMatchWindow, MinimumShare = MinimumShare,
             FinishedTotal = FinishedTotal, order = order };
         foreach (var (key, value) in totals) snapshot.totals.Add(key, value);
+        snapshot.legacyEntries = legacyEntries?.ToDictionary(pair => pair.Key, pair => new Dictionary<long, long>(pair.Value));
         foreach (var (key, value) in rotationMatches) snapshot.rotationMatches.Add(key, value);
         foreach (var match in sentenceMatches)
             snapshot.sentenceMatches.Enqueue(new List<RepetitionPlay>(match));

@@ -29,7 +29,10 @@ internal sealed class RepetitionStore
                 (state.Totals == null || state.Totals.All(item => item != null && item.Play.IsBody &&
                     ValidPlay(item.Play) && !item.Play.Position.StartsWith("live/", StringComparison.Ordinal) &&
                     item.Matches > 0 && item.Matches <= item.LastMatch && item.LastMatch <= state.FinishedTotal &&
-                    item.LastOrder > 0 && item.QualifiedOrder >= 0)) &&
+                    item.LastOrder > 0 && item.QualifiedOrder >= 0 &&
+                    (item.LegacyEntries == null || item.LegacyEntries.Count <= item.Matches &&
+                        item.LegacyEntries.All(entry => entry.Key > 0 && entry.Key <= item.LastMatch &&
+                            entry.Value > 0 && entry.Value <= item.LastOrder)))) &&
                 ValidMatches(state.Matches, state.FinishedTotal) && ValidMatches(state.SentenceMatches, state.FinishedTotal) &&
                 (state.PendingDemand == null || state.PendingDemand.All(pair => BaseVoiceLine.IsLegacyPosition(pair.Key) ||
                     !string.IsNullOrWhiteSpace(pair.Key) && pair.Value != null && pair.Value.Count > 0 &&

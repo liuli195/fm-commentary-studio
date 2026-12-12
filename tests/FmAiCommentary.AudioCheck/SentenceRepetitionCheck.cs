@@ -76,12 +76,27 @@ internal static class SentenceRepetitionCheck
         var oldMatches = Enumerable.Range(0, 6).Select(i =>
             new[] { new RepetitionPlay("shot", i < 3 ? "a" : "b", true) }).ToArray();
         var migrated = new PlaybackRepetition { CrossMatchWindow = 2 };
-        migrated.Restore(new RepetitionState(6, oldMatches, new()));
+        migrated.Restore(new RepetitionState(6, oldMatches, new()), preserveCurrent: true);
+        var interrupted = System.Text.Json.JsonSerializer.Serialize(migrated.Export());
+        migrated = new PlaybackRepetition { CrossMatchWindow = 2 };
+        migrated.Restore(System.Text.Json.JsonSerializer.Deserialize<RepetitionState>(interrupted));
         migrated.RegisterSentence("a", phrase.Full);
+        var partial = migrated.Export();
+        migrated = new PlaybackRepetition { CrossMatchWindow = 2 };
+        migrated.Restore(partial);
         migrated.RegisterSentence("b", phrase.Full);
         migrated.Restore(migrated.Export());
-        if (migrated.SentenceExposure(phrase) != 6 || migrated.CompletedMatches != 2)
+        if (migrated.SentenceExposure(phrase) != 6 || migrated.CompletedMatches != 2 ||
+            migrated.Export().Totals.Single().LegacyEntries != null)
             throw new InvalidDataException("Resolve all known legacy entries before trimming recent detail.");
+
+        var redacted = ReplayRecordingIdentity.History(partial);
+        var replayed = new PlaybackRepetition();
+        replayed.RestoreReplayHistory(redacted, Array.Empty<RepetitionPlay>(), 2);
+        replayed.RegisterSentence(ReplayRecordingIdentity.For("b"), phrase.Full);
+        if (replayed.SentenceExposure(phrase) != 6 ||
+            redacted.Totals.Any(total => total.Play.Statement == "a" || total.Play.Statement == "b"))
+            throw new InvalidDataException("Redacted recovery must retain entry overlap without exposing file names.");
 
         var position = "test/pass";
         var shortage = new PlaybackRepetition();
