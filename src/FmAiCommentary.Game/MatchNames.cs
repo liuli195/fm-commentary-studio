@@ -198,9 +198,13 @@ internal static class CalloutScript
             else if (!GenericShot.IsMatch(obj.Value)) return false;
         }
         var firstClause = Regex.Match(text, "^[^，。！？、；,.!?;]*?(?=[，。！？、；,.!?;]|对方|对手|$)").Value;
-        var ownGoal = Regex.IsMatch(firstClause, "^(?:乌龙|自摆)|(?:打进|打入|踢进|踢入|送上|送出|酿成)了?(?:一粒|一个)?乌龙|自摆乌龙|(?:进|入|攻破)了?(?:自家|自己|本方)的?球门") &&
-            !Regex.IsMatch(firstClause, "没|未|避免|险些|差点|几乎");
-        if (role == CalloutRole.OwnGoal || ownGoal) return role == CalloutRole.OwnGoal && ownGoal;
+        var ownGoal = Regex.Match(firstClause, "自摆乌龙|(?:[打踢][进入]|送上|送出|酿成)了?(?:一[粒个记])?乌龙|(?:[打踢挡送顶]?[进入]|攻破)了?(?:自家|自己|本方)的?球门");
+        if (ownGoal.Success)
+            return role == CalloutRole.OwnGoal &&
+                !Regex.IsMatch(firstClause[..ownGoal.Index], "(?:没[有能]?|未能?|避免了?|险些|差点儿?|几乎|疑似|可能)$");
+        // An uncertain own goal must not fall through to a normal goal or clearance.
+        if (role == CalloutRole.OwnGoal || firstClause.Contains("乌龙") &&
+            !Regex.IsMatch(firstClause, "(?<!没|没有|未|未能)避免了?(?:一[粒个记])?乌龙")) return false;
         var sentOff = Regex.IsMatch(firstClause, "^红牌|被(?:直接)?(?:红牌)?罚下|(?:吃到|领到|拿到)了?(?:一张)?红牌|染红|两黄变一红");
         if (role == CalloutRole.SentOff || sentOff) return role == CalloutRole.SentOff && sentOff;
         if (action == null) return true;
