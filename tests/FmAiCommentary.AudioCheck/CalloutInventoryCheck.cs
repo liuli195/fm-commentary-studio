@@ -92,6 +92,7 @@ internal static class CalloutInventoryCheck
             CheckRepetition(folder.FullName, key, clip);
             CheckSharedSave(key, match, clip.Audio);
             CheckSpentSave(folder.FullName, key, clip.Audio);
+            CheckDedicatedSave(key, match, clip.Audio);
         }
         finally { folder.Delete(true); }
     }
@@ -378,6 +379,51 @@ internal static class CalloutInventoryCheck
         if (history.RegisterUnserved(exhausted, RecordingCatalog.GeneralSavePosition,
                 stock.SentenceKeys(RecordingCatalog.GeneralSavePosition)))
             throw new InvalidDataException("One event cannot register another shortage on its fallback position.");
+    }
+
+    private static void CheckDedicatedSave(string key, Guid match, WavePcm audio)
+    {
+        foreach (var (dedicated, spentOld) in new[] { (true, false), (false, false), (false, true) })
+        {
+            var stock = new RecordingCatalog(new Random(0), shareStarterRecordings: true);
+            var shared = new Recording("shared", audio, text: "扑了出来！", originalText: "{球员}扑了出来！");
+            stock.Add(CommentaryScene.ShotSaved, shared, RecordingCatalog.GeneralSavePosition);
+            var old = new Recording("old", audio, text: "好球！");
+            stock.Add(CommentaryScene.ShotSaved, old, RecordingCatalog.GeneralSavePosition);
+            if (dedicated) stock.Add(CommentaryScene.TippedSave, new Recording("tip", audio, text: "托出横梁！"));
+            var gaps = new MissingAudio();
+            var engine = new MatchCommentary(reportDedicatedMissing: (cue, fallback) => gaps.Record(key, cue, fallback, match));
+            var frame = new MatchSnapshot(500, 0, 0, MatchMode.Highlights,
+                new[] { new MatchSignal(10, 500, "EventGoalkeeperTippedWide", team: "Home", playerId: 1) });
+            var cue = engine.Observe(frame, 1, false, stock.HasRecording).Next ??
+                engine.Observe(frame, 1.8, false, stock.HasRecording).Next;
+            var history = new PlaybackRepetition();
+            history.Played(new RecordingSelection(shared, RecordingCatalog.GeneralSavePosition));
+            history.Played(new RecordingSelection(shared, RecordingCatalog.GeneralSavePosition));
+            if (spentOld)
+            {
+                history.Played(new RecordingSelection(old, RecordingCatalog.GeneralSavePosition));
+                history.Played(new RecordingSelection(old, RecordingCatalog.GeneralSavePosition));
+            }
+            var selected = history.Reserve(new RecentCommentary(), stock, cue, 2, 2, out _, out var extra);
+            gaps.RecordCallout(key, cue, stock, match);
+            if (history.SentenceCount(selected.Speech) >= 2)
+                history.RegisterUnserved(cue, selected.Position, stock.SentenceKeys(selected.Position), selected.Scene);
+            if (!spentOld && selected.Clip.Name != (dedicated ? "tip" : "old") || extra != null || history.PlanCurrent(stock, 2).Length != 0 ||
+                gaps.Entries.Count != 1 || gaps.Next(key) is not { Position: "tippedsave", Callout: CalloutRole.Keeper })
+                throw new InvalidDataException($"Expected one dedicated keeper request, legacy tip present={dedicated}, extra={extra}.");
+        }
+        var available = new RecordingCatalog(new Random(0), shareStarterRecordings: true);
+        var used = new Recording("tip", audio, text: "托出去了！", originalText: "{球员}托出去了！");
+        available.Add(CommentaryScene.TippedSave, used);
+        available.Add(CommentaryScene.ShotSaved, new Recording("unused", audio, text: "救下来了！",
+            originalText: "{球员}救下来了！"), RecordingCatalog.GeneralSavePosition);
+        var tip = Event("EventGoalkeeperTippedWide", 1, available);
+        var counted = new PlaybackRepetition();
+        counted.Played(new RecordingSelection(used, "tippedsave"));
+        if (counted.Reserve(new RecentCommentary(), available, tip, 2, 1, out _, out var shortage)?.Clip.Name != "unused" ||
+            shortage != null || counted.PlanCurrent(available, 1).Length != 0)
+            throw new InvalidDataException("An available shared callout was selected but a shortage was still registered.");
     }
 
     private static void CheckSharedSave(string key, Guid match, WavePcm audio)

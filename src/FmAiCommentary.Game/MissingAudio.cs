@@ -13,7 +13,7 @@ internal sealed class MissingAudio
 
     internal IReadOnlyCollection<MissingRecording> Entries => entries.Values;
 
-    private static CalloutRole? CalloutFor(CommentaryCue cue)
+    internal static CalloutRole? CalloutFor(CommentaryCue cue)
     {
         var scene = cue.RecordingScene ?? cue.Scene;
         if (cue.Actor == null || cue.ReplayOf != null ||
@@ -26,7 +26,8 @@ internal sealed class MissingAudio
     internal bool RecordCallout(string voiceKey, CommentaryCue cue, RecordingCatalog catalog, Guid? matchId,
         MatchDiagnostics diagnostics = null, double now = 0)
     {
-        if (CalloutFor(cue) is not { } role || catalog.HasCallout(cue, role)) return false;
+        if (CalloutFor(cue) is not { } role || catalog.HasCallout(cue, role) ||
+            cue.DedicatedMissing && entries.ContainsKey((voiceKey, Position(cue)))) return false;
         return Record(voiceKey, cue, true, matchId, role, diagnostics, now);
     }
 
@@ -67,7 +68,7 @@ internal sealed class MissingAudio
         var position = Position(cue);
         if (BaseVoiceLine.IsLegacyPosition(position))
             return false;
-        if (!hasFallback || cue.RecordingScene.HasValue) callout ??= CalloutFor(cue);
+        if (!hasFallback || cue.RecordingScene.HasValue || cue.DedicatedMissing) callout ??= CalloutFor(cue);
         var key = (voiceKey, position);
         if (entries.TryGetValue(key, out var existing))
         {

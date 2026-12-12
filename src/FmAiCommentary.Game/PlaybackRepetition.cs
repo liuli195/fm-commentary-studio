@@ -144,7 +144,8 @@ internal sealed class PlaybackRepetition
     {
         // An exhausted callout and its audible fallback represent the same opportunity.
         var eventPosition = cue.Actor == null ? position : RecordingCatalog.DefaultPosition(cue.Scene);
-        if (MissingAudio.UsesExistingRecordingOnly(position) ||
+        if (cue.DedicatedMissing && MissingAudio.CalloutFor(cue).HasValue ||
+            MissingAudio.UsesExistingRecordingOnly(position) ||
             !unmetEvents.Add((eventPosition, cue.Source, cue.Clock, cue.SignalIndex)))
             return false;
         if (!shortageInventory.ContainsKey(position))

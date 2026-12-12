@@ -325,6 +325,7 @@ internal sealed class CommentaryCue
     internal double QueuedAt { get; }
     internal string AudioPosition { get; }
     internal bool ExactPositionOnly { get; }
+    internal bool DedicatedMissing { get; set; }
     internal RecordingCatalog Recordings { get; set; }
     internal CommentaryCue PlaybackFallback { get; set; }
     internal CommentaryScene? RecordingScene { get; init; }
@@ -2764,7 +2765,10 @@ internal sealed class MatchCommentary
         if (available && !cue.ExactPositionOnly && AdaptiveSceneDescription.HasDedicatedFacts(cue.Scene, cue.AudioPosition) &&
             !hasRecording(ExactPositionCue(cue.Scene, cue.Source, cue.Clock, cue.QueuedAt,
                 cue.AudioPosition ?? RecordingCatalog.DefaultPosition(cue.Scene))))
+        {
+            cue.DedicatedMissing = true;
             ReportDedicatedMissing(cue, true);
+        }
         return available;
     }
 
