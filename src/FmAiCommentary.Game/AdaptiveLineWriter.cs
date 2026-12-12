@@ -135,7 +135,7 @@ internal static class AdaptiveLineWriter
                 "\ncanDeferAcrossHighlight：在比分和阶段不变时，再过一个精彩镜头仍可播出这句原话，填 true；否则或不确定时填 false。";
         }
         var selectedStyle = string.IsNullOrWhiteSpace(style) ? PluginConfiguration.DefaultStyle : style;
-        return $"【解说风格】\n\n{selectedStyle}\n\n{scenes}\n\n【输出规范】\n\n{output}\n\n{shape}\n\n{fields}";
+        return $"【解说风格】\n\n{selectedStyle}\n\n{scenes}\n\n【输出规范】\n\n{output}\n\n请注意同音字可能造成的听觉歧义，避免听众仅凭声音误解比赛事实。\n\n{shape}\n\n{fields}";
     }
 
     private static BaseVoiceLine ReadDraft(AdaptiveWritingTask task, JsonElement item, int fieldCount, Guid? request)

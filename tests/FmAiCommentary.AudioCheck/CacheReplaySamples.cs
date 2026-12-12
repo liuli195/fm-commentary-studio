@@ -69,6 +69,18 @@ internal static class CacheReplaySamples
             tactical.ObserveStatistics(new(2600, 1, 0, new Dictionary<string, double> { ["shots"] = 255 },
                 new Dictionary<string, double> { ["shots"] = 0 }));
 
+            string[] CheckWritingPrompt(JsonNode body)
+            {
+                const string reminder = "请注意同音字可能造成的听觉歧义，避免听众仅凭声音误解比赛事实。";
+                var parts = (body["input"] ?? body["messages"]).AsArray()
+                    .Select(message => message["content"] is JsonArray content ? content[0]["text"].GetValue<string>() : message["content"].GetValue<string>()).ToArray();
+                var rules = parts[0].IndexOf("【输出规范】\n\n", StringComparison.Ordinal);
+                Check(rules >= 0 && parts[0][rules..].Contains("\n\n" + reminder + "\n\n只返回一个 JSON ") &&
+                    string.Concat(parts).Split(reminder).Length == 2,
+                    $"{format}: include the homophone reminder once in the shared output rules before the response format.");
+                return parts;
+            }
+
             async Task<string[]> Write(MatchSnapshot frame, FixtureDisplayNames names, MatchPlayer[] players,
                 (CommentaryCue, string)? highlight = null)
             {
@@ -77,8 +89,7 @@ internal static class CacheReplaySamples
                 var line = await tactical.WriteAsync(new TextModelClient(http), choice, frame, "上半场", names, players,
                     highlight: highlight, matchDate: "2026-11-07", materials: materials);
                 Check(line?.Text == "南岸正在调整节奏。", $"{format}: the existing reply must still reach the writer.");
-                return (body["input"] ?? body["messages"]).AsArray()
-                    .Select(message => message["content"] is JsonArray content ? content[0]["text"].GetValue<string>() : message["content"].GetValue<string>()).ToArray();
+                return CheckWritingPrompt(body);
             }
 
             var beforeRosterArrives = await Write(kickoff, teams, Array.Empty<MatchPlayer>());
@@ -188,7 +199,11 @@ internal static class CacheReplaySamples
                 var settings = new PromptSettingsFile(folder.FullName, versions.Add);
                 var path = Path.Combine(folder.FullName, "prompts.json");
                 string sent = null;
-                void CapturePrompt(JsonNode body) => sent = body.ToJsonString(Json);
+                void CapturePrompt(JsonNode body)
+                {
+                    CheckWritingPrompt(body);
+                    sent = body.ToJsonString(Json);
+                }
                 using var single = Capture("单条", format, 0, recordingAnswer, null, CapturePrompt);
                 using var batch = Capture("打底", format, 0, batchAnswer, null, CapturePrompt);
                 var singleWriter = new TextModelClient(single, prompts: settings);
