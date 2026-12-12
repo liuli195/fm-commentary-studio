@@ -28,6 +28,7 @@ internal static class CalloutInventoryCheck
         using var pcm = new MemoryStream(new byte[] { 40, 1, 100, 1 });
         var bytes = WavePcm.WrapMono16(pcm, 24000);
         var legacy = new Recording("old.wav", WavePcm.Read(new MemoryStream(bytes)), text: "断得漂亮！");
+        CheckShootout(key, match, legacy.Audio);
         library.Add(CommentaryScene.Tackle, legacy);
         var voices = new MatchVoiceLock(library);
         voices.Offer(signature, library, true);
@@ -90,6 +91,30 @@ internal static class CalloutInventoryCheck
             CheckSharedSave(key, match, clip.Audio);
         }
         finally { folder.Delete(true); }
+    }
+
+    private static void CheckShootout(string key, Guid match, WavePcm audio)
+    {
+        const string position = "shootoutmatchpoint/result-scored";
+        var previous = new CommentaryCue(CommentaryScene.ShootoutScored, "EventShootoutScored", 30011, 1, position, true)
+        {
+            ShootoutKick = 8, RecordingScene = CommentaryScene.ShootoutMatchPoint,
+            Actor = new CalloutActor(1, "Home", CalloutRole.PenaltyTaker, 10, "EventShootoutScored")
+        };
+        var catalog = new RecordingCatalog(new Random(0));
+        catalog.Add(CommentaryScene.ShootoutMatchPoint, new Recording("old.wav", audio, text: "下一罚可能决定胜负。"), position);
+        var gaps = new MissingAudio();
+        if (gaps.RecordCallout(key, previous, catalog, match) || gaps.Entries.Count != 0)
+            throw new InvalidDataException("A match-point announcement must not request the previous kicker's callout.");
+        if (!gaps.Record(key, previous, matchId: match) || gaps.Entries.Single().Callout != null)
+            throw new InvalidDataException("Missing match-point audio must remain an ordinary request.");
+        var current = new CommentaryCue(CommentaryScene.ShootoutDecidingKick, "EventScoreToWin", 30015, 2)
+        {
+            ShootoutKick = 9, Actor = new CalloutActor(2, "Away", CalloutRole.PenaltyTaker, 11, "EventScoreToWin")
+        };
+        if (!gaps.RecordCallout(key, current, catalog, match) ||
+            !gaps.Entries.Any(entry => entry.Callout == CalloutRole.PenaltyTaker))
+            throw new InvalidDataException("A confirmed deciding kick must still allow callout preparation.");
     }
 
     private static void CheckRepetition(string folder, string key, Recording body)
