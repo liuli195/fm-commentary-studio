@@ -167,6 +167,7 @@ public sealed partial class MatchPlaybackProbe
             playbackLog.EnqueueEvidence(match, now, "match-start", new
             {
                 selectionSeed, fixture = voiceLock.MatchId, openingObserved = evidenceSawOpening,
+                usageMatch = usageLedger.MatchForFixture(voiceLock.MatchId),
                 plugin = Plugin.CurrentVersion, game = reportedGameVersion,
             });
             diagnostics = new MatchDiagnostics(playbackLog, match);

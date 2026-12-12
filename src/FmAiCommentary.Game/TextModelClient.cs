@@ -65,6 +65,10 @@ internal sealed class TextModelClient
         this.report = report;
     }
 
+    private static string DiagnosticModel(ModelChoice choice) =>
+        !string.IsNullOrEmpty(choice?.ApiKey) && choice.Model.Contains(choice.ApiKey, StringComparison.Ordinal)
+            ? "（名称已隐藏）" : choice?.Model;
+
     internal sealed class WritingTrace
     {
         private readonly Action<string> report;
@@ -108,14 +112,14 @@ internal sealed class TextModelClient
             var key = model?.ApiKey;
             if (!string.IsNullOrEmpty(key))
                 content = content?.Replace(key, "［已隐藏］", StringComparison.Ordinal);
-            var name = !string.IsNullOrEmpty(key) && model.Model?.Contains(key, StringComparison.Ordinal) == true
-                ? "（名称已隐藏）" : model?.Model;
+            var name = DiagnosticModel(model);
             if (MatchDiagnostics.Current is { } job)
                 job.Writing(new { request = Request, model = name, settings, versions, task, position, item, stage, reason, content });
             else
             {
                 report?.Invoke($"写词诊断：请求 {Request?.ToString() ?? "未发送"}，模型 {name}，设置 {settings}，提示词 {versions}，任务 {task}，位置 {position}，条目 {item}，{stage}，{reason}");
-                if (content != null) report?.Invoke($"写词文稿：请求 {Request}，{content}");
+                if (content != null)
+                    report?.Invoke(PlaybackLog.DraftPrefix + JsonSerializer.Serialize(new { request = Request, content }, PlaybackLog.EvidenceJson));
             }
         }
     }
@@ -167,14 +171,17 @@ internal sealed class TextModelClient
         }
         var explicitMatch = connectionTest || backgroundWork || matchId.HasValue;
         var usageMatch = connectionTest ? null : matchId;
-        return await WithReasoningFallback(endpoint.AbsoluteUri, choice.Model, choice.ApiType, choice.ReasoningEffort, report, async apply =>
+        var loggedModel = DiagnosticModel(choice);
+        Action<string> log = loggedModel == choice.Model ? report :
+            message => report?.Invoke(message.Replace(choice.Model, loggedModel, StringComparison.Ordinal));
+        return await WithReasoningFallback(endpoint.AbsoluteUri, choice.Model, choice.ApiType, choice.ReasoningEffort, log, async apply =>
         {
             using var request = new HttpRequestMessage(HttpMethod.Post, endpoint);
             Authorize(request, choice.ApiType, choice.ApiKey);
             var body = new Dictionary<string, object>(payload);
-            var reasoningField = apply ? SetReasoning(choice.Model, choice.ApiType, choice.ReasoningEffort, (name, value) => body[name] = value, report) : null;
+            var reasoningField = apply ? SetReasoning(choice.Model, choice.ApiType, choice.ReasoningEffort, (name, value) => body[name] = value, log) : null;
             request.Content = new StringContent(JsonSerializer.Serialize(body), Encoding.UTF8, "application/json");
-            var tracking = beginUsage?.Invoke(explicitMatch, choice.Model, usageMatch);
+            var tracking = beginUsage?.Invoke(explicitMatch, loggedModel, usageMatch);
             var job = MatchDiagnostics.Current;
             if (tracking != null && (job != null || trace != null))
             {
@@ -183,8 +190,9 @@ internal sealed class TextModelClient
                 {
                     var finish = dispatch.Sent();
                     if (trace != null) trace.Request = dispatch.Id;
-                    job?.Request(dispatch.Id, dispatch.MatchId, "写词", choice.Model, messages,
-                        new { api = choice.ApiType, options = body.Where(p => p.Key is not ("messages" or "input")).ToDictionary(p => p.Key, p => p.Value) });
+                    job?.Request(dispatch.Id, dispatch.MatchId, "写词", loggedModel, messages,
+                        new { api = choice.ApiType, options = body.Where(p => p.Key is not ("messages" or "input"))
+                            .ToDictionary(p => p.Key, p => p.Key == "model" ? loggedModel : p.Value) });
                     return finish;
                 }};
             }

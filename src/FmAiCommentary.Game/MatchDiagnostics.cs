@@ -156,7 +156,9 @@ internal sealed class MatchDiagnostics
                 e.Data.String("action") == "开播" && e.Data.Long("originalCue") is long original &&
                 byCue[original].Any(o => o.Kind == "body-audible") &&
                 byCue[original].Any(o => o.Data.String("action") == "结束" && o.Data.Bool("naturalEnd") == true)));
-        var requests = entries.Where(e => e.Kind == "request").GroupBy(e => e.Data.String("request")).Select(g => g.First()).ToArray();
+        var usageMatch = entries.FirstOrDefault(e => e.Kind == "match-start")?.Data.String("usageMatch");
+        var requests = entries.Where(e => e.Kind == "request" && usageMatch != null && e.Data.String("usageMatch") == usageMatch)
+            .GroupBy(e => e.Data.String("request")).Select(g => g.First()).ToArray();
         var results = entries.Where(e => e.Kind == "request-result").ToLookup(e => e.Data.String("request"));
         var writing = requests.Where(e => e.Data.Int("characters") == null)
             .Select(e => results[e.Data.String("request")].LastOrDefault()).ToArray();
@@ -173,7 +175,7 @@ internal sealed class MatchDiagnostics
             var first = uses[line].FirstOrDefault(e => e.Order > repair.Order);
             return new { line, originalCue = repair.Data.Long("cue"), cue = first?.Data.Long("cue"), first?.Second };
         }).Where(use => use.cue.HasValue);
-        if (decisions.Length == 0 && !entries.Any(e => e.Kind == "callout-settings") && requests.Length == 0)
+        if (decisions.Length == 0 && !entries.Any(e => e.Kind is "callout-settings" or "request" or "writing-draft"))
             return null;
         return new
         {
@@ -188,10 +190,12 @@ internal sealed class MatchDiagnostics
             generated = names.Count(e => e.Data.String("result") == "新录"),
             reused = names.Count(e => e.Data.String("result") == "复用"),
             failed = names.Count(e => e.Data.String("result") == "失败"),
-            requests = requests.Length, characters, estimatedVoiceYuan = characters * MatchStreamingBudget.YuanPerCharacter,
-            input = writing.Sum(e => (long)(e?.Data.Int("input") ?? 0)),
-            output = writing.Sum(e => (long)(e?.Data.Int("output") ?? 0)),
-            missingUsage = writing.Count(e => e?.Data.Int("input") == null || e.Data.Int("output") == null),
+            usageMatch, requests = usageMatch == null ? (int?)null : requests.Length,
+            characters = usageMatch == null ? (long?)null : characters,
+            estimatedVoiceYuan = usageMatch == null ? (decimal?)null : characters * MatchStreamingBudget.YuanPerCharacter,
+            input = usageMatch == null ? (long?)null : writing.Sum(e => (long)(e?.Data.Int("input") ?? 0)),
+            output = usageMatch == null ? (long?)null : writing.Sum(e => (long)(e?.Data.Int("output") ?? 0)),
+            missingUsage = usageMatch == null ? (int?)null : writing.Count(e => e?.Data.Int("input") == null || e.Data.Int("output") == null),
             details = entries.Where(e => e.Kind is "cue" or "callout" or "audible" or "fixed-audio" or "body-audible" or
                 "writing-draft" or "writing-return" or "voice-result" or "callout-settings" or "prompt" or "request" or "request-result" or
                 "name-audio" or "name-queued" or "repair" or "writing-input" or "writing-rejected")

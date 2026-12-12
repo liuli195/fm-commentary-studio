@@ -17,6 +17,7 @@ internal sealed class PlaybackLog
     internal const int CapacityBytes = 32 * 1024 * 1024;
     private const string Rollover = "较早日志已按容量上限淘汰。";
     private const string TimestampSeparator = " | ";
+    internal const string DraftPrefix = "写词文稿：";
     internal const string EvidencePrefix = "重放证据：";
     internal static readonly JsonSerializerOptions EvidenceJson = new()
     {
@@ -507,7 +508,19 @@ internal sealed class PlaybackLog
     internal static string ShareableText(string text) => text == null ? null :
         text.Contains("［已隐藏］", StringComparison.Ordinal) || PrivateField.IsMatch(text) ? "未取得（含隐私字段）" : text;
 
-    private static void RemovePrivateEvidence(JsonNode value)
+    private static string ShareableDraft(string text)
+    {
+        // Inspect escapes even when the surrounding document is incomplete. Keep the original for the log.
+        if (!text.Contains('\\') || text.Contains(":\\", StringComparison.Ordinal)) return ShareableText(text);
+        try
+        {
+            var decoded = Regex.Unescape(text);
+            return ShareableText(decoded) == decoded ? text : "未取得（含隐私字段）";
+        }
+        catch (ArgumentException) { return ShareableText(text); }
+    }
+
+    private static void RemovePrivateEvidence(JsonNode value, bool draft = false)
     {
         if (value is JsonObject fields)
         {
@@ -516,9 +529,9 @@ internal sealed class PlaybackLog
                 if (PrivateProperty.IsMatch(name))
                     fields[name] = "未取得（含隐私字段）";
                 else if (child is JsonValue scalar && scalar.TryGetValue<string>(out var text))
-                    fields[name] = ShareableText(text);
+                    fields[name] = draft && name == "content" ? ShareableDraft(text) : ShareableText(text);
                 else
-                    RemovePrivateEvidence(child);
+                    RemovePrivateEvidence(child, name == "data" && fields["kind"]?.ToString() == "writing-draft");
             }
         }
         else if (value is JsonArray values)
@@ -534,15 +547,16 @@ internal sealed class PlaybackLog
     private static string WithoutPrivateFields(string record)
     {
         var offset = record.IndexOf(TimestampSeparator, StringComparison.Ordinal) + TimestampSeparator.Length;
-        if (offset >= TimestampSeparator.Length && record.AsSpan(offset).StartsWith(EvidencePrefix.AsSpan(), StringComparison.Ordinal))
+        var draft = offset >= TimestampSeparator.Length && record.AsSpan(offset).StartsWith(DraftPrefix.AsSpan(), StringComparison.Ordinal);
+        if (draft || offset >= TimestampSeparator.Length && record.AsSpan(offset).StartsWith(EvidencePrefix.AsSpan(), StringComparison.Ordinal))
         {
-            var payload = offset + EvidencePrefix.Length;
+            var payload = offset + (draft ? DraftPrefix : EvidencePrefix).Length;
             try
             {
                 var evidence = JsonNode.Parse(record[payload..]);
                 if (evidence is JsonObject)
                 {
-                    RemovePrivateEvidence(evidence);
+                    RemovePrivateEvidence(evidence, draft);
                     return record[..payload] + evidence.ToJsonString(EvidenceJson);
                 }
             }

@@ -18,7 +18,10 @@ internal static class CalloutDiagnosticCheck
             var log = new PlaybackLog(Path.Combine(folder.FullName, "probe.log"), _ => { }, wholeMatches: true);
             await CheckRecalculation(log, folder.FullName);
             void Note(string kind, object data) => log.EnqueueEvidence(match, 3, kind, data);
-            Note("match-start", new { selectionSeed = 1, openingObserved = true });
+            var ledger = new UsageLedger(Path.Combine(folder.FullName, "usage"));
+            ledger.ObserveMatch(100, 1, 0, 0, MatchMode.Highlights, true, false);
+            var streamingOwner = ledger.MatchForFixture(100);
+            Note("match-start", new { selectionSeed = 1, openingObserved = true, usageMatch = streamingOwner });
             Note("callout", new { cue = 1, id = 45, role = "Scorer", team = "Home", bypass = true });
             Note("cue", new { cue = 1, action = "开播失败", scene = "Goal", detail = "无法创建录音" });
             foreach (var cue in new[] { 1, 2, 3 })
@@ -43,7 +46,6 @@ internal static class CalloutDiagnosticCheck
             Note("cue", new { cue = 1, action = "结束", scene = "Goal", naturalEnd = true });
             Note("cue", new { cue = 4, action = "开播", originalCue = 1, scene = "TacticalAnalysis" });
             Note("audible", new { cue = 4, observed = true });
-            var ledger = new UsageLedger(Path.Combine(folder.FullName, "usage"));
             var diagnostics = new MatchDiagnostics(log, match);
             var missed = new CommentaryCue(CommentaryScene.Goal, "EventGoalScored", 420, 1)
                 { Actor = new CalloutActor(45, "Home", CalloutRole.Scorer, 6, "EventGoalScored"), DiagnosticId = 101 };
@@ -54,7 +56,7 @@ internal static class CalloutDiagnosticCheck
                 ["endpoint"] = "https://example.invalid/chat/completions", ["model"] = "sample-model", ["apiKey"] = "fixture-private-key"
             });
             var local = new System.Collections.Generic.List<string>();
-            const string broken = "  {坏文稿\n  ";
+            const string broken = "  {\r\n\t\"text\":\"坏文稿\\n\\\"举例\\\"\\u3002\"  ";
             using (var malformed = new HttpClient(new TestHttpHandler(_ => Task.FromResult(new HttpResponseMessage
             {
                 Content = new StringContent(JsonSerializer.Serialize(new { privateField = "never-export",
@@ -63,14 +65,24 @@ internal static class CalloutDiagnosticCheck
             {
                 try
                 {
-                    await AdaptiveLineWriter.WriteAsync(new TextModelClient(malformed, ledger.BeginText, local.Add),
+                    await AdaptiveLineWriter.WriteAsync(new TextModelClient(malformed, ledger.BeginText, line => { local.Add(line); log.Enqueue(line); }),
                         profile, CommentaryScene.Goal, "goal", default);
                     throw new Exception("Expected an invalid draft.");
                 }
                 catch (InvalidDataException) { }
+                using (diagnostics.Begin(3.5))
+                {
+                    try
+                    {
+                        await AdaptiveLineWriter.WriteAsync(new TextModelClient(malformed, ledger.BeginText),
+                            profile, CommentaryScene.Goal, "goal", default);
+                        throw new Exception("Expected an invalid draft.");
+                    }
+                    catch (InvalidDataException) { }
+                }
                 await ledger.FlushAsync();
                 var evidence = string.Join("", local);
-                if (!evidence.Contains(broken) || !evidence.Contains("格式") || !evidence.Contains("goal") ||
+                if (!evidence.Contains("格式") || !evidence.Contains("goal") ||
                     !evidence.Contains("sample-model") || evidence.Contains("never-export") || evidence.Contains("fixture-private-key"))
                     throw new InvalidDataException("Keep malformed model content and failure context in local diagnostics only.");
             }
@@ -107,14 +119,15 @@ internal static class CalloutDiagnosticCheck
             using (diagnostics.Begin(4, 4))
             {
                 var writer = new TextModelClient(http, ledger.BeginText);
-                await writer.WriteAsync(profile, "完整写词指令", matchId: match);
-                await writer.WriteAsync(profile, "完整写词指令", matchId: match);
+                await writer.WriteAsync(profile, "完整写词指令", matchId: streamingOwner);
+                await writer.WriteAsync(profile, "其他比赛", matchId: Guid.NewGuid());
                 await new DoubaoSpeechClient(http, prepareUsage: ledger.BeginSpeech)
-                    .SynthesizeAsync(voice, "小林！", default, purpose: SpeechPurpose.PlayerName, matchId: match);
+                    .SynthesizeAsync(voice, "场外", default, purpose: SpeechPurpose.Starter);
+                await writer.WriteAsync(profile, "完整写词指令", matchId: streamingOwner);
+                await new DoubaoSpeechClient(http, prepareUsage: ledger.BeginSpeech)
+                    .SynthesizeAsync(voice, "小林！", default, purpose: SpeechPurpose.PlayerName, matchId: streamingOwner);
             }
             await ledger.FlushAsync();
-            ledger.ObserveMatch(100, 1, 0, 0, MatchMode.Highlights, true, false);
-            var streamingOwner = ledger.MatchForFixture(100);
             using (diagnostics.Begin(4.5, 5))
                 await new DoubaoSpeechClient(http, prepareUsage: ledger.BeginSpeech)
                     .SynthesizeAsync(voice, "这脚球！", default, audioChunk: _ => { });
@@ -142,7 +155,7 @@ internal static class CalloutDiagnosticCheck
             using (var writing = diagnostics.Begin(5, 8, position: "goal"))
             {
                 draft = await AdaptiveLineWriter.WriteAsync(new TextModelClient(draftHttp, ledger.BeginText),
-                    profile, CommentaryScene.Goal, "goal", default, matchId: match);
+                    profile, CommentaryScene.Goal, "goal", default, matchId: streamingOwner);
                 draftRequest = writing.LastRequest;
                 try
                 {
@@ -186,11 +199,20 @@ internal static class CalloutDiagnosticCheck
                  {"taskId":"02","text":"{球员}射门！","parameters":{}},
                  {"taskId":"03"}]
                 """;
-            using (var batch = new HttpClient(new TestHttpHandler(_ => Task.FromResult(new HttpResponseMessage
-                { Content = new StringContent(JsonSerializer.Serialize(new { choices = new[] { new { message = new { content = mixed } } } })) }))))
+            var privateModel = new ModelChoice("mock", "写词", new JsonObject
+            {
+                ["endpoint"] = profile.Endpoint, ["model"] = "mock-" + profile.ApiKey, ["apiKey"] = profile.ApiKey
+            });
+            using (var batch = new HttpClient(new TestHttpHandler(async request =>
+            {
+                if (JsonNode.Parse(await request.Content.ReadAsStringAsync())["model"].GetValue<string>() != privateModel.Model)
+                    throw new InvalidDataException("Hiding the diagnostic model must not modify the request.");
+                return new HttpResponseMessage
+                { Content = new StringContent(JsonSerializer.Serialize(new { choices = new[] { new { message = new { content = mixed } } } })) };
+            })))
             using (diagnostics.Begin(5.6))
             {
-                var results = await AdaptiveLineWriter.WriteAsync(new TextModelClient(batch, ledger.BeginText), profile,
+                var results = await AdaptiveLineWriter.WriteAsync(new TextModelClient(batch, ledger.BeginText, log.Enqueue), privateModel,
                     new[] { new AdaptiveWritingTask(CommentaryScene.Goal, "goal", 2, null),
                         new AdaptiveWritingTask(CommentaryScene.Woodwork, "woodwork/bar", 1, null) }, default);
                 if (results[0].Length != 1 || results[1].Length != 0)
@@ -219,9 +241,9 @@ internal static class CalloutDiagnosticCheck
             RecordTextCompletion late;
             using (diagnostics.Begin(7, 7))
             {
-                var dispatch = ledger.BeginText(true, "sample-model", match);
+                var dispatch = ledger.BeginText(true, "sample-model", streamingOwner);
                 late = dispatch.Sent();
-                MatchDiagnostics.Current.Request(dispatch.Id, match, "写词", "sample-model", new[] { "完整写词指令" }, null);
+                MatchDiagnostics.Current.Request(dispatch.Id, streamingOwner, "写词", "sample-model", new[] { "完整写词指令" }, null);
             }
             diagnostics.Register(8, missed, "late", CalloutRole.Scorer, true);
             diagnostics.Register(8, missed, "cancel", CalloutRole.Scorer, true);
@@ -261,9 +283,22 @@ internal static class CalloutDiagnosticCheck
                 throw new InvalidDataException("Streaming must use the match selected by the usage ledger.");
             var drafts = report.GetProperty("details").EnumerateArray().Where(e => e.String("kind") == "writing-draft")
                 .Select(e => e.GetProperty("data")).ToArray();
+            const string prefix = " | 写词文稿：";
+            foreach (var source in new[] { Path.Combine(folder.FullName, "probe.log"), path })
+            {
+                var record = File.ReadLines(source).SingleOrDefault(line => line.Contains(prefix));
+                if (record == null || !record.Split(prefix, 2)[1].StartsWith("{") ||
+                    JsonNode.Parse(record.Split(prefix, 2)[1])["content"]?.GetValue<string>() != broken ||
+                    File.ReadAllText(source).Contains(profile.ApiKey))
+                    throw new InvalidDataException("Preserve malformed content exactly in the local log and exported copy.");
+            }
+            if (!drafts.Any(e => e.String("content") == broken) || raw.Contains("never-export"))
+                throw new InvalidDataException("Keep escaped text in the match report without exposing transport data.");
             var duplicates = drafts.Where(e => e.String("request") == draftRequest.ToString() && e.String("stage") == "重复").ToArray();
             if (!duplicates.Any(e => e.String("reason").Contains("已有录音")) || !duplicates.Any(e => e.String("reason").Contains("文件")))
                 throw new InvalidDataException("Distinguish duplicate drafts from late file conflicts using the original request.");
+            if (raw.Contains(profile.ApiKey))
+                throw new InvalidDataException("Hide credentials in both the logged model and request parameters.");
             var batchRequest = drafts.Single(e => e.String("content") == mixed).String("request");
             var items = drafts.Where(e => e.String("request") == batchRequest).ToArray();
             if (batchRequest == null || !items.Any(e => e.String("stage") == "重复" && e.Int("item") == 2) ||
@@ -273,7 +308,7 @@ internal static class CalloutDiagnosticCheck
                 !items.Any(e => e.String("stage") == "任务编号" && e.Int("item") == 6))
                 throw new InvalidDataException("Trace each rejected batch item to its own reason and the original model content.");
             if (raw.Contains("fixture-private-key") || raw.Contains("example.invalid") ||
-                raw.Split("完整写词指令").Length != 2 || report.Int("requests") != 7 || report.Int("input") != 45 ||
+                raw.Split("完整写词指令").Length != 2 || report.Int("requests") != 6 || report.Int("input") != 45 ||
                 report.Int("output") != 16 || report.Int("characters") != DoubaoSpeechClient.EstimateBillableCharacters("小林！") +
                     DoubaoSpeechClient.EstimateBillableCharacters("这脚球！") ||
                 report.GetProperty("estimatedVoiceYuan").GetDecimal() != report.Int("characters") * MatchStreamingBudget.YuanPerCharacter)
