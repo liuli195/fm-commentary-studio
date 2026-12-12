@@ -79,6 +79,16 @@ internal static class PlayerCalloutCheck
                 throw new InvalidDataException("Only confirmed incoming players may add names.");
 
             var first = calls.Ready(roster[0]);
+            var gate = new CalloutPolicy();
+            var greatSave = new MatchCommentary().Observe(new MatchSnapshot(600, 0, 0, MatchMode.Highlights,
+                new[] { new MatchSignal(10, 600, "EventGreatSaveHeldWindy", team: "Home", playerId: 1) }), 1, false, _ => true).Next;
+            var selected = new RecordingSelection(new Recording("save", null, text: "接住了！", originalText: "{球员}接住了！"),
+                RecordingCatalog.GeneralSavePosition) { Scene = CommentaryScene.ShotSaved };
+            CalloutDecision BeforePlay(Guid fixture, ModelChoice locked) =>
+                gate.Choose(fixture, greatSave, selected, roster, p => calls.Ready(p, fixture, locked), file.Read().球员点名, 12);
+            if (BeforePlay(match, voice).Name != first || BeforePlay(Guid.NewGuid(), voice).Name != null ||
+                BeforePlay(match, null).Name != null)
+                throw new InvalidDataException("A key event must still match the current fixture and locked voice.");
             var live = new MatchSnapshot(610, 0, 0, MatchMode.Highlights, Array.Empty<MatchSignal>());
             calls.Pause();
             calls.Observe(live, roster, voice, match, career);
@@ -144,6 +154,8 @@ internal static class PlayerCalloutCheck
                 ["model"] = voice.Model, ["provider"] = voice.Provider, ["voice"] = "S_Other", ["apiKey"] = voice.ApiKey
             });
             await CheckRequestCount(otherVoice, 5);
+            if (BeforePlay(match, otherVoice).Name != null)
+                throw new InvalidDataException("Do not play a prepared name under a different voice.");
 
             File.WriteAllText(settingsPath, "{}");
             var waiting = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);

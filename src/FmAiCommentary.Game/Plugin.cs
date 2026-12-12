@@ -2519,13 +2519,12 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
 
     [HideFromIl2Cpp]
     private MatchPlayer? ReadPlayerName(MatchFrame frame, int index, MatchCommentaryEvent matchEvent,
-        string code, string team, bool goal, string display, string substitutionText, out MatchPlayer[] incoming)
+        string code, string team, bool goal, string display, string substitutionText, out MatchPlayer[] incoming, out int playerId)
     {
         incoming = null;
+        playerId = 0;
         var use = MatchPlayer.PlayerUseForEvent(code, goal);
         var substitution = MatchSignal.IsConfirmedSubstitution(code);
-        if (!use.HasValue && !substitution)
-            return default;
         var scorer = use == PlayerNameUse.Goal;
         if (roster.Length == 0 || team is not ("Home" or "Away"))
         {
@@ -2546,8 +2545,14 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
             if (substitution)
             {
                 incoming = MatchPlayer.IncomingSubstitutes(team, ids, roster, substitutionText);
-                return MatchPlayer.IncomingSubstitute(team, ids, roster, display);
+                var incomingPlayer = MatchPlayer.IncomingSubstitute(team, ids, roster, display);
+                playerId = incomingPlayer?.Id ?? 0;
+                return incomingPlayer;
             }
+            // The fixed recording uses the event ID independently of existing tactical and repetition text.
+            if (!scorer && !MatchSignal.IsLiveSave(code))
+                playerId = MatchPlayer.EventPlayerId(team, ids, roster);
+            if (!use.HasValue) return null;
             if (scorer)
             {
                 var slots = ids.ToArray();
@@ -2567,6 +2572,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
             else
                 resolved = MatchPlayer.Resolve(team, ids, roster,
                     requireSingleParticipant: code is MatchPlayer.InterceptionEvent or "EventPerfectSlideTackle");
+            if (scorer || MatchSignal.IsLiveSave(code)) playerId = resolved?.Id ?? 0;
             return resolved;
         }
         catch (Exception)
@@ -3095,12 +3101,15 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
                 continue;
             var (display, substitutionText) = MatchSignal.NeedsDisplayText(code)
                 ? ReadDisplayText(matchEvent, MatchSignal.NeedsSaveDescription(code), MatchSignal.IsConfirmedSubstitution(code)) : ("", "");
-            var namedIncident = mode != MatchMode.Replay && (MatchSignal.IsConfirmedSubstitution(code) || isGoal);
+            var namedIncident = mode != MatchMode.Replay &&
+                (MatchSignal.IsConfirmedSubstitution(code) || isGoal || MatchSignal.IsShootoutEvent(code));
             var team = terminalOnly && !boundaryGoal && !MatchSignal.IsShootoutEvent(code) && !namedIncident ? "" : matchEvent.Team.ToString();
             MatchPlayer[] incoming = null;
-            var playerText = terminalOnly && !namedIncident ? null : ReadPlayerName(frame, index, matchEvent, code, team, isGoal, display, substitutionText, out incoming);
+            var playerId = 0;
+            var playerText = terminalOnly && !namedIncident ? null : ReadPlayerName(frame, index, matchEvent, code, team,
+                isGoal, display, substitutionText, out incoming, out playerId);
             signals.Add(new MatchSignal(index, matchEvent.TimeSlice, code, display, team,
-                playerText: playerText?.Name, playerId: playerText?.Id ?? 0, incomingPlayers: incoming,
+                playerText: playerText?.Name, playerId: playerId, incomingPlayers: incoming,
                 nativePenaltyContext: !terminalOnly && eventId.TakePenalty(),
                 nativeSendingOff: !terminalOnly && eventId.IsSentOffEvent(),
                 nativeFreeKickTaken: !terminalOnly && eventId.ShotFreeKick(),

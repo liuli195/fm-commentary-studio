@@ -329,6 +329,8 @@ internal sealed class CommentaryCue
     internal ReplayEvent? ReplayOf { get; init; }
     internal string Team { get; init; }
     internal string Player { get; init; }
+    internal CalloutActor? Actor { get; init; }
+    internal CalloutActor? Shooter { get; init; }
     internal int PossessionPhase { get; init; }
     internal int? FirstCoveredPass { get; init; }
     internal (int Clock, int SignalIndex)? ResolvedPass { get; init; }
@@ -454,6 +456,7 @@ internal sealed class MatchCommentary
     private int? lastRunClock;
     private int? lastShotClock;
     private int? lastShotIndex;
+    private CalloutActor? lastShooter;
     private (int Index, int Clock)? lastPenaltyAttempt;
     private readonly HashSet<(int Index, int Clock)> playedShots = new();
     private (int Clock, int SignalIndex)? lastShotOutcome;
@@ -752,6 +755,7 @@ internal sealed class MatchCommentary
         lastRunClock = null;
         lastShotClock = null;
         lastShotIndex = null;
+        lastShooter = null;
         lastPenaltyAttempt = null;
         playedShots.Clear();
         lastShotOutcome = null;
@@ -1247,6 +1251,7 @@ internal sealed class MatchCommentary
             if (now - lastFairPlayReturnAt < 4 &&
                 IsInterceptionCommentary(scene.Value))
                 continue;
+            var actor = CalloutActor.From(signal, scene.Value);
             scene = AlignSaveWithDescription(scene.Value, signal.DisplayText);
             foreach (var flowScene in matchFlow.Observe(scene.Value, signal, frame))
                 QueueFlow(flowScene, signal.Clock, now, hasRecording);
@@ -1323,6 +1328,7 @@ internal sealed class MatchCommentary
                     ClearGoalConsultation();
                 lastShotClock = signal.Clock;
                 lastShotIndex = signal.Index >= 0 ? signal.Index : null;
+                lastShooter = actor;
                 lastPenaltyAttempt = null;
                 DiscardPending(item => item.Scene == CommentaryScene.LooseBall && item.Clock == signal.Clock, "同一时刻已有射门");
                 DiscardPending(item => IsMissResult(item.Scene) && item.Clock < signal.Clock, "已开始下一次射门");
@@ -1397,6 +1403,9 @@ internal sealed class MatchCommentary
                     lastPassClock is int passClock && lastPassSignalIndex >= 0 ? (passClock, lastPassSignalIndex) : null,
                 Team = signal.Team,
                 Player = signal.PlayerText,
+                Actor = actor,
+                Shooter = shotAttempt is { } attempt && signal.Index > attempt.Index && attempt.Index == lastShotIndex
+                    ? lastShooter : null,
                 PossessionPhase = possessionPhase,
                 PlaybackDelay = signal.Team is "Home" or "Away" && IsRoutineLeadIn(scene.Value) ? 0.4 : 0
             }, hasRecording);
@@ -1942,6 +1951,8 @@ internal sealed class MatchCommentary
             {
                 SignalIndex = signal.Index,
                 ShootoutKick = kick,
+                Team = signal.Team,
+                Actor = CalloutActor.From(signal, scene.Value),
             };
             var detail = followUp is { } detailScene ? ShootoutResultDetail(detailScene, outcome) : null;
             QueuePreferred(outcome, hasRecording, detail);
@@ -2227,6 +2238,8 @@ internal sealed class MatchCommentary
             ShotAttempt = unmatchedGoalShot,
             Team = goal.Team,
             Player = goal.PlayerText,
+            Actor = (unmatchedGoalScene == CommentaryScene.OwnGoal ? goal.Team != scoringTeam : recentGoalTeamKnown)
+                ? CalloutActor.From(goal, unmatchedGoalScene) : null,
         };
         if (frame.Mode != MatchMode.Replay && recentGoalTeamKnown) reportConfirmedGoal?.Invoke(recentGoal, frame);
         var confirmedByReview = videoConfirmedGoal is { } confirmed && confirmed.ScoreTotal == scoreTotal &&
@@ -2244,6 +2257,7 @@ internal sealed class MatchCommentary
                 ShotAttempt = recentGoal.ShotAttempt,
                 Team = recentGoal.Team,
                 Player = recentGoal.Player,
+                Actor = recentGoal.Actor,
             };
             var outcome = recentGoal;
             if (unmatchedGoalScene is CommentaryScene.CounterAttackGoal or CommentaryScene.SoloRunGoal &&
@@ -2537,6 +2551,8 @@ internal sealed class MatchCommentary
                 ShootoutKick = outcome.ShootoutKick,
                 Team = outcome.Team,
                 Player = outcome.Player,
+                Actor = outcome.Actor,
+                Shooter = outcome.Shooter,
             };
         }
         Queue(outcome, hasRecording);

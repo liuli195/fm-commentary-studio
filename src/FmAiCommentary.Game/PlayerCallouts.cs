@@ -28,6 +28,9 @@ internal sealed class PlayerCallouts
     private volatile bool paused;
 
     internal Task Completion => Task.WhenAll(clips.Values.Select(job => job.Clip));
+    internal Recording Ready(MatchPlayer player, Guid match, ModelChoice voice) =>
+        !paused && owner == match && voice != null && signature == voice.VoiceSignature ? Ready(player) : null;
+
     internal Recording Ready(MatchPlayer player) =>
         clips.TryGetValue((player.Id, player.Side, player.Name, player.KnownRealPlayer), out var job) &&
         job.Clip.IsCompletedSuccessfully ? job.Clip.Result : null;

@@ -126,6 +126,9 @@ internal readonly record struct MatchPlayer(int Id, string Side, string Name)
 
     internal const string InterceptionEvent = "EventGoodIntercept";
 
+    internal static int EventPlayerId(string team, IEnumerable<int> ids, IReadOnlyList<MatchPlayer> roster) =>
+        Resolve(team, ids, roster, requireSingleParticipant: true)?.Id ?? 0;
+
     internal static PlayerNameUse? PlayerUseForEvent(string code, bool goal) => code switch
     {
         "EventDefaultShot" or "EventShotLowDrive" or "EventShotBanana" or "EventShotVolley" or "EventShotVolleyLeftFoot" or
