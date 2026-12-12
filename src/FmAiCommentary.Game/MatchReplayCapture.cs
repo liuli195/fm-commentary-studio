@@ -107,18 +107,24 @@ public sealed partial class MatchPlaybackProbe
             RegisterLivePlayback(intro, now);
         if (playbackTimeline.Current is not { } cue || speaker == null || !speaker.isPlaying)
             return;
-        if (playingFixed != null && playingFixed.Observe(speaker.timeSamples, UnityEngine.Time.realtimeSinceStartupAsDouble, calloutPolicy))
+        ObservePlaybackSamples(cue, now, speaker.timeSamples, UnityEngine.Time.realtimeSinceStartupAsDouble, "player-position");
+    }
+
+    [HideFromIl2Cpp]
+    private void ObservePlaybackSamples(CommentaryCue cue, float now, int samples, double observedAt, string source)
+    {
+        if (playingFixed != null && playingFixed.Observe(samples, observedAt, calloutPolicy))
         {
             playbackLog.EnqueueEvidence(cue.DiagnosticMatch ?? playbackTimeline.Match, now, "body-audible", new
             {
-                cue = cue.DiagnosticId, firstSample = playingFixed.BodySample, observedSample = speaker.timeSamples,
+                cue = cue.DiagnosticId, firstSample = playingFixed.BodySample, observedSample = samples, source,
             });
             if (cue.DiagnosticMatch == playbackTimeline.Match)
                 onBodyHeard?.Invoke();
         }
         if (audibleSample is not int first)
             return;
-        if (speaker.timeSamples <= first)
+        if (samples <= first)
         {
             audioBeforeSound = now;
             return;
@@ -126,7 +132,7 @@ public sealed partial class MatchPlaybackProbe
         playbackLog.EnqueueEvidence(cue.DiagnosticMatch ?? playbackTimeline.Match, now, "audible", new
         {
             cue = cue.DiagnosticId, observed = true, notBefore = audioBeforeSound, firstSample = first,
-            observedSample = speaker.timeSamples, source = "player-position",
+            observedSample = samples, source,
         });
         audibleSample = null;
         audioBeforeSound = null;

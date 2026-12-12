@@ -43,6 +43,7 @@ internal static class FixedPlaybackCheck
         if (new FixedPlayback(silent, decision).Audio != silent.Clip.Audio)
             throw new InvalidDataException("Never play a name on its own over a silent body.");
         CheckProgress(joined);
+        CheckSkippedEnd(body, decision);
         CheckHighlight(joined, true);
         CheckHighlight(joined, false);
         CheckHighlight(new FixedPlayback(body, default), false);
@@ -52,6 +53,34 @@ internal static class FixedPlaybackCheck
             recent.WouldRepeat(new SpokenLine(SpokenLine.TextKey("小林！这球射得好！")), 1) ||
             recent.Reserve(catalog, new CommentaryCue(CommentaryScene.Goal, actor.Code, 10, 1), 1, out _) != null)
             throw new InvalidDataException("Recent speech must use the full heard line while recording selection still tracks the body.");
+    }
+
+    private static void CheckSkippedEnd(RecordingSelection body, CalloutDecision decision)
+    {
+        var policy = new CalloutPolicy();
+        var player = new MatchPlayer(1, "Home", "小林");
+        var cue = new CommentaryCue(CommentaryScene.Goal, "EventGoalScored", 10, 1) { Actor = decision.Actor };
+        CalloutDecision Choose(double now) => policy.Choose(decision.Match, cue, body, new[] { player }, _ => decision.Name,
+            PromptSettings.Defaults.球员点名 with { 关键事件例外 = false }, now);
+        var playback = new FixedPlayback(body, Choose(1));
+        if (playback.CompletedSamples(true, 0, 10) != null)
+            throw new InvalidDataException("An unstarted player cannot finish.");
+        playback.Started(10);
+        playback.Observe(20, 1.02, policy);
+        if (!playback.NameHeard || playback.BodyHeard || playback.CompletedSamples(false, 0, 11) != null ||
+            playback.CompletedSamples(true, 0, 10.03) != null || playback.CompletedSamples(true, 20, 11) != null)
+            throw new InvalidDataException("Interruption, early stop and paused position cannot establish completion.");
+        if (playback.CompletedSamples(true, 0, 11) is not { } end ||
+            !playback.Observe(end.Samples, 2 - end.SecondsSinceEnd, policy) || !playback.BodyHeard ||
+            playback.Observe(end.Samples, 2, policy) ||
+            Choose(6.01).Name == null)
+            throw new InvalidDataException("A confirmed natural end after a stalled frame must count the skipped body once.");
+        var skipped = new FixedPlayback(body, Choose(7));
+        skipped.Started(16);
+        if (skipped.CompletedSamples(true, 0, 17) is not { } finished ||
+            !skipped.Observe(finished.Samples, 8 - finished.SecondsSinceEnd, policy) || !skipped.NameHeard ||
+            Choose(12).Name != null || Choose(12.01).Name == null)
+            throw new InvalidDataException("When both onsets were skipped, keep the name interval tied to its original sample.");
     }
 
     private static void CheckHighlight(FixedPlayback playback, bool interrupted)

@@ -403,6 +403,12 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
             originalEndedThisFrame = false;
             if (speaker != null && !speaker.isPlaying && liveSpeech?.Started != true)
             {
+                if (playingFixed is { BodyHeard: false } playback && playbackTimeline.Current is { } cue &&
+                    playback.CompletedSamples(fadeStarted < 0f && speaker.isActiveAndEnabled &&
+                        playingClip != null && speaker.clip == playingClip && !AudioListener.pause,
+                        speaker.timeSamples, AudioSettings.dspTime) is { } end)
+                    ObservePlaybackSamples(cue, now, end.Samples,
+                        Time.realtimeSinceStartupAsDouble - end.SecondsSinceEnd, "natural-end");
                 recentCommentary.MarkEnded(now);
                 originalEndedThisFrame = tacticalPreparation.EndOriginal(playbackTimeline.Current,
                     Time.realtimeSinceStartupAsDouble, fadeStarted < 0f && playingFixed?.BodyHeard == true);
@@ -2134,6 +2140,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         NoteRecordingPlayback(cue, now, "交给播放器", "尝试播放", selection);
         if (StartPlayback(clip, now, replacement: cue))
         {
+            playback.Started(AudioSettings.dspTime);
             playingFixed = playback;
             onBodyHeard = () =>
             {

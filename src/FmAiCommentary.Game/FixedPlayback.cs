@@ -12,6 +12,17 @@ internal sealed class FixedPlayback
     internal int? BodySample { get; }
     internal bool NameHeard { get; private set; }
     internal bool BodyHeard { get; private set; }
+    private double? expectedEnd;
+    internal void Started(double dspTime) => expectedEnd = dspTime + Seconds;
+
+    internal (int Samples, double SecondsSinceEnd)? CompletedSamples(bool uninterrupted, int position, double dspTime)
+    {
+        var length = Audio.Samples.Length / Audio.Channels;
+        if (!uninterrupted || expectedEnd is not double end || dspTime < end || position != 0 && position < length)
+            return null;
+        return (length, dspTime - end);
+    }
+
     internal bool Observe(int played, double now, CalloutPolicy policy)
     {
         if (!NameHeard && NameSample is int name && played > name)
