@@ -41,7 +41,20 @@ internal sealed class MatchDiagnostics
         }
     }
 
-    internal MatchDiagnostics(PlaybackLog log, Guid match) => (this.log, Match) = (log, match);
+    private readonly long openingFixture;
+    private bool usageLinked;
+
+    internal MatchDiagnostics(PlaybackLog log, Guid match, long fixture = 0, Guid? usageMatch = null) =>
+        (this.log, Match, openingFixture, usageLinked) = (log, match, fixture, usageMatch.HasValue);
+
+    internal void ObserveUsageMatch(double now, long fixture, UsageLedger ledger)
+    {
+        if (usageLinked || openingFixture > 0 && openingFixture != fixture ||
+            ledger.MatchForFixture(fixture) is not Guid usageMatch) return;
+        usageLinked = true;
+        Add(now, "usage-match", new { fixture, usageMatch });
+    }
+
     internal void Add(double now, string kind, object data) => log.EnqueueEvidence(Match, now, kind, data);
     private readonly HashSet<long> decided = new();
     internal void Skipped(double now, CommentaryCue cue, IReadOnlyList<MatchPlayer> roster, string reason)
@@ -156,7 +169,8 @@ internal sealed class MatchDiagnostics
                 e.Data.String("action") == "开播" && e.Data.Long("originalCue") is long original &&
                 byCue[original].Any(o => o.Kind == "body-audible") &&
                 byCue[original].Any(o => o.Data.String("action") == "结束" && o.Data.Bool("naturalEnd") == true)));
-        var usageMatch = entries.FirstOrDefault(e => e.Kind == "match-start")?.Data.String("usageMatch");
+        var usageMatch = entries.FirstOrDefault(e => e.Kind == "match-start")?.Data.String("usageMatch") ??
+            entries.FirstOrDefault(e => e.Kind == "usage-match")?.Data.String("usageMatch");
         var requests = entries.Where(e => e.Kind == "request" && usageMatch != null && e.Data.String("usageMatch") == usageMatch)
             .GroupBy(e => e.Data.String("request")).Select(g => g.First()).ToArray();
         var results = entries.Where(e => e.Kind == "request-result").ToLookup(e => e.Data.String("request"));

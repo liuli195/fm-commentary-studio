@@ -164,15 +164,18 @@ public sealed partial class MatchPlaybackProbe
                 snapshot.HomeGoals == 0 && snapshot.AwayGoals == 0;
             var selectionSeed = System.Random.Shared.Next();
             voiceLock.UseSelectionSeed(selectionSeed);
+            var usageMatch = usageLedger.MatchForFixture(voiceLock.MatchId);
             playbackLog.EnqueueEvidence(match, now, "match-start", new
             {
                 selectionSeed, fixture = voiceLock.MatchId, openingObserved = evidenceSawOpening,
-                usageMatch = usageLedger.MatchForFixture(voiceLock.MatchId),
+                usageMatch,
                 plugin = Plugin.CurrentVersion, game = reportedGameVersion,
             });
-            diagnostics = new MatchDiagnostics(playbackLog, match);
+            diagnostics = new MatchDiagnostics(playbackLog, match, voiceLock.MatchId, usageMatch);
             adaptiveWriter.Prompts.Attach(diagnostics, now);
         }
+        else
+            diagnostics?.ObserveUsageMatch(now, voiceLock.MatchId, usageLedger);
         evidenceAtFullTime |= snapshot.AtFullTime;
         var budget = tacticalBudget?.ReadState();
         var observation = new MatchReplayObservation(

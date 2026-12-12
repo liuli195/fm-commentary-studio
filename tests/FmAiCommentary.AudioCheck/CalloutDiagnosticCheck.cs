@@ -19,9 +19,13 @@ internal static class CalloutDiagnosticCheck
             await CheckRecalculation(log, folder.FullName);
             void Note(string kind, object data) => log.EnqueueEvidence(match, 3, kind, data);
             var ledger = new UsageLedger(Path.Combine(folder.FullName, "usage"));
+            Note("match-start", new { selectionSeed = 1, openingObserved = true, fixture = 100, usageMatch = ledger.MatchForFixture(100) });
+            var diagnostics = new MatchDiagnostics(log, match, 100, ledger.MatchForFixture(100));
+            diagnostics.ObserveUsageMatch(3, 100, ledger);
             ledger.ObserveMatch(100, 1, 0, 0, MatchMode.Highlights, true, false);
             var streamingOwner = ledger.MatchForFixture(100);
-            Note("match-start", new { selectionSeed = 1, openingObserved = true, usageMatch = streamingOwner });
+            diagnostics.ObserveUsageMatch(3, 100, ledger);
+            diagnostics.ObserveUsageMatch(3, 100, ledger);
             Note("callout", new { cue = 1, id = 45, role = "Scorer", team = "Home", bypass = true });
             Note("cue", new { cue = 1, action = "开播失败", scene = "Goal", detail = "无法创建录音" });
             foreach (var cue in new[] { 1, 2, 3 })
@@ -46,7 +50,6 @@ internal static class CalloutDiagnosticCheck
             Note("cue", new { cue = 1, action = "结束", scene = "Goal", naturalEnd = true });
             Note("cue", new { cue = 4, action = "开播", originalCue = 1, scene = "TacticalAnalysis" });
             Note("audible", new { cue = 4, observed = true });
-            var diagnostics = new MatchDiagnostics(log, match);
             var missed = new CommentaryCue(CommentaryScene.Goal, "EventGoalScored", 420, 1)
                 { Actor = new CalloutActor(45, "Home", CalloutRole.Scorer, 6, "EventGoalScored"), DiagnosticId = 101 };
             diagnostics.Skipped(3, missed, new[] { new MatchPlayer(45, "Home", "林某", "小林") }, "过期");
@@ -278,6 +281,9 @@ internal static class CalloutDiagnosticCheck
             if (changes.Length != 4 || changes[1].Data.String("version") != changes[2].Data.String("version") ||
                 changes[2].Data.Bool("fallback") != true || changes[0].Data.String("version") != changes[3].Data.String("version"))
                 throw new InvalidDataException("The log must retain changes, invalid settings, fallback and restoration.");
+            if (report.String("usageMatch") != streamingOwner.ToString() ||
+                MatchLogReplay.Read(path).Evidence(match).Count(e => e.Kind == "usage-match") != 1)
+                throw new InvalidDataException("Attach the ledger match once after kickoff when it was unknown during the lineup.");
             var speech = MatchLogReplay.Read(path).Evidence(match).Single(e => e.Kind == "request" && e.Data.String("purpose") == "Streaming");
             if (streamingOwner == null || speech.Data.String("usageMatch") != streamingOwner.ToString())
                 throw new InvalidDataException("Streaming must use the match selected by the usage ledger.");
