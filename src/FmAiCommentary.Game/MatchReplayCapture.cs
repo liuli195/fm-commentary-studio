@@ -133,7 +133,7 @@ public sealed partial class MatchPlaybackProbe
         playbackLog.EnqueueEvidence(cue.DiagnosticMatch ?? playbackTimeline.Match, now, "audible", new
         {
             cue = cue.DiagnosticId, observed = true, notBefore = audioBeforeSound, firstSample = first,
-            observedSample = samples, source,
+            observedSample = samples, source, nameAt = playingFixed?.NameAt,
         });
         audibleSample = null;
         audioBeforeSound = null;

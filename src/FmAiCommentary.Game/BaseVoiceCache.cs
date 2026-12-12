@@ -30,6 +30,7 @@ internal readonly record struct BaseVoiceLine(CommentaryScene Scene, string Text
     public string OriginalText { get; init; } = null;
     // Set only on the transient copy sent to the synthesizer, never on a library draft.
     internal PromptSettings SpeechSettings { get; init; } = null;
+    internal Guid? WritingRequest { get; init; } = null;
     internal static bool IsLegacyPosition(string position) => position != null &&
         (position.StartsWith("names/", StringComparison.OrdinalIgnoreCase) ||
          position.StartsWith("named-fragments/", StringComparison.OrdinalIgnoreCase) ||
@@ -341,12 +342,11 @@ internal sealed class BaseVoiceCache
         Func<BaseVoiceLine, CancellationToken, Task<byte[]>> synthesize, CancellationToken cancellation)
     {
         var settings = prompts?.Read();
-        var writingRequest = MatchDiagnostics.Current?.LastRequest;
         var bytes = await SynthesizeWithRetry(line with { SpeechSettings = settings }, synthesize, cancellation).ConfigureAwait(false);
         var audio = await CheckGenerated(bytes, line, cancellation).ConfigureAwait(false);
         return new PreparedAdaptiveAudio(line, bytes, audio, settings == null ? null :
             new RecordedPrompt(settings.Version, settings.SpeechInstruction(line.Direction), line.Delivery,
-                MatchDiagnostics.Current?.LastRequest, writingRequest));
+                MatchDiagnostics.Current?.LastRequest, line.WritingRequest));
     }
 
     internal Recording TryCommitAdaptive(string voiceSignature, PreparedAdaptiveAudio prepared, string retired,

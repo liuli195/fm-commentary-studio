@@ -11,6 +11,7 @@ internal sealed class FixedPlayback
     internal int? NameSample { get; }
     internal int? BodySample { get; }
     internal bool NameHeard { get; private set; }
+    internal double? NameAt { get; private set; }
     internal bool BodyHeard { get; private set; }
     private double? expectedEnd;
     internal void Started(double dspTime) => expectedEnd = dspTime + Seconds;
@@ -28,7 +29,8 @@ internal sealed class FixedPlayback
         if (!NameHeard && NameSample is int name && played > name)
         {
             NameHeard = true;
-            policy.NameAudible(Decision, now - (double)(played - name) / Audio.SampleRate);
+            NameAt = now - (double)(played - name) / Audio.SampleRate;
+            policy.NameAudible(Decision, NameAt.Value);
         }
         if (BodyHeard || BodySample is not int body || played <= body) return false;
         BodyHeard = true;

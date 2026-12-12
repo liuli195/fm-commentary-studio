@@ -12,6 +12,7 @@ internal sealed class MatchDiagnostics
     internal Guid Match { get; }
     private readonly HashSet<string> prompts = new();
     private readonly Dictionary<string, long> repairs = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, IDisposable> pendingRepairs = new(StringComparer.OrdinalIgnoreCase);
 
     internal void Register(double now, CommentaryCue cue, string position, CalloutRole role, bool registered)
     {
@@ -25,9 +26,19 @@ internal sealed class MatchDiagnostics
     internal void Repair(double now, string position, string stage, Recording clip = null, string failure = null)
     {
         if (RepairCue(position) is not long cue) return;
-        Add(now, "repair", new { cue, position, stage, failure, line = ReplayRecordingIdentity.For(clip?.Name),
-            audio = RecordingInfo(now, clip) });
-        if (stage == "完成") repairs.Remove(position);
+        // The worker finishes before the game thread publishes or rejects the recording.
+        if (stage == "开始" && !pendingRepairs.ContainsKey(position))
+            pendingRepairs.Add(position, log.TrackMatchActivity(Match));
+        try
+        {
+            Add(now, "repair", new { cue, position, stage, failure, line = ReplayRecordingIdentity.For(clip?.Name),
+                audio = RecordingInfo(now, clip) });
+            if (stage == "完成") repairs.Remove(position);
+        }
+        finally
+        {
+            if (stage != "开始" && pendingRepairs.Remove(position, out var activity)) activity.Dispose();
+        }
     }
 
     internal MatchDiagnostics(PlaybackLog log, Guid match) => (this.log, Match) = (log, match);
@@ -39,7 +50,7 @@ internal sealed class MatchDiagnostics
             Decision(now, cue, new(default, cue.Actor, null, reason), null, roster, null);
     }
     internal void Decision(double now, CommentaryCue cue, CalloutDecision decision, RecordingSelection body,
-        IReadOnlyList<MatchPlayer> roster, PromptSettings settings)
+        IReadOnlyList<MatchPlayer> roster, PromptSettings settings, double? decisionAt = null, string candidate = null)
     {
         if (decision.Actor is not { } actor || cue.ReplayOf != null) return;
         decided.Add(cue.DiagnosticId);
@@ -52,7 +63,7 @@ internal sealed class MatchDiagnostics
             body?.Position, subject = body?.Subject?.ToString(), script = RecordingInfo(now, body?.Clip),
             nameAudio = RecordingInfo(now, decision.Name), selected = decision.Name != null, decision.Reason,
             interval = settings?.球员点名.间隔秒数, exceptions = settings?.球员点名.关键事件例外,
-            decision.SinceLast, decision.Bypass, settings = settings?.Version,
+            decision.SinceLast, decision.Bypass, settings = settings?.Version, decisionAt, candidate,
         });
     }
     internal object RecordingInfo(double now, Recording clip)

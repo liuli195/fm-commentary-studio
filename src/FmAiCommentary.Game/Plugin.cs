@@ -2118,12 +2118,15 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         var name = recording.Name;
         var decision = new CalloutDecision(default, cue.Actor, null, "非点名事件或未确认场次");
         PromptSettings settings = null;
+        Recording candidate = null;
+        double? decisionAt = null;
         if (cue.Actor != null && mode != MatchMode.Replay && usageLedger.MatchForFixture(voiceLock.MatchId) is Guid owner)
         {
             settings = adaptiveWriter.Prompts.Read();
+            decisionAt = Time.realtimeSinceStartupAsDouble;
             decision = calloutPolicy.Choose(owner, cue, selection, roster,
-                player => playerCallouts.Ready(player, owner, ReadTacticalVoice()),
-                settings.球员点名, Time.realtimeSinceStartupAsDouble);
+                player => candidate = playerCallouts.Ready(player, owner, ReadTacticalVoice()),
+                settings.球员点名, decisionAt.Value);
         }
         var playback = new FixedPlayback(selection, decision);
         var clip = PrepareClip(playback.Audio, out var error);
@@ -2133,7 +2136,8 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
             clip = PrepareClip(playback.Audio, out error);
         }
         if (mode != MatchMode.Replay)
-            diagnostics?.Decision(now, cue, playback.Decision, selection, roster, settings);
+            diagnostics?.Decision(now, cue, playback.Decision, selection, roster, settings, decisionAt,
+                decision.Name != null && playback.Decision.Name == null ? null : candidate?.Text);
         if (clip == null)
         {
             NoteRecordingPlayback(cue, now, "开播失败", error, selection);
@@ -3243,6 +3247,8 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         StopStarterWriting();
         rebuildStop?.Cancel();
         adaptiveStop.Cancel();
+        adaptiveDiagnostics?.Repair(Time.unscaledTime, adaptiveRequest.Position, "取消", failure: "退出插件");
+        adaptiveDiagnostics = null;
         repeatPlanningStop?.Dispose();
         adaptiveBatchStop?.Dispose();
         adaptiveJobStop?.Dispose();

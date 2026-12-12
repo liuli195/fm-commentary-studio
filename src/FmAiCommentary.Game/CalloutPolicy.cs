@@ -22,6 +22,10 @@ internal sealed class CalloutPolicy
     private Guid current;
     private readonly Dictionary<int, double> heard = new();
 
+    internal static bool IntervalException(CommentaryScene scene, string code) =>
+        MatchCommentary.IsScoredGoal(scene) || scene == CommentaryScene.GreatSave || MatchSignal.IsPenaltySave(code) ||
+        code is "EventGreatSaveTippedWide" or "EventClearedOffLine" or "EventBlockedOnLine";
+
     internal void NameAudible(CalloutDecision decision, double now)
     {
         if (current == decision.Match && decision.Name != null && decision.Actor is { } actor)
@@ -53,9 +57,7 @@ internal sealed class CalloutPolicy
         if (MatchPlayer.Resolve(actor.Team, new[] { actor.Id }, roster) is not { } player)
             return new(match, actor, null, "未确认球员或播报名");
         if (ready(player) is not { } clip) return new(match, actor, null, "本场音色的名字未就绪");
-        var exception = settings.关键事件例外 && (MatchCommentary.IsScoredGoal(cue.Scene) ||
-            cue.Scene == CommentaryScene.GreatSave || MatchSignal.IsPenaltySave(actor.Code) ||
-            actor.Code is "EventGreatSaveTippedWide" or "EventClearedOffLine" or "EventBlockedOnLine");
+        var exception = settings.关键事件例外 && IntervalException(cue.Scene, actor.Code);
         var previous = heard.TryGetValue(actor.Id, out var last);
         var within = previous && now < last + settings.间隔秒数;
         if (!exception && within)

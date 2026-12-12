@@ -115,7 +115,7 @@ internal static class AdaptiveLineWriter
         var line = ParseLine(task.Scene, task.Position, item, fieldCount);
         if (task.Initial && line.Text.Length > InitialOrdinaryTextLimit)
             throw InvalidResult();
-        return line;
+        return line with { WritingRequest = MatchDiagnostics.Current?.LastRequest };
     }
 
     private static string WritingRules(AdaptiveWritingTask task, PromptSettings settings)

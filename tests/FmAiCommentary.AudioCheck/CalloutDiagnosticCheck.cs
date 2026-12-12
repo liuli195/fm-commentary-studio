@@ -16,6 +16,7 @@ internal static class CalloutDiagnosticCheck
         {
             var match = Guid.NewGuid();
             var log = new PlaybackLog(Path.Combine(folder.FullName, "probe.log"), _ => { }, wholeMatches: true);
+            await CheckRecalculation(log, folder.FullName);
             void Note(string kind, object data) => log.EnqueueEvidence(match, 3, kind, data);
             Note("match-start", new { selectionSeed = 1, openingObserved = true });
             Note("callout", new { cue = 1, id = 45, role = "Scorer", team = "Home", bypass = true });
@@ -92,6 +93,34 @@ internal static class CalloutDiagnosticCheck
             File.WriteAllText(configFile, initial);
             settings.Read();
             var cache = new BaseVoiceCache(Path.Combine(folder.FullName, "names"), TimeSpan.Zero, prompts: settings);
+            using var draftHttp = new HttpClient(new TestHttpHandler(_ => Task.FromResult(new HttpResponseMessage
+            {
+                Content = new StringContent(JsonSerializer.Serialize(new { choices = new[]
+                {
+                    new { message = new { content = """{"text":"{球员}射门！","direction":"现场","parameters":{}}""" } }
+                } }))
+            })));
+            BaseVoiceLine draft;
+            Guid? draftRequest;
+            using (var writing = diagnostics.Begin(5, 8, position: "goal"))
+            {
+                draft = await AdaptiveLineWriter.WriteAsync(new TextModelClient(draftHttp, ledger.BeginText),
+                    profile, CommentaryScene.Goal, "goal", default, matchId: match);
+                draftRequest = writing.LastRequest;
+                try
+                {
+                    await cache.PrepareAdaptiveAudio(draft, (_, _) => throw new IOException("failed voice"), default);
+                    throw new InvalidDataException("Expected the first voice attempt to fail.");
+                }
+                catch (IOException error) when (error.Message == "failed voice") { }
+            }
+            using (diagnostics.Begin(5.5, 8, position: "goal"))
+            {
+                var retry = await cache.PrepareAdaptiveAudio(draft,
+                    (_, _) => Task.FromResult(WavePcm.WrapMono16(new MemoryStream(new byte[] { 1, 60 }), 24000)), default);
+                if (draftRequest == null || retry.Prompt?.WritingRequest != draftRequest)
+                    throw new InvalidDataException("Voice retries must retain the request that wrote the draft.");
+            }
             var player = new MatchPlayer(45, "Home", "小林") { KnownRealPlayer = true };
             using (diagnostics.Begin(5, player: 45))
             {
@@ -119,9 +148,16 @@ internal static class CalloutDiagnosticCheck
                 late = dispatch.Sent();
                 MatchDiagnostics.Current.Request(dispatch.Id, match, "写词", "sample-model", new[] { "完整写词指令" }, null);
             }
-            log.FinishMatch(match, 10, true, "完成");
+            diagnostics.Register(8, missed, "late", CalloutRole.Scorer, true);
+            diagnostics.Register(8, missed, "cancel", CalloutRole.Scorer, true);
+            diagnostics.Repair(8, "cancel", "开始");
+            diagnostics.Repair(8, "cancel", "取消");
+            diagnostics.Repair(8, "late", "开始");
+            using (diagnostics.Begin(8, missed.DiagnosticId, position: "late"))
+                log.FinishMatch(match, 10, true, "完成");
             late(3, 2);
             await ledger.FlushAsync();
+            diagnostics.Repair(10.5, "late", "完成", new Recording("late.wav", null));
             var path = await log.ExportAsync(folder.FullName);
             using var output = new StringWriter();
             if (MatchLogReplayCommand.Run(new[] { path, match.ToString() }, output, TextWriter.Null) != 0)
@@ -136,9 +172,11 @@ internal static class CalloutDiagnosticCheck
             if (report.Int("generated") != 1 || report.Int("reused") != 1 || report.Int("failed") != 1)
                 throw new InvalidDataException("Separate new, reused and failed name recordings in the match report.");
             if (report.Int("queued") != 2 || report.Int("started") != 3 || report.Int("finished") != 1 ||
-                report.Int("repairs") != 1 || report.Int("repairFailures") != 1 ||
+                report.Int("repairs") != 2 || report.Int("repairFailures") != 1 ||
                 report.GetProperty("firstUses")[0].Int("cue") != 6)
                 throw new InvalidDataException("Trace repairs through retries to their first audible use and separate opening from completion.");
+            if (MatchLogReplay.Read(path).Evidence(match).Last().Kind != "match-end")
+                throw new InvalidDataException("Seal the match once the repair result has been recorded.");
             var changes = MatchLogReplay.Read(path).Evidence(match).Where(e => e.Kind == "callout-settings").ToArray();
             if (changes.Length != 4 || changes[1].Data.String("version") != changes[2].Data.String("version") ||
                 changes[2].Data.Bool("fallback") != true || changes[0].Data.String("version") != changes[3].Data.String("version"))
@@ -147,12 +185,51 @@ internal static class CalloutDiagnosticCheck
             if (streamingOwner == null || speech.Data.String("usageMatch") != streamingOwner.ToString())
                 throw new InvalidDataException("Streaming must use the match selected by the usage ledger.");
             if (raw.Contains("fixture-private-key") || raw.Contains("example.invalid") ||
-                raw.Split("完整写词指令").Length != 2 || report.Int("requests") != 5 || report.Int("input") != 45 ||
+                raw.Split("完整写词指令").Length != 2 || report.Int("requests") != 6 || report.Int("input") != 45 ||
                 report.Int("output") != 16 || report.Int("characters") != DoubaoSpeechClient.EstimateBillableCharacters("小林！") +
                     DoubaoSpeechClient.EstimateBillableCharacters("这脚球！") ||
                 report.GetProperty("estimatedVoiceYuan").GetDecimal() != report.Int("characters") * MatchStreamingBudget.YuanPerCharacter)
                 throw new InvalidDataException($"Export deduplicated prompts and actual billed requests without credentials. {raw.Split("完整写词指令").Length} {report.Int("requests")} {report.Int("input")} {report.Int("output")} {report.Int("characters")}");
         }
         finally { folder.Delete(true); }
+    }
+
+    private static async Task CheckRecalculation(PlaybackLog log, string folder)
+    {
+        var match = Guid.NewGuid();
+        log.EnqueueEvidence(match, 0, "match-start", new { openingObserved = true, selectionSeed = 1 });
+        void Decision(int cue, double at, double? interval, bool exceptions, bool selected, bool bypass,
+            bool? audible = null, double? onset = null)
+        {
+            log.EnqueueEvidence(match, at, "callout", new { cue, id = 42, decisionAt = at, scene = "Goal",
+                code = "EventGoalScored", candidate = "小林！", interval, exceptions, selected, bypass });
+            if (audible.HasValue)
+                log.EnqueueEvidence(match, at + 0.3, "audible", new { cue, observed = audible, nameAt = onset });
+        }
+        Decision(11, 1, 5, false, true, false, false);
+        Decision(12, 2, 5, false, true, false, true, 2.2);
+        Decision(13, 7.1, 5, false, true, false, false);
+        Decision(14, 7.15, 5, true, true, true, false);
+        Decision(15, 7.2, 5, false, false, false);
+        Decision(16, 8, null, false, true, false, true);
+        Decision(17, 9, 5, false, true, false);
+        Decision(18, 9.1, 5, false, true, false, true, 9.12);
+        Decision(19, 9.5, 5, true, true, true);
+        Decision(20, 9.8, 5, false, false, false);
+        Decision(21, 10, 5, false, false, false, true, 10.1);
+        Decision(22, 10.6, 5, false, false, false);
+        log.FinishMatch(match, 11, true, "完成");
+        using var output = new StringWriter();
+        var path = await log.ExportAsync(folder);
+        MatchLogReplayCommand.Run(new[] { path, match.ToString() }, output, TextWriter.Null);
+        using var json = JsonDocument.Parse(output.ToString());
+        var report = json.RootElement.GetProperty("matches")[0];
+        if (!report.GetProperty("replay").TryGetProperty("callouts", out var calls) ||
+            calls[1].Bool("expected") != true || calls[2].Bool("expected") != false ||
+            calls[3].Bool("expectedBypass") != true || calls[4].Bool("expected") != true ||
+            calls[5].Bool("expected") != null || calls[6].Bool("expected") != null ||
+            calls[9].Bool("expected") != null || calls[11].Bool("expected") != false ||
+            !report.GetProperty("calloutDifferences").EnumerateArray().Select(e => e.Int("cue")).SequenceEqual(new int?[] { 13, 15 }))
+            throw new InvalidDataException("Recompute name decisions from audible onsets and recorded rules, with unknowns for missing evidence.");
     }
 }

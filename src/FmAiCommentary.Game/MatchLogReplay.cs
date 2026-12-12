@@ -13,7 +13,71 @@ internal sealed record MatchLogPlayback(double Second, string Kind, string Scene
     string Reason = null, bool? Counted = null, long? Cue = null);
 internal sealed record MatchLogIntegrity(string Status, string Reason, string RecordedStatus, string RecordedReason,
     string[] WriteGaps, IReadOnlyList<MatchContinuityFinding> Findings);
-internal sealed record MatchLogResult(MatchLogPlayback[] Playback, string[] Missing, bool Complete);
+internal sealed record MatchLogResult(MatchLogPlayback[] Playback, string[] Missing, bool Complete,
+    ReplayedCallout[] Callouts = null);
+
+internal sealed record ReplayedCallout(long Cue, string Candidate, bool? Expected, bool? Selected,
+    bool? ExpectedBypass, bool? Bypass)
+{
+    public bool? Different => Expected == null || Selected == null || Bypass == null ? null :
+        Expected != Selected || ExpectedBypass != Bypass;
+
+    internal static ReplayedCallout[] Recalculate(MatchLogEntry[] entries)
+    {
+        var decisions = entries.Where(e => e.Kind == "callout" && e.Data.Long("cue").HasValue)
+            .GroupBy(e => e.Data.Long("cue").Value).ToDictionary(group => group.Key, group => group.Last());
+        var lastSound = new Dictionary<int, double?>();
+        var pending = new Dictionary<int, long>();
+        var complete = entries.Any(e => e.Kind == "match-start" && e.Data.Bool("openingObserved") == true);
+        var result = new List<ReplayedCallout>();
+        foreach (var entry in entries)
+        {
+            if (entry.Kind == "capture-gap") { complete = false; lastSound.Clear(); }
+            if (entry.Data.Long("cue") is not long cue || !decisions.TryGetValue(cue, out var decision)) continue;
+            var data = decision.Data;
+            var id = data.Int("id");
+            if (id is > 0 && entry.Kind == "audible" && entry.Data.Bool("observed") == true &&
+                entry.Data.Number("nameAt") is double onset)
+            {
+                // An observed onset supersedes a missing or contradictory selection record.
+                pending.Remove(id.Value);
+                lastSound[id.Value] = onset;
+            }
+            else if (id is > 0 && pending.TryGetValue(id.Value, out var waiting) && waiting == cue)
+            {
+                if (entry.Kind == "audible" && entry.Data.Bool("observed") is bool observed)
+                {
+                    pending.Remove(id.Value);
+                    if (observed) lastSound[id.Value] = null;
+                }
+                if (entry.Kind == "device-failure" || entry.Data.String("action") == "开播失败")
+                    pending.Remove(id.Value);
+            }
+            if (entry != decision) continue;
+            bool? expected = null, bypass = null;
+            var candidate = data.String("candidate");
+            if (id is > 0 && candidate != null && data.Number("decisionAt") is double now &&
+                data.Number("interval") is double interval && interval >= 0 && data.Bool("exceptions") is bool exceptions &&
+                Enum.TryParse<CommentaryScene>(data.String("scene"), out var scene) && data.String("code") is string code)
+            {
+                var known = lastSound.TryGetValue(id.Value, out var heard);
+                if (!pending.ContainsKey(id.Value) && (known ? heard.HasValue : complete))
+                {
+                    var within = known && now < heard.Value + interval;
+                    bypass = within && exceptions && CalloutPolicy.IntervalException(scene, code);
+                    expected = !within || bypass.Value;
+                }
+            }
+            result.Add(new(cue, candidate, expected, data.Bool("selected"), bypass, data.Bool("bypass")));
+            if (id is > 0 && data.Bool("selected") == true)
+            {
+                if (pending.ContainsKey(id.Value)) lastSound[id.Value] = null;
+                pending[id.Value] = cue;
+            }
+        }
+        return result.ToArray();
+    }
+}
 
 internal sealed class MatchLogReplay
 {
@@ -259,7 +323,7 @@ internal sealed class MatchLogReplay
         var integrityStatus = IntegrityOf(match);
         if (integrityStatus.Status != "完整")
             missing.Add(integrityStatus.Reason == null ? "此场尚未确认是完整日志。" : $"日志完整性：{integrityStatus.Reason}");
-        return new MatchLogResult(result.Playback, missing.ToArray(), missing.Count == 0);
+        return new MatchLogResult(result.Playback, missing.ToArray(), missing.Count == 0, result.Callouts);
     }
 }
 
@@ -300,6 +364,7 @@ internal sealed class MatchLogRuleRunner
     private readonly MatchLogEntry[] inputs;
     private readonly MatchLogEntry[] failures;
     private readonly ILookup<double, MatchLogEntry> fixedAudio;
+    private readonly Dictionary<long, ReplayedCallout> callouts;
     private readonly ILookup<long?, MatchLogEntry> bodyStarts;
     private (double? Second, Action Heard)? pendingBody;
     private readonly HashSet<long> failedAttempts = new();
@@ -322,6 +387,7 @@ internal sealed class MatchLogRuleRunner
             .OrderBy(entry => entry.Second).ThenBy(entry => entry.Order).ToArray();
         failures = entries.Where(entry => entry.Kind == "device-failure").ToArray();
         fixedAudio = entries.Where(entry => entry.Kind == "fixed-audio").ToLookup(entry => entry.Second);
+        callouts = ReplayedCallout.Recalculate(entries).ToDictionary(entry => entry.Cue);
         bodyStarts = entries.Where(entry => entry.Kind == "body-audible").ToLookup(entry => entry.Data.Long("cue"));
         if (failures.Length == 0 && entries.Any(entry => entry.Kind == "cue" &&
             entry.Data.String("action") == "开播失败" && entry.Data.String("line") != null))
@@ -505,7 +571,14 @@ internal sealed class MatchLogRuleRunner
         var audio = fixedAudio[second].FirstOrDefault(item => item.Data.Int("signal") == cue.ReplaySignalIndex &&
             item.Data.Int("clock") == cue.Clock && item.Data.String("source") == cue.Source &&
             item.Data.String("scene") == cue.Scene.ToString() && item.Data.String("line") == clip.Name);
-        var text = FixedPlayback.SpokenText(clip, audio?.Data.String("nameText"));
+        var name = audio?.Data.String("nameText");
+        if (audio?.Data.Long("cue") is long id && callouts.TryGetValue(id, out var check) && check.Expected is bool expected)
+        {
+            if (expected && name == null)
+                missing.Add($"比赛时刻 {cue.Clock} 重算应点名，缺少拼接时长。");
+            name = expected ? check.Candidate : null;
+        }
+        var text = FixedPlayback.SpokenText(clip, name);
         double? bodyStart = audio == null ? second : bodyStarts[audio.Data.Long("cue")].FirstOrDefault()?.Second;
         pendingBody = (bodyStart, () =>
         {
@@ -520,7 +593,7 @@ internal sealed class MatchLogRuleRunner
         match.MarkPlaybackStarted(cue, second, selection);
         Report(cue, second, "开播", clip.Name, text, counted: counted && bodyStart.HasValue);
         tactical.RememberHighlightText(cue, text);
-        if ((audio?.Data.Number("seconds") ?? clip.Seconds) is double duration && duration >= 0)
+        if (((name == null ? null : audio?.Data.Number("seconds")) ?? clip.Seconds) is double duration && duration >= 0)
             playing = (cue, clip.Name, text, second + duration);
         else
             missing.Add($"比赛时刻 {cue.Clock} 缺少录音时长。");
@@ -599,6 +672,6 @@ internal sealed class MatchLogRuleRunner
             missing.Add("缺少可重跑的比赛状态。");
         if (recordings == null)
             missing.Add("缺少可重跑的录音清单。");
-        return new MatchLogResult(output.ToArray(), missing.ToArray(), missing.Count == 0);
+        return new MatchLogResult(output.ToArray(), missing.ToArray(), missing.Count == 0, callouts.Values.ToArray());
     }
 }

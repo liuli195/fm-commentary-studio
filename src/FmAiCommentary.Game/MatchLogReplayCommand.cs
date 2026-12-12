@@ -37,6 +37,7 @@ internal static class MatchLogReplayCommand
                 {
                     match, status = integrity.Status, integrity, original, replay,
                     differences = Compare(original, replay.Playback),
+                    calloutDifferences = replay.Callouts.Where(check => check.Different == true),
                     diagnosis = MatchLogDiagnosis.Run(log.Evidence(match)),
                     callouts = MatchDiagnostics.Report(log.Evidence(match)),
                 };
