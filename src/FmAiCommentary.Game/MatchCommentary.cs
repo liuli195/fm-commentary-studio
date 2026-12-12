@@ -457,7 +457,7 @@ internal sealed class MatchCommentary
     private int? lastShotClock;
     private int? lastShotIndex;
     private CalloutActor? lastShooter;
-    private (int Index, int Clock)? lastPenaltyAttempt;
+    private (int Index, int Clock, CalloutActor? Taker)? lastPenaltyAttempt;
     private readonly HashSet<(int Index, int Clock)> playedShots = new();
     private (int Clock, int SignalIndex)? lastShotOutcome;
     private int? lastHalfTransitionClock;
@@ -1265,7 +1265,7 @@ internal sealed class MatchCommentary
             if (IsPenaltySetup(scene.Value))
             {
                 penaltyTakenAt = now;
-                lastPenaltyAttempt = signal.Index >= 0 ? (signal.Index, signal.Clock) : null;
+                lastPenaltyAttempt = signal.Index >= 0 ? (signal.Index, signal.Clock, actor) : null;
             }
             if (scene is CommentaryScene.YellowCard or CommentaryScene.RedCard or CommentaryScene.PersistentFoulingCard or
                 CommentaryScene.DissentCard or CommentaryScene.SimulationCard)
@@ -1347,6 +1347,7 @@ internal sealed class MatchCommentary
                 openingClaimed = true;
             }
             (int Index, int Clock)? shotAttempt = null;
+            CalloutActor? shooter = null;
             if (lastShotIndex is int shotIndex && lastShotClock is int shotClock)
             {
                 var shot = (shotIndex, shotClock);
@@ -1355,11 +1356,17 @@ internal sealed class MatchCommentary
                 if (WithinWindow(signal.Clock, shotClock, 8) ||
                     scene == CommentaryScene.HeldSave && WithinWindow(signal.Clock, shotClock, 9) &&
                     (MatchesParry(lastStartedCue) || pending.Any(MatchesParry)))
+                {
                     shotAttempt = shot;
+                    if (signal.Index > shotIndex) shooter = lastShooter;
+                }
             }
             if ((scene is CommentaryScene.PenaltySave or CommentaryScene.PenaltyMissWoodwork || MatchSignal.IsPenaltyMiss(signal.Code)) &&
                 lastPenaltyAttempt is { } penalty && signal.Index > penalty.Index && WithinWindow(signal.Clock, penalty.Clock, 24))
-                shotAttempt = penalty;
+            {
+                shotAttempt = (penalty.Index, penalty.Clock);
+                shooter = penalty.Taker;
+            }
             var addedMinutes = scene.Value is CommentaryScene.AddedTimeLevel or CommentaryScene.AddedTimeOneGoal or
                 CommentaryScene.AddedTimeComfortable ? ReadAddedTimeMinutes(signal.DisplayText) : null;
             var minutePosition = addedMinutes is >= 1 and <= 6 ? $"addedtime/minutes{addedMinutes}" : null;
@@ -1404,8 +1411,7 @@ internal sealed class MatchCommentary
                 Team = signal.Team,
                 Player = signal.PlayerText,
                 Actor = actor,
-                Shooter = shotAttempt is { } attempt && signal.Index > attempt.Index && attempt.Index == lastShotIndex
-                    ? lastShooter : null,
+                Shooter = shooter,
                 PossessionPhase = possessionPhase,
                 PlaybackDelay = signal.Team is "Home" or "Away" && IsRoutineLeadIn(scene.Value) ? 0.4 : 0
             }, hasRecording);
@@ -1953,6 +1959,7 @@ internal sealed class MatchCommentary
                 ShootoutKick = kick,
                 Team = signal.Team,
                 Actor = CalloutActor.From(signal, scene.Value),
+                Shooter = scene == CommentaryScene.PenaltySave ? shootout.TakerFor(kick) : null,
             };
             var detail = followUp is { } detailScene ? ShootoutResultDetail(detailScene, outcome) : null;
             QueuePreferred(outcome, hasRecording, detail);

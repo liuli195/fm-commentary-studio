@@ -53,7 +53,8 @@ internal sealed class CalloutPolicy
             return new(match, actor, null, "未确认球员或播报名");
         if (ready(player) is not { } clip) return new(match, actor, null, "本场音色的名字未就绪");
         var exception = settings.关键事件例外 && (MatchCommentary.IsScoredGoal(cue.Scene) ||
-            cue.Scene is CommentaryScene.GreatSave or CommentaryScene.PenaltySave or CommentaryScene.GoalLineClearance);
+            cue.Scene == CommentaryScene.GreatSave || MatchSignal.IsPenaltySave(actor.Code) ||
+            actor.Code is "EventGreatSaveTippedWide" or "EventClearedOffLine" or "EventBlockedOnLine");
         if (!exception && heard.TryGetValue(actor.Id, out var last) && now < last + settings.间隔秒数)
             return new(match, actor, null, "该球员点名间隔未到");
         return new(match, actor, clip, null);

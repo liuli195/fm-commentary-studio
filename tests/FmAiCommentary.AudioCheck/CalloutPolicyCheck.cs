@@ -128,6 +128,20 @@ internal static class CalloutPolicyCheck
 
     private static void CheckShootout()
     {
+        foreach (var shootout in new[] { false, true })
+        foreach (var keeper in new[] { 2, 3 })
+        {
+            var engine = new MatchCommentary();
+            var clock = shootout ? 30000 : 400;
+            var mode = shootout ? MatchMode.Idle : MatchMode.Highlights;
+            if (shootout)
+                engine.Observe(new MatchSnapshot(clock, 1, 1, mode, new[] { Signal("EventAnnouncePenalties", 0, 1, clock) }), 0, false, _ => true);
+            engine.Observe(new MatchSnapshot(clock + 1, 1, 1, mode, new[] { Signal("EventTakePenalty", 1, 2, clock + 1) }), 1, false, _ => true);
+            var result = new MatchSnapshot(clock + 4, 1, 1, mode, new[] { Signal("EventSavesPenalty", keeper, 3, clock + 4) });
+            var save = engine.Observe(result, 2, false, _ => true).Next ?? engine.Observe(result, 2.3, false, _ => true).Next;
+            if (save?.Scene != CommentaryScene.PenaltySave || (Choose(save).Name != null) != (keeper == 3))
+                throw new InvalidDataException($"Penalty save must oppose its taker: shootout={shootout}, keeper={keeper}, scene={save?.Scene}.");
+        }
         foreach (var code in new[] { "EventNeedsToScore", "EventScoreToWin", "EventTakePenalty", "EventShootoutScored",
                      "EventMissedInShootout", "EventSavesPenalty" })
         {
@@ -171,7 +185,12 @@ internal static class CalloutPolicyCheck
         settings = settings with { 间隔秒数 = 7 };
         if (Try(normal, 15).Name != null || Try(normal, 17).Name == null)
             throw new InvalidDataException("Updated interval was ignored.");
-        foreach (var exempt in new[] { goal, save, Play(Signal("EventSavesPenalty")), Play(Signal("EventClearedOffLine")) })
+        var tipped = Play(Signal("EventDefaultShot", 3), Signal("EventGreatSaveTippedWide", 1, 2, 404));
+        var clearance = Play(Signal("EventKeyClearance"));
+        if (Try(clearance, 11).Name != null || Try(tipped, 11).Name == null)
+            throw new InvalidDataException("A key clearance is not a goal-line clearance, and a great tip remains a great save.");
+        foreach (var exempt in new[] { goal, save, tipped, Play(Signal("EventSavesPenalty")), Play(Signal("EventClearedOffLine")),
+                     Play(Signal("EventBlockedOnLine")) })
         {
             if (Try(exempt, 11).Name == null || Try(exempt, 11, false).Name != null ||
                 policy.Choose(Match, exempt, Body(CommentaryScene.Run), Roster, _ => Name, settings, 11).Name != null ||
