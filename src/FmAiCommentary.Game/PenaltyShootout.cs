@@ -5,6 +5,10 @@ namespace FmAiCommentary;
 
 internal sealed class PenaltyShootout
 {
+    // Old first-save drafts could refer to the taker. Only new keeper drafts can carry a name.
+    internal const string LegacyFirstSave = "shootoutfirstmiss/result-saved";
+    internal const string FirstSave = "shootoutfirstmiss/result-saved-keeper";
+
     private readonly HashSet<(int Clock, bool Home, bool Scored)> results = new();
     private readonly HashSet<(int Clock, bool Scored)> inferredResults = new();
     private (int Kicks, int Goals) home;

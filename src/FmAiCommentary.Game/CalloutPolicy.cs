@@ -7,7 +7,7 @@ internal readonly record struct CalloutActor(int Id, string Team, CalloutRole Ro
 {
     internal static CalloutActor? From(MatchSignal signal, CommentaryScene scene)
     {
-        if (CalloutScript.Role(scene, null) is not { } role) return null;
+        if (CalloutScript.EventRole(scene) is not { } role) return null;
         if (scene is CommentaryScene.Interception or CommentaryScene.PassInterceptedSequence && signal.Code != MatchPlayer.InterceptionEvent ||
             scene is CommentaryScene.Tackle or CommentaryScene.RunStopped && signal.Code != "EventPerfectSlideTackle") return null;
         if (scene == CommentaryScene.ShotBlockedSequence) role = CalloutRole.Defender;

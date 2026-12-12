@@ -29,6 +29,7 @@ internal static class CalloutInventoryCheck
         var bytes = WavePcm.WrapMono16(pcm, 24000);
         var legacy = new Recording("old.wav", WavePcm.Read(new MemoryStream(bytes)), text: "断得漂亮！");
         CheckShootout(key, match, legacy.Audio);
+        CheckGoalDetails(key, match, legacy);
         library.Add(CommentaryScene.Tackle, legacy);
         var voices = new MatchVoiceLock(library);
         voices.Offer(signature, library, true);
@@ -93,8 +94,71 @@ internal static class CalloutInventoryCheck
         finally { folder.Delete(true); }
     }
 
+    private static void CheckGoalDetails(string key, Guid match, Recording legacy)
+    {
+        foreach (var (scene, position) in new[]
+        {
+            (CommentaryScene.QuickEqualiser, "quickequaliser"),
+            (CommentaryScene.EarlyEqualiser, "earlyequaliser"),
+            (CommentaryScene.MidFirstHalfEqualiser, "midfirsthalfequaliser"),
+            (CommentaryScene.FirstHalfEqualiser, "firsthalfequaliser"),
+            (CommentaryScene.SecondHalfEqualiser, "secondhalfequaliser"),
+            (CommentaryScene.LateEqualiser, "lateequaliser"),
+            (CommentaryScene.GoAheadGoal, "goaheadgoal"),
+            (CommentaryScene.GoAheadGoal, "goaheadgoal/late"),
+            (CommentaryScene.AggregateGoalContext, "aggregategoalcontext/level")
+        })
+        {
+            var signal = new MatchSignal(1, 20000, "EventGoalScored", team: "Home", playerId: 1);
+            if (CalloutActor.From(signal, scene) != null)
+                throw new InvalidDataException("A score announcement alone cannot identify a scorer.");
+            var cue = new CommentaryCue(CommentaryScene.Goal, signal.Code, signal.Clock, 1, position, true)
+                { Actor = CalloutActor.From(signal, CommentaryScene.Goal), RecordingScene = scene };
+            var own = new CommentaryCue(CommentaryScene.OwnGoal, "EventOwnGoal", signal.Clock, 1, position, true)
+                { Actor = new CalloutActor(2, "Away", CalloutRole.OwnGoal, 1, "EventOwnGoal"), RecordingScene = scene };
+            var catalog = new RecordingCatalog(new Random(0), shareStarterRecordings: true);
+            catalog.Add(scene, legacy, position);
+            var gaps = new MissingAudio();
+            if (catalog.Reserve(cue)?.Subject != null || gaps.RecordCallout(key, own, catalog, match) ||
+                !gaps.RecordCallout(key, cue, catalog, match) || gaps.Next(key)?.Callout != CalloutRole.Scorer)
+                throw new InvalidDataException("Only the confirmed scorer needs a new goal body at " + position);
+            var dual = new Recording("dual", legacy.Audio, text: "进球了！", originalText: "{球员}进球了！");
+            catalog.Add(scene, dual, position);
+            cue.FailedRecordings = new() { legacy.Name };
+            if (!gaps.Complete(key, position, dual) || catalog.Reserve(cue)?.Subject != CalloutRole.Scorer)
+                throw new InvalidDataException("Missing scorer at " + position);
+        }
+    }
+
     private static void CheckShootout(string key, Guid match, WavePcm audio)
     {
+        foreach (var (scene, target, role) in new[]
+        {
+            (CommentaryScene.ShootoutFirstAdvantage, "shootoutfirstadvantage/result-scored", CalloutRole.PenaltyTaker),
+            (CommentaryScene.ShootoutLevel, "shootoutlevel/result-scored", CalloutRole.PenaltyTaker),
+            (CommentaryScene.ShootoutReprieve, "shootoutreprieve/result-missed", CalloutRole.PenaltyTaker),
+            (CommentaryScene.ShootoutReprieve, "shootoutreprieve/result-saved", CalloutRole.Keeper),
+            (CommentaryScene.ShootoutFirstMiss, "shootoutfirstmiss/result-saved-keeper", CalloutRole.Keeper)
+        })
+        {
+            var outcome = role == CalloutRole.Keeper ? CommentaryScene.PenaltySave :
+                scene == CommentaryScene.ShootoutReprieve ? CommentaryScene.ShootoutMissed : CommentaryScene.ShootoutScored;
+            var cue = new CommentaryCue(outcome, "shootout", 30011, 1, target, true)
+                { ShootoutKick = 1, RecordingScene = scene, Actor = new CalloutActor(1, "Home", role, 1, "shootout") };
+            var stock = new RecordingCatalog(new Random(0));
+            var requests = new MissingAudio();
+            if (!requests.RecordCallout(key, cue, stock, match) || requests.Next(key)?.Callout != role)
+                throw new InvalidDataException("Missing shootout body request at " + target);
+            var dual = new Recording("dual", audio, text: "关键一罚！", originalText: "{球员}关键一罚！");
+            stock.Add(scene, dual, target);
+            if (!requests.Complete(key, target, dual) || stock.Reserve(cue)?.Subject != role)
+                throw new InvalidDataException("Wrong shootout subject at " + target);
+            foreach (var result in new[] { "scored", "missed", "saved" })
+                if (new RecordingSelection(dual, "shootoutmatchpoint/result-" + result)
+                    { Scene = CommentaryScene.ShootoutMatchPoint }.Subject != null)
+                    throw new InvalidDataException("A match point describes the next kick.");
+        }
+        CheckFirstSave(audio);
         const string position = "shootoutmatchpoint/result-scored";
         var previous = new CommentaryCue(CommentaryScene.ShootoutScored, "EventShootoutScored", 30011, 1, position, true)
         {
@@ -115,6 +179,34 @@ internal static class CalloutInventoryCheck
         if (!gaps.RecordCallout(key, current, catalog, match) ||
             !gaps.Entries.Any(entry => entry.Callout == CalloutRole.PenaltyTaker))
             throw new InvalidDataException("A confirmed deciding kick must still allow callout preparation.");
+    }
+
+    private static void CheckFirstSave(WavePcm audio)
+    {
+        const string old = "shootoutfirstmiss/result-saved";
+        const string current = "shootoutfirstmiss/result-saved-keeper";
+        var stock = new RecordingCatalog(new Random(0), shareStarterRecordings: true);
+        stock.Add(CommentaryScene.ShootoutFirstMiss,
+            new Recording("old", audio, text: "罚丢了！", originalText: "{球员}罚丢了！"), old);
+        foreach (var ready in new[] { false, true })
+        {
+            if (ready)
+                stock.Add(CommentaryScene.ShootoutFirstMiss,
+                    new Recording("new", audio, text: "扑出来了！", originalText: "{球员}扑出来了！"), current);
+            var requested = false;
+            var engine = new MatchCommentary(reportDedicatedMissing: (cue, fallback) =>
+                requested |= cue.AudioPosition == current && fallback);
+            engine.Observe(new MatchSnapshot(30000, 1, 1, MatchMode.Idle,
+                new[] { new MatchSignal(1, 30000, "EventAnnouncePenalties") }), 0, false, stock.HasRecording);
+            var frame = new MatchSnapshot(30002, 1, 1, MatchMode.Idle,
+                new[] { new MatchSignal(2, 30002, "EventSavesPenalty", team: "Away", playerId: 3) });
+            var save = engine.Observe(frame, 1, false, stock.HasRecording).Next ??
+                engine.Observe(frame, 1.3, false, stock.HasRecording).Next;
+            if (save?.Actor is not { Role: CalloutRole.Keeper, Id: 3 } || requested == ready ||
+                save.AudioPosition != (ready ? current : old) ||
+                stock.Reserve(save)?.Subject != (ready ? CalloutRole.Keeper : null))
+                throw new InvalidDataException("Keep the old first miss unnamed until the keeper body is ready.");
+        }
     }
 
     private static void CheckRepetition(string folder, string key, Recording body)

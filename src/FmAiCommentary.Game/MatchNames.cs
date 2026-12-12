@@ -161,10 +161,22 @@ internal static class CalloutScript
         !string.IsNullOrEmpty(body) && "，,！!。.…、？?；;：:—".IndexOf(body[0]) < 0;
 
     // This is the subject of the recording. Shared pools still need an eligible event and a verified player.
-    internal static CalloutRole? Role(CommentaryScene scene, string position) =>
-        SubjectFor(AdaptiveSceneDescription.PoolScene(scene, position));
+    internal static CalloutRole? Role(CommentaryScene scene, string position)
+    {
+        var pool = AdaptiveSceneDescription.PoolScene(scene, position);
+        return position switch
+        {
+            "shootoutfirstadvantage/result-scored" or "shootoutlevel/result-scored" or
+                "shootoutreprieve/result-missed" => CalloutRole.PenaltyTaker,
+            "shootoutreprieve/result-saved" or PenaltyShootout.FirstSave => CalloutRole.Keeper,
+            PenaltyShootout.LegacyFirstSave or "shootoutmatchpoint/result-scored" or
+                "shootoutmatchpoint/result-missed" or "shootoutmatchpoint/result-saved" => null,
+            _ when GoalScoreContext.IsImportant(pool) => CalloutRole.Scorer,
+            _ => EventRole(pool),
+        };
+    }
 
-    private static CalloutRole? SubjectFor(CommentaryScene scene) => scene switch
+    internal static CalloutRole? EventRole(CommentaryScene scene) => scene switch
     {
         CommentaryScene.OwnGoal => CalloutRole.OwnGoal,
         _ when MatchCommentary.IsScoredGoal(scene) => CalloutRole.Scorer,

@@ -129,7 +129,7 @@ internal static class AdaptiveSceneDescription
     {
         "shootoutfirstadvantage/result-scored" => "这一脚罚进，主罚的一方第一次领先。",
         "shootoutlevel/result-scored" => "这一脚罚进，点球大战再次打平。",
-        "shootoutfirstmiss/result-saved" => "门将扑出这一脚，点球大战出现第一次罚失。",
+        PenaltyShootout.LegacyFirstSave or PenaltyShootout.FirstSave => "门将扑出这一脚，点球大战出现第一次罚失。",
         "shootoutreprieve/result-missed" => "这一脚罚丢了，主罚一方没能终结比赛，对手仍有机会。",
         "shootoutreprieve/result-saved" => "门将扑出了可能决定胜负的一脚，点球大战还要继续。",
         "shootoutmatchpoint/result-scored" => "这一脚已经罚进，下一位主罚的一方如果罚进，就能赢下点球大战。",

@@ -1970,7 +1970,14 @@ internal sealed class MatchCommentary
                 Shooter = scene == CommentaryScene.PenaltySave ? shootout.TakerFor(kick) : null,
             };
             var detail = followUp is { } detailScene ? ShootoutResultDetail(detailScene, outcome) : null;
-            QueuePreferred(outcome, hasRecording, detail);
+            if (detail?.AudioPosition == PenaltyShootout.LegacyFirstSave)
+            {
+                var keeper = ExactPositionCue(detail.Scene, detail.Source, detail.Clock, detail.QueuedAt,
+                    PenaltyShootout.FirstSave, detail.DiagnosticEventIndex);
+                QueuePreferred(outcome, hasRecording, hasRecording(detail) ? detail : null, keeper);
+            }
+            else
+                QueuePreferred(outcome, hasRecording, detail);
         }
         return true;
     }

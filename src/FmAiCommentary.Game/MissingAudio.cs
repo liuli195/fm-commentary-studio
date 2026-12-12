@@ -18,7 +18,9 @@ internal sealed class MissingAudio
         var scene = cue.RecordingScene ?? cue.Scene;
         if (cue.Actor == null || cue.ReplayOf != null ||
             cue.ShootoutKick.HasValue && scene == CommentaryScene.ShootoutMatchPoint) return null;
-        return CalloutScript.Role(scene, Position(cue));
+        var role = CalloutScript.Role(scene, Position(cue));
+        if (role == CalloutRole.Scorer && cue.Actor.Value.Role != CalloutRole.Scorer) return null;
+        return role;
     }
 
     internal bool RecordCallout(string voiceKey, CommentaryCue cue, RecordingCatalog catalog, Guid? matchId,
