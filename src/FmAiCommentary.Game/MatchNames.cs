@@ -197,8 +197,11 @@ internal static class CalloutScript
             if (!obj.Success) action ??= match;
             else if (!GenericShot.IsMatch(obj.Value)) return false;
         }
-        if (Regex.IsMatch(text, "乌龙|自摆|(?:进|入|攻破)了?(?:自家|自己|本方)的?球门")) return role == CalloutRole.OwnGoal;
-        if (Regex.IsMatch(text, "红牌|罚下|染红|两黄变一红")) return role == CalloutRole.SentOff;
+        var firstClause = Regex.Match(text, "^[^，。！？、；,.!?;]*?(?=[，。！？、；,.!?;]|对方|对手|$)").Value;
+        var ownGoal = Regex.IsMatch(firstClause, "^(?:乌龙|自摆)|(?:打进|踢进|送上|送出|酿成)了?(?:一粒|一个)?乌龙|自摆乌龙|(?:进|入|攻破)了?(?:自家|自己|本方)的?球门");
+        if (role == CalloutRole.OwnGoal || ownGoal) return role == CalloutRole.OwnGoal && ownGoal;
+        var sentOff = Regex.IsMatch(firstClause, "^红牌|被(?:直接)?(?:红牌)?罚下|(?:吃到|领到|拿到)了?(?:一张)?红牌|染红|两黄变一红");
+        if (role == CalloutRole.SentOff || sentOff) return role == CalloutRole.SentOff && sentOff;
         if (action == null) return true;
         if (action.Groups["keeper"].Success) return role == CalloutRole.Keeper;
         if (action.Groups["defence"].Success) return role == CalloutRole.Defender;
