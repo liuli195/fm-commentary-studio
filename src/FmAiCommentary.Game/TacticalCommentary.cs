@@ -44,6 +44,7 @@ internal sealed class TacticalCommentary
     private MatchMode lastMode;
     private bool awaitingCut;
     private readonly HashSet<(int Index, int Clock, string Code)> shotBoundaries = new();
+    private readonly HashSet<(int Index, int Clock, string Code)> rewoundSignals = new();
     private PlayerIdentity[] promptRoster;
 
     private sealed record PlayerIdentity(string 球队, int 球员编号, string 姓名);
@@ -81,11 +82,13 @@ internal sealed class TacticalCommentary
             invalidatedStatistics = teamStatistics ?? invalidatedStatistics;
             teamStatistics = null;
             foreach (var key in observations.Keys.Where(key => key.Clock > frame.Clock).ToArray())
+            {
+                rewoundSignals.Add(key);
                 observations.Remove(key);
+            }
             foreach (var sample in statisticsBySegment.Where(sample => sample.Value.Clock >= frame.Clock).ToArray())
                 statisticsBySegment.Remove(sample.Key);
             observedTrends.RemoveWhere(trend => trend.Clock > frame.Clock);
-            shotBoundaries.RemoveWhere(key => key.Clock > frame.Clock);
             fixedSpoken.Clear();
         }
         lastObservedClock = frame.Clock;
@@ -95,6 +98,8 @@ internal sealed class TacticalCommentary
                 var key = (signal.Index, signal.Clock, signal.Code);
                 if (observations.TryAdd(key, signal))
                 {
+                    // 重新读到回退前的记录时保留原分界，等真正的新动作再断开。
+                    if (rewoundSignals.Remove(key)) continue;
                     if (awaitingCut) shotBoundaries.Add(key);
                     awaitingCut = false;
                     continue;
@@ -111,6 +116,7 @@ internal sealed class TacticalCommentary
     {
         observations.Clear();
         shotBoundaries.Clear();
+        rewoundSignals.Clear();
         awaitingCut = false;
         lastMode = MatchMode.Idle;
         observedTrends.Clear();

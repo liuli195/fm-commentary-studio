@@ -165,12 +165,13 @@ internal static class BackgroundGapCheck
             Check(materials.Selected.SequenceEqual(organizer.ForWriting(scope, 0).Selected),
                 $"A same-team save after {shot} cannot select player history when the shot is just outside the background window.");
         }
-        foreach (var mode in new[] { MatchMode.Idle, MatchMode.Replay, MatchMode.Highlights })
+        foreach (var (mode, clock) in new[] { (MatchMode.Idle, 485), (MatchMode.Replay, 485),
+            (MatchMode.Highlights, 481), (MatchMode.Highlights, 479) })
         {
             var tactics = new TacticalCommentary();
             var attempt = new MatchSignal(1, 480, "EventDefaultShot", team: "Home", playerId: 23);
             tactics.Observe(new MatchSnapshot(485, 0, 0, MatchMode.Highlights, new[] { attempt }));
-            tactics.Observe(new MatchSnapshot(mode == MatchMode.Highlights ? 481 : 485, 0, 0, mode, Array.Empty<MatchSignal>()));
+            tactics.Observe(new MatchSnapshot(clock, 0, 0, mode, Array.Empty<MatchSignal>()));
             var frame = new MatchSnapshot(500, 0, 0, MatchMode.Highlights, new[]
             {
                 attempt, new MatchSignal(2, 489, "EventGoalkeeperHeld", team: "Home", playerId: 21),
@@ -178,7 +179,7 @@ internal static class BackgroundGapCheck
             tactics.Observe(frame);
             var materials = tactics.BackgroundAtOpening(organizer, scope, frame, null, "上半场", roster, saved);
             Check(materials.Selected.SequenceEqual(organizer.ForWriting(scope, 21).Selected),
-                $"A cut or rewind through {mode} must detach a repeated earlier attempt from the keeper.");
+                $"A cut or rewind through {mode} at {clock} must detach a repeated earlier attempt from the keeper.");
         }
         foreach (var code in new[] { "EventBlockShot", "EventGoalieSpillsBall" })
         foreach (var parried in new[] { true, false })

@@ -3221,7 +3221,9 @@ internal sealed class MatchCommentary
                 Reset();
                 return missedShot;
             }
-            if (ShotAction(code) != null || code is "EventShotFromAngleHope" or "EventShotFromAngleVolley" or
+            // 头球和远射的结果也可能带有起脚动作的标记。
+            var isResult = IsResultSignal(code);
+            if (!isResult && ShotAction(code) != null || code is "EventShotFromAngleHope" or "EventShotFromAngleVolley" or
                 "EventShotMadeSure" or "EventShotHope" or "EventShotHopeLeftFoot" or
                 "EventShotHalfVolleyRightFoot" or "EventShotHalfVolleyLeftFoot" or "EventShotFromAngleHalfVolley" or
                 "EventShotFromAngleBanana" or "EventShotFromAngleChip" or "EventShotChip" or "EventShotChipGoalie" ||
@@ -3241,7 +3243,7 @@ internal sealed class MatchCommentary
             if (MatchSignal.IsPenaltySave(code) && start is { } penalty && MatchSignal.IsPenaltyTaken(penalty.Code))
                 return WithinWindow(signal.Clock, penalty.Clock, 24) ? (penalty, null) : default;
             if (code == "EventPenaltyHitsBar" || MatchSignal.IsPenaltyMiss(code) || MatchSignal.IsPenaltySave(code) ||
-                !IsResultSignal(code) || start is { } attempt && MatchSignal.IsPenaltyTaken(attempt.Code))
+                !isResult || start is { } attempt && MatchSignal.IsPenaltyTaken(attempt.Code))
             {
                 Reset();
                 return default;

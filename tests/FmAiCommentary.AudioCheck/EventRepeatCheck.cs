@@ -510,6 +510,25 @@ internal static class EventRepeatCheck
                 failures.Add("A tipped save must not replay its miss description, even without a known attempt.");
         }
 
+        foreach (var code in new[] { "EventShotWellOverHeader", "EventShotJustWideHeader", "EventShotDeflectedHeader",
+            "EventShotFromDistanceHitsPost", "EventShotDistanceHitsBar" })
+        foreach (var known in new[] { true, false })
+        {
+            match.Reset();
+            var attempt = new MatchSignal(97, 3000, "EventShotHeader", team: "Home", playerId: 21);
+            var result = new MatchSignal(98, 3001, code, team: "Home", playerId: 22);
+            var first = Step(match, 1, false, null, 0, known ? new[] { attempt, result } : new[] { result }).Next;
+            if (first == null || (known ? first.ShotAttempt != (97, 3000) || first.Shooter?.Id != 21 :
+                first.ShotAttempt.HasValue || first.Shooter.HasValue))
+                failures.Add($"The result {code} cannot replace the original attempt or create a shooter.");
+            else
+            {
+                match.MarkPlaybackStarted(first, 1);
+                if (Step(match, 2, false, null, 0, new MatchSignal(99, 3014, "EventSoloGoalMissed")).Next != null)
+                    failures.Add($"The later miss cannot repeat {code}.");
+            }
+        }
+
         foreach (var boundary in new[] { "gap", "EventWait", "EventPromisingPosition", "EventInRightAttack",
             "EventLooseBallInArea", "EventPickUpFreeBall" })
         {
