@@ -231,5 +231,10 @@ internal static class CalloutDiagnosticCheck
             calls[9].Bool("expected") != null || calls[11].Bool("expected") != false ||
             !report.GetProperty("calloutDifferences").EnumerateArray().Select(e => e.Int("cue")).SequenceEqual(new int?[] { 13, 15 }))
             throw new InvalidDataException("Recompute name decisions from audible onsets and recorded rules, with unknowns for missing evidence.");
+        File.AppendAllText(path, Environment.NewLine + MatchLogArchive.GapLine(match, 1) + Environment.NewLine);
+        var damaged = MatchLogReplay.Read(path);
+        if (damaged.IntegrityOf(match).WriteGaps.Length == 0 ||
+            damaged.Run(match).Callouts.Any(item => item.Expected.HasValue || item.Different.HasValue))
+            throw new InvalidDataException("An unlocated disk write gap makes the callout interval unknown.");
     }
 }

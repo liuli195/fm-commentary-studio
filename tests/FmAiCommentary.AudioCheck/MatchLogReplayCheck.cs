@@ -250,10 +250,12 @@ internal static class MatchLogReplayCheck
                 replacementCue = 3L, replacementSignal = 3, replacementHighlight = true });
             writer.EnqueueEvidence(match, 3, "cue", new { cue = 1L, action = "结束", scene = "Kickoff",
                 signalIndex = 1, detail = "比赛事件接管" });
+            writer.EnqueueEvidence(match, 1, "callout", new { cue = 2L, id = 42, selected = true });
+            writer.EnqueueEvidence(match, 1.5, "audible", new { cue = 2L, observed = true, nameAt = 1.5 });
             writer.EnqueueEvidence(match, 3, "callout", new { cue = 3L, id = 42, decisionAt = 3, scene = "Woodwork",
                 code = "EventShotHitsPost", candidate = "小林！", interval = 5, exceptions = true, selected = true, bypass = false });
             writer.EnqueueEvidence(match, 3, "fixed-audio", new { cue = 3L, signal = 3, clock = 370,
-                source = "EventShotHitsPost", scene = "Woodwork", line = "post", nameText = "错误姓名！", seconds = 1.75 });
+                source = "EventShotHitsPost", scene = "Woodwork", line = "post", nameText = "小林！", seconds = 1.75 });
             writer.EnqueueEvidence(match, 3.8, "body-audible", new { cue = 3L });
             writer.EnqueueEvidence(match, 3, "cue", new { cue = 3L, action = "开播", scene = "Woodwork",
                 signalIndex = 3, text = "小林！球打在门柱上。", line = "post" });
@@ -273,7 +275,8 @@ internal static class MatchLogReplayCheck
             throw new InvalidDataException("A routine corner must not take over an ongoing sentence.");
         if (usableRecording)
         {
-            if (!playback.Any(item => item.Scene == "Woodwork" && item.Kind == "结束" &&
+            if (input.Run(match).Callouts.Single(item => item.Cue == 3) is not { Expected: false, Different: true } ||
+                !playback.Any(item => item.Scene == "Woodwork" && item.Kind == "结束" &&
                 item.Second == 4.75 && item.Text == "小林！球打在门柱上。"))
                 throw new InvalidDataException("Replay must include the joined name and its added duration.");
             if (end.Second != 3 || end.Reason != "比赛事件接管" ||
