@@ -166,8 +166,17 @@ internal static class CalloutScript
         @"起脚|打门|射门|破门|进球了|进了|扑出|扑住|得分|主罚|带球|过人|铲断|拦截|完成|绝杀|打进|[！!]\s*(?:球|皮球|起脚|打门|射门|进了|破门|\w射))",
         RegexOptions.CultureInvariant);
     private static readonly Regex FootballExpression = new(
-        @"^(?:[这那一球扑挡抱封救托进断抢铲跃冲绕过打没未]|皮球|化解|直接|果断|冷静|迅速|迎球|转身|跟上|突然|起脚|头球|禁区|门前|凌空|精彩|漂亮|完成|稳稳|成功|" +
+        @"^(?:[这那一球扑挡抱封救托进断抢铲跃冲绕过打没未被遭把将]|面对|皮球|化解|直接|果断|冷静|轻松|及时|迅速|迎球|转身|跟上|突然|起脚|头球|禁区|门前|凌空|精彩|漂亮|完成|稳稳|成功|门将|对方|" +
         @"[\u3400-\u9fff](?:射|脚|身|力|速|步|跃|压|球|门)|[\u3400-\u9fff]{2,4}地$)",
+        RegexOptions.CultureInvariant);
+
+    // Match in reading order. A later save or rebound belongs to a different participant.
+    private static readonly Regex FirstAction = new(
+        @"(?<object>(?:把|将|面对)[^，。！？、；,.!?;]{0,10}?(?:射门|攻门|远射|抽射|推射|补射))|" +
+        @"(?<attack>(?:被|遭)[^，。！？、；,.!?;]{0,10}?(?:扑|封堵|挡|抱住|拦截|铲断)|" +
+        @"起脚|打门|射门|攻门|[推抽低劲远补扫挑搓垫弹怒爆]射|破门|打进|主罚|带球|过人)|" +
+        @"(?<keeper>扑出|扑住|扑到|扑救|扑下|扑开|扑走|抱住|托出|托开|没抱稳|脱手)|" +
+        @"(?<defence>封堵|铲断|拦截|解围|断下)|(?<block>挡出|挡住)",
         RegexOptions.CultureInvariant);
 
     internal static bool ValidBody(string text, CalloutRole role)
@@ -175,14 +184,13 @@ internal static class CalloutScript
         if (string.IsNullOrEmpty(text) || !char.IsLetter(text, 0) || ExtraSubject.IsMatch(text)) return false;
         foreach (Match match in PossibleSubject.Matches(text))
             if (!FootballExpression.IsMatch(match.Groups["prefix"].Value)) return false;
-        return role switch
-        {
-            CalloutRole.Keeper => !Regex.IsMatch(text, "^(起脚|打门|射门|头球攻门|主罚)"),
-            CalloutRole.Defender => !Regex.IsMatch(text, "^(起脚|打门|射门|头球攻门|主罚|扑出)"),
-            CalloutRole.Shooter or CalloutRole.Scorer or CalloutRole.Attacker or CalloutRole.PenaltyTaker =>
-                !Regex.IsMatch(text, "^(扑出|扑住|抱住|封堵|挡出|铲断|拦截|解围)"),
-            _ => true,
-        };
+        var action = FirstAction.Match(text);
+        while (action.Success && action.Groups["object"].Success) action = action.NextMatch();
+        if (!action.Success) return true;
+        if (action.Groups["keeper"].Success) return role == CalloutRole.Keeper;
+        if (action.Groups["defence"].Success) return role == CalloutRole.Defender;
+        if (action.Groups["block"].Success) return role is CalloutRole.Keeper or CalloutRole.Defender;
+        return role is CalloutRole.Shooter or CalloutRole.Scorer or CalloutRole.Attacker or CalloutRole.PenaltyTaker;
     }
 
     // This is the subject of the recording. Shared pools still need an eligible event and a verified player.
