@@ -238,16 +238,15 @@ internal sealed class TacticalCommentary
 
     private static IEnumerable<MatchSignal> InMatchOrder(IEnumerable<MatchSignal> signals)
     {
-        MatchSignal? shot = null;
+        var shots = new MatchCommentary.ShotSequence();
         foreach (var signal in signals.OrderBy(s => s.Clock).ThenBy(s => s.Index))
         {
-            var facts = EventFacts(signal);
-            if (facts.Role == "射门方" && facts.Result == null || facts.Action == "任意球射门" || MatchSignal.IsPenaltyTaken(signal.Code))
-                shot = signal;
-            var defending = facts.Role is "扑救方" or "门将方" || signal.Code is "EventBlockShot" or "EventBlockShotHeader" or
-                "EventClearedOffLine" or "EventBlockedOnLine" or "EventKeyClearance";
-            if (defending && shot is { } attempt && attempt.Index >= 0 && signal.Index > attempt.Index &&
-                signal.Clock - attempt.Clock <= (MatchSignal.IsPenaltySave(signal.Code) ? 24 : 8) && signal.Team == attempt.Team)
+            var shot = shots.Observe(signal);
+            var defending = MatchSignal.IsSave(signal.Code) || MatchSignal.IsPenaltySave(signal.Code) ||
+                signal.Code is "EventGoalieSpillsBall" or "EventGoalieSpillsBallWet" or "EventGoalieDropsBall" or
+                    "EventKeeperDropsBallToPreventHandlingOutOfArea" or "EventGoalkeeperGivesBallAway" or
+                    "EventBlockShot" or "EventBlockShotHeader" or "EventClearedOffLine" or "EventBlockedOnLine" or "EventKeyClearance";
+            if (defending && shot is { } attempt && signal.Team == attempt.Team)
                 yield return signal with { PlayerId = 0, PlayerText = null };
             else
                 yield return signal;
@@ -320,8 +319,8 @@ internal sealed class TacticalCommentary
             return background.ForWriting(scope, 0);
         if (highlight != null) return background.ForWriting(scope, HighlightPlayer(highlight, frame, players)?.Id ?? 0);
         var recent = observations.Values.Concat(frame.Signals.Where(s => !observations.ContainsKey((s.Index, s.Clock, s.Code))))
-            .Where(s => s.Clock <= frame.Clock && frame.Clock - s.Clock <= 250);
-        var observed = InMatchOrder(recent).LastOrDefault(s => s.NativeAnyGoal ||
+            .Where(s => s.Clock <= frame.Clock);
+        var observed = InMatchOrder(recent).Where(s => frame.Clock - s.Clock <= 250).LastOrDefault(s => s.NativeAnyGoal ||
             EventFacts(s).Role is "换人方" or "主罚方" or "射门方" or "防守方" or "扑救方" or "门将方" or "游戏报告的进球队");
         return background.ForWriting(scope, EventPlayer(observed, players)?.Id ?? 0);
     }

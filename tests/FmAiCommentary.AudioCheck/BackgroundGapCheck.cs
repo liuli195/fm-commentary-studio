@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Collections.Concurrent;
 using System.IO;
 using System.Linq;
@@ -151,6 +152,19 @@ internal static class BackgroundGapCheck
         using var organizer = new MatchBackground(directory, new BackgroundSearchClient(http), log.Enqueue);
         organizer.Prepare(scope, settings);
         await BackgroundPreparationCheck.Until(() => log.Any(m => m.Contains("本场背景整理完成")), "Initial library missing.");
+        foreach (var shot in new[] { "EventShotFromAngleHope", "EventShotFromDistanceChip" })
+        {
+            var signals = new List<MatchSignal> { new(1, 249, shot, team: "Home", playerId: 23) };
+            if (shot == "EventShotFromDistanceChip")
+                signals.Add(new MatchSignal(2, 258, "EventShotHitsBar", team: "Home"));
+            signals.Add(new MatchSignal(3, signals.Count == 1 ? 251 : 267, "EventGoalkeeperHeld", team: "Home", playerId: 21));
+            var frame = new MatchSnapshot(500, 0, 0, MatchMode.Highlights, signals.ToArray());
+            var tactics = new TacticalCommentary();
+            tactics.Observe(frame);
+            var materials = tactics.BackgroundAtOpening(organizer, scope, frame, null, "上半场", roster, saved);
+            Check(materials.Selected.SequenceEqual(organizer.ForWriting(scope, 0).Selected),
+                $"A same-team save after {shot} cannot select player history when the shot is just outside the background window.");
+        }
         var known = await BackgroundPlaybackCheck.Write(organizer, scope, 21);
         Check(known.StartsWith("\n可选背景：\n（存档截至2026-09-01）球员：球员往事。\n（现实资料）队史：队史0。") && known.Contains("队史7。") && known.Split("队史0。").Length == 2,
             "The writer must see the confirmed player's preferred story, followed by all eight distinct general stories.");

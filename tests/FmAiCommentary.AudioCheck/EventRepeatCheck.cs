@@ -378,10 +378,11 @@ internal static class EventRepeatCheck
             preparation.Observe(match, new MatchSnapshot(clock, 0, 0, MatchMode.Highlights, signals),
                 now, playing, _ => true, _ => true, keepTiming: true, allowTactics: true, out _);
 
+        foreach (var shot in new[] { new MatchSignal(1002, 12746, "EventShotHopeRightFoot"),
+            new MatchSignal(1002, 12745, "EventShotFromAngleHope") })
         foreach (var together in new[] { true, false })
         {
             match.Reset();
-            var shot = new MatchSignal(1002, 12746, "EventShotHopeRightFoot");
             var held = new MatchSignal(1003, 12748, "EventGoalkeeperHeld");
             var miss = new MatchSignal(1004, 12748, "EventSoloGoalMissed");
             var first = Observe(12748, 1, false, together ? new[] { shot, held, miss } : new[] { shot, held }).Next;
@@ -418,6 +419,30 @@ internal static class EventRepeatCheck
                 failures.Add("An explicit new penalty at the same clock must get its own result.");
         }
 
+        foreach (var interruption in new[] { null, "EventRestartCorner", "EventPass", "EventRunPastOpponent", "EventDefaultShot" })
+        {
+            preparation.Reset();
+            match.Reset();
+            var bar = Observe(4009, 1, false,
+                new MatchSignal(1, 4000, "EventShotFromDistanceChip", team: "Home", playerId: 10),
+                new MatchSignal(2, 4009, "EventShotHitsBar", team: "Home"),
+                new MatchSignal(3, 4009, "EventGreatGoalDenied")).Next;
+            if (bar?.Scene != CommentaryScene.Woodwork)
+                throw new InvalidDataException("The crossbar must be heard first.");
+            match.MarkPlaybackStarted(bar, 1);
+            if (interruption != null)
+                Observe(4011, 1.2, true, new MatchSignal(4, 4011, interruption, team: "Home"));
+            var hold = Observe(4018, 1.5, interruption == null, new MatchSignal(5, 4018, "EventGoalkeeperHeld", team: "Away"));
+            if (interruption == null)
+            {
+                if (hold.Next != null || hold.StopCurrent || hold.FadeCurrent || Observe(4018, 2, false).Next != null)
+                    failures.Add("A keeper gathering the rebound must not interrupt the crossbar or play afterwards.");
+            }
+            else if (hold.Next?.Scene != CommentaryScene.HeldSave)
+                failures.Add($"The hold after {interruption} must remain independent.");
+        }
+
+        preparation.Reset();
         match.Reset();
         var parried = Observe(10128, 10, false,
             new MatchSignal(802, 10124, "EventDefaultShot", team: "Home"),

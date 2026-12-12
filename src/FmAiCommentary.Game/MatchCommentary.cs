@@ -469,7 +469,7 @@ internal sealed class MatchCommentary
     private int? lastRunClock;
     private int? lastShotClock;
     private int? lastShotIndex;
-    private CalloutActor? lastShooter;
+    private readonly ShotSequence resultShots = new();
     private (int Index, int Clock, CalloutActor? Taker)? lastPenaltyAttempt;
     private readonly HashSet<(int Index, int Clock)> playedShots = new();
     private (int Clock, int SignalIndex)? lastShotOutcome;
@@ -768,7 +768,7 @@ internal sealed class MatchCommentary
         lastRunClock = null;
         lastShotClock = null;
         lastShotIndex = null;
-        lastShooter = null;
+        resultShots.Reset();
         lastPenaltyAttempt = null;
         playedShots.Clear();
         lastShotOutcome = null;
@@ -1166,6 +1166,7 @@ internal sealed class MatchCommentary
             }
             if (finalWhistleClaimed)
                 continue;
+            var relatedShot = resultShots.Observe(signal);
             if (MatchSignal.IsKickoff(signal.Code) || signal.Code.StartsWith("EventRestart", StringComparison.Ordinal))
                 lastPenaltyAttempt = null;
             if (MatchSignal.IsHalftimeResult(signal.Code))
@@ -1226,7 +1227,6 @@ internal sealed class MatchCommentary
                 ? CommentaryScene.FoulFreeKickSequence
                 : ResolveCornerOutcome(signal) ?? WeatherScene(signal.Code, now) ?? Classify(signal, frame);
             TrackBuildUp(signal, scene);
-            var possessionBeforeSignal = possessionPhase;
             TrackPossession(signal, scene);
             if (!pass && scene.HasValue && scene != CommentaryScene.PassInterceptedSequence &&
                 (IsDribble(scene.Value) || IsBuildUp(scene.Value) || IsCross(scene.Value) ||
@@ -1341,7 +1341,6 @@ internal sealed class MatchCommentary
                     ClearGoalConsultation();
                 lastShotClock = signal.Clock;
                 lastShotIndex = signal.Index >= 0 ? signal.Index : null;
-                lastShooter = actor;
                 lastPenaltyAttempt = null;
                 DiscardPending(item => item.Scene == CommentaryScene.LooseBall && item.Clock == signal.Clock, "同一时刻已有射门");
                 DiscardPending(item => IsMissResult(item.Scene) && item.Clock < signal.Clock, "已开始下一次射门");
@@ -1361,18 +1360,10 @@ internal sealed class MatchCommentary
             }
             (int Index, int Clock)? shotAttempt = null;
             CalloutActor? shooter = null;
-            if (lastShotIndex is int shotIndex && lastShotClock is int shotClock)
+            if (relatedShot is { } shot && IsShotResult(scene.Value))
             {
-                var shot = (shotIndex, shotClock);
-                bool MatchesParry(CommentaryCue cue) => cue is { Scene: CommentaryScene.ParriedSave } &&
-                    cue.ShotAttempt == shot && cue.PossessionPhase == possessionBeforeSignal;
-                if (WithinWindow(signal.Clock, shotClock, 8) ||
-                    scene == CommentaryScene.HeldSave && WithinWindow(signal.Clock, shotClock, 9) &&
-                    (MatchesParry(lastStartedCue) || pending.Any(MatchesParry)))
-                {
-                    shotAttempt = shot;
-                    if (signal.Index > shotIndex) shooter = lastShooter;
-                }
+                shotAttempt = (shot.Index, shot.Clock);
+                shooter = CalloutActor.From(shot, CommentaryScene.Shot);
             }
             if ((scene is CommentaryScene.PenaltySave or CommentaryScene.PenaltyMissWoodwork || MatchSignal.IsPenaltyMiss(signal.Code)) &&
                 lastPenaltyAttempt is { } penalty && signal.Index > penalty.Index && WithinWindow(signal.Clock, penalty.Clock, 24))
@@ -3133,12 +3124,75 @@ internal sealed class MatchCommentary
         code.Contains("ClearBall", StringComparison.Ordinal) || code.Contains("ClearedBall", StringComparison.Ordinal) ||
         IsHeadedClearance(code);
 
-    private CommentaryScene? Classify(MatchSignal signal, MatchSnapshot frame) => signal.Code switch
+    // 只关联结果，不改变进球、封堵等场景使用的起脚时间。
+    internal sealed class ShotSequence
     {
-        _ when MatchSignal.IsKickoff(signal.Code) => KickoffScene(signal, frame),
+        private MatchSignal? start;
+        private int? reboundClock;
+
+        internal void Reset()
+        {
+            start = null;
+            reboundClock = null;
+        }
+
+        internal MatchSignal? Observe(MatchSignal signal)
+        {
+            var code = signal.Code;
+            if (DirectScoringScene(code, signal.NativeAnyGoal) != null || MatchSignal.IsKickoff(code) ||
+                code.StartsWith("EventRestart", StringComparison.Ordinal) || MatchSignal.IsHalftimeResult(code) ||
+                MatchSignal.IsPass(code) || IsFoul(code) || IsInterception(code) || IsCrossEvent(code) ||
+                IsLongPass(code) || IsThroughBall(code) || IsKeeperClaim(code) || signal.NativeSendingOff ||
+                code is "EventRunPastOpponent" or "EventRunPastOpponentWithPace" or "EventAttemptPassFloor" or
+                    "EventCreateSpaceWithSkillMove" or "EventPlayBallAheadAndRunOntoWithSkillMoveBasic" ||
+                signal.NativeCornerTaken || code is "EventTakeGoalKick" or "EventTakeThrowIn" or "EventTakeFreeKick" or
+                    "EventShortFreeKick" or "EventPickUpFreeBall" or "EventGoalkeeperThrowPass")
+            {
+                Reset();
+                return null;
+            }
+            if (ShotAction(code) != null || code is "EventShotFromAngleHope" or "EventShotFromAngleVolley" ||
+                MatchSignal.IsPenaltyTaken(code))
+            {
+                start = signal;
+                reboundClock = null;
+                return null;
+            }
+            if (start is not { Index: >= 0 } shot || signal.Index <= shot.Index) return null;
+            if (MatchSignal.IsPenaltyTaken(shot.Code))
+                return MatchSignal.IsPenaltySave(code) && WithinWindow(signal.Clock, shot.Clock, 24) ? shot : null;
+            if (code is "EventGoalkeeperHeld" or "EventGoodSaveHeld" && WithinWindow(signal.Clock, reboundClock, 9))
+                return shot;
+            if (code != "EventGreatGoalDenied" || signal.Clock != reboundClock)
+                reboundClock = null;
+            if (WoodworkPosition(code) != null && WithinWindow(signal.Clock, shot.Clock, 9))
+            {
+                reboundClock = signal.Clock;
+                return shot;
+            }
+            if (!WithinWindow(signal.Clock, shot.Clock, 8)) return null;
+            // 扑开再抱稳沿用原来从起脚算九刻的限制。
+            if (code.Contains("Parry", StringComparison.Ordinal)) reboundClock = shot.Clock;
+            return shot;
+        }
+    }
+
+    private static CommentaryScene? ShotAction(string code) => code switch
+    {
         "EventDefaultShot" or "EventShotLowDrive" or "EventShotBanana" or "EventShotHopeRightFoot" => CommentaryScene.Shot,
         "EventShotVolley" or "EventShotVolleyLeftFoot" or "EventShotVolleyRightFoot" => CommentaryScene.VolleyShot,
         "EventShotHalfVolley" => CommentaryScene.HalfVolleyShot,
+        "EventShotFreeKick" or "EventShotFromDistanceFreeKick" or "EventShotFromAngleFreeKick" => CommentaryScene.Shot,
+        _ when code.StartsWith("EventShot", StringComparison.Ordinal) && code.Contains("Header", StringComparison.Ordinal)
+            => CommentaryScene.HeaderShot,
+        _ when code.StartsWith("EventShotFromDistance", StringComparison.Ordinal) ||
+               code.StartsWith("EventShotDistance", StringComparison.Ordinal) => CommentaryScene.LongRangeShot,
+        _ => null
+    };
+
+    private CommentaryScene? Classify(MatchSignal signal, MatchSnapshot frame) => signal.Code switch
+    {
+        _ when MatchSignal.IsKickoff(signal.Code) => KickoffScene(signal, frame),
         "EventGoodSaveHeld" or "EventGoalkeeperHeld" => CommentaryScene.HeldSave,
         "EventGoalkeeperTippedWide" or "EventGoodSaveTippedWide" or "EventGoalkeeperTippedOver" => CommentaryScene.TippedSave,
         "EventPenaltyHitsBar" => CommentaryScene.PenaltyMissWoodwork,
@@ -3210,12 +3264,8 @@ internal sealed class MatchCommentary
             : WithinWindow(signal.Clock, lastDangerousPositionClock, 24) ? CommentaryScene.LateDangerousFreeKick
             : CommentaryScene.LateFreeKick,
         "EventTakeFreeKick" or "EventShortFreeKick" => CommentaryScene.FreeKickTaken,
-        "EventShotFreeKick" or "EventShotFromDistanceFreeKick" or "EventShotFromAngleFreeKick" => CommentaryScene.Shot,
+        _ when ShotAction(signal.Code) is { } shot => shot,
         _ when signal.NativeFreeKickTaken => CommentaryScene.FreeKickTaken,
-        _ when signal.Code.StartsWith("EventShot", StringComparison.Ordinal) && signal.Code.Contains("Header", StringComparison.Ordinal)
-            => CommentaryScene.HeaderShot,
-        _ when signal.Code.StartsWith("EventShotFromDistance", StringComparison.Ordinal) ||
-               signal.Code.StartsWith("EventShotDistance", StringComparison.Ordinal) => CommentaryScene.LongRangeShot,
         _ when signal.Code.StartsWith("EventFreeKickChance", StringComparison.Ordinal) => CommentaryScene.DangerousFreeKick,
         "EventGoalkeeperClearBall" or "EventGoalkeeperClearanceFromHeld" => CommentaryScene.GoalkeeperClearance,
         "EventGoalkeeperThrowPass" => CommentaryScene.GoalkeeperDistribution,
