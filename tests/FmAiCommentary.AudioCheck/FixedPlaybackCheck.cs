@@ -73,13 +73,13 @@ internal static class FixedPlaybackCheck
         if (playback.CompletedSamples(true, 0, 11) is not { } end ||
             !playback.Observe(end.Samples, 2 - end.SecondsSinceEnd, policy) || !playback.BodyHeard ||
             playback.Observe(end.Samples, 2, policy) ||
-            Choose(6.01).Name == null)
+            Choose(5.01).Name == null)
             throw new InvalidDataException("A confirmed natural end after a stalled frame must count the skipped body once.");
         var skipped = new FixedPlayback(body, Choose(7));
         skipped.Started(16);
         if (skipped.CompletedSamples(true, 0, 17) is not { } finished ||
             !skipped.Observe(finished.Samples, 8 - finished.SecondsSinceEnd, policy) || !skipped.NameHeard ||
-            Choose(12).Name != null || Choose(12.01).Name == null)
+            Choose(11).Name != null || Choose(11.01).Name == null)
             throw new InvalidDataException("When both onsets were skipped, keep the name interval tied to its original sample.");
     }
 
@@ -119,10 +119,10 @@ internal static class FixedPlaybackCheck
             PromptSettings.Defaults.球员点名 with { 关键事件例外 = false }, now);
         if (Choose(1).Name == null || joined.Observe(3, 1, policy) || joined.NameHeard || joined.BodyHeard || Choose(1).Name == null)
             throw new InvalidDataException("Playback before the first voiced sample must not count as heard.");
-        if (joined.Observe(23, 1.02, policy) || !joined.NameHeard || joined.BodyHeard || Choose(5.99).Name != null)
+        if (joined.Observe(23, 1.02, policy) || !joined.NameHeard || joined.BodyHeard || Choose(4.99).Name != null)
             throw new InvalidDataException("Only the player was heard before the body began.");
         if (joined.Observe(74, 1.071, policy) || !joined.Observe(75, 1.072, policy) ||
-            joined.Observe(76, 1.073, policy) || !joined.BodyHeard || Choose(6).Name == null)
+            joined.Observe(76, 1.073, policy) || !joined.BodyHeard || Choose(5).Name == null)
             throw new InvalidDataException("Count each onset once, using the sample time rather than the polling time.");
         var plain = new FixedPlayback(joined.Body, default);
         if (plain.Observe(80, 7, policy) || !plain.Observe(81, 7.001, policy) || plain.NameHeard || Choose(7.1).Name == null)

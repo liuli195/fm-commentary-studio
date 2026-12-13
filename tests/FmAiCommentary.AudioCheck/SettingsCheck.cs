@@ -26,7 +26,7 @@ internal static class SettingsCheck
             var editable = JsonNode.Parse(File.ReadAllText(promptPath));
             Check(editable.AsObject().Count == 9 && editable["解说风格"] == null &&
                 (double)editable["球员点名"]["语速"] == 1.1 && (double)editable["球员点名"]["音量"] == 1 &&
-                (double)editable["球员点名"]["间隔秒数"] == 5 && (bool)editable["球员点名"]["关键事件例外"] &&
+                (double)editable["球员点名"]["间隔秒数"] == 4 && (bool)editable["球员点名"]["关键事件例外"] &&
                 ((string)editable["点名正文衔接"]).Contains("{球员}"), "Provide nine independent settings, with no second global style.");
             const string custom = """{"普通镜头写词":"跟上节奏。","球员点名":{"语速":1.5,"间隔秒数":0,"关键事件例外":false}}""";
             File.WriteAllText(promptPath, custom);
@@ -51,13 +51,13 @@ internal static class SettingsCheck
             File.WriteAllText(promptPath, "{}");
             Check(prompts.Read() == PromptSettings.Defaults, "A repaired prompt file must take effect without restart.");
             var stored = JsonNode.Parse(File.ReadAllText(path));
-            Check(first.CommentaryStyle.Length > 100 && first.TacticalAnalysisMaxCharacters == 100 &&
+            Check(first.CommentaryStyle.Length > 100 && first.TacticalAnalysisMaxCharacters == 120 &&
                 first.MatchStreamingBudgetCharacters == 1000 &&
                 stored["experimentalMatchBackgroundEnabled"] is JsonValue experiment && !experiment.GetValue<bool>() &&
                 !stored.AsObject().ContainsKey("backgroundSearch"),
                 "First launch must write complete settings, both limits, an experiment off by default and an editable style.");
-            Check((int)stored["routineCommentaryIntervalSeconds"] == 18 && (int)stored["stateOfPlayIntervalSeconds"] == 18 &&
-                (int)stored["tacticalAnalysisIntervalSeconds"] == 26,
+            Check((int)stored["routineCommentaryIntervalSeconds"] == 9 && (int)stored["stateOfPlayIntervalSeconds"] == 18 &&
+                (int)stored["tacticalAnalysisIntervalSeconds"] == 45,
                 "First launch must write the default routine, state-of-play and tactical intervals.");
 
             CheckExperimentalBackgroundSettings(path, first);

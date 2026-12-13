@@ -317,17 +317,17 @@ internal static class TacticalFollowUpCheck
         intervalMatch.MarkPlaybackStarted(ready, 80);
         var intervalFrame = Frame(1640);
         interval.OfferWhole();
-        Check(!interval.TryStartWriting(intervalMatch, intervalFrame, 105.99, 0,
+        Check(!interval.TryStartWriting(intervalMatch, intervalFrame, 124.99, 0,
             (_, _) => throw new InvalidOperationException("Writing must still use the existing interval.")),
             "The same existing interval governs preparation, even if the queue is empty.");
-        Check(!interval.TryStartWriting(intervalMatch, intervalFrame, 106, 0,
+        Check(!interval.TryStartWriting(intervalMatch, intervalFrame, 125, 0,
             (_, _) => throw new InvalidOperationException("An old opportunity cannot return at the interval boundary.")),
             "An opportunity skipped inside the interval is dropped.");
-        Check(intervalMatch.Observe(intervalFrame, 105.99, false, _ => true, ready).Next == null &&
-            ReferenceEquals(intervalMatch.Observe(intervalFrame, 106, false, _ => true, ready).Next, ready),
+        Check(intervalMatch.Observe(intervalFrame, 124.99, false, _ => true, ready).Next == null &&
+            ReferenceEquals(intervalMatch.Observe(intervalFrame, 125, false, _ => true, ready).Next, ready),
             "The production selector chooses a ready line only when the actual interval elapses.");
         intervalMatch.MarkPlaybackFailed(false);
-        Check(ReferenceEquals(intervalMatch.Observe(intervalFrame, 106.01, false, _ => true, ready).Next, ready),
+        Check(ReferenceEquals(intervalMatch.Observe(intervalFrame, 125.01, false, _ => true, ready).Next, ready),
             "A failed start does not reset the interval.");
 
         var resetFlow = new TacticalPreparation();

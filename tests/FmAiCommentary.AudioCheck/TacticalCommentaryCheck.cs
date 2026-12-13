@@ -145,7 +145,7 @@ internal static class TacticalCommentaryCheck
                 highlight.HasValue && prompt.Split(highlight.Value.OriginalText, StringSplitOptions.None).Length != 2)
                 throw new InvalidDataException("Both requests must use the agreed task, with the fixed line appearing only in the highlight task.");
             var output = prompt[rulesAt..taskAt];
-            if (!output.Contains("正文最多 50 个字符，汉字、数字、字母、空格和标点各算 1 个。") ||
+            if (!output.Contains("正文最多 60 个字符，汉字、数字、字母、空格和标点各算 1 个。") ||
                 !output.Contains("text：") || !output.Contains("direction：") ||
                 !output.Contains("parameters：") || !output.Contains("canDeferAcrossHighlight：") || output.Contains("backgroundIds") ||
                 output.Contains("统计") || output.Contains("镜头或走势") || output.Contains("风格") || output.Contains("只用有依据") ||
@@ -425,7 +425,7 @@ internal static class TacticalCommentaryCheck
         if (unplayed?.LiveLine != line || !isolated.CanQueueTactical(3))
             throw new InvalidDataException("Selecting a tactical line without starting it must not consume the interval.");
         isolated.MarkPlaybackStarted(unplayed, 3);
-        if (isolated.CanQueueTactical(28.99) || !isolated.CanQueueTactical(29))
+        if (isolated.CanQueueTactical(47.99) || !isolated.CanQueueTactical(48))
             throw new InvalidDataException("The default tactical interval starts at actual opening.");
         var trendFrame = new MatchSnapshot(1910, 0, 0, MatchMode.Highlights,
             new[] { new MatchSignal(90, 1910, "EventSittingBack") });
@@ -457,8 +457,8 @@ internal static class TacticalCommentaryCheck
             if (!isolated.CanStartPreparedTactical(unplayed, 4))
                 throw new InvalidDataException("Rejected configuration must preserve the effective tactical interval.");
             LoadIntervals("""{"stateOfPlayIntervalSeconds":45}""");
-            if (isolated.CanStartPreparedTactical(unplayed, 28.99) || !isolated.CanStartPreparedTactical(unplayed, 29))
-                throw new InvalidDataException("Legacy configurations missing the tactical interval must use the separate 26-second default.");
+            if (isolated.CanStartPreparedTactical(unplayed, 47.99) || !isolated.CanStartPreparedTactical(unplayed, 48))
+                throw new InvalidDataException("Legacy configurations missing the tactical interval must use the separate 45-second default.");
         }
         finally { File.Delete(configPath); }
 
@@ -674,8 +674,8 @@ internal static class TacticalCommentaryCheck
         {
             File.WriteAllText(path, """{"schemaVersion":1}""");
             var legacy = PluginConfiguration.Load(path);
-            if (legacy.TacticalAnalysisMaxCharacters != 100)
-                throw new InvalidDataException("The default tactical limit must be 100 billable characters.");
+            if (legacy.TacticalAnalysisMaxCharacters != 120)
+                throw new InvalidDataException("The default tactical limit must be 120 billable characters.");
             foreach (var invalid in new[] { "-5", "2.5", "\"60\"", "null", "2147483648" })
             {
                 File.WriteAllText(path, "{\"tacticalAnalysisMaxCharacters\":" + invalid + "}");
@@ -697,7 +697,7 @@ internal static class TacticalCommentaryCheck
             var nonRound = PluginConfiguration.Load(path);
             foreach (var (configuration, expectedLimit, promptLimit, sendLimit) in new[]
             {
-                (legacy, 100, 50, 100), (local, 120, 60, 120), (local, 120, 60, 116), (nonRound, 119, 59, 119),
+                (legacy, 120, 60, 120), (local, 120, 60, 120), (local, 120, 60, 116), (nonRound, 119, 59, 119),
                 (configured, 182, 91, 182), (shorter, 24, 12, 24), (configured, 182, 91, 24),
             })
             {
