@@ -309,6 +309,58 @@ if (match.Observe(disallowed, 0, false, _ => true).Next?.Scene != CommentaryScen
 
 Console.WriteLine("Match commentary: verified opening, priority, duplicates, expiry, replay and score confirmation.");
 
+foreach (var code in new[] { "EventShotHopeLeftFoot", "EventShotHopeRightFoot" })
+{
+    match.Reset();
+    var kick = match.ObserveAfterGoalDetails(new MatchSnapshot(6026, 1, 0, MatchMode.Highlights, new[] {
+        new MatchSignal(1, 6023, code), new MatchSignal(2, 6026, "EventGoalScored") }), 0, false, _ => true).Next;
+    if (kick?.AudioPosition != "shotgoalsequence/foot")
+        throw new InvalidDataException($"Expected foot goal for {code}, got {kick?.Scene} {kick?.AudioPosition}.");
+}
+foreach (var (clock, gap, code, team, marker) in new[] {
+    (15072, 5, "EventShotHeader", "Away", "EventSilentHalfChance"),
+    (19376, 3, "EventShotHeader", "Home", "EventSilentClearCutChance"),
+    (14813, 3, "EventShotHeader", "Home", "EventSilentHalfChance"),
+    (23005, 3, "EventShotFromAngleHeader", "Away", null),
+    (6000, 8, "EventShotHeader", "Home", null) })
+{
+    match.Reset();
+    var actions = new List<MatchSignal> { new(10, clock, code, team: team) };
+    if (marker != null) actions.Add(new MatchSignal(11, clock, marker));
+    match.Observe(new MatchSnapshot(clock, 0, 0, MatchMode.Highlights, actions.ToArray()), 0, false, _ => true);
+    var score = new MatchSnapshot(clock + gap, team == "Home" ? 1 : 0, team == "Away" ? 1 : 0,
+        MatchMode.Highlights, new[] { new MatchSignal(10 + actions.Count, clock + gap, "EventGoalScored", team: team) });
+    var actual = match.ObserveAfterGoalDetails(score, 0.5, false, _ => true).Next;
+    if (actual?.Scene != CommentaryScene.HeaderGoal)
+        throw new InvalidDataException($"At {clock} expected a headed finish, got {actual?.Scene}.");
+}
+foreach (var (index, gap, team, player) in new[] { (3, 3, "Home", 7), (2, 9, "Home", 7),
+    (2, 3, "Away", 7), (2, 3, "Home", 9) })
+{
+    match.Reset();
+    var frame = new MatchSnapshot(6000 + gap, 1, 0, MatchMode.Highlights, new[] {
+        new MatchSignal(1, 6000, "EventShotHeader", team: team, playerId: player),
+        new MatchSignal(index, 6000 + gap, "EventGoalScored", team: "Home", playerId: 7) });
+    var decision = match.ObserveAfterGoalDetails(frame, 0, false, _ => true).Next;
+    if (decision?.Scene is not (CommentaryScene.Goal or CommentaryScene.ShotGoalSequence))
+        throw new InvalidDataException($"Unexpected finish with conflicting or incomplete evidence: {decision?.Scene}.");
+}
+match.Reset();
+var scramble = new MatchSnapshot(5777, 1, 0, MatchMode.Highlights, new[] {
+    new MatchSignal(425, 5773, "EventShotHeader"), new MatchSignal(426, 5776, "EventLooseBallInArea"),
+    new MatchSignal(427, 5776, "EventShotMadeSure"), new MatchSignal(428, 5776, "EventSilentClearCutChance"),
+    new MatchSignal(429, 5777, "EventGoalScored") });
+if (match.ObserveAfterGoalDetails(scramble, 0, false, _ => true).Next?.Scene != CommentaryScene.ShotGoalSequence)
+    throw new InvalidDataException("The 23:06 scramble must not inherit the first header.");
+foreach (var code in new[] { "EventShotHalfVolleyLeftFoot", "EventShotHalfVolleyRightFoot",
+    "EventShotFromAngleHalfVolley", "EventShotFromAngleVolley" })
+{
+    match.Reset();
+    var volley = match.ObserveAfterGoalDetails(new MatchSnapshot(6003, 1, 0, MatchMode.Highlights, new[] {
+        new MatchSignal(1, 6000, code), new MatchSignal(2, 6003, "EventGoalScored") }), 0, false, _ => true).Next;
+    if (volley?.Scene != CommentaryScene.VolleyGoal)
+        throw new InvalidDataException($"Expected volley for {code}, got {volley?.Scene}.");
+}
 var scoringCases = new[]
 {
     ("EventGoalScored", 8, CommentaryScene.ShotGoalSequence),
@@ -818,6 +870,33 @@ if (genericHeader?.Scene != CommentaryScene.HeaderGoalReplay ||
     !replayGaps.Entries.Any(item => item.Position == "headergoalreplay" && item.HasFallback))
     throw new InvalidDataException("A distinct default scene must also fill an exact gap after using a shared recording.");
 
+var finishCatalog = new RecordingCatalog(new Random(7), shareStarterRecordings: true);
+finishCatalog.Add(CommentaryScene.Goal, "neutral.wav", replayClip);
+finishCatalog.Add(CommentaryScene.ShotGoalSequence, "shot.wav", replayClip);
+CommentaryCue Finish(string code, MatchMode mode)
+{
+    match.Reset();
+    match.Observe(new MatchSnapshot(6000, 0, 0, MatchMode.Highlights,
+        new[] { new MatchSignal(1, 6000, code) }), 0, false, finishCatalog.HasRecording);
+    return match.ObserveAfterGoalDetails(new MatchSnapshot(6003, 1, 0, mode, new[] {
+        new MatchSignal(2, 6000, "EventSilentHalfChance"),
+        new MatchSignal(3, 6003, "EventGoalScored") }), 0.5, false, finishCatalog.HasRecording).Next;
+}
+if (finishCatalog.Select(Finish("EventShotHeader", MatchMode.Highlights))?.Name != "neutral.wav" ||
+    finishCatalog.Select(Finish("EventShotHopeRightFoot", MatchMode.Highlights))?.Name != "shot.wav")
+    throw new InvalidDataException("Missing dedicated finishes must use neutral clips.");
+finishCatalog.Add(CommentaryScene.HeaderGoal, "header.wav", replayClip);
+finishCatalog.Add(CommentaryScene.ShotGoalSequence, "foot.wav", replayClip, "shotgoalsequence/foot");
+foreach (var (code, expected) in new[] { ("EventShotHopeRightFoot", "foot.wav"),
+    ("EventDefaultShot", "shot.wav"), ("EventShotFromAngleHeader", "header.wav") })
+{
+    var cue = Finish(code, MatchMode.Highlights);
+    if (finishCatalog.Select(cue)?.Name != expected)
+        throw new InvalidDataException($"Wrong recording for {code}.");
+}
+var boundaryHeader = Finish("EventShotHeader", MatchMode.Idle);
+if (boundaryHeader?.Scene != CommentaryScene.HeaderGoal)
+    throw new InvalidDataException($"The final header must survive highlight closure: {boundaryHeader?.Scene}.");
 var closingCatalog = new RecordingCatalog(new Random(7), shareStarterRecordings: true);
 closingCatalog.Add(CommentaryScene.FullTimeLevel, "draw.wav", replayClip);
 dedicatedReplay.Reset();
@@ -3640,26 +3719,35 @@ using (var draftHttp = new System.Net.Http.HttpClient(new TestHttpHandler(async 
         if (!capturedWritingPrompts[^1].Contains("射门稍稍偏出或稍稍高出，球没有进。偏差很小，射门位置和距离未知。", StringComparison.Ordinal))
             throw new InvalidDataException($"The shared miss prompt confused margin with distance for {attempt}.");
     }
+    match.Reset();
+    var headed = match.ObserveAfterGoalDetails(new MatchSnapshot(6026, 1, 0, MatchMode.Highlights, new[] {
+        new MatchSignal(433, 6023, "EventShotHeader"),
+        new MatchSignal(434, 6023, "EventSilentHalfChance"),
+        new MatchSignal(435, 6026, "EventGoalScored") }), 0, false, _ => true).Next;
+    if (headed?.Scene != CommentaryScene.HeaderGoal)
+        throw new InvalidDataException($"Expected header goal at 24:06, got {headed?.Scene}.");
     foreach (var (clock, position, facts) in new[] {
         (800, "shotgoalsequence", "进攻方射门，球已经打进。射门方式未知。"),
         (18750, "lateshotgoalsequence", "比赛尾声，进攻方射门，球已经打进。射门方式未知。") })
     {
         match.Reset();
-        var headerGoal = new MatchSnapshot(clock + 8, 1, 0, MatchMode.Highlights, new[] {
-            new MatchSignal(1, clock, "EventShotHeader"),
+        var genericGoal = new MatchSnapshot(clock + 8, 1, 0, MatchMode.Highlights, new[] {
+            new MatchSignal(1, clock, "EventDefaultShot"),
             new MatchSignal(2, clock + 8, "EventGoalScored") });
-        var scored = match.ObserveAfterGoalDetails(headerGoal, 0, false, _ => true).Next;
+        var scored = match.ObserveAfterGoalDetails(genericGoal, 0, false, _ => true).Next;
         if (scored?.Scene != CommentaryScene.ShotGoalSequence ||
             (scored.AudioPosition ?? RecordingCatalog.DefaultPosition(scored.Scene)) != position)
-            throw new InvalidDataException($"Expected a shared goal position for the header at {clock}.");
+            throw new InvalidDataException($"Expected a shared goal position for a generic shot at {clock}.");
         await AdaptiveLineWriter.WriteAsync(writer, draftProfile, scored.Scene, position, default);
         if (!capturedWritingPrompts[^1].Contains($"【场景描述】\n\n{facts}\n\n", StringComparison.Ordinal))
             throw new InvalidDataException($"Wrong shared goal facts for {position}.");
     }
     foreach (var (scene, position, description) in new[] {
+        (CommentaryScene.HeaderGoal, "headergoal", "球员对来球完成头球攻门，球进入球门，进球已经确认。"),
+        (CommentaryScene.ShotGoalSequence, "shotgoalsequence/foot", "进攻球员起脚射门，球已经打进。"),
         (CommentaryScene.HeaderShot, "shot", "进攻球员完成射门，结果尚未交代。"),
         (CommentaryScene.ShotBlockedSequence, "shotblockedsequence", "进攻方射门，防守球员挡住了球。"),
-        (CommentaryScene.LongRangeShot, "longrangeshot", "球员在离球门较远的位置起脚打门"),
+        (CommentaryScene.LongRangeShot, "longrangeshot", "球员在离球门较远的位置射门"),
         (CommentaryScene.MissedChance, "missedchance", "进攻方这次射门没有打进，机会好坏未知。") })
     {
         var starter = new AdaptiveWritingTask(scene, position, 1, Array.Empty<string>(), Initial: true);

@@ -356,6 +356,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         LoadPosition(CommentaryScene.Woodwork, audioRoot, "woodwork/bar");
         LoadPosition(CommentaryScene.Woodwork, audioRoot, "woodwork/post");
         LoadPosition(CommentaryScene.ShotGoalSequence, audioRoot, "lateshotgoalsequence");
+        LoadPosition(CommentaryScene.ShotGoalSequence, audioRoot, "shotgoalsequence/foot");
         LoadPosition(CommentaryScene.ShotMissSequence, audioRoot, "shotmisssequence/close");
         LoadPosition(CommentaryScene.ShotMissSequence, audioRoot, "shotmisssequence/normal");
         LoadPosition(CommentaryScene.BigMiss, audioRoot, "bigmiss/reaction");

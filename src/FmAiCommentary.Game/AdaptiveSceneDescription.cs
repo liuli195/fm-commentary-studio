@@ -164,6 +164,7 @@ internal static class AdaptiveSceneDescription
         "latesave/one-goal" => "比赛尾声双方只差一球，门将把正在威胁球门的射门救了下来。",
         "restart/pulls-one-back" => "落后的一方刚进球缩小了分差，比赛马上重新开球。",
         "goaheadgoal/late" => "比赛尾声，一方刚进球取得领先，另一方应对的时间已经不多。",
+        "shotgoalsequence/foot" => "进攻球员起脚射门，球已经打进。",
         "lateshotgoalsequence" => "比赛尾声，进攻方射门，球已经打进。射门方式未知。",
         "shootoutmustscorekick/final" => "决赛进入点球大战，这一方必须罚进才能把比赛继续下去，球员正要主罚。",
         "shootoutdecidingkick/final" => "决赛的点球大战来到可能决定冠军归属的一脚，球员正要主罚。",
@@ -180,7 +181,7 @@ internal static class AdaptiveSceneDescription
         "goalreplay/combinations/landmark-post" =>
             "回放重现一次达成进球里程碑的破门，球在入网前碰到了门柱。",
         "goalreplay/combinations/landmark-long-range" =>
-            "回放重现一次达成进球里程碑的破门，球员从离球门较远的位置起脚。",
+            "回放重现一次达成进球里程碑的破门，球员从离球门较远的位置射门。",
         "penaltygoalreplay/late-equaliser" => "比赛尾声，一脚点球扳平比分，画面正在重放这次主罚。",
         "penaltygoalreplay/late-final-lead" => "决赛尾声，一脚点球让进球方领先，画面正在重放这次主罚。",
         "penaltygoalreplay/late-cup-lead" => "杯赛尾声，一脚点球让进球方领先，画面正在重放这次主罚。",
@@ -262,7 +263,7 @@ internal static class AdaptiveSceneDescription
         HeaderGoal =>
             "球员对来球完成头球攻门，球进入球门，进球已经确认。",
         LongRangeGoal =>
-            "进攻球员在离球门较远的位置起脚，远射已经破门。",
+            "进攻球员在离球门较远的位置射门，远射已经破门。",
         Woodwork =>
             "射门打到了球门框，镜头的结果是击中门框这一刻，后续球的去向还没有交代。",
         GoalLineClearance =>
@@ -294,7 +295,7 @@ internal static class AdaptiveSceneDescription
         VolleyGoalReplay =>
             "回放重现球员迎着空中来球直接起脚、凌空破门的过程。",
         SoloRunGoalReplay =>
-            "进球回放跟着进球队员的个人带球，看他如何推进到起脚并破门。",
+            "进球回放跟着进球队员的个人带球，看他如何推进到射门并破门。",
         ShotSaved or ShotSaveSequence =>
             "进攻方射门，门将完成扑救。是否抱住和球的去向未知。",
         KeeperSpill =>
@@ -329,9 +330,9 @@ internal static class AdaptiveSceneDescription
         OwnGoalReplay =>
             "回放展示防守球员如何碰到来球，球随后进入了自己的球门。",
         HeaderGoalReplay =>
-            "回放重现传到门前的来球和紧接着的头球破门。",
+            "回放重现刚才的头球破门。",
         LongRangeGoalReplay =>
-            "回放从远处起脚的位置跟到门前，重现刚才的远射破门。",
+            "回放从远处射门的位置跟到门前，重现刚才的远射破门。",
         CounterAttackGoalReplay =>
             "回放从球权转换开始，展现球队快速推进并打进反击进球。",
         VarGoalReplay =>
@@ -467,7 +468,7 @@ internal static class AdaptiveSceneDescription
         HeaderShot =>
             "球员抢到空中来球，用头把球攻向球门，结果未交代。",
         LongRangeShot =>
-            "球员在离球门较远的位置起脚打门，球的最终去向还没有交代。",
+            "球员在离球门较远的位置射门，球的最终去向还没有交代。",
         HighCrossLeft =>
             "球从左边路高高送入门前，进攻和防守球员都在争落点。",
         HighCrossRight =>
