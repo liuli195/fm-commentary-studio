@@ -33,7 +33,7 @@ internal sealed record PromptSettings
         public string 提示词 { get; init; } = "你是足球解说员，请保持激情和快速的解说风格。 用足球现场直播的方式喊出球员的名字，前面的几个字保持快速、清晰、连贯的语调，把情绪和力量集中在最后两个字上，最后两个字明显向上扬起，在最高处收住。";
         public double 语速 { get; init; } = 1.10;
         public double 音量 { get; init; } = 1.00;
-        public double 间隔秒数 { get; init; } = 5;
+        public double 间隔秒数 { get; init; } = 4;
         public bool 关键事件例外 { get; init; } = true;
     }
 }

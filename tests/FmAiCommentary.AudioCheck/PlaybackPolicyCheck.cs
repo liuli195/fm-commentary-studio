@@ -396,13 +396,13 @@ internal static class PlaybackPolicyCheck
         Check(clearance?.Scene == CommentaryScene.HeadedClearance,
             "A recently started trend must not consume a routine playback opportunity.");
         match.MarkPlaybackStarted(clearance, 2.6);
+        Check(Step(match, 11.59, 420, 4, "EventPassShortLeft").Next == null &&
+            reasons.Contains("入队前：日常播报间隔未到（8.990 / 9 秒）") &&
+            Step(match, 11.6, 421, 5, "EventPassShortLeft").Next?.Scene == CommentaryScene.LeftPass,
+            "Routine passes are admitted at nine seconds.");
         Check(Step(match, 19.99, 440, 7, "EventSittingBack").Next == null &&
             Step(match, 20, 441, 8, "EventSittingBack").Next?.Scene == CommentaryScene.SittingBack,
             "State-of-play lines are admitted at eighteen seconds.");
-        Check(Step(match, 20.59, 450, 4, "EventPassShortLeft").Next == null &&
-            reasons.Contains("入队前：日常播报间隔未到（17.990 / 18 秒）") &&
-            Step(match, 20.6, 451, 5, "EventPassShortLeft").Next?.Scene == CommentaryScene.LeftPass,
-            "Routine passes are admitted at eighteen seconds.");
         var freshPass = Step(match, 26, 480, 6, "EventPassShortForward").Next;
         Check(freshPass?.Scene == CommentaryScene.ForwardPass, "A routine cue is available for the second direction.");
         match.MarkPlaybackStarted(freshPass, 26);
@@ -751,8 +751,8 @@ internal static class PlaybackPolicyCheck
             Load("""{"stateOfPlayIntervalSeconds":50.5}""");
             var routine = Step(match, 78, 640, 8, "EventPassShortLeft").Next;
             match.MarkPlaybackStarted(routine, 78);
-            Check(Step(match, 95.99, 680, 9, "EventPassShortLeft").Next == null &&
-                Step(match, 96, 681, 10, "EventPassShortLeft").Next != null, "A missing routine interval must restore 18 seconds.");
+            Check(Step(match, 86.99, 680, 9, "EventPassShortLeft").Next == null &&
+                Step(match, 87, 681, 10, "EventPassShortLeft").Next != null, "A missing routine interval must restore 9 seconds.");
             Load("""{"routineCommentaryIntervalSeconds":0,"stateOfPlayIntervalSeconds":0}""");
             foreach (var json in new[] { """{"stateOfPlayIntervalSeconds":-1}""", """{"routineCommentaryIntervalSeconds":"oops"}""",
                 """{"stateOfPlayIntervalSeconds":null}""", """{"routineCommentaryIntervalSeconds":1e400}""" })

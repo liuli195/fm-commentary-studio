@@ -23,7 +23,7 @@ namespace FmAiCommentary;
 [BepInPlugin("fm-ai-commentary.core", "FM AI解说员", Plugin.CurrentVersion)]
 public sealed class Plugin : BasePlugin
 {
-    internal const string CurrentVersion = "0.3.2";
+    internal const string CurrentVersion = "0.3.3";
 
     public override void Load()
     {
@@ -356,6 +356,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         LoadPosition(CommentaryScene.Woodwork, audioRoot, "woodwork/bar");
         LoadPosition(CommentaryScene.Woodwork, audioRoot, "woodwork/post");
         LoadPosition(CommentaryScene.ShotGoalSequence, audioRoot, "lateshotgoalsequence");
+        LoadPosition(CommentaryScene.ShotGoalSequence, audioRoot, "shotgoalsequence/foot");
         LoadPosition(CommentaryScene.ShotMissSequence, audioRoot, "shotmisssequence/close");
         LoadPosition(CommentaryScene.ShotMissSequence, audioRoot, "shotmisssequence/normal");
         LoadPosition(CommentaryScene.BigMiss, audioRoot, "bigmiss/reaction");

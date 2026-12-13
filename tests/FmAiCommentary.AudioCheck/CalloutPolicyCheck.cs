@@ -150,7 +150,7 @@ internal static class CalloutPolicyCheck
                 body => Decide(body, now, ready).Name != null)?.Clip;
 
         policy.NameAudible(Decide(dual, 1, true), 1);
-        if (Pick(5.99) != old || Pick(6, false) != old || Pick(6) != dual.Clip || repetition.SentenceCount(dual.Speech) != 1)
+        if (Pick(4.99) != old || Pick(5, false) != old || Pick(5) != dual.Clip || repetition.SentenceCount(dual.Speech) != 1)
             throw new InvalidDataException("A shared save needs a ready same-voice name and a completed interval before preference.");
         recent.MarkStarted(dual, "小林！现场！");
         if (Pick(7) != old) throw new InvalidDataException("Callout preference repeated an adjacent body.");
@@ -212,7 +212,8 @@ internal static class CalloutPolicyCheck
             ("EventGreatThroughBall", "EventGoalScored", CommentaryScene.ThroughBallGoal),
             ("EventLongBallForward", "EventGoalScored", CommentaryScene.LongPassGoal),
             ("EventGoalkeeperParry", "EventGoalScored", CommentaryScene.ReboundGoal),
-            ("EventShotVolley", "EventGoalScored", CommentaryScene.VolleyGoal),
+            // 射手与进球者不同，保留进球者姓名，不借用先前的凌空动作。
+            ("EventShotVolley", "EventGoalScored", CommentaryScene.ShotGoalSequence),
             ("EventDefaultShot", "EventHeaderDistanceGoal", CommentaryScene.HeaderGoal),
             ("EventDefaultShot", "EventShotDistanceGoal", CommentaryScene.LongRangeGoal),
             ("EventDefaultShot", "EventCounterAttackGoal", CommentaryScene.CounterAttackGoal),
@@ -298,7 +299,7 @@ internal static class CalloutPolicyCheck
         if (cancelled.Name == null || failed.Name != null || heard.Name == null)
             throw new InvalidDataException("A queued, failed or unnamed line charged the interval.");
         policy.NameAudible(heard, 10);
-        if (Try(normal, 14.99).Name != null || Try(normal, 15).Name == null || Try(other, 10).Name == null)
+        if (Try(normal, 13.99).Name != null || Try(normal, 14).Name == null || Try(other, 10).Name == null)
             throw new InvalidDataException("Intervals must begin at audible onset and apply per player ID.");
         settings = settings with { 间隔秒数 = 7 };
         if (Try(normal, 15).Name != null || Try(normal, 17).Name == null)
