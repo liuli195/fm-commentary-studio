@@ -164,7 +164,7 @@ internal static class AdaptiveSceneDescription
         "latesave/one-goal" => "比赛尾声双方只差一球，门将把正在威胁球门的射门救了下来。",
         "restart/pulls-one-back" => "落后的一方刚进球缩小了分差，比赛马上重新开球。",
         "goaheadgoal/late" => "比赛尾声，一方刚进球取得领先，另一方应对的时间已经不多。",
-        "lateshotgoalsequence" => "比赛尾声，进攻球员起脚，球已经越过门线，这次射门转化成了进球。",
+        "lateshotgoalsequence" => "比赛尾声，进攻方射门，球已经打进。射门方式未知。",
         "shootoutmustscorekick/final" => "决赛进入点球大战，这一方必须罚进才能把比赛继续下去，球员正要主罚。",
         "shootoutdecidingkick/final" => "决赛的点球大战来到可能决定冠军归属的一脚，球员正要主罚。",
         "goalreplay/decisive/equaliser" => "比赛尾声的进球回放，刚才这粒进球把比分扳成了平局。",
@@ -240,7 +240,7 @@ internal static class AdaptiveSceneDescription
         Shot =>
             "进攻球员完成射门，结果尚未交代。射门方式和距离未知。",
         ShotGoalSequence =>
-            "进攻球员起脚后，球已经打进球门。这一连串动作从打门推进到确认破门。",
+            "进攻方射门，球已经打进。射门方式未知。",
         HeldSave =>
             "射门到了门前，门将把来球稳稳抱住，这次射门被化解。",
         TippedSave =>

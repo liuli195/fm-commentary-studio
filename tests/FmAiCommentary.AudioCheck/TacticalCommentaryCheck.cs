@@ -138,11 +138,11 @@ internal static class TacticalCommentaryCheck
             const string taskMarker = "\n\n【本次写词任务】\n";
             var taskAt = prompt.IndexOf(taskMarker, rulesAt, StringComparison.Ordinal);
             var expectedTask = highlight.HasValue
-                ? $"请针对这个精彩镜头写一段能自然接在「{original}」后面的战术分析或点评。不要用类似的解说台词复述已播台词的内容，要求已播台词+战术分析整段衔接流程自然。"
+                ? $"请针对这个精彩镜头写一段能自然接在「{highlight.Value.OriginalText}」后面的战术分析或点评。不要用类似的解说台词复述已播台词的内容，要求已播台词+战术分析整段衔接流程自然。"
                 : "根据当前比赛数据和走势进行战术分析和点评，写一段符合解说风格的中文解说词。" +
                     (withBackground ? "可选背景用不用、用哪条，由你决定。" : "");
             if (taskAt < 0 || prompt[(taskAt + taskMarker.Length)..] != expectedTask ||
-                highlight.HasValue && prompt.Split(original, StringSplitOptions.None).Length != 2)
+                highlight.HasValue && prompt.Split(highlight.Value.OriginalText, StringSplitOptions.None).Length != 2)
                 throw new InvalidDataException("Both requests must use the agreed task, with the fixed line appearing only in the highlight task.");
             var output = prompt[rulesAt..taskAt];
             if (!output.Contains("正文最多 50 个字符，汉字、数字、字母、空格和标点各算 1 个。") ||
@@ -289,6 +289,12 @@ internal static class TacticalCommentaryCheck
             highlight = null;
             await Write();
         }
+        highlight = (new CommentaryCue(CommentaryScene.GreatSave, "EventGreatSaveNotHeld", 1900, 1)
+            { Team = "Home", SignalIndex = 110 }, "门将扑出来了！");
+        await Write();
+        if ((string)writingFacts["本次确认镜头"]["事件"] != "EventGreatSaveNotHeld" ||
+            (string)writingFacts["精彩画面观察"].AsArray().Single(item => (int?)item["事件编号"] == 110)["结果"] != "未抱住")
+            throw new InvalidDataException("The current save and its unheld result must reach the follow-up together.");
         highlight = (new CommentaryCue(CommentaryScene.Woodwork, "EventVarResultRefIsPenalty", 1900, 1)
             { Team = "Home", SignalIndex = 56 }, original);
         await Write();
