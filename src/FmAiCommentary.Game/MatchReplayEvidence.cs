@@ -37,15 +37,15 @@ internal sealed record RecordingReplayInventory(bool ShareStarterRecordings, Rec
 
 internal sealed record MatchReplaySignal(int Index, int Clock, string Code, string DisplayText, string Team,
     bool NativePenaltyContext, bool NativeSendingOff, bool NativeFreeKickTaken, bool NativeCornerTaken,
-    bool NativeAnyGoal, string PlayerText, int PlayerId, MatchPlayer[] IncomingPlayers)
+    bool NativeAnyGoal, string PlayerText, int PlayerId, MatchPlayer[] IncomingPlayers, int[] RulingPlayers = null)
 {
     internal static MatchReplaySignal From(MatchSignal signal) => new(signal.Index, signal.Clock, signal.Code,
         signal.DisplayText, signal.Team, signal.NativePenaltyContext, signal.NativeSendingOff,
         signal.NativeFreeKickTaken, signal.NativeCornerTaken, signal.NativeAnyGoal, signal.PlayerText,
-        signal.PlayerId, signal.IncomingPlayers);
+        signal.PlayerId, signal.IncomingPlayers, signal.RulingPlayers);
 
     internal MatchSignal ToSignal() => new(Index, Clock, Code, DisplayText, Team, NativePenaltyContext,
-        NativeSendingOff, NativeFreeKickTaken, NativeCornerTaken, NativeAnyGoal, PlayerText, IncomingPlayers, PlayerId);
+        NativeSendingOff, NativeFreeKickTaken, NativeCornerTaken, NativeAnyGoal, PlayerText, IncomingPlayers, PlayerId) { RulingPlayers = RulingPlayers };
 }
 
 internal sealed record MatchReplayRules(string Plugin, double RoutineCommentaryIntervalSeconds,

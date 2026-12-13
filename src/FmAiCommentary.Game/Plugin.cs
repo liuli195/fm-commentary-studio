@@ -2603,8 +2603,9 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
     [HideFromIl2Cpp]
     private MatchPlayer? ReadPlayerName(MatchFrame frame, int index, MatchCommentaryEvent matchEvent,
         string code, string team, bool goal, string display, string substitutionText, out MatchPlayer[] incoming, out int playerId,
-        out int[] substitutionIds)
+        out int[] substitutionIds, out int[] rulingPlayers)
     {
+        rulingPlayers = null;
         substitutionIds = null;
         incoming = null;
         playerId = 0;
@@ -2626,6 +2627,8 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
                     ReportScorer(index, matchEvent.TimeSlice, code, "进球事件未给出球员");
                 return default;
             }
+            if (TacticalCommentary.NeedsRulingPlayers(code))
+                rulingPlayers = ids.ToArray().Take(2).ToArray();
             MatchPlayer? resolved;
             if (substitution)
             {
@@ -3286,17 +3289,17 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
                 (MatchSignal.IsConfirmedSubstitution(code) || isGoal || MatchSignal.IsShootoutEvent(code));
             var team = terminalOnly && !boundaryGoal && !MatchSignal.IsShootoutEvent(code) && !namedIncident ? "" : matchEvent.Team.ToString();
             MatchPlayer[] incoming = null;
-            int[] substitutionIds = null;
+            int[] substitutionIds = null, rulingPlayers = null;
             var playerId = 0;
             var playerText = terminalOnly && !namedIncident ? null : ReadPlayerName(frame, index, matchEvent, code, team,
-                isGoal, display, substitutionText, out incoming, out playerId, out substitutionIds);
+                isGoal, display, substitutionText, out incoming, out playerId, out substitutionIds, out rulingPlayers);
             signals.Add(new MatchSignal(index, matchEvent.TimeSlice, code, display, team,
                 playerText: playerText?.Name, playerId: playerId, incomingPlayers: incoming,
                 nativePenaltyContext: !terminalOnly && eventId.TakePenalty(),
                 nativeSendingOff: !terminalOnly && eventId.IsSentOffEvent(),
                 nativeFreeKickTaken: !terminalOnly && eventId.ShotFreeKick(),
                 nativeCornerTaken: !terminalOnly && eventId.TakeCornerKick(),
-                nativeAnyGoal: isGoal) { SubstitutionIds = substitutionIds });
+                nativeAnyGoal: isGoal) { SubstitutionIds = substitutionIds, RulingPlayers = rulingPlayers });
         }
         return signals.ToArray();
     }

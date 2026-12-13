@@ -8,8 +8,33 @@ using FmAiCommentary;
 
 internal static class TacticalCommentaryCheck
 {
+    private static void CheckRulings()
+    {
+        var data = new TacticalCommentary();
+        var players = new[] { new MatchPlayer(1, "Home", "甲"), new MatchPlayer(2, "Away", "乙") };
+        foreach (var (side, other, id, victim) in new[] { ("Home", "Away", 1, 2), ("Away", "Home", 2, 1) })
+        {
+            var decision = new MatchSignal(811, 100, "EventVarResultRefIsPenalty", team: side, playerId: id);
+            var foul = new MatchSignal(812, 101, "EventFoulTripPastTense", team: side) { RulingPlayers = new[] { id, victim } };
+            var warning = new MatchSignal(813, 101, "EventTickingOff", team: side);
+            var kick = new MatchSignal(814, 180, "EventTakePenalty", team: other, playerId: victim);
+            var full = data.ResolveRulings(new[] { decision, foul, warning, kick }, players);
+            if (full[0].Team != other || full[0].PlayerId != 0 || full[1].PlayerId != id ||
+                data.ResolveRulings(new[] { decision, foul }, players)[0].Team != null ||
+                data.ResolveRulings(new[] { decision, foul, kick }, players)[0].Team != null ||
+                data.ResolveRulings(new[] { decision, foul, warning, kick with { Team = side } }, players)[0].Team != null ||
+                data.ResolveRulings(new[] { decision, foul, new MatchSignal(813, 101, "EventKickOff"), kick }, players)[0].Team != null)
+                throw new InvalidDataException("Penalty award requires a continuous, corroborated sequence.");
+            var recall = new MatchSignal(815, 182, "EventRefereePlayedAdvantageButBroughtBack", team: other)
+                { RulingPlayers = new[] { -1, id } };
+            if (data.ResolveRulings(new[] { recall }, players)[0].Team != side)
+                throw new InvalidDataException("The recalled foul must use the second participant and that participant’s team.");
+        }
+    }
+
     internal static async Task Run(ModelChoice testVoice, string speechResponse)
     {
+        CheckRulings();
         var shot = new MatchSignal(7, 1880, "EventDefaultShot", team: "Home", playerId: 1);
         var frame = new MatchSnapshot(1900, 0, 1, MatchMode.Highlights, new[] { shot });
         var data = new TacticalCommentary();
@@ -65,6 +90,7 @@ internal static class TacticalCommentaryCheck
             new MatchSignal(53, 1900, "EventStartMatchOneObservingManagerAtMatch", team: "Away", playerId: 2),
             new MatchSignal(54, 1900, "EventInterceptThroughBall", team: "Away", playerId: 2),
             new MatchSignal(55, 1900, "EventWait", team: "Away", playerId: 5),
+            new MatchSignal(56, 1900, "EventVarResultRefIsPenalty", team: "Home", playerId: 1),
         });
         calls.Observe(change, names, null, fixtureId, Guid.Empty);
         data.Observe(change);
@@ -127,7 +153,9 @@ internal static class TacticalCommentaryCheck
             using var matchData = System.Text.Json.JsonDocument.Parse(prompt[(factsAt + 2)..(optional < 0 ? rulesAt : optional)]);
             var events = matchData.RootElement.GetProperty("精彩画面观察");
             if (!verifiedOrdinaryEvents && (
-                events.GetArrayLength() != 40 ||
+                events.GetArrayLength() != 41 ||
+                events[40].GetProperty("球队").GetString() != null || events[40].GetProperty("球员").GetString() != null ||
+                events[40].GetProperty("动作").GetString() != "确认点球" ||
                 events[29].GetProperty("球员").GetString() != "杜罗" || events[29].GetProperty("动作").GetString() != "从左路第一时间低球传向前点" ||
                 events[30].GetProperty("球员").GetString() != "佩雷斯" || events[30].GetProperty("动作").GetString() != "发现空当" ||
                 events[31].GetProperty("球员").GetString() != "佩雷斯" || events[31].GetProperty("动作").GetString() != "获得绝佳机会" ||
@@ -252,6 +280,24 @@ internal static class TacticalCommentaryCheck
             highlight = null;
             await Write();
         }
+        highlight = (new CommentaryCue(CommentaryScene.Woodwork, "EventVarResultRefIsPenalty", 1900, 1)
+            { Team = "Home", SignalIndex = 56 }, original);
+        await Write();
+        if (writingFacts["本次确认镜头"]["球队"] != null || writingFacts["本次确认镜头"]["球员"] != null)
+            throw new InvalidDataException("An isolated decision cannot identify a beneficiary.");
+        var kick = new MatchSignal(58, 1900, "EventTakePenalty", team: "Away", playerId: 2);
+        data.Observe(new MatchSnapshot(1900, 0, 1, MatchMode.Highlights, new[] {
+            new MatchSignal(57, 1900, "EventFoulTripPastTense", team: "Home") { RulingPlayers = new[] { 1, 2 } }, kick }));
+        await Write();
+        if ((string)writingFacts["本次确认镜头"]["球队"] != "Away" || writingFacts["本次确认镜头"]["球员"] != null ||
+            (string)writingFacts["精彩画面观察"][40]["球队"] != "瓦伦西亚" ||
+            (string)writingFacts["精彩画面观察"][41]["球员"] != "亚马尔" ||
+            (string)writingFacts["精彩画面观察"][42]["球员"] != "杜罗")
+            throw new InvalidDataException("The decision, foul and taker must describe their own sides.");
+        data.Observe(new MatchSnapshot(1900, 0, 1, MatchMode.Highlights, new[] { kick with { Team = "Home" } }));
+        await Write();
+        if (writingFacts["本次确认镜头"]["球队"] != null || writingFacts["精彩画面观察"][40]["球队"] != null)
+            throw new InvalidDataException("Corrections must invalidate the inferred beneficiary.");
         var conflicting = new MatchSnapshot(1900, 0, 1, MatchMode.Highlights, new[]
         {
             new MatchSignal(97, 1900, "EventShotHeader", team: "Home", playerId: 1),

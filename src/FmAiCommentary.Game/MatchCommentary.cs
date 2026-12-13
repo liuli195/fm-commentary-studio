@@ -105,7 +105,8 @@ internal readonly struct MatchSignal
     internal int Clock { get; }
     internal string Code { get; }
     internal string DisplayText { get; }
-    internal string Team { get; }
+    internal string Team { get; init; }
+    internal int[] RulingPlayers { get; init; } = null;
     internal bool NativePenaltyContext { get; }
     internal bool NativeSendingOff { get; }
     internal bool NativeFreeKickTaken { get; }
