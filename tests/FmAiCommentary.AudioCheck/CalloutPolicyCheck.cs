@@ -212,7 +212,8 @@ internal static class CalloutPolicyCheck
             ("EventGreatThroughBall", "EventGoalScored", CommentaryScene.ThroughBallGoal),
             ("EventLongBallForward", "EventGoalScored", CommentaryScene.LongPassGoal),
             ("EventGoalkeeperParry", "EventGoalScored", CommentaryScene.ReboundGoal),
-            ("EventShotVolley", "EventGoalScored", CommentaryScene.VolleyGoal),
+            // 射手与进球者不同，保留进球者姓名，不借用先前的凌空动作。
+            ("EventShotVolley", "EventGoalScored", CommentaryScene.ShotGoalSequence),
             ("EventDefaultShot", "EventHeaderDistanceGoal", CommentaryScene.HeaderGoal),
             ("EventDefaultShot", "EventShotDistanceGoal", CommentaryScene.LongRangeGoal),
             ("EventDefaultShot", "EventCounterAttackGoal", CommentaryScene.CounterAttackGoal),

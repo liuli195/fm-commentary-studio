@@ -361,6 +361,23 @@ foreach (var code in new[] { "EventShotHalfVolleyLeftFoot", "EventShotHalfVolley
     if (volley?.Scene != CommentaryScene.VolleyGoal)
         throw new InvalidDataException($"Expected volley for {code}, got {volley?.Scene}.");
 }
+match.Reset();
+var secondTry = new MatchSnapshot(6010, 1, 0, MatchMode.Highlights, new[] {
+    new MatchSignal(1, 6005, "EventShotFromAngleVolley"),
+    new MatchSignal(2, 6007, "EventShotMadeSure"),
+    new MatchSignal(3, 6010, "EventGoalScored") });
+if (match.ObserveAfterGoalDetails(secondTry, 0, false, _ => true).Next?.Scene != CommentaryScene.ShotGoalSequence)
+    throw new InvalidDataException("A second attempt cannot inherit an earlier volley.");
+foreach (var code in new[] { "EventShotHeader", "EventShotHopeRightFoot", "EventShotVolley" })
+{
+    match.Reset();
+    match.Observe(new MatchSnapshot(6000, 0, 0, MatchMode.Highlights,
+        new[] { new MatchSignal(1, 6000, code, team: "Home") }), 0, false, _ => true);
+    var opposite = match.ObserveAfterGoalDetails(new MatchSnapshot(6003, 0, 1, MatchMode.Highlights,
+        new[] { new MatchSignal(2, 6003, "EventGoalScored") }), 1, false, _ => true).Next;
+    if (opposite?.Scene != CommentaryScene.ShotGoalSequence || opposite.AudioPosition != null)
+        throw new InvalidDataException($"A goal for the other team inherited {code}.");
+}
 var scoringCases = new[]
 {
     ("EventGoalScored", 8, CommentaryScene.ShotGoalSequence),
@@ -897,6 +914,16 @@ foreach (var (code, expected) in new[] { ("EventShotHopeRightFoot", "foot.wav"),
 var boundaryHeader = Finish("EventShotHeader", MatchMode.Idle);
 if (boundaryHeader?.Scene != CommentaryScene.HeaderGoal)
     throw new InvalidDataException($"The final header must survive highlight closure: {boundaryHeader?.Scene}.");
+finishCatalog.Add(CommentaryScene.HeaderGoalReplay, "repeat-header.wav", replayClip);
+foreach (var heard in new[] { false, true })
+{
+    var live = Finish("EventShotHeader", MatchMode.Highlights);
+    if (heard) match.MarkPlaybackStarted(live, 0.6, finishCatalog.Reserve(live));
+    var headerReplay = match.Observe(new MatchSnapshot(6003, 1, 0, MatchMode.Replay, Array.Empty<MatchSignal>()),
+        1, false, finishCatalog.HasRecording).Next;
+    if (heard ? headerReplay != null : headerReplay == null || finishCatalog.Select(headerReplay)?.Name != "repeat-header.wav")
+        throw new InvalidDataException($"Incorrect replay for a header with live playback={heard}.");
+}
 var closingCatalog = new RecordingCatalog(new Random(7), shareStarterRecordings: true);
 closingCatalog.Add(CommentaryScene.FullTimeLevel, "draw.wav", replayClip);
 dedicatedReplay.Reset();
@@ -3750,6 +3777,12 @@ using (var draftHttp = new System.Net.Http.HttpClient(new TestHttpHandler(async 
         (CommentaryScene.LongRangeShot, "longrangeshot", "球员在离球门较远的位置射门"),
         (CommentaryScene.MissedChance, "missedchance", "进攻方这次射门没有打进，机会好坏未知。") })
     {
+        if (position is "headergoal" or "shotgoalsequence/foot")
+        {
+            await AdaptiveLineWriter.WriteAsync(writer, draftProfile, scene, position, default);
+            if (!capturedWritingPrompts[^1].Contains(description, StringComparison.Ordinal))
+                throw new InvalidDataException($"Wrong replenishment facts for {position}.");
+        }
         var starter = new AdaptiveWritingTask(scene, position, 1, Array.Empty<string>(), Initial: true);
         await AdaptiveLineWriter.WriteAsync(writer, draftProfile, new[] { starter }, default, immediate: true);
         if (!capturedWritingPrompts[^1].Contains(description, StringComparison.Ordinal))
