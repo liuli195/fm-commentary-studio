@@ -83,6 +83,8 @@ internal static class MatchLogReplayCheck
             await CheckHighlightTakeover(writer, folder.FullName, usableRecording: true);
             await CheckHighlightTakeover(writer, folder.FullName, usableRecording: true, missingDuration: true);
             await CheckHighlightTakeover(writer, folder.FullName, usableRecording: false);
+            foreach (var variant in new[] { "ambiguous", "different", "silent", "wrong-number" })
+                await CheckHighlightTakeover(writer, folder.FullName, usableRecording: true, variant: variant);
             await CheckRejectedHighlightWriting(writer, folder.FullName);
             await CheckTrendWriting(writer, folder.FullName, rejected: false);
             await CheckTrendWriting(writer, folder.FullName, rejected: true);
@@ -267,7 +269,7 @@ internal static class MatchLogReplayCheck
         }
     }
 
-    private static async Task CheckHighlightTakeover(PlaybackLog writer, string target, bool usableRecording, bool missingDuration = false)
+    private static async Task CheckHighlightTakeover(PlaybackLog writer, string target, bool usableRecording, bool missingDuration = false, string variant = null)
     {
         var match = Guid.NewGuid();
         writer.EnqueueEvidence(match, 0, "match-start", new { selectionSeed = 11, openingObserved = true });
@@ -297,12 +299,18 @@ internal static class MatchLogReplayCheck
                 signalIndex = 1, detail = "比赛事件接管" });
             writer.EnqueueEvidence(match, 1, "callout", new { cue = 2L, id = 42, selected = true });
             writer.EnqueueEvidence(match, 1.5, "audible", new { cue = 2L, observed = true, nameAt = 1.5 });
-            writer.EnqueueEvidence(match, 3, "callout", new { cue = 3L, id = 42, decisionAt = 3, scene = "Woodwork",
+            // Wall-clock drift must not sever the identity of the original attempt.
+            writer.EnqueueEvidence(match, 3.1, "callout", new { cue = 3L, id = 42, decisionAt = 3.1, scene = "Woodwork",
+                signal = 3, clock = 370, source = "EventShotHitsPost",
                 code = "EventShotHitsPost", candidate = "小林！", interval = 5, exceptions = true, selected = true, bypass = false });
-            writer.EnqueueEvidence(match, 3, "fixed-audio", new { cue = 3L, signal = 3, clock = 370,
-                source = "EventShotHitsPost", scene = "Woodwork", line = "post", nameText = "小林！",
+            if (variant == "ambiguous")
+                writer.EnqueueEvidence(match, 3.2, "callout", new { cue = 4L, signal = 3, clock = 370,
+                    source = "EventShotHitsPost", scene = "Woodwork", selected = true });
+            writer.EnqueueEvidence(match, 3.1, "fixed-audio", new { cue = variant == "wrong-number" ? 9L : 3L, signal = 3, clock = 370,
+                source = "EventShotHitsPost", scene = "Woodwork", line = variant == "different" ? "other" : "post", nameText = "小林！",
                 seconds = missingDuration ? (double?)null : 1.75 });
-            writer.EnqueueEvidence(match, 3.8, "body-audible", new { cue = 3L });
+            writer.EnqueueEvidence(match, 3.2, "audible", new { cue = 3L, observed = variant != "silent", nameAt = variant == "silent" ? (double?)null : 3.15 });
+            writer.EnqueueEvidence(match, 3.9, "body-audible", new { cue = 3L });
             writer.EnqueueEvidence(match, 3, "cue", new { cue = 3L, action = "开播", scene = "Woodwork",
                 signalIndex = 3, text = "小林！球打在门柱上。", line = "post" });
             if (missingDuration)
@@ -322,6 +330,13 @@ internal static class MatchLogReplayCheck
         var end = playback.Single(item => item.Scene == "Kickoff" && item.Kind == "结束");
         if (playback.Any(item => item.Scene == "CornerAwarded" && item.Kind == "开播" && item.Second < 3))
             throw new InvalidDataException("A routine corner must not take over an ongoing sentence.");
+        if (variant != null)
+        {
+            if (!playback.Any(item => item.Kind == "开播" && item.Scene == "Woodwork" && item.Text == "球打在门柱上。") ||
+                input.Run(match).Missing.Length == 0)
+                throw new InvalidDataException($"Unresolved attempt must not supply an unrelated name: {variant}");
+            return;
+        }
         if (missingDuration)
         {
             if (playback.Any(item => item.Kind == "开播" && item.Second > 3) ||
