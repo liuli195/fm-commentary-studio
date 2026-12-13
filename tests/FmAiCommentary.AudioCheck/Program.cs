@@ -3640,7 +3640,9 @@ using (var draftHttp = new System.Net.Http.HttpClient(new TestHttpHandler(async 
         if (!capturedWritingPrompts[^1].Contains("射门稍稍偏出或稍稍高出，球没有进。偏差很小，射门位置和距离未知。", StringComparison.Ordinal))
             throw new InvalidDataException($"The shared miss prompt confused margin with distance for {attempt}.");
     }
-    foreach (var (clock, position) in new[] { (800, "shotgoalsequence"), (18750, "lateshotgoalsequence") })
+    foreach (var (clock, position, facts) in new[] {
+        (800, "shotgoalsequence", "进攻方射门，球已经打进。射门方式未知。"),
+        (18750, "lateshotgoalsequence", "比赛尾声，进攻方射门，球已经打进。射门方式未知。") })
     {
         match.Reset();
         var headerGoal = new MatchSnapshot(clock + 8, 1, 0, MatchMode.Highlights, new[] {
@@ -3651,8 +3653,8 @@ using (var draftHttp = new System.Net.Http.HttpClient(new TestHttpHandler(async 
             (scored.AudioPosition ?? RecordingCatalog.DefaultPosition(scored.Scene)) != position)
             throw new InvalidDataException($"Expected a shared goal position for the header at {clock}.");
         await AdaptiveLineWriter.WriteAsync(writer, draftProfile, scored.Scene, position, default);
-        if (!capturedWritingPrompts[^1].Contains("进攻方射门，球已经打进。射门方式未知。", StringComparison.Ordinal))
-            throw new InvalidDataException($"The shared goal prompt assumed a footed shot at {clock}.");
+        if (!capturedWritingPrompts[^1].Contains($"【场景描述】\n\n{facts}\n\n", StringComparison.Ordinal))
+            throw new InvalidDataException($"Wrong shared goal facts for {position}.");
     }
     foreach (var (scene, position, description) in new[] {
         (CommentaryScene.HeaderShot, "shot", "进攻球员完成射门，结果尚未交代。"),
