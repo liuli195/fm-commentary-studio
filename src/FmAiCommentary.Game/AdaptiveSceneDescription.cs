@@ -147,8 +147,8 @@ internal static class AdaptiveSceneDescription
         "varpenaltyconfirmed/late-immediate" => "比赛尾声，视频复核结束，裁判确认判给点球，主罚还没有开始。",
         "woodwork/bar" => "球被打向球门上方，击中了横梁。镜头只交代击中横梁这一刻，接下来球去了哪里还没有给出。",
         "woodwork/post" => "球奔向球门一侧，击中了门柱。镜头只交代击中门柱这一刻，接下来球去了哪里还没有给出。",
-        "shotmisssequence/close" => "进攻球员起脚，球离球门很近却没有进去，这次射门已经落空。",
-        "shotmisssequence/normal" => "进攻球员完成射门，球没有进入球门，这次机会结束了。",
+        "shotmisssequence/close" => "射门稍稍偏出或稍稍高出，球没有进。偏差很小，射门位置和距离未知。",
+        "shotmisssequence/normal" => "这次射门没有打进，射门位置和偏出方向未知。",
         "shotmisssequence/high" => "射门高出横梁，球没有进门。只知道球打高了，不能判断高了多少。",
         "shotmisssequence/wide" => "射门从球门一侧偏出，球没有进门。只知道球打偏了，不能判断偏了多少。",
         "shotmisssequence/side-netting" => "射门击中球门外侧的边网，球没有进门。",
@@ -238,7 +238,7 @@ internal static class AdaptiveSceneDescription
         OneTwoPass =>
             "第一名球员把球交给队友，随即向前跑，队友把球回给他，两人用传跑配合绕开防守。",
         Shot =>
-            "进攻球员面对球门起脚，球被打向球门方向，镜头还没有交代这一脚的结果。",
+            "进攻球员完成射门，结果尚未交代。射门方式和距离未知。",
         ShotGoalSequence =>
             "进攻球员起脚后，球已经打进球门。这一连串动作从打门推进到确认破门。",
         HeldSave =>
@@ -270,19 +270,19 @@ internal static class AdaptiveSceneDescription
         ShotMissSequence =>
             "进攻球员完成射门，球没有打进，镜头正交代这次攻门落空。",
         ShotJustWide =>
-            "射门擦着球门一侧偏出，距离进门只差很小的空间。",
+            "射门从门柱外侧稍稍偏出，球没有进。射门距离未知。",
         ShotJustOver =>
             "射门从横梁上方飞出，高得不多，没能落进门框。",
         WaywardShot =>
-            "进攻球员起脚，但射门明显偏离球门，门将不用扑救。",
+            "射门明显偏离球门，球没有进。门将的反应未知。",
         SideNetting =>
             "射门击中球门外侧的边网，球没有进门。",
         BlockedShot or ShotBlockedSequence =>
-            "进攻球员起脚，防守球员及时挡在球的路线上，把射门挡住。",
+            "进攻方射门，防守球员挡住了球。射门方式和球的后续去向未知。",
         ParriedSave =>
-            "门将扑到射门，但没有抱稳来球，而是把球挡向一旁。",
+            "门将把来球挡出，球的落点未知。",
         GreatSave or DifficultSave =>
-            "进攻方的射门对球门构成明显威胁，门将完成了一次难度较高的扑救。",
+            "门将完成了一次难度较高的扑救。射门角度、扑救方式和球的落点未知。",
         VolleyShot =>
             "球还在空中时，进攻球员直接凌空起脚，射门结果尚未交代。",
         HalfVolleyShot =>
@@ -296,14 +296,16 @@ internal static class AdaptiveSceneDescription
         SoloRunGoalReplay =>
             "进球回放跟着进球队员的个人带球，看他如何推进到起脚并破门。",
         ShotSaved or ShotSaveSequence =>
-            "进攻球员起脚攻门，门将把这脚射门救了下来。",
+            "进攻方射门，门将完成扑救。是否抱住和球的去向未知。",
         KeeperSpill =>
             "门将接触到了来球却没能拿稳，球从手边漏出，双方仍可能争抢。",
         DeflectedShot =>
             "射门碰到场上的球员后改变了路线，镜头还没交代最终结果。",
         GoalkeeperError =>
             "门将处理球时出现失误，原本可以控制的局面出了变化。",
-        MissedChance or BigMiss =>
+        MissedChance =>
+            "进攻方这次射门没有打进，机会好坏未知。",
+        BigMiss =>
             "进攻方获得明显的得分机会，却没能把它转化成进球。",
         LateBigMiss => "比赛到了尾声，进攻方错过一次明显的得分机会，可用的时间已经不多。",
         CounterAttackGoal =>

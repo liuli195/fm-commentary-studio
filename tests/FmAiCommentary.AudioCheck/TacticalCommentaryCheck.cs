@@ -91,6 +91,10 @@ internal static class TacticalCommentaryCheck
             new MatchSignal(54, 1900, "EventInterceptThroughBall", team: "Away", playerId: 2),
             new MatchSignal(55, 1900, "EventWait", team: "Away", playerId: 5),
             new MatchSignal(56, 1900, "EventVarResultRefIsPenalty", team: "Home", playerId: 1),
+            new MatchSignal(110, 1900, "EventGreatSaveNotHeld", team: "Home"),
+            new MatchSignal(111, 1900, "EventGoodSaveNotHeld", "Not held", team: "Away"),
+            new MatchSignal(112, 1900, "EventGoodSaveTippedWide", team: "Home"),
+            new MatchSignal(113, 1900, "EventGoodSave", team: "Home"),
         });
         calls.Observe(change, names, null, fixtureId, Guid.Empty);
         data.Observe(change);
@@ -153,7 +157,12 @@ internal static class TacticalCommentaryCheck
             using var matchData = System.Text.Json.JsonDocument.Parse(prompt[(factsAt + 2)..(optional < 0 ? rulesAt : optional)]);
             var events = matchData.RootElement.GetProperty("精彩画面观察");
             if (!verifiedOrdinaryEvents && (
-                events.GetArrayLength() != 41 ||
+                events.GetArrayLength() != 45 ||
+                events[41].GetProperty("动作").GetString() != "门将扑救" ||
+                events[41].GetProperty("结果").GetString() != "未抱住" ||
+                events[42].GetProperty("结果").GetString() != "未抱住" ||
+                events[43].GetProperty("结果").GetString() != "托出底线" ||
+                events[44].GetProperty("结果").GetString() != null ||
                 events[40].GetProperty("球队").GetString() != null || events[40].GetProperty("球员").GetString() != null ||
                 events[40].GetProperty("动作").GetString() != "确认点球" ||
                 events[29].GetProperty("球员").GetString() != "杜罗" || events[29].GetProperty("动作").GetString() != "从左路第一时间低球传向前点" ||

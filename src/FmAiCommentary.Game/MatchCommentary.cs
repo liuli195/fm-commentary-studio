@@ -132,6 +132,8 @@ internal readonly struct MatchSignal
     internal static bool NeedsDisplayText(string code) => IsKickoff(code) || code == "EventWait" ||
         code.StartsWith("EventTimeAddedOn", StringComparison.Ordinal) || NeedsSaveDescription(code) || IsConfirmedSubstitution(code);
 
+    internal static bool IsUnheldSave(string code) => code.EndsWith("SaveNotHeld", StringComparison.Ordinal);
+
     internal static bool IsSave(string code) => code.Contains("Save", StringComparison.Ordinal) ||
         code.Contains("GoalkeeperTipped", StringComparison.Ordinal) || code.Contains("GoalkeeperHeld", StringComparison.Ordinal) ||
         code.Contains("GoalkeeperParry", StringComparison.Ordinal) || code.Contains("GoalkeeperBlock", StringComparison.Ordinal);
@@ -1188,7 +1190,8 @@ internal sealed class MatchCommentary
                 QueueHalftime(frame, signal, now, hasRecording);
                 continue;
             }
-            if (signal.Code == "EventTeamHadBetterOfHalfWinning" && signal.Clock is >= 11250 and < 12000)
+            if (signal.Code is "EventTeamHadBetterOfHalfWinning" or "EventEntertainingHalf" &&
+                signal.Clock is >= 11250 and < 12000)
             {
                 lastHalfTransitionClock ??= signal.Clock;
                 continue;
@@ -1278,7 +1281,8 @@ internal sealed class MatchCommentary
                 IsInterceptionCommentary(scene.Value))
                 continue;
             var actor = CalloutActor.From(signal, scene.Value);
-            scene = AlignSaveWithDescription(scene.Value, signal.DisplayText);
+            if (!MatchSignal.IsUnheldSave(signal.Code))
+                scene = AlignSaveWithDescription(scene.Value, signal.DisplayText);
             foreach (var flowScene in matchFlow.Observe(scene.Value, signal, frame))
                 QueueFlow(flowScene, signal.Clock, now, hasRecording);
             if (scene == CommentaryScene.RefereeCallsPlayerOver)

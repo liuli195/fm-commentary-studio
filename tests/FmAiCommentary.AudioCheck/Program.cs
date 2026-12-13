@@ -659,6 +659,9 @@ foreach (var (code, text, gap, expected) in new[]
 {
     ("EventSave", "", 8, CommentaryScene.ShotSaveSequence),
     ("EventSave", "", 9, CommentaryScene.ShotSaved),
+    ("EventGoodSaveNotHeld", "Not held", 9, CommentaryScene.ShotSaved),
+    ("EventGoodSaveNotHeld", "Not held", 8, CommentaryScene.ShotSaveSequence),
+    ("EventGreatSaveNotHeld", "", 8, CommentaryScene.GreatSave),
     ("EventGoodSaveHeld", "The goalkeeper parried the ball", 8, CommentaryScene.ParriedSave),
     ("EventGoodSaveHeld", "The goalkeeper spilled it", 8, CommentaryScene.KeeperSpill),
     ("EventGoalieSpillsBall", "", 8, CommentaryScene.KeeperSpill),
@@ -3621,6 +3624,33 @@ using (var draftHttp = new System.Net.Http.HttpClient(new TestHttpHandler(async 
         !capturedWritingPrompts[3].Contains("把球传向球门前", StringComparison.Ordinal) ||
         !capturedWritingPrompts[4].Contains("把球交给队友，随即向前跑，队友把球回给他", StringComparison.Ordinal))
         throw new InvalidDataException("The captured prompt must contain the facts for its scene.");
+
+    foreach (var (attempt, result) in new[] {
+        ("EventShotFromDistanceFreeKick", "EventShotJustOver"),
+        ("EventShotHeader", "EventHeaderJustWide") })
+    {
+        match.Reset();
+        match.Observe(new MatchSnapshot(800, 0, 0, MatchMode.Highlights,
+            new[] { new MatchSignal(1, 800, attempt) }), 0, false, _ => true);
+        var miss = match.Observe(new MatchSnapshot(808, 0, 0, MatchMode.Highlights,
+            new[] { new MatchSignal(2, 808, result) }), 0.5, false, _ => true).Next;
+        if (miss?.AudioPosition != "shotmisssequence/close")
+            throw new InvalidDataException($"Unexpected shared miss position for {attempt}.");
+        await AdaptiveLineWriter.WriteAsync(writer, draftProfile, miss.Scene, miss.AudioPosition, default);
+        if (!capturedWritingPrompts[^1].Contains("射门稍稍偏出或稍稍高出，球没有进。偏差很小，射门位置和距离未知。", StringComparison.Ordinal))
+            throw new InvalidDataException($"The shared miss prompt confused margin with distance for {attempt}.");
+    }
+    foreach (var (scene, position, description) in new[] {
+        (CommentaryScene.HeaderShot, "shot", "进攻球员完成射门，结果尚未交代。"),
+        (CommentaryScene.ShotBlockedSequence, "shotblockedsequence", "进攻方射门，防守球员挡住了球。"),
+        (CommentaryScene.LongRangeShot, "longrangeshot", "球员在离球门较远的位置起脚打门"),
+        (CommentaryScene.MissedChance, "missedchance", "进攻方这次射门没有打进，机会好坏未知。") })
+    {
+        var starter = new AdaptiveWritingTask(scene, position, 1, Array.Empty<string>(), Initial: true);
+        await AdaptiveLineWriter.WriteAsync(writer, draftProfile, new[] { starter }, default, immediate: true);
+        if (!capturedWritingPrompts[^1].Contains(description, StringComparison.Ordinal))
+            throw new InvalidDataException($"Wrong initial recording facts for {position}.");
+    }
 }
 var goalLinePrompts = new List<string>();
 using (var goalLineHttp = new System.Net.Http.HttpClient(new TestHttpHandler(async request =>

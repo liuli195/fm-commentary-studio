@@ -182,6 +182,32 @@ internal static class MatchPhasePlaybackCheck
         Check(Step(Frame(1000, MatchMode.Idle, new MatchSignal(0, 5, "EventStartMatch")), 1).Next == null,
             "An old start signal must not announce kickoff on a late first read.");
 
+        match.Reset();
+        Step(Frame(11280, MatchMode.Idle), 20);
+        Check(Step(new MatchSnapshot(11282, 2, 0, MatchMode.Highlights,
+            new[] { new MatchSignal(925, 11282, "EventEntertainingHalf") }), 21).Next == null,
+            "A half-time observation must stay silent.");
+        var comfortableRestart = new MatchSnapshot(11368, 2, 0, MatchMode.Highlights,
+            new[] { new MatchSignal(926, 11368, "EventKickOff") });
+        Check(Step(comfortableRestart, 22).Next?.Scene == CommentaryScene.SecondHalfRestartComfortableLead,
+            "The entertaining half report must identify the 2-0 second-half restart.");
+        Check(Step(new MatchSnapshot(11369, 2, 0, MatchMode.Highlights,
+            new[] { new MatchSignal(927, 11369, "EventKickOff") }), 23).Next == null,
+            "The second-half restart must only play once.");
+
+        match.Reset();
+        Step(Frame(11282, MatchMode.Highlights, new MatchSignal(1, 11282, "EventEntertainingHalf")), 20);
+        match.ObserveAfterGoalDetails(new MatchSnapshot(11330, 1, 0, MatchMode.Highlights,
+            new[] { new MatchSignal(2, 11330, "EventGoalScored") }), 21, false, _ => true);
+        Check(Step(new MatchSnapshot(11368, 1, 0, MatchMode.Highlights,
+            new[] { new MatchSignal(3, 11368, "EventKickOff") }), 22).Next?.Scene == CommentaryScene.RestartOneNil,
+            "A goal after the observation must keep its normal restart.");
+        match.Reset();
+        Step(Frame(11200, MatchMode.Highlights, new MatchSignal(1, 11200, "EventEntertainingHalf")), 20);
+        Check(Step(new MatchSnapshot(11280, 1, 0, MatchMode.Highlights,
+            new[] { new MatchSignal(2, 11280, "EventKickOff") }), 21).Next?.Scene == CommentaryScene.RestartOneNil,
+            "An observation before half-time cannot mark the interval.");
+
         var control = new MatchSignal(928, 11522, "EventTeamHadBetterOfHalfWinning");
         var nextHalf = new MatchSignal(929, 11608, "EventKickOff");
         match.Reset();

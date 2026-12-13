@@ -209,6 +209,8 @@ internal sealed class TacticalCommentary
         }
         if (MatchSignal.IsSave(code))
         {
+            if (MatchSignal.IsUnheldSave(code))
+                return Rules["@Save"] with { Result = "未抱住" };
             var save = SaveResult(signal);
             if (save == CommentaryScene.TippedSave && code.EndsWith("TippedOver", StringComparison.Ordinal))
                 return Rules["@TippedOver"];
