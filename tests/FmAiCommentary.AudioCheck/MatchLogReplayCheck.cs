@@ -83,7 +83,7 @@ internal static class MatchLogReplayCheck
             await CheckHighlightTakeover(writer, folder.FullName, usableRecording: true);
             await CheckHighlightTakeover(writer, folder.FullName, usableRecording: true, missingDuration: true);
             await CheckHighlightTakeover(writer, folder.FullName, usableRecording: false);
-            foreach (var variant in new[] { "ambiguous", "different", "silent", "wrong-number" })
+            foreach (var variant in new[] { "ambiguous", "different", "silent", "wrong-number", "shared-number" })
                 await CheckHighlightTakeover(writer, folder.FullName, usableRecording: true, variant: variant);
             await CheckRejectedHighlightWriting(writer, folder.FullName);
             await CheckTrendWriting(writer, folder.FullName, rejected: false);
@@ -309,6 +309,9 @@ internal static class MatchLogReplayCheck
             writer.EnqueueEvidence(match, 3.1, "fixed-audio", new { cue = variant == "wrong-number" ? 9L : 3L, signal = 3, clock = 370,
                 source = "EventShotHitsPost", scene = "Woodwork", line = variant == "different" ? "other" : "post", nameText = "小林！",
                 seconds = missingDuration ? (double?)null : 1.75 });
+            if (variant == "shared-number")
+                writer.EnqueueEvidence(match, 3.15, "fixed-audio", new { cue = 3L, signal = 4, clock = 400,
+                    source = "EventShotHitsPost", scene = "Woodwork", line = "post", nameText = "小林！", seconds = 1.75 });
             writer.EnqueueEvidence(match, 3.2, "audible", new { cue = 3L, observed = variant != "silent", nameAt = variant == "silent" ? (double?)null : 3.15 });
             writer.EnqueueEvidence(match, 3.9, "body-audible", new { cue = 3L });
             writer.EnqueueEvidence(match, 3, "cue", new { cue = 3L, action = "开播", scene = "Woodwork",

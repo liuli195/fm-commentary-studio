@@ -378,6 +378,7 @@ internal sealed class MatchLogRuleRunner
     private readonly ILookup<PlaybackKey, MatchLogEntry> calloutChoices;
     private readonly ILookup<long?, MatchLogEntry> bodyStarts;
     private readonly ILookup<long?, MatchLogEntry> audible;
+    private readonly HashSet<long> conflictingNumbers;
     private readonly HashSet<long> usedEvidence = new();
     private (double? Second, Action Heard)? pendingBody;
     private RecordingCatalog recordings;
@@ -400,6 +401,8 @@ internal sealed class MatchLogRuleRunner
         failures = entries.Where(entry => entry.Kind == "device-failure").ToArray();
         calloutChoices = entries.Where(entry => entry.Kind == "callout").ToLookup(PlaybackKey.From);
         fixedAudio = entries.Where(entry => entry.Kind == "fixed-audio").ToLookup(PlaybackKey.From);
+        conflictingNumbers = entries.Where(e => e.Kind == "fixed-audio" && e.Data.Long("cue").HasValue)
+            .GroupBy(e => e.Data.Long("cue").Value).Where(g => g.Count() > 1).Select(g => g.Key).ToHashSet();
         audible = entries.Where(entry => entry.Kind == "audible").ToLookup(entry => entry.Data.Long("cue"));
         bodyStarts = entries.Where(entry => entry.Kind == "body-audible").ToLookup(entry => entry.Data.Long("cue"));
         if (failures.Length == 0 && entries.Any(entry => entry.Kind == "cue" &&
@@ -622,7 +625,9 @@ internal sealed class MatchLogRuleRunner
             }
         }
         var number = audio?.Data.Long("cue");
-        var name = audio?.Data.String("nameText");
+        var conflict = number.HasValue && conflictingNumbers.Contains(number.Value);
+        if (conflict) missing.Add($"事件 {key.Signal} 的播报编号对应多条录音，无法确认发声。");
+        var name = conflict ? null : audio?.Data.String("nameText");
         if (name != null && (number == null || choice?.Data.Bool("selected") == false ||
             audible[number].Any(e => e.Data.Bool("observed") == false) ||
             !audible[number].Any(e => e.Data.Bool("observed") == true && e.Data.Number("nameAt").HasValue)))
@@ -633,7 +638,7 @@ internal sealed class MatchLogRuleRunner
                 name = null;
         }
         var text = FixedPlayback.SpokenText(clip, name);
-        double? bodyStart = audio == null ? second : number != null && bodyStarts[number].FirstOrDefault() is { } start
+        double? bodyStart = audio == null ? second : !conflict && number != null && bodyStarts[number].FirstOrDefault() is { } start
             ? second + Math.Max(0, start.Second - audio.Second) : null;
         pendingBody = (bodyStart, () =>
         {
