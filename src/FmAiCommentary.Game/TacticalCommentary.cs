@@ -99,7 +99,7 @@ internal sealed class TacticalCommentary
                 if (signal.Index >= 0 && !observations.ContainsKey(key))
                 {
                     foreach (var stale in observations.Keys.Where(k => k.Index == signal.Index &&
-                        (NeedsRulingPlayers(k.Code) || NeedsRulingPlayers(signal.Code))).ToArray())
+                        (IsRuling(k.Code) || IsRuling(signal.Code))).ToArray())
                     {
                         observations.Remove(stale);
                         if (shotBoundaries.Remove(stale)) shotBoundaries.Add(key);
@@ -114,7 +114,7 @@ internal sealed class TacticalCommentary
                     continue;
                 }
                 var old = observations[key];
-                if (Rules.TryGetValue(signal.Code, out var updated) && updated.Source != "当前" ||
+                if (IsRuling(signal.Code) ||
                     old.Team == signal.Team && (old.IncomingPlayers.Length == 0 && old.PlayerId <= 0 && signal.PlayerId > 0 ||
                     signal.IncomingPlayers.Length > old.IncomingPlayers.Length))
                     observations[key] = signal;
@@ -173,7 +173,7 @@ internal sealed class TacticalCommentary
         _ => null,
     };
 
-    private readonly record struct Fact(string Source, string Role, string Action, string Result);
+    private readonly record struct Fact(string Source, string Role, string Action, string Result, bool OmitPlayer, bool Ruling);
     private static readonly Dictionary<string, Fact> Rules = LoadRules();
 
     private static Dictionary<string, Fact> LoadRules()
@@ -186,11 +186,13 @@ internal sealed class TacticalCommentary
             var row = line.Split('\t');
             if (row.Length != 9 || row[1] is not ("当前" or "判给" or "未知" or "犯规" or "纪律" or "回判" or "判点" or "罚球"))
                 throw new InvalidDataException($"比赛事实定义无效 {row[0]}");
-            rules.Add(row[0], new(row[1], NullIfEmpty(row[2]), NullIfEmpty(row[4]), NullIfEmpty(row[5])));
+            rules.Add(row[0], new(row[1], NullIfEmpty(row[2]), NullIfEmpty(row[4]), NullIfEmpty(row[5]), row[3] == "无", row[8] != "常规"));
         }
         return rules;
         static string NullIfEmpty(string value) => value.Length == 0 ? null : value;
     }
+
+    private static bool IsRuling(string code) => Rules.TryGetValue(code, out var rule) && rule.Ruling;
 
     internal static bool NeedsRulingPlayers(string code) =>
         Rules.TryGetValue(code, out var rule) && rule.Source is "犯规" or "回判" or "罚球" or "判点";
@@ -201,7 +203,8 @@ internal sealed class TacticalCommentary
         if (string.IsNullOrEmpty(code)) return default;
         if (Rules.TryGetValue(code, out var rule))
         {
-            if (signal.NativeSendingOff && rule.Role != "受罚方" && rule.Source != "判点") return Rules["@Red"];
+            if (signal.NativeSendingOff && rule.Ruling && !code.StartsWith("EventSecondYellowCard", StringComparison.Ordinal))
+                return Rules["@Red"];
             return rule;
         }
         if (MatchSignal.IsSave(code))
@@ -247,7 +250,8 @@ internal sealed class TacticalCommentary
         for (int i = 0; i < visible.Length; i++)
         {
             var item = visible[i];
-            if (!Rules.TryGetValue(item.Code, out var rule)) continue;
+            var rule = EventFacts(item);
+            if (rule.Source == null) continue;
             var anonymous = item with { PlayerId = 0, PlayerText = null };
             var ids = item.RulingPlayers;
             visible[i] = rule.Source switch
@@ -263,6 +267,7 @@ internal sealed class TacticalCommentary
                     anonymous with { Team = away.Side, PlayerId = away.Id },
                 "回判" => anonymous with { Team = null },
                 "犯规" or "罚球" when ids != null => anonymous with { PlayerId = ids.FirstOrDefault() },
+                _ when rule.OmitPlayer => anonymous,
                 _ => item,
             };
         }
@@ -278,7 +283,7 @@ internal sealed class TacticalCommentary
         {
             var item = visible[i];
             if (item.Index != visible[i - 1].Index + 1 || shotBoundaries.Contains((item.Index, item.Clock, item.Code)) ||
-                !Rules.TryGetValue(item.Code, out var rule)) break;
+                EventFacts(item) is not { Source: not null } rule) break;
             if (rule.Source == "纪律") continue;
             if (rule.Source == "犯规" && awarded == null && item.Team is "Home" or "Away" &&
                 item.RulingPlayers is { Length: >= 2 } ids && ids[0] > 0 && ids[1] > 0 && ids[0] != ids[1])
@@ -321,7 +326,7 @@ internal sealed class TacticalCommentary
 
     private static object DescribeObservation(MatchSignal signal, string home, string away, IReadOnlyList<MatchPlayer> players)
     {
-        var (_, role, action, result) = EventFacts(signal);
+        var (_, role, action, result, _, _) = EventFacts(signal);
         if (signal.Team is not ("Home" or "Away")) role = null;
         var knownName = !string.IsNullOrWhiteSpace(signal.PlayerText);
         return new
@@ -392,12 +397,13 @@ internal sealed class TacticalCommentary
 
     private MatchSignal? HighlightRuling(CommentaryCue cue, MatchSnapshot frame, IReadOnlyList<MatchPlayer> players)
     {
-        if (cue.Source == null || !Rules.TryGetValue(cue.Source, out var rule) || rule.Source == "当前") return null;
+        if (cue.Source == null || !IsRuling(cue.Source)) return null;
         var key = (cue.SignalIndex, cue.Clock, cue.Source);
         var recent = observations.Values.Concat(frame.Signals.Where(s => !observations.ContainsKey((s.Index, s.Clock, s.Code))));
         foreach (var item in ResolveRulings(recent.Where(s => s.Clock <= frame.Clock), players))
             if ((item.Index, item.Clock, item.Code) == key) return item;
-        return new MatchSignal(cue.SignalIndex, cue.Clock, cue.Source, team: null);
+        return Rules[cue.Source].Source == "当前" && !Rules[cue.Source].OmitPlayer
+            ? null : new MatchSignal(cue.SignalIndex, cue.Clock, cue.Source, team: null);
     }
 
     private MatchPlayer? HighlightPlayer(CommentaryCue cue, MatchSnapshot frame, IReadOnlyList<MatchPlayer> players)

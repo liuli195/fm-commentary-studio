@@ -298,6 +298,18 @@ internal static class TacticalCommentaryCheck
         await Write();
         if (writingFacts["本次确认镜头"]["球队"] != null || writingFacts["精彩画面观察"][40]["球队"] != null)
             throw new InvalidDataException("Corrections must invalidate the inferred beneficiary.");
+        data.Observe(new MatchSnapshot(1900, 0, 1, MatchMode.Highlights, new[] {
+            new MatchSignal(59, 1900, "EventVarResultRefIsGoal", team: "Away") }));
+        data.Observe(new MatchSnapshot(1900, 0, 1, MatchMode.Highlights, new[] {
+            new MatchSignal(59, 1900, "EventVarResultRefIsNotGoalOffside", team: "Away"),
+            new MatchSignal(60, 1900, "EventYellowCard", team: "Home", nativeSendingOff: true, playerId: 1),
+            new MatchSignal(61, 1900, "EventPlayerInjuredSentOff", team: "Away", nativeSendingOff: true, playerId: 2) }));
+        await Write();
+        var corrected = writingFacts["精彩画面观察"].AsArray();
+        if (corrected.Count(row => (int?)row["事件编号"] == 59) != 1 ||
+            (string)corrected[43]["结果"] != "越位，进球无效" || (string)corrected[44]["结果"] != "红牌" ||
+            (string)corrected[45]["球员"] != "杜罗")
+            throw new InvalidDataException("Only the corrected verdict and the confirmed dismissal may survive.");
         var conflicting = new MatchSnapshot(1900, 0, 1, MatchMode.Highlights, new[]
         {
             new MatchSignal(97, 1900, "EventShotHeader", team: "Home", playerId: 1),
