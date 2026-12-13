@@ -123,7 +123,10 @@ def audit(base, sources):
                                                   for code, group in catalog.items()])
     output("summary", "序号 录像 比分 事件数 复测不同条数 比分一致 原场末时刻 回放末时刻 原场末比分 原场条数 同时刻 同动作 有队 同队 有人 同人", summary)
     output("diff", "序号 录像 编号 项目 对照值 回放值", changes)
-    print(f"回放 {len(summary)}/{len(jobs)}，不同录像 {len(first)}，事件 {len(actions)}，判罚相关 {len(reviews)}")
+    try:
+        print(f"回放 {len(summary)}/{len(jobs)}，不同录像 {len(first)}，事件 {len(actions)}，判罚相关 {len(reviews)}")
+    except UnicodeEncodeError:
+        print(f"Replays {len(summary)}/{len(jobs)}, unique {len(first)}, events {len(actions)}, rulings {len(reviews)}")
     if not jobs or len(summary) != len(jobs) or any(len(line) <= 3 for line in summary):
         return False
     if any(line[4] or line[5] is False for line in summary):
