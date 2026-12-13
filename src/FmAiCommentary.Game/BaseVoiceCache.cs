@@ -26,6 +26,11 @@ internal readonly record struct BaseVoiceLine(CommentaryScene Scene, string Text
     VoiceDelivery Delivery = default)
 {
     internal const string CommentaryBackground = "你是足球解说员，请保持激情和快速的解说风格。";
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string OriginalText { get; init; } = null;
+    // Set only on the transient copy sent to the synthesizer, never on a library draft.
+    internal PromptSettings SpeechSettings { get; init; } = null;
+    internal Guid? WritingRequest { get; init; } = null;
     internal static bool IsLegacyPosition(string position) => position != null &&
         (position.StartsWith("names/", StringComparison.OrdinalIgnoreCase) ||
          position.StartsWith("named-fragments/", StringComparison.OrdinalIgnoreCase) ||
@@ -120,28 +125,45 @@ internal sealed class BaseVoiceRun : IDisposable
 }
 
 internal readonly record struct BaseVoiceProgress(int Ready, int Total, VoiceServiceFailure? Failure = null, int Generated = 0);
-internal sealed record PreparedAdaptiveAudio(BaseVoiceLine Line, byte[] Bytes, WavePcm Audio);
+internal sealed record RecordedPrompt(string Version, string Instruction, VoiceDelivery Delivery,
+    Guid? Request = null, Guid? WritingRequest = null);
+internal sealed record PreparedAdaptiveAudio(BaseVoiceLine Line, byte[] Bytes, WavePcm Audio, RecordedPrompt Prompt = null);
 
 internal sealed class BaseVoiceCache
 {
     private const string AdaptiveSuffix = ".adaptive.json";
+    private const string PromptSuffix = ".prompt.json";
     private static readonly Regex AdaptiveTemporary = new(
         @"\A[a-z0-9]+-[0-9a-f]{64}\.wav\.adaptive-(?<owner>[0-9]+)-[0-9a-f]{32}\.tmp(?:\.json)?\z",
         RegexOptions.CultureInvariant);
     private const int MaxAttempts = 3;
     private static readonly JsonSerializerOptions DeliveryFormat = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
     private readonly string root;
+    private readonly PromptSettingsFile prompts;
+    private readonly Action<string> reportWriting;
     private readonly TimeSpan retryDelay;
     private readonly SemaphoreSlim prepareGate = new(1);
+    private readonly SemaphoreSlim calloutGate = new(1);
     private readonly Func<byte[], BaseVoiceLine, CancellationToken, Task> verifyTranscript;
     private long generalCapacity = PluginConfiguration.DefaultVoiceLibraryCapacityMb * 1_000_000L;
 
     internal BaseVoiceCache(string root, TimeSpan? retryDelay = null,
-        Func<byte[], BaseVoiceLine, CancellationToken, Task> verifyTranscript = null)
+        Func<byte[], BaseVoiceLine, CancellationToken, Task> verifyTranscript = null, PromptSettingsFile prompts = null,
+        Action<string> reportWriting = null)
     {
+        this.reportWriting = reportWriting;
+        this.prompts = prompts;
         this.root = root;
         this.retryDelay = retryDelay ?? TimeSpan.FromSeconds(1);
         this.verifyTranscript = verifyTranscript;
+    }
+
+    internal void ReportDuplicate(BaseVoiceLine line, string reason)
+    {
+        if (MatchDiagnostics.Current is { } job)
+            job.Writing(new { request = line.WritingRequest, line.Position, stage = "重复", reason });
+        else
+            reportWriting?.Invoke($"写词诊断：请求 {line.WritingRequest}，位置 {line.Position}，重复，{reason}");
     }
 
     internal void SetGeneralCapacity(long bytes) => Interlocked.Exchange(ref generalCapacity, bytes);
@@ -247,7 +269,7 @@ internal sealed class BaseVoiceCache
             var line = new BaseVoiceLine(slot.Scene, "", slot.Position);
             var path = Path.Combine(directory, slot.LegacyFile);
             if (Read(path) is { } audio)
-                add(line, FromFile(path, audio, ""));
+                add(line, FromFile(path, audio, line));
         }
     }
 
@@ -284,12 +306,58 @@ internal sealed class BaseVoiceCache
         return positions;
     }
 
+    internal async Task<Recording> PrepareCallout(string signature, MatchPlayer player, Guid career,
+        Func<BaseVoiceLine, CancellationToken, Task<byte[]>> synthesize, CancellationToken token)
+    {
+        var directory = VoiceDirectory("player-callout\n" + signature);
+        var text = player.Name.TrimEnd('！', '!') + "！";
+        string FileFor(PromptSettings.CalloutSettings options)
+        {
+            var id = Hash(JsonSerializer.Serialize(new { player.Id, Save = player.KnownRealPlayer ? (Guid?)null : career,
+                text, signature, options.提示词, options.语速, options.音量 }));
+            return Path.Combine(directory, "player-" + id + ".wav");
+        }
+
+        token.ThrowIfCancellationRequested();
+        var existing = FileFor((prompts?.Read() ?? PromptSettings.Defaults).球员点名);
+        if (Read(existing) is { } ready) return new Recording(Path.GetFileName(existing), ready, text: text) { Prompt = ReadPrompt(existing) };
+        // Only missing clips queue for synthesis. Recheck both the settings and the cache after waiting.
+        await calloutGate.WaitAsync(token).ConfigureAwait(false);
+        try
+        {
+            var settings = prompts?.Read() ?? PromptSettings.Defaults;
+            var name = settings.球员点名;
+            var delivery = new VoiceDelivery(name.语速, name.音量);
+            var path = FileFor(name);
+            if (Read(path) is { } cached) return new Recording(Path.GetFileName(path), cached, text: text) { Prompt = ReadPrompt(path) };
+            EnsureGeneralCapacity(path, 46);
+            var line = new BaseVoiceLine(default, text, "player-callout", name.提示词, delivery) { SpeechSettings = settings };
+            var bytes = await SynthesizeWithRetry(line, synthesize, token).ConfigureAwait(false);
+            var audio = await CheckGenerated(bytes, line, token).ConfigureAwait(false);
+            var prepared = new PreparedAdaptiveAudio(line, bytes, audio,
+                new RecordedPrompt(settings.Version, name.提示词, delivery, MatchDiagnostics.Current?.LastRequest));
+            await prepareGate.WaitAsync(token).ConfigureAwait(false);
+            try
+            {
+                EnsureGeneralCapacity(path, bytes.LongLength);
+                Directory.CreateDirectory(directory);
+                await StoreStarter(path, prepared, token).ConfigureAwait(false);
+                return new Recording(Path.GetFileName(path), audio, text: text) { Prompt = prepared.Prompt };
+            }
+            finally { prepareGate.Release(); }
+        }
+        finally { calloutGate.Release(); }
+    }
+
     internal async Task<PreparedAdaptiveAudio> PrepareAdaptiveAudio(BaseVoiceLine line,
         Func<BaseVoiceLine, CancellationToken, Task<byte[]>> synthesize, CancellationToken cancellation)
     {
-        var bytes = await SynthesizeWithRetry(line, synthesize, cancellation).ConfigureAwait(false);
+        var settings = prompts?.Read();
+        var bytes = await SynthesizeWithRetry(line with { SpeechSettings = settings }, synthesize, cancellation).ConfigureAwait(false);
         var audio = await CheckGenerated(bytes, line, cancellation).ConfigureAwait(false);
-        return new PreparedAdaptiveAudio(line, bytes, audio);
+        return new PreparedAdaptiveAudio(line, bytes, audio, settings == null ? null :
+            new RecordedPrompt(settings.Version, settings.SpeechInstruction(line.Direction), line.Delivery,
+                MatchDiagnostics.Current?.LastRequest, line.WritingRequest));
     }
 
     internal Recording TryCommitAdaptive(string voiceSignature, PreparedAdaptiveAudio prepared, string retired,
@@ -305,7 +373,10 @@ internal sealed class BaseVoiceCache
             var oldPath = FindRetirableAdaptive(voiceSignature, line.Position, retired);
             var replace = File.Exists(path);
             if (replace && (!repairInvalid || Read(path) != null || !CanRemoveAdaptive(path)))
+            {
+                ReportDuplicate(line, "发布时通用录音文件已存在");
                 throw new InvalidDataException("通用录音文件已存在。");
+            }
             EnsureGeneralCapacity(replace ? path : oldPath, prepared.Bytes.LongLength);
             Directory.CreateDirectory(directory);
             var index = path + AdaptiveSuffix;
@@ -314,6 +385,7 @@ internal sealed class BaseVoiceCache
             var previousIndex = prior.Path != null ? File.ReadAllBytes(index) : null;
             var temporary = path + ".adaptive-" + Environment.ProcessId + "-" + Guid.NewGuid().ToString("N") + ".tmp";
             var indexed = false;
+            var promptInstalled = false;
             var installed = false;
             try
             {
@@ -352,6 +424,19 @@ internal sealed class BaseVoiceCache
                     indexed = true;
                 }
                 finally { TryDelete(pendingIndex); }
+                // Keep unbounded prompt text out of the size-limited recording index.
+                if (prepared.Prompt != null)
+                {
+                    var pendingPrompt = temporary + ".json";
+                    try
+                    {
+                        using (var file = new FileStream(pendingPrompt, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                            JsonSerializer.Serialize(file, prepared.Prompt);
+                        File.Move(pendingPrompt, path + PromptSuffix, overwrite: true);
+                        promptInstalled = true;
+                    }
+                    finally { TryDelete(pendingPrompt); }
+                }
                 File.Move(temporary, path, overwrite: replace);
                 installed = true;
                 if (oldPath != null)
@@ -361,6 +446,8 @@ internal sealed class BaseVoiceCache
             {
                 if (installed)
                     TryDelete(path);
+                if (promptInstalled)
+                    TryDelete(path + PromptSuffix);
                 if (indexed)
                 {
                     if (previousIndex == null) TryDelete(index);
@@ -370,9 +457,12 @@ internal sealed class BaseVoiceCache
             }
             finally { TryDelete(temporary); }
             if (oldPath != null)
+            {
                 TryDelete(oldPath + AdaptiveSuffix);
+                TryDelete(oldPath + PromptSuffix);
+            }
             return new Recording(Path.GetFileName(path), prepared.Audio, adaptive: true,
-                supersededStarter: supersededStarter, text: prepared.Line.Text);
+                supersededStarter: supersededStarter, text: prepared.Line.Text, originalText: prepared.Line.OriginalText) { Prompt = prepared.Prompt };
         }
         finally
         {
@@ -538,6 +628,7 @@ internal sealed class BaseVoiceCache
                     // A shutdown can leave both files. Keep the replacement only if it passes audio checks.
                     File.Delete(discard);
                     TryDelete(discard + AdaptiveSuffix);
+                    TryDelete(discard + PromptSuffix);
                     removed.Add(discard);
                 }
                 catch (Exception error) when (error is IOException or UnauthorizedAccessException)
@@ -547,7 +638,8 @@ internal sealed class BaseVoiceCache
             }
             return decoded.Where(item => item.Audio != null && !removed.Contains(item.Index.Path)).Select(item => (item.Index.Line,
                 new Recording(Path.GetFileName(item.Index.Path), item.Audio, adaptive: true,
-                    supersededStarter: item.Index.SupersededStarter, text: item.Index.Line.Text))).ToArray();
+                    supersededStarter: item.Index.SupersededStarter, text: item.Index.Line.Text,
+                    originalText: item.Index.Line.OriginalText) { Prompt = ReadPrompt(item.Index.Path) })).ToArray();
         }
         finally
         {
@@ -615,7 +707,8 @@ internal sealed class BaseVoiceCache
                     continue;
                 using var metadata = JsonDocument.Parse(input);
                 var line = metadata.RootElement.Deserialize<BaseVoiceLine>();
-                if (string.IsNullOrWhiteSpace(line.Text) || string.IsNullOrWhiteSpace(line.Direction) ||
+                if (string.IsNullOrWhiteSpace(line.Text) || line.Text.Contains('{') || line.Text.Contains('}') ||
+                    string.IsNullOrWhiteSpace(line.Direction) ||
                     string.IsNullOrWhiteSpace(line.Position) || BaseVoiceLine.IsLegacyPosition(line.Position) || !line.Delivery.IsValid ||
                     !Enum.IsDefined(typeof(CommentaryScene), line.Scene))
                     continue;
@@ -650,7 +743,7 @@ internal sealed class BaseVoiceCache
     private Recording ReadExisting(string directory, BaseVoiceLine line)
     {
         var path = LinePath(directory, line);
-        return Read(path) is { } audio ? FromFile(path, audio, line.Text) : null;
+        return Read(path) is { } audio ? FromFile(path, audio, line) : null;
     }
 
     internal string RebuildStarterFileName(string signature, BaseVoiceLine line) =>
@@ -669,7 +762,7 @@ internal sealed class BaseVoiceCache
         {
             EnsureGeneralCapacity(path, prepared.Bytes.LongLength);
             Directory.CreateDirectory(directory);
-            await Store(path, prepared.Bytes, token).ConfigureAwait(false);
+            await StoreStarter(path, prepared, token).ConfigureAwait(false);
             return Path.GetFileName(path);
         }
         finally
@@ -721,12 +814,11 @@ internal sealed class BaseVoiceCache
             try
             {
                 EnsureGeneralCapacity(Path.GetFullPath(item.Path), 46);
-                var bytes = await SynthesizeWithRetry(item.Line, synthesize, cancellation).ConfigureAwait(false);
-                var audio = await CheckGenerated(bytes, item.Line, cancellation).ConfigureAwait(false);
-                EnsureGeneralCapacity(Path.GetFullPath(item.Path), bytes.LongLength);
+                var prepared = await PrepareAdaptiveAudio(item.Line, synthesize, cancellation).ConfigureAwait(false);
+                EnsureGeneralCapacity(Path.GetFullPath(item.Path), prepared.Bytes.LongLength);
                 Directory.CreateDirectory(directory);
-                await Store(item.Path, bytes, cancellation).ConfigureAwait(false);
-                publish?.Invoke(item.Line, FromFile(item.Path, audio, item.Line.Text));
+                await StoreStarter(item.Path, prepared, cancellation).ConfigureAwait(false);
+                publish?.Invoke(item.Line, FromFile(item.Path, prepared.Audio, item.Line));
             }
             catch (VoiceServiceException failure) when (failure.Failure == VoiceServiceFailure.InvalidAudio)
             {
@@ -772,8 +864,33 @@ internal sealed class BaseVoiceCache
         }
     }
 
-    private Recording FromFile(string path, WavePcm audio, string text) =>
-        new(Path.GetFileName(path), audio, text: text);
+    private static RecordedPrompt ReadPrompt(string path)
+    {
+        try
+        {
+            return File.Exists(path + PromptSuffix)
+                ? JsonSerializer.Deserialize<RecordedPrompt>(File.ReadAllBytes(path + PromptSuffix)) : null;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException) { return null; }
+    }
+
+    private Recording FromFile(string path, WavePcm audio, BaseVoiceLine line) =>
+        new(Path.GetFileName(path), audio, text: line.Text, originalText: line.OriginalText) { Prompt = ReadPrompt(path) };
+
+    private async Task StoreStarter(string path, PreparedAdaptiveAudio prepared, CancellationToken cancellation)
+    {
+        if (prepared.Prompt != null)
+            await Store(path + PromptSuffix, JsonSerializer.SerializeToUtf8Bytes(prepared.Prompt), cancellation).ConfigureAwait(false);
+        try
+        {
+            await Store(path, prepared.Bytes, cancellation).ConfigureAwait(false);
+        }
+        catch
+        {
+            if (prepared.Prompt != null) TryDelete(path + PromptSuffix);
+            throw;
+        }
+    }
 
     private async Task Store(string path, byte[] bytes, CancellationToken cancellation)
     {
@@ -841,6 +958,7 @@ internal sealed class BaseVoiceCache
 
     private static string LinePath(string directory, BaseVoiceLine line)
     {
+        // Keep the original lookup key across prompt edits. Only the recording metadata describes the actual request.
         var input = line.Position == null ? line.Text : line.Position + "\n" + line.Text;
         if (!string.IsNullOrEmpty(line.Direction) || line.Delivery != default)
             input += "\n" + BaseVoiceLine.CommentaryBackground + "\n" + line.Direction + "\n" +

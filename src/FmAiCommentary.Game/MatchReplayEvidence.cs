@@ -13,6 +13,14 @@ internal static class ReplayRecordingIdentity
     internal static string SpeechKey(string key) => key?.StartsWith("file:", StringComparison.Ordinal) == true
         ? "file:" + For(key["file:".Length..]) : key;
 
+    internal static RepetitionState History(RepetitionState history) => history with
+    {
+        Matches = Array.ConvertAll(history.Matches, items => Array.ConvertAll(items, Play)),
+        Totals = history.Totals?.Select(total => total with { Play = Play(total.Play) }).ToArray(),
+        RotationMatches = new(),
+        PendingDemand = null,
+    };
+
     internal static RepetitionPlay Play(RepetitionPlay play) => play with
     {
         Statement = play.Position == "live/tactics" ? play.Statement : For(play.Statement),
@@ -21,7 +29,7 @@ internal static class ReplayRecordingIdentity
 }
 
 internal sealed record RecordingReplayClip(string Position, string Name, string Text, bool Adaptive,
-    string SupersededStarter, double Seconds, string ComparisonKey);
+    string SupersededStarter, double Seconds, string ComparisonKey, string OriginalText = null);
 internal sealed record RecordingReplayInventory(bool ShareStarterRecordings, RecordingReplayClip[] Clips,
     string[] Recent, System.Collections.Generic.Dictionary<string, string[]> PositionHistory,
     string[] RecentComparisonKeys, System.Collections.Generic.Dictionary<string, string[]> PositionComparisonKeys,
@@ -29,15 +37,15 @@ internal sealed record RecordingReplayInventory(bool ShareStarterRecordings, Rec
 
 internal sealed record MatchReplaySignal(int Index, int Clock, string Code, string DisplayText, string Team,
     bool NativePenaltyContext, bool NativeSendingOff, bool NativeFreeKickTaken, bool NativeCornerTaken,
-    bool NativeAnyGoal, string PlayerText, int PlayerId, MatchPlayer[] IncomingPlayers)
+    bool NativeAnyGoal, string PlayerText, int PlayerId, MatchPlayer[] IncomingPlayers, int[] RulingPlayers = null)
 {
     internal static MatchReplaySignal From(MatchSignal signal) => new(signal.Index, signal.Clock, signal.Code,
         signal.DisplayText, signal.Team, signal.NativePenaltyContext, signal.NativeSendingOff,
         signal.NativeFreeKickTaken, signal.NativeCornerTaken, signal.NativeAnyGoal, signal.PlayerText,
-        signal.PlayerId, signal.IncomingPlayers);
+        signal.PlayerId, signal.IncomingPlayers, signal.RulingPlayers);
 
     internal MatchSignal ToSignal() => new(Index, Clock, Code, DisplayText, Team, NativePenaltyContext,
-        NativeSendingOff, NativeFreeKickTaken, NativeCornerTaken, NativeAnyGoal, PlayerText, IncomingPlayers, PlayerId);
+        NativeSendingOff, NativeFreeKickTaken, NativeCornerTaken, NativeAnyGoal, PlayerText, IncomingPlayers, PlayerId) { RulingPlayers = RulingPlayers };
 }
 
 internal sealed record MatchReplayRules(string Plugin, double RoutineCommentaryIntervalSeconds,

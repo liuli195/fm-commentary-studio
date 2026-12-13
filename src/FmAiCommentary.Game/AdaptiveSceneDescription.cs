@@ -7,12 +7,17 @@ internal static class AdaptiveSceneDescription
 {
     internal static string Describe(CommentaryScene scene, string position)
     {
+        scene = PoolScene(scene, position);
+        return DescribePosition(position) ?? DescribeVariant(scene, position) ?? DescribeScene(scene);
+    }
+
+    internal static CommentaryScene PoolScene(CommentaryScene scene, string position)
+    {
         // A shared pool describes what every event using its recording can safely say.
         if (Enum.TryParse<CommentaryScene>(position, ignoreCase: true, out var pool) &&
             string.Equals(position, RecordingCatalog.DefaultPosition(pool), StringComparison.OrdinalIgnoreCase))
-            scene = pool;
-
-        return DescribePosition(position) ?? DescribeVariant(scene, position) ?? DescribeScene(scene);
+            return pool;
+        return position == RecordingCatalog.GeneralSavePosition ? ShotSaved : scene;
     }
 
     internal static bool HasDedicatedFacts(CommentaryScene scene, string position)
@@ -124,7 +129,7 @@ internal static class AdaptiveSceneDescription
     {
         "shootoutfirstadvantage/result-scored" => "这一脚罚进，主罚的一方第一次领先。",
         "shootoutlevel/result-scored" => "这一脚罚进，点球大战再次打平。",
-        "shootoutfirstmiss/result-saved" => "门将扑出这一脚，点球大战出现第一次罚失。",
+        PenaltyShootout.LegacyFirstSave or PenaltyShootout.FirstSave => "门将扑出这一脚，点球大战出现第一次罚失。",
         "shootoutreprieve/result-missed" => "这一脚罚丢了，主罚一方没能终结比赛，对手仍有机会。",
         "shootoutreprieve/result-saved" => "门将扑出了可能决定胜负的一脚，点球大战还要继续。",
         "shootoutmatchpoint/result-scored" => "这一脚已经罚进，下一位主罚的一方如果罚进，就能赢下点球大战。",

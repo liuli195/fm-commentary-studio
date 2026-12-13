@@ -12,7 +12,7 @@ using System.Threading.Tasks;
 
 namespace FmAiCommentary;
 
-internal enum SpeechPurpose { Recording, Starter, Adaptive, Streaming, ConnectionTest }
+internal enum SpeechPurpose { Recording, Starter, Adaptive, Streaming, ConnectionTest, PlayerName }
 
 internal readonly record struct SpeechRequestUsage(Guid RequestId, SpeechPurpose Purpose, int Characters, string Result = null,
     string Diagnostic = null, string Model = null, Guid? MatchId = null, int? ResponseStatus = null);
@@ -28,10 +28,12 @@ internal sealed class DoubaoSpeechClient
     private readonly Action<SpeechRequestUsage> reportUsage;
 
     private readonly Func<SpeechRequestUsage, Action> prepareUsage;
+    private readonly PromptSettingsFile prompts;
 
     internal DoubaoSpeechClient(HttpClient http, Action<SpeechRequestUsage> reportUsage = null,
-        Func<SpeechRequestUsage, Action> prepareUsage = null)
+        Func<SpeechRequestUsage, Action> prepareUsage = null, PromptSettingsFile prompts = null)
     {
+        this.prompts = prompts;
         this.http = http;
         this.reportUsage = reportUsage;
         this.prepareUsage = prepareUsage;
@@ -39,12 +41,13 @@ internal sealed class DoubaoSpeechClient
 
     internal Task<byte[]> SynthesizeAsync(ModelChoice profile, BaseVoiceLine line, CancellationToken cancellation,
         SpeechPurpose purpose = SpeechPurpose.Recording, Guid? matchId = null) =>
-        SynthesizeAsync(profile, line.Text, cancellation, line.Direction, line.Delivery, purpose: purpose, matchId: matchId);
+        SynthesizeAsync(profile, line.Text, cancellation, line.Direction, line.Delivery, purpose: purpose, matchId: matchId,
+            settings: line.SpeechSettings);
 
     internal async Task<byte[]> SynthesizeAsync(ModelChoice profile, string text, CancellationToken cancellation,
         string direction = "", VoiceDelivery delivery = default,
         Action<byte[]> audioChunk = null, SpeechPurpose purpose = SpeechPurpose.Recording, Func<int, bool> allowDispatch = null,
-        Action<SpeechRequestUsage> onDispatch = null, Action<int> onUndispatched = null, Guid? matchId = null)
+        Action<SpeechRequestUsage> onDispatch = null, Action<int> onUndispatched = null, Guid? matchId = null, PromptSettings settings = null)
     {
         if (profile.Provider != Provider || profile.Model != Model || !delivery.IsValid ||
             !Regex.IsMatch(profile.Voice, @"\A[A-Za-z0-9_-]+\z") || string.IsNullOrWhiteSpace(text))
@@ -62,6 +65,12 @@ internal sealed class DoubaoSpeechClient
             throw new VoiceServiceException(VoiceServiceFailure.InvalidCredentials);
         }
         var requestId = Guid.NewGuid();
+        var name = purpose == SpeechPurpose.PlayerName;
+        if ((name || !string.IsNullOrWhiteSpace(direction)) && prompts != null)
+            settings = prompts.ForTask((name ? "球员点名 " : "普通解说配音 ") + requestId, settings);
+        settings ??= PromptSettings.Defaults;
+        var instruction = name ? settings.球员点名.提示词 : settings.SpeechInstruction(direction);
+        if (name) delivery = new VoiceDelivery(settings.球员点名.语速, settings.球员点名.音量);
         request.Headers.Add("X-Request-Id", requestId.ToString());
         request.Content = new StringContent(JsonSerializer.Serialize(new
         {
@@ -73,9 +82,7 @@ internal sealed class DoubaoSpeechClient
             {
                 speed = delivery.Speed,
                 volume = delivery.Volume,
-                instructions = string.IsNullOrWhiteSpace(direction)
-                    ? Array.Empty<string>()
-                    : new[] { BaseVoiceLine.CommentaryBackground + " " + direction },
+                instructions = instruction == null ? Array.Empty<string>() : new[] { instruction },
             },
             enable_subtitle = false,
         }, RequestFormat), Encoding.UTF8, "application/json");
@@ -86,6 +93,7 @@ internal sealed class DoubaoSpeechClient
         if (allowDispatch != null && !allowDispatch(usage.Characters))
             throw new OperationCanceledException("本场流式配音额度不足。");
         var dispatched = false;
+        using var pendingResult = MatchDiagnostics.Current?.TrackRequest();
         var result = "异常中止";
         string diagnostic = null;
         int? responseStatus = null;
@@ -97,6 +105,14 @@ internal sealed class DoubaoSpeechClient
                 ? HttpCompletionOption.ResponseHeadersRead : HttpCompletionOption.ResponseContentRead, cancellation);
             dispatched = true;
             recordDispatch?.Invoke();
+            if (MatchDiagnostics.Current is { } job)
+            {
+                job.Settings = settings.Version;
+                job.Request(requestId, job.SpeechOwner ?? matchId, usage.Purpose.ToString(), Model,
+                    instruction == null ? Array.Empty<string>() : new[] { instruction },
+                    new { profile.Voice, delivery.Speed, delivery.Volume, language = "zh", format = "pcm", sampleRate = SampleRate, subtitle = false },
+                    usage.Characters, text);
+            }
             onDispatch?.Invoke(usage);
             reportUsage?.Invoke(usage);
             using var response = await pending.ConfigureAwait(false);
@@ -151,6 +167,7 @@ internal sealed class DoubaoSpeechClient
                 if (diagnostic == null && responseStatus.HasValue && result is not ("已收到完整音频" or "已取消"))
                     diagnostic = $"状态 {responseStatus}" + responseLog;
                 reportUsage?.Invoke(usage with { Result = result, Diagnostic = diagnostic, ResponseStatus = responseStatus });
+                MatchDiagnostics.Current?.Result(requestId, result);
             }
         }
     }

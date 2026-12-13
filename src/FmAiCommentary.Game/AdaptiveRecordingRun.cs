@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Net.Http;
-using System.Text.Json;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -25,7 +24,10 @@ internal static class AdaptiveRecordingRun
             throw new InvalidDataException("补录台词与缺音位置不匹配。");
         var normalized = Normalize(line.Text);
         if (known.Any(statement => Normalize(statement) == normalized))
+        {
+            cache.ReportDuplicate(line, "与已有录音重复");
             throw new InvalidDataException("写词结果与已有录音重复。");
+        }
         return line;
     }
 
@@ -39,17 +41,45 @@ internal static class AdaptiveRecordingRun
         value.Normalize(NormalizationForm.FormKC).Split((char[])null, StringSplitOptions.RemoveEmptyEntries));
 }
 
+internal sealed class AdaptiveStatus
+{
+    internal bool Paused { get; private set; }
+    internal string Message { get; private set; }
+
+    internal void Pause(string reason, Action<string> record = null)
+    {
+        Update($"已暂停通用补录。{reason}已有录音继续使用。", record);
+        Paused = true;
+    }
+
+    internal void Update(string message, Action<string> record = null)
+    {
+        if (Paused || Message == message) return;
+        Message = message;
+        if (message != null) record?.Invoke(message);
+    }
+
+    internal void Reset()
+    {
+        Paused = false;
+        Message = null;
+    }
+}
+
 internal sealed class AdaptiveRetry
 {
+    internal const int DelaySeconds = 30;
     private const int Limit = 3;
     private int failures;
     private float nextAttempt;
 
     internal bool HasFailures => failures > 0;
+    internal int Attempt => failures + 1;
     internal bool MayAttempt(float now) => failures < Limit && now >= nextAttempt;
 
     internal static string PauseReason(Exception failure) => failure switch
     {
+        InvalidDataException when failure.Data["writingConfiguration"] is true => "请检查写词配置。",
         VoiceServiceException { Failure: VoiceServiceFailure.NoBalance } => "配音服务额度不足。",
         VoiceServiceException { Failure: VoiceServiceFailure.InvalidCredentials } => "请检查配音密钥。",
         VoiceServiceException { Failure: VoiceServiceFailure.InvalidRequest } => "请检查配音配置。",
@@ -57,13 +87,12 @@ internal sealed class AdaptiveRetry
         TextModelRejection model when (int?)model.StatusCode is 400 or 401 or 402 or 403 or 404 or 422 => model.Message,
         HttpRequestException { StatusCode: { } status } when (int)status is 400 or 401 or 402 or 403 or 404 or 422 =>
             $"写词接口拒绝请求（状态码 {(int)status}）。请检查模型设置和额度。",
-        InvalidDataException or JsonException => "写词服务未返回可用台词。",
         _ => null,
     };
 
     internal bool Failed(float now)
     {
-        nextAttempt = now + 30;
+        nextAttempt = now + DelaySeconds;
         return ++failures >= Limit;
     }
 
@@ -79,6 +108,46 @@ internal readonly record struct AdaptiveBatchTarget(CommentaryScene Scene, strin
 {
     internal static AdaptiveBatchTarget From(RepetitionPlanItem item) =>
         new(item.Scene, item.Position, item.Rotation, item.Retired, item.SupersededStarter);
+}
+
+internal readonly record struct AdaptiveDraftTask(string Voice, AdaptiveBatchTarget Target, bool Repeat, CalloutRole? Callout = null)
+{
+    internal static AdaptiveDraftTask Missing(MissingRecording item) =>
+        new(item.VoiceKey, new(item.Scene, item.Position, false, null, null), false, item.Callout);
+}
+
+internal sealed class AdaptiveDraftRetries
+{
+    private readonly Dictionary<AdaptiveDraftTask, AdaptiveRetry> pending = new();
+    internal bool Allows(AdaptiveDraftTask task, float now) => !pending.TryGetValue(task, out var retry) || retry.MayAttempt(now);
+    internal int Attempt(AdaptiveDraftTask task) => pending.GetValueOrDefault(task)?.Attempt ?? 1;
+    internal void Reset() => pending.Clear();
+
+    internal void Result(AdaptiveDraftTask task, float now, int accepted, int requested,
+        MatchDiagnostics trace = null, Guid? request = null, Action<string> record = null)
+    {
+        var attempt = Attempt(task);
+        string stage;
+        if (accepted == requested)
+        {
+            pending.Remove(task);
+            stage = attempt > 1 ? "恢复成功" : "成功";
+        }
+        else
+        {
+            if (!pending.TryGetValue(task, out var retry)) pending.Add(task, retry = new AdaptiveRetry());
+            stage = retry.Failed(now) ? "失败，停止" : $"失败，等待{AdaptiveRetry.DelaySeconds}秒";
+        }
+        var purpose = task.Target.Rotation ? "换新" : task.Repeat ? "补足" : task.Callout.HasValue ? "点名补录" : "缺音补录";
+        if (attempt > 1) stage = "重试" + stage;
+        var position = task.Target.Position;
+        var reason = $"可用 {accepted}/{requested} 条";
+        if (trace != null)
+            trace.Add(now, "writing-draft", new { request, position, task = purpose, attempt, stage, reason,
+                voice = task.Voice, retired = ReplayRecordingIdentity.For(task.Target.Retired) });
+        else
+            record?.Invoke($"写词诊断：请求 {request}，位置 {position}，{purpose}第 {attempt} 次，{stage}，{reason}");
+    }
 }
 
 internal sealed class AdaptiveBatchDrafts
@@ -116,13 +185,22 @@ internal sealed class AdaptiveBatchDrafts
             drafts.Remove(target);
     }
 
-    internal (AdaptiveBatchTarget Target, int Count)[] Plan(IEnumerable<RepetitionPlanItem> items)
+    internal void Accept(string voice, AdaptiveBatchTarget target, int count, BaseVoiceLine[] lines,
+        AdaptiveDraftRetries retries, float now, MatchDiagnostics trace = null, Guid? request = null, Action<string> record = null)
+    {
+        Add(target, lines);
+        retries.Result(new(voice, target, true), now, lines.Length, count, trace, request, record);
+    }
+
+    internal (AdaptiveBatchTarget Target, int Count)[] Plan(IEnumerable<RepetitionPlanItem> items,
+        AdaptiveDraftRetries retries = null, string voice = null, float now = 0)
     {
         var result = new List<(AdaptiveBatchTarget, int)>();
         var remaining = AdaptiveLineWriter.BackgroundLinesPerRequest;
         foreach (var item in items)
         {
             var target = AdaptiveBatchTarget.From(item);
+            if (retries?.Allows(new(voice, target, true), now) == false) continue;
             var ready = drafts.TryGetValue(target, out var queue) ? queue.Count : 0;
             var count = Math.Min(remaining, item.Remaining - ready);
             if (count <= 0)

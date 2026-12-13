@@ -10,12 +10,13 @@ public sealed partial class MatchPlaybackProbe
     private readonly Dictionary<RecordingCatalog, int> evidenceCatalogs = new();
     private PluginConfiguration evidenceConfiguration;
     private bool evidenceMatchStarted;
+    private MatchDiagnostics diagnostics;
     private bool evidenceSawOpening;
     private bool evidenceAtFullTime;
     private MatchLogContinuity evidenceContinuity = new();
     private bool evidenceMatchSealed;
     private readonly Queue<(Guid Match, float Second, string IncompleteReason)> matchesToFinish = new();
-    private (Guid Match, long Generation, int Window)? selectionHistoryRecorded;
+    private (Guid Match, long Generation, int Window, double Share)? selectionHistoryRecorded;
     private int? audibleSample;
     private double? audioBeforeSound;
     private (int? Start, int? End, int? EndClock, string Mode, int? ReplayClock)? previousHighlightEvidence;
@@ -72,10 +73,11 @@ public sealed partial class MatchPlaybackProbe
     private void RecordCueEvidence(CommentaryCue cue, double now, string action, string detail, RecordingSelection recording = null,
         CommentaryCue replacement = null, bool? counted = null, bool? naturalEnd = null)
     {
+        var current = ReferenceEquals(playbackTimeline.Current, cue) ? playingFixed : null;
         playbackTimeline.RecordCueEvidence(playbackLog, cue, now, action, detail, recording, replacement,
             cue.Recordings != null && evidenceCatalogs.TryGetValue(cue.Recordings, out var catalogId) ? catalogId : null,
-            recording is { Clip.Audio: { } audio } ? (double)audio.Samples.Length / audio.Channels / audio.SampleRate : null,
-            action == "结束" && speaker != null && speaker.isPlaying ? speaker.timeSamples : null, counted, naturalEnd);
+            current?.Seconds ?? recording?.Clip.Seconds,
+            action == "结束" && speaker != null && speaker.isPlaying ? speaker.timeSamples : null, counted, naturalEnd, current?.Text);
     }
 
     [HideFromIl2Cpp]
@@ -92,6 +94,8 @@ public sealed partial class MatchPlaybackProbe
         RecordCueEvidence(cue, now, "结束", outcome, naturalEnd: natural || outcome == "播完");
         playbackLog.EnqueueMatchText(cue.DiagnosticMatch ?? playbackTimeline.Match,
             playbackTimeline.End(now, DateTimeOffset.UtcNow, outcome));
+        playingFixed = null;
+        onBodyHeard = null;
         audibleSample = null;
         audioBeforeSound = null;
     }
@@ -102,9 +106,26 @@ public sealed partial class MatchPlaybackProbe
         if (liveSpeech is { Cue.IsPrematch: true, Started: true, Audible: false } intro &&
             speaker != null && speaker.isPlaying && intro.ObserveFirstSound(speaker.timeSamples))
             RegisterLivePlayback(intro, now);
-        if (audibleSample is not int first || playbackTimeline.Current is not { } cue || speaker == null || !speaker.isPlaying)
+        if (playbackTimeline.Current is not { } cue || speaker == null || !speaker.isPlaying)
             return;
-        if (speaker.timeSamples <= first)
+        ObservePlaybackSamples(cue, now, speaker.timeSamples, UnityEngine.Time.realtimeSinceStartupAsDouble, "player-position");
+    }
+
+    [HideFromIl2Cpp]
+    private void ObservePlaybackSamples(CommentaryCue cue, float now, int samples, double observedAt, string source)
+    {
+        if (playingFixed != null && playingFixed.Observe(samples, observedAt, calloutPolicy))
+        {
+            playbackLog.EnqueueEvidence(cue.DiagnosticMatch ?? playbackTimeline.Match, now, "body-audible", new
+            {
+                cue = cue.DiagnosticId, firstSample = playingFixed.BodySample, observedSample = samples, source,
+            });
+            if (cue.DiagnosticMatch == playbackTimeline.Match)
+                onBodyHeard?.Invoke();
+        }
+        if (audibleSample is not int first)
+            return;
+        if (samples <= first)
         {
             audioBeforeSound = now;
             return;
@@ -112,16 +133,22 @@ public sealed partial class MatchPlaybackProbe
         playbackLog.EnqueueEvidence(cue.DiagnosticMatch ?? playbackTimeline.Match, now, "audible", new
         {
             cue = cue.DiagnosticId, observed = true, notBefore = audioBeforeSound, firstSample = first,
-            observedSample = speaker.timeSamples, source = "player-position",
+            observedSample = samples, source, nameAt = playingFixed?.NameAt,
         });
         audibleSample = null;
         audioBeforeSound = null;
     }
 
-    private static int? FirstAudibleSample(WavePcm pcm)
+    [HideFromIl2Cpp]
+    private void CaptureFixedAudio(CommentaryCue cue, double now, FixedPlayback playback)
     {
-        var index = Array.FindIndex(pcm.Samples, value => Math.Abs(value) >= WavePcm.AudibleSampleThreshold16Bit / 32768f);
-        return index < 0 ? null : index / pcm.Channels;
+        playbackLog.EnqueueEvidence(cue.DiagnosticMatch ?? playbackTimeline.Match, now, "fixed-audio", new
+        {
+            cue = cue.DiagnosticId, cue.Clock, cue.Source, scene = cue.Scene.ToString(), signal = cue.ReplaySignalIndex,
+            line = ReplayRecordingIdentity.For(playback.Body.Clip.Name), nameText = playback.Decision.Name?.Text,
+            playback.Seconds, playback.NameSample, playback.BodySample, playback.Audio.SampleRate,
+            script = diagnostics?.RecordingInfo(now, playback.Body.Clip),
+        });
     }
 
     [HideFromIl2Cpp]
@@ -137,12 +164,18 @@ public sealed partial class MatchPlaybackProbe
                 snapshot.HomeGoals == 0 && snapshot.AwayGoals == 0;
             var selectionSeed = System.Random.Shared.Next();
             voiceLock.UseSelectionSeed(selectionSeed);
+            var usageMatch = usageLedger.MatchForFixture(voiceLock.MatchId);
             playbackLog.EnqueueEvidence(match, now, "match-start", new
             {
                 selectionSeed, fixture = voiceLock.MatchId, openingObserved = evidenceSawOpening,
+                usageMatch,
                 plugin = Plugin.CurrentVersion, game = reportedGameVersion,
             });
+            diagnostics = new MatchDiagnostics(playbackLog, match, voiceLock.MatchId, usageMatch);
+            adaptiveWriter.Prompts.Attach(diagnostics, now);
         }
+        else
+            diagnostics?.ObserveUsageMatch(now, voiceLock.MatchId, usageLedger);
         evidenceAtFullTime |= snapshot.AtFullTime;
         var budget = tacticalBudget?.ReadState();
         var observation = new MatchReplayObservation(
@@ -186,18 +219,16 @@ public sealed partial class MatchPlaybackProbe
     [HideFromIl2Cpp]
     private void CaptureSelectionHistory(double now)
     {
-        var key = (playbackTimeline.Match, repetitionGeneration, repetition.CrossMatchWindow);
+        var key = (playbackTimeline.Match, repetitionGeneration, repetition.CrossMatchWindow, repetition.MinimumShare);
         if (selectionHistoryRecorded == key)
             return;
         selectionHistoryRecorded = key;
         var history = repetition.Export();
         playbackLog.EnqueueEvidence(key.Match, now, "selection-history", new
         {
-            history = history with
-            {
-                Matches = Array.ConvertAll(history.Matches, items => Array.ConvertAll(items, ReplayRecordingIdentity.Play)),
-                PendingDemand = null,
-            },
+            history = ReplayRecordingIdentity.History(history),
+            repetition.MinimumShare,
+            available = repetitionVoice != null,
             current = Array.ConvertAll(repetition.CurrentReplayPlays(), ReplayRecordingIdentity.Play),
             repetition.CrossMatchWindow,
         });

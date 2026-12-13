@@ -12,17 +12,20 @@ internal sealed class Recording
     internal string SupersededStarter { get; }
     internal string SpeechKey { get; }
     internal string Text { get; }
+    internal string OriginalText { get; }
+    internal RecordedPrompt Prompt { get; init; }
     internal double? Seconds { get; }
     internal string RecentKey { get; }
 
     internal Recording(string name, WavePcm audio, bool adaptive = false,
-        string supersededStarter = null, string text = null, double? seconds = null, string recentKey = null)
+        string supersededStarter = null, string text = null, double? seconds = null, string recentKey = null, string originalText = null)
     {
         Name = name;
         Audio = audio;
         Adaptive = adaptive;
         SupersededStarter = supersededStarter;
         Text = text;
+        OriginalText = originalText;
         Seconds = seconds ?? (audio == null ? null : (double)audio.Samples.Length / audio.Channels / audio.SampleRate);
         RecentKey = recentKey ?? name;
         SpeechKey = SpokenLine.TextKey(text) ?? "file:" + name;
@@ -45,34 +48,47 @@ internal sealed record RecordingSelection(Recording Clip, string Position)
 {
     internal SpokenLine Speech => new(Clip.SpeechKey);
     internal CommentaryScene? Scene { get; init; }
+    internal CalloutRole? Subject => Scene is { } scene && CalloutScript.Role(scene, Position) is { } role &&
+        Clip.OriginalText?.StartsWith(CalloutScript.Slot, StringComparison.Ordinal) == true &&
+        AdaptiveLineWriter.NormalizeDraftText(Clip.OriginalText) == Clip.Text && CalloutScript.HasBodyAfterSlot(Clip.Text)
+            ? role : null;
 }
 
 internal sealed class RecentCommentary
 {
     private const double GapAfterLine = 1;
     private SpokenLine? lastSpeech;
+    private SpokenLine? lastBody;
     internal double? EndedAt { get; private set; }
     internal double? RepeatUntil => EndedAt + GapAfterLine;
 
-    internal RecordingSelection Reserve(RecordingCatalog catalog, CommentaryCue cue, double now, out RecordingSelection rejected)
+    internal RecordingSelection Reserve(RecordingCatalog catalog, CommentaryCue cue, double now, out RecordingSelection rejected,
+        Predicate<RecordingSelection> prefer = null)
     {
-        var selection = catalog.Reserve(cue);
+        var selection = catalog.Reserve(cue, prefer: prefer);
         rejected = null;
-        if (selection == null || !WouldRepeat(selection.Speech, now))
+        if (selection == null || !Repeats(selection.Speech, lastBody ?? lastSpeech, now))
             return selection;
         rejected = selection;
-        return catalog.Reserve(cue, lastSpeech.Value);
+        return catalog.Reserve(cue, (lastBody ?? lastSpeech).Value, prefer);
     }
 
-    internal bool WouldRepeat(SpokenLine speech, double now) =>
-        lastSpeech is { } previous && speech.Repeats(previous) &&
+    internal bool WouldRepeat(SpokenLine speech, double now) => Repeats(speech, lastSpeech, now);
+
+    private bool Repeats(SpokenLine speech, SpokenLine? last, double now) =>
+        last is { } previous && speech.Repeats(previous) &&
         (RepeatUntil is not double until || now <= until);
 
-    internal void MarkStarted(RecordingSelection selection) => MarkStarted(selection.Speech);
+    internal void MarkStarted(RecordingSelection selection, string text = null)
+    {
+        MarkStarted(new SpokenLine(SpokenLine.TextKey(text) ?? selection.Speech.Full));
+        lastBody = selection.Speech;
+    }
 
     internal void MarkStarted(SpokenLine speech)
     {
         lastSpeech = speech;
+        lastBody = null;
         EndedAt = null;
     }
 
@@ -85,20 +101,24 @@ internal sealed class RecentCommentary
     internal void Clear()
     {
         lastSpeech = null;
+        lastBody = null;
         EndedAt = null;
     }
 }
 
+internal sealed record RotationReview(string Position, string Line, int Matches, int Window, int Applicable, string Reason, long QualifiedOrder = 0);
+
 internal sealed class RecordingCatalog
 {
-    private const int GlobalHistory = 20;
-    private const int SceneHistory = 8;
+    internal const int GlobalHistory = 20;
+    internal const int SceneHistory = 8;
     private readonly Random random;
     private readonly bool shareStarterRecordings;
     private readonly Dictionary<string, List<Recording>> byPosition = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, Queue<string>> positionHistory = new(StringComparer.OrdinalIgnoreCase);
     private readonly Queue<string> recent = new();
     internal Func<SpokenLine, int> MatchSentenceCount { get; set; }
+    internal Func<string, string, int> RecentSentenceRank { get; set; }
     internal Func<SpokenLine, int> MatchSentenceExposure { get; set; }
     internal int MatchSentenceLimit { get; set; } = int.MaxValue;
     internal int Count { get; private set; }
@@ -135,7 +155,7 @@ internal sealed class RecordingCatalog
         var clips = byPosition.SelectMany(pair => pair.Value.Select(clip => new RecordingReplayClip(
             pair.Key, ReplayRecordingIdentity.For(clip.Name), clip.Text, clip.Adaptive,
             ReplayRecordingIdentity.For(clip.SupersededStarter),
-            (double)clip.Audio.Samples.Length / clip.Audio.Channels / clip.Audio.SampleRate, KeyFor(clip.Name)))).ToArray();
+            (double)clip.Audio.Samples.Length / clip.Audio.Channels / clip.Audio.SampleRate, KeyFor(clip.Name), clip.OriginalText))).ToArray();
         return new RecordingReplayInventory(shareStarterRecordings, clips, recent.Select(ReplayRecordingIdentity.For).ToArray(),
             positionHistory.ToDictionary(pair => pair.Key, pair => pair.Value.Select(ReplayRecordingIdentity.For).ToArray()),
             recent.Select(KeyFor).ToArray(),
@@ -149,7 +169,7 @@ internal sealed class RecordingCatalog
             catalog.RegisterPosition(position);
         foreach (var clip in inventory.Clips)
             catalog.Add(default, new Recording(clip.Name, null, clip.Adaptive, clip.SupersededStarter,
-                clip.Text, clip.Seconds, clip.ComparisonKey), clip.Position);
+                clip.Text, clip.Seconds, clip.ComparisonKey, clip.OriginalText), clip.Position);
         foreach (var name in inventory.RecentComparisonKeys)
             catalog.recent.Enqueue(name);
         foreach (var (position, keys) in inventory.PositionComparisonKeys)
@@ -168,6 +188,7 @@ internal sealed class RecordingCatalog
 
     internal void Add(CommentaryScene scene, Recording recording, string position = null)
     {
+        if (recording.Text?.Contains('{') == true || recording.Text?.Contains('}') == true) return;
         position ??= DefaultPosition(scene);
         RegisterPosition(position);
         byPosition[position].Add(recording);
@@ -175,6 +196,21 @@ internal sealed class RecordingCatalog
     }
 
     internal bool HasRecording(CommentaryCue cue) => HasRecordingAt(PositionFor(cue));
+
+    private IEnumerable<string> CalloutPositions(CommentaryCue cue, string selectedPosition)
+    {
+        foreach (var position in CandidatePositions(cue))
+        {
+            yield return position;
+            // A shared pool can cover this result only if selection reached it.
+            if (position == selectedPosition || selectedPosition == null && position == MissingAudio.Position(cue) &&
+                AdaptiveSceneDescription.HasDedicatedFacts(cue.Scene, cue.AudioPosition)) yield break;
+        }
+    }
+
+    internal bool HasCallout(CommentaryCue cue, CalloutRole role, string selectedPosition) =>
+        CalloutPositions(cue, selectedPosition).Any(position =>
+            SentenceKeys(position, ActualRecordingScene(cue, position), role).Any());
 
     internal bool HasRetryRecording(CommentaryCue cue) => CandidatePositions(cue)
         .Any(position => byPosition.TryGetValue(position, out var clips) &&
@@ -190,9 +226,32 @@ internal sealed class RecordingCatalog
 
     internal string PositionFor(CommentaryCue cue) => cue.ExactPositionOnly ? cue.AudioPosition ?? DefaultPosition(cue.Scene) : ResolvePosition(cue.Scene, cue.AudioPosition);
 
-    internal IEnumerable<string> SentenceKeys(string position) => byPosition.TryGetValue(position, out var clips)
-        ? clips.Where(clip => !IsStandby(clips, clip)).Select(clip => clip.SpeechKey).Distinct(StringComparer.Ordinal)
+    internal IEnumerable<string> SentenceKeys(string position, CommentaryScene scene = default, CalloutRole? role = null) =>
+        byPosition.TryGetValue(position, out var clips)
+        ? clips.Where(clip => !IsStandby(clips, clip) && (role == null ||
+            new RecordingSelection(clip, position) { Scene = scene }.Subject == role))
+            .Select(clip => clip.SpeechKey).Distinct(StringComparer.Ordinal)
         : Array.Empty<string>();
+
+    internal IEnumerable<(string Position, CommentaryScene Scene, CalloutRole Role, string[] Keys)> CalloutStock(
+        CommentaryCue cue, string selectedPosition)
+    {
+        if (cue.Actor is not { } actor || cue.ReplayOf != null || cue.DedicatedMissing ||
+            actor.Role is CalloutRole.Keeper or CalloutRole.Defender && cue.Shooter is { } shooter && shooter.Team == actor.Team)
+            yield break;
+        foreach (var position in CalloutPositions(cue, selectedPosition))
+        {
+            var scene = ActualRecordingScene(cue, position);
+            if (CalloutScript.Role(scene, position) is { } role &&
+                (role == actor.Role || role == CalloutRole.Shooter && cue.Shooter?.Role == role && actor.Team is "Home" or "Away" &&
+                    cue.Scene is CommentaryScene.BlockedShot or CommentaryScene.ShotBlockedSequence) &&
+                !(cue.ShootoutKick.HasValue && scene == CommentaryScene.ShootoutMatchPoint))
+            {
+                var keys = SentenceKeys(position, scene, role).ToArray();
+                if (keys.Length > 0) yield return (position, scene, role, keys);
+            }
+        }
+    }
 
     internal void RegisterSentenceKeys(PlaybackRepetition repetition)
     {
@@ -201,25 +260,42 @@ internal sealed class RecordingCatalog
                 repetition.RegisterSentence(clip.Name, clip.SpeechKey);
     }
 
-    internal IEnumerable<RepetitionPlanItem> SentenceRotations(PlaybackRepetition repetition, int limit, double share)
+    internal IEnumerable<RepetitionPlanItem> SentenceRotations(PlaybackRepetition repetition, int limit, double share,
+        List<RotationReview> reviews = null, HashSet<string> pendingOnly = null, HashSet<string> missing = null)
     {
-        var planned = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var candidate in repetition.SentenceRotations(share))
+        foreach (var group in repetition.SentenceRotations(share).GroupBy(item => item.Position, StringComparer.OrdinalIgnoreCase))
         {
-            if (planned.Contains(candidate.Position) ||
-                repetition.CurrentAdditionsNeeded(candidate.Position, SentenceKeys(candidate.Position), limit) > 0)
-                continue;
-            if (!byPosition.TryGetValue(candidate.Position, out var pool))
-                continue;
-            var clip = pool.Find(item => item.Name == candidate.RepeatedStatement && !IsStandby(pool, item));
-            if (clip == null || pool.Any(item => !IsStandby(pool, item) && item.SpeechKey != clip.SpeechKey &&
-                repetition.SentenceExposure(new SpokenLine(item.SpeechKey)) < Math.Ceiling(repetition.CrossMatchWindow * share)))
-                continue;
-            planned.Add(candidate.Position);
+            byPosition.TryGetValue(group.Key, out var pool);
+            var (candidate, clip) = group.SelectMany(item => pool?.Where(recording =>
+                    (item.Sentence != null ? recording.SpeechKey == item.Sentence : recording.Name == item.RepeatedStatement) &&
+                    !IsStandby(pool, recording)) ?? Enumerable.Empty<Recording>(), (item, recording) => (Candidate: item, Clip: recording))
+                .OrderByDescending(item => new RecordingSelection(item.Clip, group.Key) { Scene = item.Candidate.Scene }.Subject.HasValue)
+                .FirstOrDefault();
+            if (clip == null) candidate = group.First();
+            var role = CalloutScript.Role(candidate.Scene, candidate.Position);
+            var keys = SentenceKeys(candidate.Position, candidate.Scene, role).ToArray();
+            var window = repetition.CrossMatchWindow;
+            var skip = clip == null ? "原录音已退出候选" :
+                missing?.Contains(group.Key) == true ? "先补首次缺口" :
+                repetition.CurrentAdditionsNeeded(group.Key, this, limit) > 0 ? "先补单场缺口" :
+                pendingOnly != null && !pendingOnly.Contains(group.Key) ? "换新间隔未到" : null;
+            reviews?.Add(new RotationReview(group.Key, ReplayRecordingIdentity.For(clip?.Name ?? candidate.RepeatedStatement),
+                (int)Math.Round(candidate.Share * window), window, keys.Length, skip ?? "计划换新", candidate.QualifiedOrder));
+            if (skip != null) continue;
             yield return new RepetitionPlanItem(candidate.Scene, candidate.Position, 1, 0, Rotation: true,
-                Retired: clip.Adaptive ? clip.Name : null, SupersededStarter: clip.Adaptive ? clip.SupersededStarter : clip.Name);
+                Retired: clip.Adaptive ? clip.Name : null, SupersededStarter: clip.Adaptive ? clip.SupersededStarter : clip.Name,
+                TargetSentence: clip.SpeechKey);
         }
     }
+
+    internal bool HasActiveSentence(string key) => byPosition.Values.Any(pool =>
+        pool.Exists(clip => clip.SpeechKey == key && !IsStandby(pool, clip)));
+
+    internal bool CanReplace(RepetitionPlanItem plan, string text) =>
+        plan.Rotation && byPosition.TryGetValue(plan.Position, out var clips) &&
+        clips.Exists(clip => clip.Name == (plan.Retired ?? plan.SupersededStarter) &&
+            clip.SpeechKey == plan.TargetSentence && !IsStandby(clips, clip)) &&
+        SpokenLine.TextKey(text) is { } key && !clips.Exists(clip => clip.SpeechKey == key);
 
     internal bool IsRegularCandidate(string position, string name) => byPosition.TryGetValue(position, out var clips) &&
         clips.Exists(clip => clip.Name == name && !IsStandby(clips, clip));
@@ -245,15 +321,14 @@ internal sealed class RecordingCatalog
         return selection.Clip;
     }
 
-    internal RecordingSelection Reserve(CommentaryCue cue, SpokenLine? excludedSpeech = null)
+    internal RecordingSelection Reserve(CommentaryCue cue, SpokenLine? excludedSpeech = null,
+        Predicate<RecordingSelection> prefer = null)
     {
-        Predicate<Recording> allowed = excludedSpeech.HasValue || cue.FailedRecordings != null
-            ? candidate => candidate.SpeechKey != excludedSpeech?.Full && cue.FailedRecordings?.Contains(candidate.Name) != true
-            : null;
         foreach (var position in CandidatePositions(cue))
         {
-            if (Choose(position, allowed) is { } clip)
-                return new RecordingSelection(clip, position) { Scene = ActualRecordingScene(cue, position) };
+            var scene = ActualRecordingScene(cue, position);
+            if (Choose(position, scene, cue.FailedRecordings, excludedSpeech, prefer) is { } clip)
+                return new RecordingSelection(clip, position) { Scene = scene };
         }
         return null;
     }
@@ -297,32 +372,51 @@ internal sealed class RecordingCatalog
     internal Recording Select(CommentaryScene scene, string position = null) =>
         Select(new CommentaryCue(scene, "", 0, 0, position));
 
-    private Recording Choose(string selectedPosition, Predicate<Recording> available)
+    private Recording Choose(string selectedPosition, CommentaryScene scene, HashSet<string> failed,
+        SpokenLine? excludedSpeech, Predicate<RecordingSelection> prefer)
     {
         if (!byPosition.TryGetValue(selectedPosition, out var pool) || pool.Count == 0)
             return null;
-        var recordings = pool;
+        var recordings = failed == null ? pool : pool.FindAll(clip => !failed.Contains(clip.Name));
         if (pool.Exists(clip => clip.SupersededStarter != null))
         {
             var ordinary = recordings.FindAll(clip => !IsStandby(pool, clip));
             if (ordinary.Count > 0)
                 recordings = ordinary;
         }
-        if (available != null)
-            recordings = recordings.FindAll(available);
+        if (excludedSpeech is { } excluded)
+            recordings = recordings.FindAll(clip => clip.SpeechKey != excluded.Full);
         if (recordings.Count == 0)
             return null;
+        if (prefer != null)
+        {
+            var preferred = recordings.FindAll(clip =>
+                (MatchSentenceCount == null || MatchSentenceCount(new SpokenLine(clip.SpeechKey)) < MatchSentenceLimit) &&
+                prefer(new RecordingSelection(clip, selectedPosition) { Scene = scene }));
+            if (preferred.Count > 0)
+                recordings = preferred;
+        }
         if (MatchSentenceCount != null)
         {
             var minimum = recordings.Min(recording => MatchSentenceCount(new SpokenLine(recording.SpeechKey)));
             if (minimum >= MatchSentenceLimit)
                 return null;
             recordings = recordings.FindAll(recording => MatchSentenceCount(new SpokenLine(recording.SpeechKey)) == minimum);
+            if (recordings.Count > 1 && RecentSentenceRank != null)
+            {
+                var oldest = recordings.Max(clip => RecentSentenceRank(selectedPosition, clip.SpeechKey));
+                recordings = recordings.FindAll(clip => RecentSentenceRank(selectedPosition, clip.SpeechKey) == oldest);
+            }
             if (MatchSentenceExposure != null)
             {
                 var exposure = recordings.Min(recording => MatchSentenceExposure(new SpokenLine(recording.SpeechKey)));
                 recordings = recordings.FindAll(recording => MatchSentenceExposure(new SpokenLine(recording.SpeechKey)) == exposure);
             }
+        }
+        if (RecentSentenceRank != null)
+        {
+            var bodies = recordings.GroupBy(clip => clip.SpeechKey).ToArray();
+            return bodies[random.Next(bodies.Length)].First();
         }
         var avoid = new HashSet<string>(recent, StringComparer.OrdinalIgnoreCase);
         if (positionHistory.TryGetValue(selectedPosition, out var recentInScene))

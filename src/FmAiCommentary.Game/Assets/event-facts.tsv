@@ -1,0 +1,291 @@
+事件	来源	球队角色	球员角色	动作	结果	状态（队/人/动作/结果）	依据	调查类别
+EventGoalieCatchBall	当前	接球方	接球球员	门将抱住球		推断/推断/推断/待确认	沿用同类事件	常规
+EventGoalkeeperPunch	当前	解围方	解围球员	门将用拳击球解围		推断/推断/推断/待确认	沿用同类事件	常规
+EventKeeperPunchesBallAway	当前	解围方	解围球员	门将用拳击球解围		推断/推断/推断/待确认	沿用同类事件	常规
+EventGoalieSpillsBall	当前	门将方	门将球员	门将处理球	脱手	推断/推断/推断/推断	沿用同类事件	常规
+EventGoalieSpillsBallWet	当前	门将方	门将球员	门将处理球	脱手	推断/推断/推断/推断	沿用同类事件	常规
+EventGoalieDropsBall	当前	门将方	门将球员	门将处理球	脱手	推断/推断/推断/推断	沿用同类事件	常规
+EventKeeperDropsBallToPreventHandlingOutOfArea	当前	门将方	门将球员	门将处理球	脱手	推断/推断/推断/推断	沿用同类事件	常规
+EventGoalkeeperGivesBallAway	当前	门将方	门将球员	门将处理球	丢失球权	推断/推断/推断/推断	沿用同类事件	常规
+EventBlockShot	当前	防守方	防守球员	封堵射门	挡出	推断/推断/推断/推断	沿用同类事件	常规
+EventBlockShotHeader	当前	防守方	防守球员	封堵射门	挡出	推断/推断/推断/推断	沿用同类事件	常规
+EventClearedOffLine	当前	防守方	防守球员	门线解围	挡出	推断/推断/推断/推断	沿用同类事件	常规
+EventBlockedOnLine	当前	防守方	防守球员	门线解围	挡出	推断/推断/推断/推断	沿用同类事件	常规
+EventKeyClearance	当前	防守方	防守球员	关键解围		推断/推断/推断/待确认	沿用同类事件	常规
+EventPerfectSlideTackle	当前	防守方	防守球员	铲球	抢断	推断/推断/推断/推断	沿用同类事件	常规
+EventRestartGoalKick	当前	获判方	获判球员	获得球门球		推断/推断/推断/待确认	沿用同类事件	常规
+EventRestartThrowIn	当前	获判方	获判球员	获得界外球		推断/推断/推断/待确认	沿用同类事件	常规
+EventRestartCorner	当前	获判方	获判球员	获得角球		推断/推断/推断/待确认	沿用同类事件	常规
+EventRestartFreekick	判给	获判方	无	获得任意球		已验证/待确认/已验证/待确认	录像337条	任意球
+EventRestartIndirectFreekick	判给	获判方	无	获得任意球		推断/待确认/推断/待确认	任意球同类事件	任意球
+EventTakeGoalKick	当前	开球方	开球球员	开出球门球		推断/推断/推断/待确认	沿用同类事件	常规
+EventTakeThrowIn	当前	掷球方	掷球球员	掷出界外球		推断/推断/推断/待确认	沿用同类事件	常规
+EventTakeThrowInNoDest	当前	掷球方	掷球球员	掷出界外球		推断/推断/推断/待确认	沿用同类事件	常规
+EventTakeFreeKick	当前	主罚方	主罚球员	开出任意球		已验证/已验证/已验证/待确认	录像84条	任意球
+EventShortFreeKick	当前	主罚方	主罚球员	开出任意球		推断/推断/推断/待确认	任意球同类事件	任意球
+EventShotFromAngleVolley	当前	射门方	射门球员	从斜角凌空射门		推断/推断/推断/待确认	沿用同类事件	常规
+EventShotHeader	当前	射门方	射门球员	头球射门		推断/推断/推断/待确认	沿用同类事件	常规
+EventMissedEasyChanceClose	当前	射门方	射门球员	射门	错失良机	推断/推断/推断/推断	沿用同类事件	常规
+EventMissedEasyChanceNotClose	当前	射门方	射门球员	射门	错失良机	推断/推断/推断/推断	沿用同类事件	常规
+EventMissedHatTrickEasyChance	当前	射门方	射门球员	射门	错失良机	推断/推断/推断/推断	沿用同类事件	常规
+EventSoloGoalMissed	当前	射门方	射门球员	射门	错失良机	推断/推断/推断/推断	沿用同类事件	常规
+EventPlayerMissesBigChance	当前	射门方	射门球员	射门	错失良机	推断/推断/推断/推断	沿用同类事件	常规
+EventIntoSideNetting	当前	射门方	射门球员	射门	击中边网	推断/推断/推断/推断	沿用同类事件	常规
+EventPenaltyHitsBar	当前	主罚方	主罚球员	主罚点球	击中横梁	推断/推断/推断/推断	点球同类事件	点球
+EventDefaultShot	当前	射门方	射门球员	射门		推断/推断/推断/待确认	沿用同类事件	常规
+EventShotLowDrive	当前	射门方	射门球员	射门		推断/推断/推断/待确认	沿用同类事件	常规
+EventShotBanana	当前	射门方	射门球员	射门		推断/推断/推断/待确认	沿用同类事件	常规
+EventShotHopeRightFoot	当前	射门方	射门球员	射门		推断/推断/推断/待确认	沿用同类事件	常规
+EventShotVolley	当前	射门方	射门球员	凌空射门		推断/推断/推断/待确认	沿用同类事件	常规
+EventShotVolleyLeftFoot	当前	射门方	射门球员	凌空射门		推断/推断/推断/待确认	沿用同类事件	常规
+EventShotVolleyRightFoot	当前	射门方	射门球员	凌空射门		推断/推断/推断/待确认	沿用同类事件	常规
+EventShotHalfVolley	当前	射门方	射门球员	半凌空射门		推断/推断/推断/待确认	沿用同类事件	常规
+EventShotFreeKick	当前	主罚方	主罚球员	任意球射门		已验证/已验证/已验证/待确认	录像9条	任意球
+EventShotFromDistanceFreeKick	当前	主罚方	主罚球员	任意球射门		已验证/已验证/已验证/待确认	录像6条	任意球
+EventShotFromAngleFreeKick	当前	主罚方	主罚球员	任意球射门		已验证/已验证/已验证/待确认	录像3条	任意球
+EventRestartPenalty	判给	获判方	无	获得点球		推断/待确认/推断/待确认	点球同类事件	点球
+EventYellowCard	纪律	受罚方	受罚球员	被警告	黄牌	已验证/已验证/已验证/已验证	录像74条	红黄牌与停赛
+EventPlayerDoneForDiving	当前	受罚方	受罚球员	被警告	黄牌	推断/推断/推断/推断	裁判与纪律同类事件	裁判与纪律
+EventHandBall	犯规	犯规方	犯规人	手球	犯规	推断/推断/推断/推断	犯规同类事件	犯规
+EventHandBallPastTense	犯规	犯规方	犯规人	手球	犯规	推断/推断/推断/推断	犯规同类事件	犯规
+EventGoodIntercept	当前	拦截方	拦截球员	拦截来球		推断/推断/推断/待确认	沿用同类事件	常规
+EventClearBall	当前	解围方	解围球员	解围		推断/推断/推断/待确认	沿用同类事件	常规
+EventHeadClear	当前	解围方	解围球员	头球解围		推断/推断/推断/待确认	沿用同类事件	常规
+EventRunPastOpponent	当前	带球方	带球球员	带球越过对手		推断/推断/推断/待确认	沿用同类事件	常规
+EventRunPastOpponentWithPace	当前	带球方	带球球员	带球越过对手		推断/推断/推断/待确认	沿用同类事件	常规
+EventCreateSpaceWithSkillMove	当前	持球方	持球球员	用脚下动作拉开空间		推断/推断/推断/待确认	沿用同类事件	常规
+EventAttemptPassFloor	当前	传球方	传球球员	尝试地面传球		推断/推断/推断/待确认	沿用同类事件	常规
+EventOneTwoPass	当前	传球方	传球球员	二过一配合		推断/推断/推断/待确认	沿用同类事件	常规
+EventPassMediumForwardFirstTimeIntoPath	当前	传球方	传球球员	第一时间向前中距离传球，送到队友跑动路线上		推断/推断/推断/待确认	沿用同类事件	常规
+EventPassBallDownLine	当前	传球方	传球球员	沿边线送球		推断/推断/推断/待确认	沿用同类事件	常规
+EventCrossIt	当前	传球方	传球球员	传中		推断/推断/推断/待确认	沿用同类事件	常规
+EventCrossToPlayer	当前	传球方	传球球员	传中		推断/推断/推断/待确认	沿用同类事件	常规
+EventCrossHighFarPostFromRight	当前	传球方	传球球员	从右路高球传向后点		推断/推断/推断/待确认	沿用同类事件	常规
+EventCrossLowNearPostFromRight	当前	传球方	传球球员	从右路低球传向前点		推断/推断/推断/待确认	沿用同类事件	常规
+EventTakeCorner	当前	主罚方	主罚球员	开出角球		推断/推断/推断/待确认	沿用同类事件	常规
+EventPlayBallAheadAndRunOntoWithSkillMoveBasic	当前	持球方	持球球员	向前趟球		推断/推断/推断/待确认	沿用同类事件	常规
+EventGoalkeeperClearBall	当前	解围方	解围球员	门将解围		推断/推断/推断/待确认	沿用同类事件	常规
+EventGoalkeeperClearanceFromHeld	当前	解围方	解围球员	门将解围		推断/推断/推断/待确认	沿用同类事件	常规
+EventGoalkeeperThrowPass	当前	传球方	传球球员	门将手抛球		推断/推断/推断/待确认	沿用同类事件	常规
+EventGreatAssist	当前	助攻方	助攻球员	精彩助攻		推断/推断/推断/待确认	沿用同类事件	常规
+EventFindsAGap	当前	进攻方	进攻球员	发现空当		推断/推断/推断/待确认	沿用同类事件	常规
+EventSilentClearCutChance	当前	机会方	机会球员	获得绝佳机会		推断/推断/推断/待确认	沿用同类事件	常规
+EventSilentHalfChance	当前	机会方	机会球员	获得机会		推断/推断/推断/待确认	沿用同类事件	常规
+EventHeadIt	当前	触球方	触球球员	头球触球		推断/推断/推断/待确认	沿用同类事件	常规
+EventInterceptThroughBall	当前	拦截方	拦截球员	拦截直塞球		推断/推断/推断/待确认	沿用同类事件	常规
+EventWait	当前	持球方	持球球员	持球观察		推断/推断/推断/待确认	沿用同类事件	常规
+EventCrossLowNearPostFromLeftFirstTime	当前	传球方	传球球员	从左路第一时间低球传向前点		推断/推断/推断/待确认	沿用同类事件	常规
+@Own	当前	乌龙球方	乌龙球球员	打入乌龙球	乌龙球	推断/推断/推断/推断	沿用同类事件	常规
+@Goal	当前	游戏报告的进球队	游戏报告的进球队球员	游戏报告进球	报告进球	推断/推断/推断/推断	沿用同类事件	常规
+@Header	当前	射门方	射门球员	头球射门		推断/推断/推断/待确认	沿用同类事件	常规
+@Shot	当前	射门方	射门球员	射门		推断/推断/推断/待确认	沿用同类事件	常规
+@Distance	当前	射门方	射门球员	远射		推断/推断/推断/待确认	沿用同类事件	常规
+@Angle	当前	射门方	射门球员	斜角射门		推断/推断/推断/待确认	沿用同类事件	常规
+@SecondYellow	当前	受罚方	受罚球员	领到第二张黄牌	两黄变一红	推断/推断/推断/推断	沿用同类事件	常规
+@Red	纪律	受罚方	受罚球员	被罚下	红牌	推断/推断/推断/推断	沿用同类事件	常规
+@Yellow	当前	受罚方	受罚球员	被警告	黄牌	推断/推断/推断/推断	沿用同类事件	常规
+@Foul	当前	犯规方	犯规球员	犯规	犯规	推断/推断/推断/推断	沿用同类事件	常规
+@Corner	当前	主罚方	主罚球员	开出角球		推断/推断/推断/待确认	沿用同类事件	常规
+@Free	当前	主罚方	主罚球员	开出任意球		推断/推断/推断/待确认	沿用同类事件	常规
+@Kick	当前	开球方	开球球员	开球		推断/推断/推断/待确认	沿用同类事件	常规
+@Sub	当前	换人方	换人球员	换人		推断/推断/推断/待确认	沿用同类事件	常规
+@Short	当前	传球方	传球球员	短传		推断/推断/推断/待确认	沿用同类事件	常规
+@Medium	当前	传球方	传球球员	中距离传球		推断/推断/推断/待确认	沿用同类事件	常规
+@Long	当前	传球方	传球球员	长传		推断/推断/推断/待确认	沿用同类事件	常规
+@Pass	当前	传球方	传球球员	传球		推断/推断/推断/待确认	沿用同类事件	常规
+@Cross	当前	传球方	传球球员	传中		推断/推断/推断/待确认	沿用同类事件	常规
+@HighCrossLeft	当前	传球方	传球球员	从左路高球传中		推断/推断/推断/待确认	沿用同类事件	常规
+@HighCrossRight	当前	传球方	传球球员	从右路高球传中		推断/推断/推断/待确认	沿用同类事件	常规
+@LowCrossLeft	当前	传球方	传球球员	从左路低球传中		推断/推断/推断/待确认	沿用同类事件	常规
+@LowCrossRight	当前	传球方	传球球员	从右路低球传中		推断/推断/推断/待确认	沿用同类事件	常规
+@FirstTimeCross	当前	传球方	传球球员	第一时间传中		推断/推断/推断/待确认	沿用同类事件	常规
+@ParriedSave	当前	扑救方	扑救球员	门将挡出射门	挡出	推断/推断/推断/推断	沿用同类事件	常规
+@HeldSave	当前	扑救方	扑救球员	门将抱住射门来球	抱住	推断/推断/推断/推断	沿用同类事件	常规
+@KeeperSpill	当前	扑救方	扑救球员	门将扑救后脱手	脱手	推断/推断/推断/推断	沿用同类事件	常规
+@TippedSave	当前	扑救方	扑救球员	门将把射门托开	托开	推断/推断/推断/推断	沿用同类事件	常规
+@TippedOver	当前	扑救方	扑救球员	门将把射门托开	托出横梁	推断/推断/推断/推断	沿用同类事件	常规
+@TippedWide	当前	扑救方	扑救球员	门将把射门托开	托出底线	推断/推断/推断/推断	沿用同类事件	常规
+@Save	当前	扑救方	扑救球员	门将扑救		推断/推断/推断/待确认	沿用同类事件	常规
+@Penalty	当前	主罚方	主罚球员	主罚点球	罚失	推断/推断/推断/推断	沿用同类事件	常规
+@Review	未知		无	进球或判罚复核记录		待确认/待确认/推断/待确认	沿用同类事件	常规
+EventFoul	犯规	犯规方	犯规人	犯规	犯规	推断/推断/推断/推断	犯规同类事件	犯规
+EventFoulTrip	犯规	犯规方	犯规人	绊人	犯规	已验证/已验证/已验证/已验证	录像66条	犯规
+EventFoulShirtTug	犯规	犯规方	犯规人	拉球衣	犯规	已验证/已验证/已验证/已验证	录像11条	犯规
+EventFoulObstruct	犯规	犯规方	犯规人	阻挡	犯规	已验证/已验证/已验证/已验证	录像21条	犯规
+EventFoulTwoFootedTackle	犯规	犯规方	犯规人	双脚铲球	犯规	推断/推断/推断/推断	犯规同类事件	犯规
+EventFoulSlideTackle	犯规	犯规方	犯规人	滑铲	犯规	推断/推断/推断/推断	犯规同类事件	犯规
+EventFoulPushOpponent	犯规	犯规方	犯规人	推人	犯规	已验证/已验证/已验证/已验证	录像5条	犯规
+EventFoulFootTooHigh	犯规	犯规方	犯规人	抬脚过高	犯规	推断/推断/推断/推断	犯规同类事件	犯规
+EventFoulTripPastTense	犯规	犯规方	犯规人	绊人	犯规	已验证/已验证/已验证/已验证	录像92条	犯规
+EventFoulShirtTugPastTense	犯规	犯规方	犯规人	拉球衣	犯规	已验证/已验证/已验证/已验证	录像6条	犯规
+EventFoulObstructPastTense	犯规	犯规方	犯规人	阻挡	犯规	已验证/已验证/已验证/已验证	录像21条	犯规
+EventFoulTwoFootedTacklePastTense	犯规	犯规方	犯规人	双脚铲球	犯规	已验证/已验证/已验证/已验证	录像1条	犯规
+EventFoulSlideTacklePastTense	犯规	犯规方	犯规人	滑铲	犯规	推断/推断/推断/推断	犯规同类事件	犯规
+EventFoulGoalieSmotherAtFeetPastTense	犯规	犯规方	犯规人	犯规	犯规	推断/推断/推断/推断	犯规同类事件	犯规
+EventFoulJumpforballPastTense	犯规	犯规方	犯规人	犯规	犯规	推断/推断/推断/推断	犯规同类事件	犯规
+EventFoulGoalieCatchBallPastTense	犯规	犯规方	犯规人	犯规	犯规	推断/推断/推断/推断	犯规同类事件	犯规
+EventFoulBlockTacklePastTense	犯规	犯规方	犯规人	犯规	犯规	推断/推断/推断/推断	犯规同类事件	犯规
+EventFoulPushOpponentPastTense	犯规	犯规方	犯规人	推人	犯规	已验证/已验证/已验证/已验证	录像3条	犯规
+EventFoulFootTooHighPastTense	犯规	犯规方	犯规人	抬脚过高	犯规	推断/推断/推断/推断	犯规同类事件	犯规
+EventFoulSlideTackleSlippery	犯规	犯规方	犯规人	滑铲	犯规	推断/推断/推断/推断	犯规同类事件	犯规
+EventFoulTwoFootedTackleLeadsToPenalty	犯规	犯规方	犯规人	双脚铲球	犯规	推断/推断/推断/推断	犯规同类事件	犯规
+EventFoulPushOpponentLeadsToPenalty	犯规	犯规方	犯规人	推人	犯规	已验证/已验证/已验证/已验证	录像3条	犯规
+EventPlayerInjuredSentOff	未知		无	受伤离场		待确认/待确认/推断/待确认	红黄牌与停赛同类事件	红黄牌与停赛
+EventSentOffForDeliberateHandball	纪律	受罚方	受罚球员	被罚下	红牌	推断/推断/推断/推断	红黄牌与停赛同类事件	红黄牌与停赛
+EventSentOffForProfessionalFoul	纪律	受罚方	受罚球员	被罚下	红牌	推断/推断/推断/推断	红黄牌与停赛同类事件	红黄牌与停赛
+EventSecondYellowCard	纪律	受罚方	受罚球员	领到第二张黄牌	两黄变一红	推断/推断/推断/推断	红黄牌与停赛同类事件	红黄牌与停赛
+EventSentOff	纪律	受罚方	受罚球员	被罚下	红牌	推断/推断/推断/推断	红黄牌与停赛同类事件	红黄牌与停赛
+EventPlayerBookedMissesNextMatch	纪律	受罚方	受罚球员	下场停赛		已验证/已验证/已验证/待确认	录像1条	红黄牌与停赛
+EventPlayerBookedBanComingUp	纪律	受罚方	受罚球员	被警告	黄牌	推断/推断/推断/推断	红黄牌与停赛同类事件	红黄牌与停赛
+EventPlayerBookedMissesFinalDevastated	纪律	受罚方	受罚球员	被警告	黄牌	推断/推断/推断/推断	红黄牌与停赛同类事件	红黄牌与停赛
+EventPlayerBookedMissesFinalNormal	纪律	受罚方	受罚球员	被警告	黄牌	推断/推断/推断/推断	红黄牌与停赛同类事件	红黄牌与停赛
+EventBookedForPersistentFouling	纪律	受罚方	受罚球员	被警告	黄牌	推断/推断/推断/推断	红黄牌与停赛同类事件	红黄牌与停赛
+EventSentOffForTwoFootedTackle	纪律	受罚方	受罚球员	被罚下	红牌	已验证/已验证/已验证/已验证	录像1条	红黄牌与停赛
+EventSentOffForAbusingOfficial	纪律	受罚方	受罚球员	被罚下	红牌	推断/推断/推断/推断	红黄牌与停赛同类事件	红黄牌与停赛
+EventSentOffForElbowingOpponent	纪律	受罚方	受罚球员	被罚下	红牌	推断/推断/推断/推断	红黄牌与停赛同类事件	红黄牌与停赛
+EventSentOffForProfessionalFoulLastMan	纪律	受罚方	受罚球员	被罚下	红牌	推断/推断/推断/推断	红黄牌与停赛同类事件	红黄牌与停赛
+EventAnotherRedCardOther	未知		无	再次出现红牌		待确认/待确认/推断/待确认	红黄牌与停赛同类事件	红黄牌与停赛
+EventAnotherRedCard09Vs11	未知		无	再次出现红牌		待确认/待确认/推断/待确认	红黄牌与停赛同类事件	红黄牌与停赛
+EventAnotherRedCard10Vs10	未知		无	再次出现红牌		待确认/待确认/推断/待确认	红黄牌与停赛同类事件	红黄牌与停赛
+EventSecondYellowCardForAbusingOfficial	纪律	受罚方	受罚球员	领到第二张黄牌	两黄变一红	推断/推断/推断/推断	红黄牌与停赛同类事件	红黄牌与停赛
+EventBookedForAbusingOfficial	纪律	受罚方	受罚球员	被警告	黄牌	推断/推断/推断/推断	红黄牌与停赛同类事件	红黄牌与停赛
+EventFreekickOverWall	未知		无	任意球越过人墙		待确认/待确认/推断/待确认	任意球同类事件	任意球
+EventFreeKickChanceCentral	判给	获判方	无	获得中路任意球机会		已验证/待确认/已验证/待确认	录像17条	任意球
+EventWallBlocksFreeKickAttempt	未知		无	人墙封堵任意球	挡出	待确认/待确认/已验证/已验证	录像2条	任意球
+EventTakePenalty	罚球	主罚方	主罚球员	主罚点球		已验证/已验证/已验证/待确认	录像1条	点球
+EventMissedPenalty	当前	主罚方	主罚球员	主罚点球	罚失	推断/推断/推断/推断	点球同类事件	点球
+EventScoredPenalty	当前	游戏报告的进球队	游戏报告的进球队球员	主罚点球	罚进	推断/推断/推断/推断	点球同类事件	点球
+EventMustRetake	未知		无	要求重罚		待确认/待确认/推断/待确认	点球同类事件	点球
+EventScoredIllegalPenalty	未知		无	进球判罚	进球无效	待确认/待确认/推断/推断	点球同类事件	点球
+EventSavesPenalty	当前	扑救方	门将	门将扑救点球	扑出	推断/推断/推断/推断	点球同类事件	点球
+EventPenaltyHitsPost	当前	射门方	主罚球员	主罚点球	击中门柱	推断/推断/推断/推断	点球同类事件	点球
+EventPenaltyHitOver	当前	主罚方	主罚球员	主罚点球	高出	推断/推断/推断/推断	点球同类事件	点球
+EventPenaltyHitWide	当前	主罚方	主罚球员	主罚点球	偏出	推断/推断/推断/推断	点球同类事件	点球
+EventScoredPenaltyChipped	当前	游戏报告的进球队	游戏报告的进球队球员	主罚点球	罚进	推断/推断/推断/推断	点球同类事件	点球
+EventScoredPenaltyPlaced	当前	游戏报告的进球队	游戏报告的进球队球员	主罚点球	罚进	已验证/已验证/已验证/已验证	录像1条	点球
+EventScoredPenaltyBlasted	当前	游戏报告的进球队	游戏报告的进球队球员	主罚点球	罚进	推断/推断/推断/推断	点球同类事件	点球
+EventMissedPenaltyChipped	当前	主罚方	主罚球员	主罚点球	罚失	推断/推断/推断/推断	点球同类事件	点球
+EventMissedPenaltyPlaced	当前	主罚方	主罚球员	主罚点球	罚失	推断/推断/推断/推断	点球同类事件	点球
+EventMissedPenaltyBlasted	当前	主罚方	主罚球员	主罚点球	罚失	推断/推断/推断/推断	点球同类事件	点球
+EventMissedPenaltyStutterStep	当前	主罚方	主罚球员	主罚点球	罚失	推断/推断/推断/推断	点球同类事件	点球
+EventSavedPenaltyChipped	当前	扑救方	门将	门将扑救点球	扑出	推断/推断/推断/推断	点球同类事件	点球
+EventSavedPenaltyPlaced	当前	扑救方	门将	门将扑救点球	扑出	推断/推断/推断/推断	点球同类事件	点球
+EventSavedPenaltyBlasted	当前	扑救方	门将	门将扑救点球	扑出	推断/推断/推断/推断	点球同类事件	点球
+EventScoredPenaltySentKeeperWrongWay	当前	游戏报告的进球队	游戏报告的进球队球员	主罚点球	罚进	推断/推断/推断/推断	点球同类事件	点球
+EventAnotherPenalty	未知		无	再次判罚点球		待确认/待确认/推断/待确认	点球同类事件	点球
+EventTakePenaltyForHattrick	罚球	主罚方	主罚球员	主罚点球		推断/推断/推断/待确认	点球同类事件	点球
+EventCleanThroughIllegal	当前	越位方	越位球员	越位位置进攻		已验证/已验证/已验证/待确认	录像2条	越位
+EventRestartOffside	当前	越位方	越位球员	越位判罚		已验证/已验证/已验证/待确认	录像110条	越位
+EventOffsideForBlockingKeeperView	当前	越位方	越位球员	干扰门将视线越位		推断/推断/推断/待确认	越位同类事件	越位
+EventBreaksTheOffsideTrapIllegal	当前	越位方	越位球员	越位位置进攻		推断/推断/推断/待确认	越位同类事件	越位
+EventPlayerLeavesBallAsOffside	当前	越位方	越位球员	越位位置放弃接球		已验证/已验证/已验证/待确认	录像15条	越位
+EventCloseOffsideCall	当前	越位方	越位球员	接近越位		已验证/已验证/已验证/待确认	录像27条	越位
+EventCloseOffsideCallIncorrect	当前	越位方	越位球员	越位判罚有争议		已验证/已验证/已验证/待确认	录像2条	越位
+EventAssistantRefRaisesFlagForOffside	当前	越位方	越位球员	举旗示意越位		已验证/已验证/已验证/待确认	录像108条	越位
+EventIllegalGoalScored	未知		无	进球判罚	进球无效	待确认/待确认/已验证/已验证	录像1条	进球无效
+EventGoalDisallowed	未知		无	进球判罚	进球无效	待确认/待确认/已验证/已验证	录像1条	进球无效
+EventIllegalGoalOne	未知		无	进球判罚		待确认/待确认/已验证/待确认	录像1条	进球无效
+EventIllegalGoalTwo	未知		无	进球判罚		待确认/待确认/推断/待确认	进球无效同类事件	进球无效
+EventIllegalGoalThree	未知		无	进球判罚		待确认/待确认/推断/待确认	进球无效同类事件	进球无效
+EventVarPreDecisionPenalty	未知		无	视频复核点球		待确认/待确认/已验证/待确认	录像1条	视频复核过程
+EventVarPreDecisionVarPausesActionToGiveFoul	未知		无	视频复核犯规		待确认/待确认/推断/待确认	视频复核过程同类事件	视频复核过程
+EventVarPreDecisionWasItOffside	未知		无	视频复核越位		待确认/待确认/已验证/待确认	录像10条	视频复核过程
+EventVarPreDecisionWasItAnElbow	未知		无	视频复核肘击		待确认/待确认/推断/待确认	视频复核过程同类事件	视频复核过程
+EventVarPreDecisionWasItAPush	未知		无	视频复核推人		待确认/待确认/推断/待确认	视频复核过程同类事件	视频复核过程
+EventVarPreDecisionWasItAFoul	未知		无	视频复核犯规		待确认/待确认/已验证/待确认	录像1条	视频复核过程
+EventVarPreDecisionClearCardButWhatColour	未知		无	视频复核出牌		待确认/待确认/推断/待确认	视频复核过程同类事件	视频复核过程
+EventVarPreDecisionWasItAGoal	未知		无	视频复核进球		待确认/待确认/推断/待确认	视频复核过程同类事件	视频复核过程
+EventVarDecisionRefIsConsultingWithTheVar	未知		无	视频复核		待确认/待确认/已验证/待确认	录像11条	视频复核过程
+EventVarDecisionRefWantsToSeeItOnTv	未知		无	视频复核		待确认/待确认/推断/待确认	视频复核过程同类事件	视频复核过程
+EventVarDecisionRefIsReviewingTheTv	未知		无	视频复核		待确认/待确认/推断/待确认	视频复核过程同类事件	视频复核过程
+EventVarPreDecisionWasFoulInTheBox	未知		无	视频复核犯规地点		待确认/待确认/推断/待确认	视频复核过程同类事件	视频复核过程
+EventVarPreDecisionWasItAHandball	未知		无	视频复核手球		待确认/待确认/推断/待确认	视频复核过程同类事件	视频复核过程
+EventVarResultRefIsPenalty	判点	获判方	无	确认点球	判罚成立	已验证/待确认/已验证/已验证	录像1条，需同轮犯规双方及主罚印证	视频裁决
+EventVarResultRefIsNotPenalty	未知		无	视频裁决	未判点球	待确认/待确认/推断/推断	视频裁决同类事件	视频裁决
+EventVarResultRefIsGoal	判给	进球方	无	确认进球	进球有效	已验证/待确认/已验证/已验证	录像9条	视频裁决
+EventVarResultRefIsNotGoalFoul	未知		无	视频裁决	犯规，进球无效	待确认/待确认/推断/推断	视频裁决同类事件	视频裁决
+EventVarResultRefIsNotGoalOffside	未知		无	视频裁决	越位，进球无效	待确认/待确认/已验证/已验证	录像1条	视频裁决
+EventVarResultRefGivesRedCard	未知		无	视频裁决	红牌	待确认/待确认/推断/推断	视频裁决同类事件	视频裁决
+EventVarResultRefGivesYellowCard	未知		无	视频裁决	黄牌	待确认/待确认/推断/推断	视频裁决同类事件	视频裁决
+EventVarResultFoulNotInTheBox	未知		无	视频裁决	犯规在禁区外	待确认/待确认/推断/推断	视频裁决同类事件	视频裁决
+EventVarResultRefDropsBall	未知		无	视频裁决	坠球	待确认/待确认/推断/推断	视频裁决同类事件	视频裁决
+EventVarResultRefGivesNoCard	未知		无	视频裁决	不出牌	待确认/待确认/推断/推断	视频裁决同类事件	视频裁决
+EventDropBallToGoalkeeperAfterVar	未知		无	视频裁决	坠球给门将	待确认/待确认/推断/推断	视频裁决同类事件	视频裁决
+EventPenaltyAppealTurnedDown	未知		无	点球申诉		待确认/待确认/推断/待确认	争议与申诉同类事件	争议与申诉
+EventPenaltyAppealTurnedButGivenByLinesman	未知		无	点球申诉		待确认/待确认/推断/待确认	争议与申诉同类事件	争议与申诉
+EventPenaltyAppealTurnedAlsoByLinesman	未知		无	点球申诉		待确认/待确认/推断/待确认	争议与申诉同类事件	争议与申诉
+EventPenaltyAppealGivenButOveruledByLinesman	未知		无	点球申诉		待确认/待确认/推断/待确认	争议与申诉同类事件	争议与申诉
+EventPenaltyAppealGivenAlsoByLinesman	未知		无	点球申诉		待确认/待确认/推断/待确认	争议与申诉同类事件	争议与申诉
+EventHarshDecision	未知		无	判罚争议		待确认/待确认/推断/待确认	争议与申诉同类事件	争议与申诉
+EventDissentPlayerWantsGoalToStand	当前	申诉方	申诉球员	要求进球有效		推断/推断/推断/待确认	争议与申诉同类事件	争议与申诉
+EventDissentTeamWantGoalToStand	判给	申诉方	无	要求进球有效		推断/待确认/推断/待确认	争议与申诉同类事件	争议与申诉
+EventDissentPlayerWantsGoalRuledOutFoul	当前	申诉方	申诉球员	要求取消进球		推断/推断/推断/待确认	争议与申诉同类事件	争议与申诉
+EventDissentTeamWantGoalRuledOutFoul	判给	申诉方	无	要求取消进球		推断/待确认/推断/待确认	争议与申诉同类事件	争议与申诉
+EventDissentPlayerWantsGoalRuledOutOffside	当前	申诉方	申诉球员	要求取消进球		推断/推断/推断/待确认	争议与申诉同类事件	争议与申诉
+EventDissentTeamWantGoalRuledOutOffside	判给	申诉方	无	要求取消进球		推断/待确认/推断/待确认	争议与申诉同类事件	争议与申诉
+EventDissentPlayerWantsGoalRuledOutHandball	当前	申诉方	申诉球员	要求取消进球		推断/推断/推断/待确认	争议与申诉同类事件	争议与申诉
+EventDissentTeamWantGoalRuledOutHandball	判给	申诉方	无	要求取消进球		推断/待确认/推断/待确认	争议与申诉同类事件	争议与申诉
+EventDissentPlayerWantsPenaltyForFoul	当前	申诉方	申诉球员	要求判点球		推断/推断/推断/待确认	争议与申诉同类事件	争议与申诉
+EventDissentTeamWantPenaltyForFoul	判给	申诉方	无	要求判点球		推断/待确认/推断/待确认	争议与申诉同类事件	争议与申诉
+EventDissentPlayerWantsPenaltyForHandball	当前	申诉方	申诉球员	要求判点球		推断/推断/推断/待确认	争议与申诉同类事件	争议与申诉
+EventDissentTeamWantPenaltyForHandball	判给	申诉方	无	要求判点球		推断/待确认/推断/待确认	争议与申诉同类事件	争议与申诉
+EventDissentPlayerProtestsAgainstPenalty	当前	申诉方	申诉球员	抗议点球		推断/推断/推断/待确认	争议与申诉同类事件	争议与申诉
+EventDissentTeamProtestAgainstPenalty	判给	申诉方	无	抗议点球		推断/待确认/推断/待确认	争议与申诉同类事件	争议与申诉
+EventDissentPlayerProtestsAgainstRedCard	当前	申诉方	申诉球员	抗议红牌		推断/推断/推断/待确认	争议与申诉同类事件	争议与申诉
+EventDissentTeamProtestAgainstRedCard	判给	申诉方	无	抗议红牌		推断/待确认/推断/待确认	争议与申诉同类事件	争议与申诉
+EventDissentPlayerWantsRedCardForFoul	当前	申诉方	申诉球员	要求出示红牌		推断/推断/推断/待确认	争议与申诉同类事件	争议与申诉
+EventDissentTeamWantRedCardForFoul	判给	申诉方	无	要求出示红牌		推断/待确认/推断/待确认	争议与申诉同类事件	争议与申诉
+EventDissentPlayerWantsRedCardForProFoul	当前	申诉方	申诉球员	要求出示红牌		推断/推断/推断/待确认	争议与申诉同类事件	争议与申诉
+EventDissentTeamWantRedCardForProFoul	判给	申诉方	无	要求出示红牌		推断/待确认/推断/待确认	争议与申诉同类事件	争议与申诉
+EventDissentPlayerWantsRedCardForHandball	当前	申诉方	申诉球员	要求出示红牌		推断/推断/推断/待确认	争议与申诉同类事件	争议与申诉
+EventDissentTeamWantRedCardForHandball	判给	申诉方	无	要求出示红牌		推断/待确认/推断/待确认	争议与申诉同类事件	争议与申诉
+EventControversyLookedLikeAPenalty	未知		无	判罚争议		待确认/待确认/推断/待确认	争议与申诉同类事件	争议与申诉
+EventControversyLookedLikeAFairGoal	未知		无	判罚争议		待确认/待确认/推断/待确认	争议与申诉同类事件	争议与申诉
+EventControversyLookedLikeARedCard	未知		无	判罚争议		待确认/待确认/推断/待确认	争议与申诉同类事件	争议与申诉
+EventControversyHarshPenalty	未知		无	判罚争议		待确认/待确认/推断/待确认	争议与申诉同类事件	争议与申诉
+EventControversyDodgyGoal	未知		无	判罚争议		待确认/待确认/推断/待确认	争议与申诉同类事件	争议与申诉
+EventControversyHarshRedCard	未知		无	判罚争议		待确认/待确认/推断/待确认	争议与申诉同类事件	争议与申诉
+EventDissentPlayerWantsPenaltyForEarlierFoul	当前	申诉方	申诉球员	要求判点球		推断/推断/推断/待确认	争议与申诉同类事件	争议与申诉
+EventDissentTeamWantPenaltyForEarlierFoul	判给	申诉方	无	要求判点球		推断/待确认/推断/待确认	争议与申诉同类事件	争议与申诉
+EventDissentPlayerWantsPenaltyForEarlierHandball	当前	申诉方	申诉球员	要求判点球		推断/推断/推断/待确认	争议与申诉同类事件	争议与申诉
+EventDissentTeamWantPenaltyForEarlierHandball	判给	申诉方	无	要求判点球		推断/待确认/推断/待确认	争议与申诉同类事件	争议与申诉
+EventVarMadeMistakePenGiven	未知		无	判罚争议		待确认/待确认/推断/待确认	争议与申诉同类事件	争议与申诉
+EventVarMadeMistakePenNotGiven	未知		无	判罚争议		待确认/待确认/推断/待确认	争议与申诉同类事件	争议与申诉
+EventVarMadeMistakeRedCard	未知		无	判罚争议		待确认/待确认/推断/待确认	争议与申诉同类事件	争议与申诉
+EventVarMadeMistakeRedCardNotGiven	未知		无	判罚争议		待确认/待确认/推断/待确认	争议与申诉同类事件	争议与申诉
+EventPlayerArguesWithReferee	当前	动作方	动作球员	争论		推断/推断/推断/待确认	裁判与纪律同类事件	裁判与纪律
+EventTeamArguesWithReferee	判给	动作方	无	争论		推断/待确认/推断/待确认	裁判与纪律同类事件	裁判与纪律
+EventPlayerPushesReferee	当前	动作方	动作球员	推搡		推断/推断/推断/待确认	裁判与纪律同类事件	裁判与纪律
+EventPlayerStrikesReferee	当前	动作方	动作球员	击打		推断/推断/推断/待确认	裁判与纪律同类事件	裁判与纪律
+EventLookedLikeADive	未知		无	疑似假摔		待确认/待确认/推断/待确认	裁判与纪律同类事件	裁判与纪律
+EventPlayerPunchesOpponent	当前	动作方	动作球员	拳击		推断/推断/推断/待确认	裁判与纪律同类事件	裁判与纪律
+EventPlayerPushesOpponent	当前	动作方	动作球员	推搡		推断/推断/推断/待确认	裁判与纪律同类事件	裁判与纪律
+EventPlayerHeadbuttsOpponent	当前	动作方	动作球员	头撞		推断/推断/推断/待确认	裁判与纪律同类事件	裁判与纪律
+EventPlayerKicksOpponent	当前	动作方	动作球员	踢人		推断/推断/推断/待确认	裁判与纪律同类事件	裁判与纪律
+EventPlayerElbowsOpponent	当前	动作方	动作球员	肘击		推断/推断/推断/待确认	裁判与纪律同类事件	裁判与纪律
+EventSilentOffOffOff	未知		无	纪律提示		待确认/待确认/推断/待确认	裁判与纪律同类事件	裁判与纪律
+EventRefereeCallsPlayerOver	纪律	被叫方	被叫球员	裁判叫到身边		已验证/已验证/已验证/待确认	录像112条	裁判与纪律
+EventTickingOff	纪律	被警告方	被警告球员	口头警告		已验证/已验证/已验证/待确认	录像37条	裁判与纪律
+EventPlayerSquaresUpToOpponent	当前	动作方	动作球员	对峙		推断/推断/推断/待确认	裁判与纪律同类事件	裁判与纪律
+EventWhistle	未知		无	鸣哨		待确认/待确认/推断/待确认	裁判与纪律同类事件	裁判与纪律
+EventPlayerArguesWithLinesman	当前	动作方	动作球员	争论		推断/推断/推断/待确认	裁判与纪律同类事件	裁判与纪律
+EventMatchAbandonedNotEnoughPlayers	未知		无	人数不足中止比赛		待确认/待确认/推断/待确认	裁判与纪律同类事件	裁判与纪律
+EventTeamAreLosingTheirDiscipline	未知		无	纪律问题		待确认/待确认/推断/待确认	裁判与纪律同类事件	裁判与纪律
+EventPlayerTakesShortCornerTimeWaste	未知		无	短角球拖延时间		待确认/待确认/推断/待确认	裁判与纪律同类事件	裁判与纪律
+EventSilentRefereeCallOverWhistle	未知		无	裁判鸣哨		待确认/待确认/推断/待确认	裁判与纪律同类事件	裁判与纪律
+EventPlayerTimeWastingByFakingInjury	未知		无	拖延时间		待确认/待确认/推断/待确认	裁判与纪律同类事件	裁判与纪律
+EventPlayerInjuredFoulingOpponent	未知		无	犯规时受伤		待确认/待确认/推断/待确认	裁判与纪律同类事件	裁判与纪律
+EventRefereePlaysAdvantage	未知		无	有利，继续比赛		待确认/待确认/已验证/待确认	录像20条	有利与继续
+EventRefereePlayedAdvantageButBroughtBack	回判	犯规方	犯规人	有利后回判		已验证/已验证/已验证/待确认	录像11条	有利与继续
+EventRefereeWavesPlayOnAfterMissingFoul	未知		无	挥手示意继续比赛		待确认/待确认/已验证/待确认	录像21条	有利与继续
+EventJumboTvVarPossiblePen	未知		无	大屏显示视频裁判信息		待确认/待确认/推断/待确认	大屏提示同类事件	大屏提示
+EventJumboTvVarPenAwarded	未知		无	大屏显示视频裁判信息		待确认/待确认/推断/待确认	大屏提示同类事件	大屏提示
+EventJumboTvVarNoPenAwarded	未知		无	大屏显示视频裁判信息		待确认/待确认/推断/待确认	大屏提示同类事件	大屏提示
+EventJumboTvVarPossibleRedCard	未知		无	大屏显示视频裁判信息		待确认/待确认/推断/待确认	大屏提示同类事件	大屏提示
+EventJumboTvVarRedCardAwarded	未知		无	大屏显示视频裁判信息		待确认/待确认/推断/待确认	大屏提示同类事件	大屏提示
+EventJumboTvVarRedCardOverturned	未知		无	大屏显示视频裁判信息		待确认/待确认/推断/待确认	大屏提示同类事件	大屏提示
+EventJumboTvVarPossibleOffside	未知		无	大屏显示视频裁判信息		待确认/待确认/推断/待确认	大屏提示同类事件	大屏提示
+EventJumboTvVarOffsideAwarded	未知		无	大屏显示视频裁判信息		待确认/待确认/推断/待确认	大屏提示同类事件	大屏提示
+EventJumboTvVarPossibleFoul	未知		无	大屏显示视频裁判信息		待确认/待确认/推断/待确认	大屏提示同类事件	大屏提示
+EventJumboTvVarFoulAwarded	未知		无	大屏显示视频裁判信息		待确认/待确认/推断/待确认	大屏提示同类事件	大屏提示
+EventJumboTvVarGoal	未知		无	大屏显示视频裁判信息		待确认/待确认/推断/待确认	大屏提示同类事件	大屏提示

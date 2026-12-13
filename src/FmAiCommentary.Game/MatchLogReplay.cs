@@ -13,7 +13,71 @@ internal sealed record MatchLogPlayback(double Second, string Kind, string Scene
     string Reason = null, bool? Counted = null, long? Cue = null);
 internal sealed record MatchLogIntegrity(string Status, string Reason, string RecordedStatus, string RecordedReason,
     string[] WriteGaps, IReadOnlyList<MatchContinuityFinding> Findings);
-internal sealed record MatchLogResult(MatchLogPlayback[] Playback, string[] Missing, bool Complete);
+internal sealed record MatchLogResult(MatchLogPlayback[] Playback, string[] Missing, bool Complete,
+    ReplayedCallout[] Callouts = null, string CumulativeHistory = "未知");
+
+internal sealed record ReplayedCallout(long Cue, string Candidate, bool? Expected, bool? Selected,
+    bool? ExpectedBypass, bool? Bypass)
+{
+    public bool? Different => Expected == null || Selected == null || Bypass == null ? null :
+        Expected != Selected || ExpectedBypass != Bypass;
+
+    internal static ReplayedCallout[] Recalculate(MatchLogEntry[] entries, bool unlocatedGap)
+    {
+        var decisions = entries.Where(e => e.Kind == "callout" && e.Data.Long("cue").HasValue)
+            .GroupBy(e => e.Data.Long("cue").Value).ToDictionary(group => group.Key, group => group.Last());
+        var lastSound = new Dictionary<int, double?>();
+        var pending = new Dictionary<int, long>();
+        var complete = entries.Any(e => e.Kind == "match-start" && e.Data.Bool("openingObserved") == true);
+        var result = new List<ReplayedCallout>();
+        foreach (var entry in entries)
+        {
+            if (entry.Kind == "capture-gap") { complete = false; lastSound.Clear(); }
+            if (entry.Data.Long("cue") is not long cue || !decisions.TryGetValue(cue, out var decision)) continue;
+            var data = decision.Data;
+            var id = data.Int("id");
+            if (id is > 0 && entry.Kind == "audible" && entry.Data.Bool("observed") == true &&
+                entry.Data.Number("nameAt") is double onset)
+            {
+                // An observed onset supersedes a missing or contradictory selection record.
+                pending.Remove(id.Value);
+                lastSound[id.Value] = onset;
+            }
+            else if (id is > 0 && pending.TryGetValue(id.Value, out var waiting) && waiting == cue)
+            {
+                if (entry.Kind == "audible" && entry.Data.Bool("observed") is bool observed)
+                {
+                    pending.Remove(id.Value);
+                    if (observed) lastSound[id.Value] = null;
+                }
+                if (entry.Kind == "device-failure" || entry.Data.String("action") == "开播失败")
+                    pending.Remove(id.Value);
+            }
+            if (entry != decision) continue;
+            bool? expected = null, bypass = null;
+            var candidate = data.String("candidate");
+            if (!unlocatedGap && id is > 0 && candidate != null && data.Number("decisionAt") is double now &&
+                data.Number("interval") is double interval && interval >= 0 && data.Bool("exceptions") is bool exceptions &&
+                Enum.TryParse<CommentaryScene>(data.String("scene"), out var scene) && data.String("code") is string code)
+            {
+                var known = lastSound.TryGetValue(id.Value, out var heard);
+                if (!pending.ContainsKey(id.Value) && (known ? heard.HasValue : complete))
+                {
+                    var within = known && now < heard.Value + interval;
+                    bypass = within && exceptions && CalloutPolicy.IntervalException(scene, code);
+                    expected = !within || bypass.Value;
+                }
+            }
+            result.Add(new(cue, candidate, expected, data.Bool("selected"), bypass, data.Bool("bypass")));
+            if (id is > 0 && data.Bool("selected") == true)
+            {
+                if (pending.ContainsKey(id.Value)) lastSound[id.Value] = null;
+                pending[id.Value] = cue;
+            }
+        }
+        return result.ToArray();
+    }
+}
 
 internal sealed class MatchLogReplay
 {
@@ -222,7 +286,10 @@ internal sealed class MatchLogReplay
     {
         var openings = new Dictionary<long, MatchLogPlayback>();
         var playback = new List<MatchLogPlayback>();
-        foreach (var entry in Evidence(match).Where(entry => entry.Kind == "cue"))
+        var evidence = Evidence(match);
+        var fixedCues = evidence.Where(item => item.Kind == "fixed-audio").Select(item => item.Data.Long("cue")).ToHashSet();
+        var heard = evidence.Where(item => item.Kind == "body-audible").Select(item => item.Data.Long("cue")).ToHashSet();
+        foreach (var entry in evidence.Where(entry => entry.Kind == "cue"))
         {
             var play = new MatchLogPlayback(entry.Second, entry.Data.String("action"), entry.Data.String("scene"),
                 entry.Data.Int("signalIndex"), entry.Data.String("line"), entry.Data.String("text"), entry.Data.String("detail"),
@@ -231,6 +298,8 @@ internal sealed class MatchLogReplay
             {
                 if (play.Kind == "开播")
                 {
+                    if (fixedCues.Contains(cue) && !heard.Contains(cue))
+                        play = play with { Counted = false };
                     openings[cue] = play;
                     play = play with { Reason = null };
                 }
@@ -254,7 +323,13 @@ internal sealed class MatchLogReplay
         var integrityStatus = IntegrityOf(match);
         if (integrityStatus.Status != "完整")
             missing.Add(integrityStatus.Reason == null ? "此场尚未确认是完整日志。" : $"日志完整性：{integrityStatus.Reason}");
-        return new MatchLogResult(result.Playback, missing.ToArray(), missing.Count == 0);
+        // Disk loss has no event index, so even a later recorded onset may precede a missing one.
+        var callouts = ReplayedCallout.Recalculate(records, writeGaps.ContainsKey(match) || damagedMatches.Contains(match));
+        var histories = records.Where(entry => entry.Kind == "selection-history").ToArray();
+        var known = histories.Length > 0 && histories.All(entry => entry.Data.Bool("available") != false &&
+            entry.Data.TryGetProperty("history", out var history) && history.TryGetProperty("totals", out var totals) &&
+            totals.ValueKind == JsonValueKind.Array);
+        return new MatchLogResult(result.Playback, missing.ToArray(), missing.Count == 0, callouts, known ? "已记录" : "未知");
     }
 }
 
@@ -294,7 +369,18 @@ internal sealed class MatchLogRuleRunner
     private readonly HashSet<string> missing = new();
     private readonly MatchLogEntry[] inputs;
     private readonly MatchLogEntry[] failures;
-    private readonly HashSet<long> failedAttempts = new();
+    private readonly record struct PlaybackKey(int? Signal, int? Clock, string Source, string Scene)
+    {
+        internal static PlaybackKey From(MatchLogEntry entry) => new(entry.Data.Int("signal"), entry.Data.Int("clock"),
+            entry.Data.String("source"), entry.Data.String("scene"));
+    }
+    private readonly ILookup<PlaybackKey, MatchLogEntry> fixedAudio;
+    private readonly ILookup<PlaybackKey, MatchLogEntry> calloutChoices;
+    private readonly ILookup<long?, MatchLogEntry> bodyStarts;
+    private readonly ILookup<long?, MatchLogEntry> audible;
+    private readonly HashSet<long> conflictingNumbers;
+    private readonly HashSet<long> usedEvidence = new();
+    private (double? Second, Action Heard)? pendingBody;
     private RecordingCatalog recordings;
     private int inputIndex;
     private int limit = int.MaxValue;
@@ -313,6 +399,12 @@ internal sealed class MatchLogRuleRunner
         inputs = entries.Where(entry => entry.Kind is "catalog" or "rules" or "selection-history" or "statistics" or "decision-budget")
             .OrderBy(entry => entry.Second).ThenBy(entry => entry.Order).ToArray();
         failures = entries.Where(entry => entry.Kind == "device-failure").ToArray();
+        calloutChoices = entries.Where(entry => entry.Kind == "callout").ToLookup(PlaybackKey.From);
+        fixedAudio = entries.Where(entry => entry.Kind == "fixed-audio").ToLookup(PlaybackKey.From);
+        conflictingNumbers = entries.Where(e => e.Kind == "fixed-audio" && e.Data.Long("cue").HasValue)
+            .GroupBy(e => e.Data.Long("cue").Value).Where(g => g.Count() > 1).Select(g => g.Key).ToHashSet();
+        audible = entries.Where(entry => entry.Kind == "audible").ToLookup(entry => entry.Data.Long("cue"));
+        bodyStarts = entries.Where(entry => entry.Kind == "body-audible").ToLookup(entry => entry.Data.Long("cue"));
         if (failures.Length == 0 && entries.Any(entry => entry.Kind == "cue" &&
             entry.Data.String("action") == "开播失败" && entry.Data.String("line") != null))
             missing.Add("旧日志仅有提示播放失败的结果，缺少可独立模拟的设备失败输入。");
@@ -349,6 +441,7 @@ internal sealed class MatchLogRuleRunner
             }
             else if (entry.Kind == "selection-history" && data.TryGetProperty("history", out var history))
             {
+                repetition.MinimumShare = data.Number("minimumShare") ?? 1;
                 repetition.RestoreReplayHistory(history.Read<RepetitionState>(),
                     data.TryGetProperty("current", out var current) ? current.Read<RepetitionPlay[]>() : Array.Empty<RepetitionPlay>(),
                     data.Int("crossMatchWindow") ?? repetition.CrossMatchWindow);
@@ -375,6 +468,7 @@ internal sealed class MatchLogRuleRunner
     {
         frames++;
         observedClock = entry.Second;
+        ObserveBody(entry.Second);
         ApplyInputs(entry.Second);
         EndFailedVoice(entry.Second);
         writing.Advance(entry.Second);
@@ -462,10 +556,32 @@ internal sealed class MatchLogRuleRunner
 
     private bool CanPlay(CommentaryCue cue) => (cue.Recordings ??= recordings)?.HasRecording(cue) == true;
 
+    // The simulated cue has a process-local ID. Resolve the original attempt before joining its evidence.
+    private MatchLogEntry Attempt(IEnumerable<MatchLogEntry> records, PlaybackKey key, double second, long? number = null)
+    {
+        var candidates = records.Where(e => !usedEvidence.Contains(e.Order) &&
+            (!number.HasValue || e.Data.Long("cue") == number)).ToArray();
+        if (candidates.Length == 0) return null;
+        if (candidates.Length == 1 && (number.HasValue || candidates[0].Second == second ||
+            key.Signal.HasValue && candidates[0].Data.Long("cue").HasValue)) return candidates[0];
+        var exact = candidates.Where(e => e.Second == second).ToArray();
+        if (exact.Length == 1) return exact[0];
+        missing.Add($"事件 {key.Signal} 的播放尝试无法唯一对应。");
+        return null;
+    }
+
     private void Play(CommentaryCue cue, MatchSnapshot frame, double second)
     {
         var catalog = cue.Recordings ?? recordings;
-        var selection = repetition.Reserve(recent, catalog, cue, second, limit, out var rejected, out _);
+        var key = new PlaybackKey(cue.ReplaySignalIndex, cue.Clock, cue.Source, cue.Scene.ToString());
+        var replaying = frame.Mode == MatchMode.Replay || cue.ReplayOf != null;
+        var choice = replaying ? null : Attempt(calloutChoices[key], key, second);
+        Predicate<RecordingSelection> prefer = null;
+        var eligibleRole = choice?.Data.String("eligibleRole");
+        if (frame.Mode != MatchMode.Replay && Enum.TryParse<CalloutRole>(eligibleRole, out var role))
+            prefer = body => body.Subject == role;
+        var selection = repetition.Reserve(recent, catalog, cue, second, limit, out var rejected, out _, prefer,
+            recordings, replay: true);
         if (selection == null)
         {
             if (rejected != null && frame.Mode != MatchMode.Replay && MatchCommentary.IsShotOutcome(cue.Scene))
@@ -476,13 +592,13 @@ internal sealed class MatchLogRuleRunner
             return;
         }
         var clip = selection.Clip;
-        var recordedFailure = failures.FirstOrDefault(item => item.Data.Int("signal") == cue.ReplaySignalIndex &&
-            item.Data.Int("clock") == cue.Clock && item.Data.String("source") == cue.Source &&
-            item.Data.String("scene") == cue.Scene.ToString() && item.Data.String("line") == clip.Name &&
-            item.Second == second && !failedAttempts.Contains(item.Order));
+        // Device failures have no original cue number. Only accept their exact attempt.
+        var recordedFailure = failures.FirstOrDefault(item => PlaybackKey.From(item) == key &&
+            item.Data.String("line") == clip.Name && item.Second == second && !usedEvidence.Contains(item.Order));
         if (recordedFailure != null)
         {
-            failedAttempts.Add(recordedFailure.Order);
+            if (choice?.Second == second) usedEvidence.Add(choice.Order);
+            usedEvidence.Add(recordedFailure.Order);
             var reason = recordedFailure.Data.String("reason");
             Report(cue, second, "开播失败", clip.Name, clip.Text, reason);
             match.RetryFailedRecording(cue, clip.Name, catalog, second);
@@ -491,19 +607,60 @@ internal sealed class MatchLogRuleRunner
         }
         End(second, PlaybackTimeline.TakeoverOutcome(cue));
         var counted = frame.Mode != MatchMode.Replay || !match.HasFinished;
-        catalog.MarkPlayed(selection);
-        if (counted)
-            repetition.Played(selection, selection.Scene ?? cue.Scene);
-        recent.MarkStarted(selection);
+        if (choice != null) usedEvidence.Add(choice.Order);
+        var audio = replaying
+            ? Attempt(fixedAudio[key].Where(e => e.Second == second && e.Data.String("nameText") == null), key, second)
+            : choice == null && calloutChoices[key].Any() ? null :
+                Attempt(fixedAudio[key], key, second, choice?.Data.Long("cue"));
+        if (audio == null && choice?.Data.Bool("selected") == true)
+            missing.Add($"事件 {key.Signal} 缺少可确认的姓名录音。");
+        if (audio != null)
+        {
+            usedEvidence.Add(audio.Order);
+            if (audio.Data.String("line") != clip.Name)
+            {
+                if (audio.Data.String("nameText") != null)
+                    missing.Add($"事件 {key.Signal} 模拟正文不同，不能沿用实际点名。");
+                audio = null;
+            }
+        }
+        var number = audio?.Data.Long("cue");
+        var conflict = number.HasValue && conflictingNumbers.Contains(number.Value);
+        if (conflict) missing.Add($"事件 {key.Signal} 的播报编号对应多条录音，无法确认发声。");
+        var name = conflict ? null : audio?.Data.String("nameText");
+        if (name != null && (number == null || choice?.Data.Bool("selected") == false ||
+            audible[number].Any(e => e.Data.Bool("observed") == false) ||
+            !audible[number].Any(e => e.Data.Bool("observed") == true && e.Data.Number("nameAt").HasValue)))
+        {
+            missing.Add($"事件 {key.Signal} 无法确认姓名发声。");
+            // A simulated opening describes the joined clip. It does not count as observed sound.
+            if (choice?.Data.Bool("selected") == false || audible[number].Any(e => e.Data.Bool("observed") == false))
+                name = null;
+        }
+        var text = FixedPlayback.SpokenText(clip, name);
+        double? bodyStart = audio == null ? second : !conflict && number != null && bodyStarts[number].FirstOrDefault() is { } start
+            ? second + Math.Max(0, start.Second - audio.Second) : null;
+        pendingBody = (bodyStart, () =>
+        {
+            catalog.MarkPlayed(selection);
+            if (counted)
+                repetition.Played(selection, selection.Scene ?? cue.Scene);
+            recent.MarkStarted(selection, text);
+            if (frame.Mode != MatchMode.Replay)
+                observations.MarkFixedSpoken(cue, text);
+        });
+        ObserveBody(second);
         match.MarkPlaybackStarted(cue, second, selection);
-        Report(cue, second, "开播", clip.Name, clip.Text, counted: counted);
-        tactical.RememberHighlightText(cue, clip.Text);
-        if (frame.Mode != MatchMode.Replay)
-            observations.MarkFixedSpoken(cue, clip.Text);
-        if (clip.Seconds is double duration && duration >= 0)
-            playing = (cue, clip.Name, clip.Text, second + duration);
+        Report(cue, second, "开播", clip.Name, text, counted: counted && bodyStart.HasValue);
+        tactical.RememberHighlightText(cue, text);
+        if ((audio?.Data.Number("seconds") ?? (name == null ? clip.Seconds : null)) is double duration && duration >= 0)
+            playing = (cue, clip.Name, text, second + duration);
         else
+        {
             missing.Add($"比赛时刻 {cue.Clock} 缺少录音时长。");
+            if (name != null)
+                playing = (cue, clip.Name, text, double.PositiveInfinity);
+        }
     }
 
     private void PlayLive(CommentaryCue cue, double second)
@@ -525,6 +682,15 @@ internal sealed class MatchLogRuleRunner
         }
     }
 
+    private void ObserveBody(double second)
+    {
+        if (pendingBody is { } body && body.Second <= second)
+        {
+            pendingBody = null;
+            body.Heard();
+        }
+    }
+
     private bool End(double second, string reason)
     {
         if (playing is not { } old)
@@ -534,7 +700,11 @@ internal sealed class MatchLogRuleRunner
         if (old.Cue.LiveLine != null)
             tactical.DetachSpeech()?.Dispose();
         else
-            endedOriginal = tactical.EndOriginal(old.Cue, second, natural: reason == "播完");
+        {
+            ObserveBody(second);
+            endedOriginal = tactical.EndOriginal(old.Cue, second, natural: reason == "播完" && pendingBody == null);
+            pendingBody = null;
+        }
         recent.MarkEnded(second);
         playing = null;
         fadeEnds = null;

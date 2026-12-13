@@ -2659,6 +2659,7 @@ try
     store.Write("test/save-a", history.Export());
     var legacyPath = Path.Combine(historyDirectory.FullName, BaseVoiceCache.VoiceKey("test/save-a") + ".json");
     var legacyState = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(legacyPath)).AsObject();
+    legacyState.Remove("Totals");
     var originalHistory = (legacyState["SentenceMatches"] ?? legacyState["Matches"]).AsArray();
     var legacyShortWindow = new JsonArray(originalHistory.TakeLast(5).Select(match => match.DeepClone()).ToArray());
     legacyShortWindow[0].AsArray().Single(play => play["Position"].GetValue<string>() == "shot")["Statement"] = "old-projection.wav";
@@ -2703,9 +2704,9 @@ try
         .Single(candidate => candidate.RepeatedStatement == "earlier-match.wav").Share != 0.25)
         throw new InvalidDataException("If the old Matches window is wider, preserve its earlier matches before the authoritative sentence observations.");
     wider.CrossMatchWindow = 6;
-    if (wider.CompletedMatches != 6 || wider.SentenceRotations(0.25)
+    if (wider.CompletedMatches != 6 || !wider.SentenceRotations(0.25)
         .Any(candidate => candidate.RepeatedStatement == "earlier-match.wav"))
-        throw new InvalidDataException("A smaller configured window immediately narrows playback history.");
+        throw new InvalidDataException("Trimming recent history must preserve the cumulative count.");
     store.Write("test/save-a", reconstructed.Export());
     var beforeSwitch = reconstructed.Revision;
     reconstructed.Restore(reopened.Read("test/save-b"));
@@ -2718,6 +2719,10 @@ try
         File.ReadAllText(file.FullName).Contains("unfinished", StringComparison.Ordinal)))
         throw new InvalidDataException("Only completed general recordings should be stored, under an opaque save key.");
     var pathA = Path.Combine(historyDirectory.FullName, BaseVoiceCache.VoiceKey("test/save-a") + ".json");
+    var invalidTotal = reconstructed.Export() with { Totals = new SentenceTotal[] { null } };
+    store.Write("test/save-a", invalidTotal);
+    if (reopened.TryRead("test/save-a", out _))
+        throw new InvalidDataException("Reject invalid cumulative entries without overwriting history.");
     File.WriteAllText(pathA, "{");
     if (reopened.Read("test/save-a") != null || reopened.Read("test/save-b") == null)
         throw new InvalidDataException("A corrupt history must not affect another save.");
@@ -2747,6 +2752,10 @@ finally
 
 var missingAudio = new MissingAudio();
 var adaptiveRetry = new AdaptiveRetry();
+AdaptiveBatchCheck.CheckRetry();
+if (AdaptiveRetry.PauseReason(new InvalidDataException()) != null ||
+    AdaptiveRetry.PauseReason(new System.Text.Json.JsonException()) != null)
+    throw new InvalidDataException("One rejected draft must not pause other repairs.");
 if (!adaptiveRetry.MayAttempt(0) || adaptiveRetry.Failed(0) || adaptiveRetry.MayAttempt(29) ||
     !adaptiveRetry.MayAttempt(30) || adaptiveRetry.Failed(30) || !adaptiveRetry.MayAttempt(60) ||
     !adaptiveRetry.Failed(60) || adaptiveRetry.MayAttempt(3600))
@@ -3481,7 +3490,7 @@ try
 }
 finally { transcriptRoot.Delete(recursive: true); }
 var modelGoal = AdaptiveLineWriter.Parse(CommentaryScene.Goal, "goal", """
-    {"text":"进了！全场一下子沸腾了！","direction":"看到球进了，兴奋地跟上现场欢呼。","parameters":{"speed":1.15,"volume":1.05}}
+    {"text":"{球员}进了！全场一下子沸腾了！","direction":"看到球进了，兴奋地跟上现场欢呼。","parameters":{"speed":1.15,"volume":1.05}}
     """);
 var modelDecision = AdaptiveLineWriter.Parse(CommentaryScene.DisallowedGoal, "disallowedgoal", """
     {"text":"等等，这球不算！裁判已经给了手势。","direction":"从刚才的兴奋收回来，听起来意外但清楚。","parameters":{}}
@@ -3490,11 +3499,21 @@ if (modelGoal.Scene != CommentaryScene.Goal || modelGoal.Text != "进了！全�
     modelGoal.Position != "goal" || modelGoal.Direction == modelDecision.Direction ||
     modelGoal.Delivery != new VoiceDelivery(Speed: 1.15, Volume: 1.05) || modelDecision.Delivery != default)
     throw new InvalidDataException("Writing must preserve the separate statement, scene direction and delivery parameters.");
+foreach (var rejected in new[] { "进球了！", "起脚{球员}进了！", "{球员}", "{球员}，射门！", "{球员} ！进球！",
+    "{球员}{球员}进了！", "{球员}   ", "{球员},Goal!", "{球员}——射门！" })
+{
+    try
+    {
+        AdaptiveLineWriter.Parse(CommentaryScene.Goal, "goal", JsonSerializer.Serialize(new { text = rejected, direction = "兴奋", parameters = new { } }));
+        throw new InvalidOperationException("Invalid callout draft accepted: " + rejected);
+    }
+    catch (InvalidDataException) { }
+}
 foreach (var invalid in new[]
 {
-    """{"text":"进了！","direction":"激动。"}""",
-    """{"text":"进了！","direction":17,"parameters":{}}""",
-    """{"text":"进了！","direction":"激动。","parameters":{"speed":4}}""",
+    """{"text":"{球员}进了！","direction":"激动。"}""",
+    """{"text":"{球员}进了！","direction":17,"parameters":{}}""",
+    """{"text":"{球员}进了！","direction":"激动。","parameters":{"speed":4}}""",
     """{"text":"{球员}传给{球员}了！","direction":"自然。","parameters":{}}""",
 })
 {
@@ -3570,7 +3589,9 @@ using (var draftHttp = new System.Net.Http.HttpClient(new TestHttpHandler(async 
         {
             new
             {
-                message = new { content = """{"text":"这一下抢得漂亮！","direction":"利落地报出球权转换。","parameters":{"speed":1.12}}""" },
+                message = new { content = prompt.Contains("{球员}")
+                    ? """{"text":"{球员}起脚打门！","direction":"紧张。","parameters":{}}"""
+                    : """{"text":"这一下抢得漂亮！","direction":"利落地报出球权转换。","parameters":{"speed":1.12}}""" },
             },
         },
     });
@@ -3638,6 +3659,7 @@ if (args.Contains("--prompt-samples", StringComparer.Ordinal))
 }
 await AdaptiveBatchCheck.Run(draftProfile);
 await AdaptiveBatchCheck.RunMixed(draftProfile);
+await AdaptiveBatchCheck.CheckCalloutFormat(draftProfile);
 await GeneratedStarterCheck.Run(draftProfile);
 using (var oversizedHttp = new System.Net.Http.HttpClient(new TestHttpHandler(request =>
     Task.FromResult(new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK)
@@ -3687,6 +3709,10 @@ const string completedResponse = """
     {"event":"audio","audio":"AEA="}
     {"event":"final","is_final":true,"reason":"TTS_STREAM_FINAL_REASON_CLOSED"}
     """;
+CalloutPolicyCheck.Run();
+FixedPlaybackCheck.Run();
+await CalloutInventoryCheck.Run();
+await PlayerCalloutCheck.Run(doubaoProfile, completedResponse);
 var modelChainFolder = Directory.CreateTempSubdirectory("fm-model-chain-");
 try
 {
@@ -3779,6 +3805,83 @@ finally
     modelChainFolder.Delete(recursive: true);
 }
 var sampleDelivery = packagedLines.Single(line => line.Scene == CommentaryScene.Goal);
+var promptVoiceFolder = Directory.CreateTempSubdirectory("fm-prompt-voice-");
+try
+{
+    var promptFile = Path.Combine(promptVoiceFolder.FullName, "prompts.json");
+    var promptSettings = new PromptSettingsFile(promptVoiceFolder.FullName, null);
+    var instructions = new List<string>();
+    var submittedBodies = new List<string>();
+    using var voiceHttp = new HttpClient(new TestHttpHandler(async request =>
+    {
+        var body = JsonNode.Parse(await request.Content.ReadAsStringAsync());
+        instructions.Add(body["voice_settings"]["instructions"].AsArray().Single().GetValue<string>());
+        submittedBodies.Add((string)body["text"]);
+        return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(completedResponse) };
+    }));
+    var voiceClient = new DoubaoSpeechClient(voiceHttp, prompts: promptSettings);
+    File.WriteAllText(promptFile, """{"普通解说配音":"正文语气","球员点名":{"提示词":"独立点名"}}""");
+    await voiceClient.SynthesizeAsync(doubaoProfile, sampleDelivery, default);
+    File.WriteAllText(promptFile, """{"普通解说配音":"直播语气"}""");
+    await voiceClient.SynthesizeAsync(doubaoProfile, "球进了！", default, "果断", audioChunk: _ => { });
+    if (!instructions.SequenceEqual(new[] { "正文语气 " + sampleDelivery.Direction, "直播语气 果断" }))
+        throw new InvalidDataException("Fixed and streamed audio must each use the latest speech prompt exactly once.");
+    var cache = new BaseVoiceCache(promptVoiceFolder.FullName, prompts: promptSettings);
+    var preparedVoice = await cache.PrepareAsync("测试音色", new[] { sampleDelivery }, (line, token) =>
+    {
+        File.WriteAllText(promptFile, """{"普通解说配音":"下次配音"}""");
+        return voiceClient.SynthesizeAsync(doubaoProfile, line, token);
+    });
+    var voiceFolder = Path.Combine(promptVoiceFolder.FullName, BaseVoiceCache.VoiceKey("测试音色"));
+    var originalAudio = Directory.GetFiles(voiceFolder, "*.wav").Single();
+    if (preparedVoice.Generated != 1 || instructions.Last() != "直播语气 " + sampleDelivery.Direction ||
+        !File.Exists(originalAudio + ".prompt.json"))
+        throw new InvalidDataException("Cache and synthesis must use the same prompt when edited during a recording task.");
+    var metadata = JsonNode.Parse(File.ReadAllText(originalAudio + ".prompt.json"));
+    if ((string)metadata["Instruction"] != instructions.Last() || string.IsNullOrEmpty((string)metadata["Version"]) ||
+        metadata["Delivery"].Deserialize<VoiceDelivery>() != sampleDelivery.Delivery)
+        throw new InvalidDataException("Record the instruction and voice settings used by the actual request.");
+    var restartedCache = new BaseVoiceCache(promptVoiceFolder.FullName, prompts: new PromptSettingsFile(promptVoiceFolder.FullName, null));
+    await restartedCache.PrepareAsync("测试音色", new[] { sampleDelivery }, (_, _) => throw new InvalidDataException("Do not re-record on edit."));
+    if (!JsonNode.DeepEquals(metadata, JsonNode.Parse(File.ReadAllText(originalAudio + ".prompt.json"))))
+        throw new InvalidDataException("Never relabel an existing recording with new settings.");
+    using var goalHttp = new HttpClient(new TestHttpHandler(async request =>
+    {
+        var prompt = (string)JsonNode.Parse(await request.Content.ReadAsStringAsync())["messages"][0]["content"];
+        if (!prompt.Contains("{球员}") || !prompt.Contains("进球者"))
+            throw new InvalidDataException("The replacement writer must know which participant the script covers.");
+        var content = JsonSerializer.Serialize(new { text = submittedBodies.Count == 3 ? "{球员}起脚破门！" : "{球员}头球破门！",
+            direction = sampleDelivery.Direction, parameters = new { } });
+        return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(
+            new { choices = new[] { new { message = new { content } } } })) };
+    }));
+    var goalWriter = new TextModelClient(goalHttp);
+    var extra = await AdaptiveLineWriter.WriteAsync(goalWriter, draftProfile, CommentaryScene.Goal, "goal", default);
+    var readyAudio = await cache.PrepareAdaptiveAudio(extra, (line, token) => voiceClient.SynthesizeAsync(doubaoProfile, line, token), default);
+    var installed = cache.TryCommitAdaptive("测试音色", readyAudio, null, default);
+    var extraInfo = JsonNode.Parse(File.ReadAllText(Path.Combine(voiceFolder, installed.Name + ".prompt.json")));
+    if ((string)extraInfo["Instruction"] != "下次配音 " + sampleDelivery.Direction ||
+        (string)extraInfo["Version"] == (string)metadata["Version"])
+        throw new InvalidDataException("New supplemental recordings must use the new prompt and retain its version.");
+    var longInstruction = new string('快', 1400);
+    File.WriteAllText(promptFile, new JsonObject { ["普通解说配音"] = longInstruction }.ToJsonString());
+    var rotated = await AdaptiveLineWriter.WriteAsync(goalWriter, draftProfile, CommentaryScene.Goal, "goal", default);
+    var preparedRotation = await cache.PrepareAdaptiveAudio(rotated, (line, token) => voiceClient.SynthesizeAsync(doubaoProfile, line, token), default);
+    var replacement = cache.TryCommitAdaptive("测试音色", preparedRotation, installed.Name, default);
+    var reopened = new BaseVoiceCache(promptVoiceFolder.FullName).ReadAdaptive("测试音色");
+    if (reopened.Count != 1 || reopened[0].Recording.Name != replacement.Name || reopened[0].Line.Text != rotated.Text)
+        throw new InvalidDataException($"Restart lost a rotated recording after a long voice prompt. Found {reopened.Count}.");
+    if (!submittedBodies.Skip(3).SequenceEqual(new[] { "起脚破门！", "头球破门！" }) ||
+        installed.OriginalText != "{球员}起脚破门！" || reopened[0].Recording.OriginalText != "{球员}头球破门！" ||
+        reopened[0].Recording.SpeechKey != SpokenLine.TextKey("头球破门！"))
+        throw new InvalidDataException("Rotation must retain both original scripts and send only each body once.");
+    var replacementInfo = JsonNode.Parse(File.ReadAllText(Path.Combine(voiceFolder, replacement.Name + ".prompt.json")));
+    if ((string)replacementInfo["Instruction"] != longInstruction + " " + rotated.Direction ||
+        (string)replacementInfo["Version"] != promptSettings.Read().Version ||
+        File.Exists(Path.Combine(voiceFolder, installed.Name + ".prompt.json")))
+        throw new InvalidDataException("Retain only the active recording's actual prompt and version after rotation.");
+}
+finally { promptVoiceFolder.Delete(true); }
 var sampleDirection = sampleDelivery.Direction;
 var expectedInstruction = "你是足球解说员，请保持激情和快速的解说风格。 " + sampleDirection;
 var speechStatus = System.Net.HttpStatusCode.OK;
@@ -4663,16 +4766,48 @@ if (!FixtureDisplayNames.TryMerge(ref boundFixture, partialFixture) ||
 
 var sameNamedPlayers = new[] { new MatchPlayer(11, "Home", "小林"), new MatchPlayer(22, "Away", "小林"),
     new MatchPlayer(33, "Home", "小林") };
-if (MatchPlayer.ReadSpokenName(" 张琳芃 ", "张") != "张琳芃" ||
+if (MatchPlayer.ReadSpokenName(" 张琳芃 ", "张") != "张" ||
+    MatchPlayer.ReadSpokenName("埃尔林·哈兰德", "哈兰德") != "哈兰德" ||
+    MatchPlayer.ReadSpokenName("拉明·亚马尔", "拉明·亚马尔") != "拉明·亚马尔" ||
+    MatchPlayer.ReadSpokenName(" 范·布雷蒙 ", "１２") != "范·布雷蒙" ||
+    MatchPlayer.ReadSpokenName("欧阳明", " · ") != "欧阳明" ||
+    !string.IsNullOrWhiteSpace(MatchPlayer.ReadSpokenName("123", " － ")) ||
     MatchPlayer.ReadSpokenName("Virgil van Dijk", " Van Dijk ") != "Van Dijk" ||
     MatchPlayer.ReadSpokenName("João Félix", "Félix") != "Félix" ||
-    !string.IsNullOrWhiteSpace(MatchPlayer.ReadSpokenName("Kevin De Bruyne", "")) ||
+    MatchPlayer.ReadSpokenName("Kevin De Bruyne", " ") != "Kevin De Bruyne" ||
     MatchPlayer.ReadSpokenName(null, "Salah") != "Salah")
-    throw new InvalidDataException("Use Chinese names in full and use the game's actual shirt name for Latin-script names.");
+    throw new InvalidDataException("Prefer a valid shirt name, then the intact display name, or skip naming.");
 var identified = MatchPlayer.Resolve("Home", new[] { 22, 11 }, sameNamedPlayers);
+var sameNameRoster = sameNamedPlayers.Append(new MatchPlayer(44, "Away", "小林明")).ToArray();
+var namedSave = MatchPlayer.ResolveSave("Home", new[] { 11 }, sameNameRoster, "小林扑出射门。");
+var namedSub = MatchPlayer.IncomingSubstitute("Home", new[] { 22, 33 }, sameNameRoster, "换上小林。");
+if (namedSave?.Id != 11 || namedSub?.Id != 33 ||
+    MatchPlayer.IncomingSubstitute("Away", new[] { 22 }, sameNameRoster, "换上小林。")?.Id != 22 ||
+    MatchPlayer.ResolveSave("Home", new[] { 11, 33 }, sameNameRoster, "小林扑出射门。") != null ||
+    MatchPlayer.IncomingSubstitutes("Home", new[] { 11, 33 }, sameNameRoster, "换上小林。").Length != 0 ||
+    MatchPlayer.ResolveSave("Home", new[] { 11 }, sameNameRoster, "小林明扑出射门。") != null ||
+    MatchPlayer.IncomingSubstitute("Home", new[] { 11 }, sameNameRoster, "换上小林明。") != null)
+    throw new InvalidDataException($"Use event identities for namesakes. Save expected 11, got {namedSave?.Id}; substitute expected 33, got {namedSub?.Id}.");
+var subsRoster = new[] { new MatchPlayer(11, "Home", "安东尼·戈登", "戈登"),
+    new MatchPlayer(22, "Home", "亚历克斯·戈登", "戈登"), new MatchPlayer(33, "Home", "欧阳明", "11") };
+var subsIds = new[] { 11, 22, 33 };
+if (!MatchPlayer.IncomingSubstitutes("Home", subsIds, subsRoster, "换上安东尼·戈登和欧阳明。").Select(p => p.Id).SequenceEqual(new[] { 11, 33 }) ||
+    MatchPlayer.IncomingSubstitute("Home", subsIds, subsRoster, "换上安东尼·戈登。") is not { Id: 11, Name: "戈登", NameSource: "球衣名" } ||
+    MatchPlayer.IncomingSubstitute("Home", new[] { 22 }, subsRoster, "换上安东尼·戈登。") != null)
+    throw new InvalidDataException("Match substitutions by event ID and original display name, even with identical shirt names.");
+if (MatchPlayer.ResolveSave("Home", new[] { 11 }, subsRoster, "安东尼·戈登扑出射门。") is not { Id: 11, Name: "戈登" } ||
+    MatchPlayer.ResolveSave("Home", new[] { 22 }, subsRoster, "安东尼·戈登扑出射门。") != null ||
+    MatchPlayer.ResolveSave("Home", subsIds, subsRoster, "安东尼·戈登扑出射门。") != null)
+    throw new InvalidDataException("A save needs one participant and matching original display text, not a shared shirt name.");
+var completeLineup = Enumerable.Range(1, 22).Select(id => new MatchPlayer(id, id <= 11 ? "Home" : "Away",
+    id == 1 ? "  " : "后卫", "10") { Starter = true }).ToArray();
+if (!MatchPlayer.ConfirmedLineup(completeLineup) || MatchPlayer.Resolve("Home", new[] { 1 }, completeLineup) != null ||
+    completeLineup[0] is not { Name: null, DisplayName: "  ", ShirtName: "10", NameSource: "无有效姓名" } ||
+    completeLineup[1] is not { Name: "后卫", NameSource: "显示名" })
+    throw new InvalidDataException("A player with no reliable name still counts towards the starting eleven.");
 var lateBench = MatchPlayer.UpdateRoster(sameNamedPlayers, new[]
 {
-    new MatchPlayer(44, "Away", "后到的替补"), sameNamedPlayers[0] with { Name = "更新后的名字" },
+    new MatchPlayer(44, "Away", "后到的替补"), new MatchPlayer(11, "Home", "更新后的名字"),
 });
 if (lateBench.Length != 4 || MatchPlayer.Resolve("Away", new[] { 44 }, lateBench)?.Name != "后到的替补" ||
     MatchPlayer.Resolve("Home", new[] { 11 }, lateBench)?.Name != "更新后的名字" ||

@@ -132,8 +132,9 @@ internal static class EventRepeatCheck
             new MatchSignal(1, 400, "EventGoalkeeperHeld", team: "Home")).Next;
         unlinkedShot.MarkPlaybackStarted(unlinkedSave, 1);
         if (Step(unlinkedShot, 1.3, true, null, 0,
-                new MatchSignal(2, 400, "EventSoloGoalMissed", team: "Home")).Next?.Scene != CommentaryScene.BigMiss)
-            throw new InvalidDataException("An unfamiliar shot result was suppressed solely because its clock and team were close.");
+                new MatchSignal(2, 400, "EventSoloGoalMissed", team: "Home")).Next != null ||
+            Tick(unlinkedShot, 2, 400).Next != null)
+            throw new InvalidDataException("A miss description cannot replay a save with an unknown origin.");
         OneCall("EventRunPastOpponentWithPace", "EventCreateSpaceWithSkillMove");
         OneCall("EventPerfectSlideTackle", "EventGoodIntercept");
         OneCall("EventGoodIntercept", "EventGoodIntercept");
@@ -144,8 +145,40 @@ internal static class EventRepeatCheck
         unknownShot.MarkPlaybackStarted(held, 1);
         if (Step(unknownShot, 1.5, true, null, 0,
                 new MatchSignal(2, 405, "EventDefaultShot"),
-                new MatchSignal(3, 406, "EventShotHitsPost")).Next?.Scene != CommentaryScene.Woodwork)
-            throw new InvalidDataException("A known new shot must supersede an earlier save with unknown origin.");
+                new MatchSignal(3, 406, "EventShotHitsPost")).Next != null ||
+            Tick(unknownShot, 2, 406).Next != null ||
+            Step(unknownShot, 2.1, false, null, 0, new MatchSignal(4, 420, "EventSoloGoalMissed")).Next != null)
+            throw new InvalidDataException("A rebound during a save must be dropped, including its late description.");
+        if (Step(unknownShot, 2.2, false, null, 0,
+                new MatchSignal(5, 421, "EventDefaultShot"),
+                new MatchSignal(6, 422, "EventShotHitsPost")).Next?.Scene != CommentaryScene.Woodwork)
+            throw new InvalidDataException("A fresh attempt can play immediately after the save finishes.");
+
+        var batch = new MatchCommentary();
+        var chosen = Step(batch, 1, false, null, 0,
+            new MatchSignal(1, 400, "EventDefaultShot", team: "Home", playerId: 9),
+            new MatchSignal(2, 401, "EventGoalkeeperHeld", team: "Away", playerId: 1),
+            new MatchSignal(3, 402, "EventShotMadeSure", team: "Home", playerId: 7),
+            new MatchSignal(4, 403, "EventShotHitsPost", team: "Home")).Next;
+        batch.MarkPlaybackStarted(chosen, 1);
+        if (Tick(batch, 2, 403).Next != null)
+            throw new InvalidDataException("A second ordinary shot from the same read cannot remain queued.");
+
+        foreach (var penalty in new[] { "EventMissedPenaltyPlaced", "EventSavesPenalty", "EventPenaltyHitsBar" })
+        {
+            var duringSave = new MatchCommentary();
+            var opening = Step(duringSave, 1, false, null, 0,
+                new MatchSignal(1, 400, "EventGoalkeeperHeld")).Next;
+            duringSave.MarkPlaybackStarted(opening, 1);
+            var result = Step(duringSave, 2, true, null, 0, new MatchSignal(2, 410, penalty)).Next ??
+                Tick(duringSave, 2.1, 410).Next;
+            if (result?.Source != penalty)
+                throw new InvalidDataException($"An ordinary save must not prevent the penalty result {penalty}.");
+            duringSave.MarkPlaybackStarted(result, 2.1);
+            if (Step(duringSave, 3, false, null, 0,
+                    new MatchSignal(3, 415, "EventGoalkeeperHeld")).Next?.Scene != CommentaryScene.HeldSave)
+                throw new InvalidDataException($"An earlier ordinary save must not carry across {penalty}.");
+        }
 
         var clearerResult = new MatchCommentary();
         if (Step(clearerResult, 1, false, null, 0,
@@ -378,15 +411,17 @@ internal static class EventRepeatCheck
             preparation.Observe(match, new MatchSnapshot(clock, 0, 0, MatchMode.Highlights, signals),
                 now, playing, _ => true, _ => true, keepTiming: true, allowTactics: true, out _);
 
+        foreach (var shot in new[] { new MatchSignal(1002, 12746, "EventShotHopeRightFoot"),
+            new MatchSignal(1002, 12745, "EventShotFromAngleHope"),
+            new MatchSignal(1002, 12724, "EventShotFromAngleBanana", team: "Home", playerId: 21) })
         foreach (var together in new[] { true, false })
         {
             match.Reset();
-            var shot = new MatchSignal(1002, 12746, "EventShotHopeRightFoot");
             var held = new MatchSignal(1003, 12748, "EventGoalkeeperHeld");
             var miss = new MatchSignal(1004, 12748, "EventSoloGoalMissed");
             var first = Observe(12748, 1, false, together ? new[] { shot, held, miss } : new[] { shot, held }).Next;
-            if (first?.Scene != CommentaryScene.HeldSave)
-                throw new InvalidDataException("The keeper holding the shot must be selected first.");
+            if (first?.Scene != CommentaryScene.HeldSave || first.ShotAttempt != (shot.Index, shot.Clock))
+                throw new InvalidDataException($"The hold must retain the attempt from {shot.Code}.");
             match.MarkPlaybackStarted(first, 1);
             var afterSave = Observe(12748, 1.25, true, miss);
             if (afterSave.Next != null || afterSave.StopCurrent || afterSave.FadeCurrent || Observe(12748, 2, false).Next != null)
@@ -418,6 +453,172 @@ internal static class EventRepeatCheck
                 failures.Add("An explicit new penalty at the same clock must get its own result.");
         }
 
+        foreach (var together in new[] { true, false })
+        {
+            preparation.Reset();
+            match.Reset();
+            var shot = new MatchSignal(1, 3000, "EventDefaultShot");
+            var miss = new MatchSignal(2, 3007, "EventShotWide");
+            var kick = new MatchSignal(3, 3010, "EventRestartGoalKick");
+            var first = Observe(together ? 3010 : 3007, 1, false,
+                together ? new[] { shot, miss, kick } : new[] { shot, miss }).Next;
+            if (first?.Scene != CommentaryScene.ShotMissSequence)
+                throw new InvalidDataException("The shot wide must remain the selected result.");
+            match.MarkPlaybackStarted(first, 1);
+            if (Observe(3010, 1.5, false, kick).Next != null ||
+                Observe(3011, 2, false, new MatchSignal(4, 3011, "EventGoalkeeperHeld")).Next?.Scene != CommentaryScene.HeldSave)
+                failures.Add($"The goal kick must complete the miss without another line (same read: {together}).");
+        }
+
+        match.Reset();
+        var orphanMiss = Step(match, 1, false, null, 0, new MatchSignal(299, 3010, "EventShotWide")).Next;
+        match.MarkPlaybackStarted(orphanMiss, 1);
+        if (Step(match, 2, false, null, 0,
+                new MatchSignal(300, 3010, "EventSoloGoalMissed"),
+                new MatchSignal(301, 3010, "EventMistakePlayerReprievedCaughtInPos"),
+                new MatchSignal(302, 3011, "EventRestartGoalKick")).Next != null)
+            failures.Add("The goal kick cannot repeat a known miss with an unknown shooter.");
+
+        foreach (var save in new[] { new MatchSignal(2, 3004, "EventGoalkeeperParryUsingHands"),
+            new MatchSignal(2, 3004, "EventGoodSaveHeld", "The goalkeeper parried the ball") })
+        {
+            preparation.Reset();
+            match.Reset();
+            var first = Observe(3004, 1, false, new MatchSignal(1, 3000, "EventDefaultShot"), save).Next;
+            if (first?.Scene != CommentaryScene.ParriedSave)
+                throw new InvalidDataException("The first result must be a parry.");
+            match.MarkPlaybackStarted(first, 1);
+            var hold = Observe(3009, 1.5, true, new MatchSignal(3, 3006, "EventGreatMove"),
+                new MatchSignal(4, 3009, "EventGoalkeeperHeld"));
+            if (hold.Next != null || hold.StopCurrent || hold.FadeCurrent || Observe(3010, 2, false).Next != null)
+                failures.Add($"A move description cannot disconnect the hold from {save.Code}.");
+        }
+
+        foreach (var together in new[] { true, false })
+        foreach (var gap in new[] { true, false })
+        {
+            match.Reset();
+            var attempt = new MatchSignal(gap ? 1268 : 351, 3000, "EventShotFromAngleBanana", team: "Home", playerId: 21);
+            var tipped = new MatchSignal(gap ? 1270 : 352, 3004, "EventGoalkeeperTippedWide", team: "Away", playerId: 11);
+            var miss = new MatchSignal(tipped.Index + 1, 3014, "EventSoloGoalMissed");
+            var chosen = Step(match, 1, false, null, 0,
+                together ? new[] { attempt, tipped, miss } : new[] { attempt, tipped }).Next;
+            if (chosen?.Scene != CommentaryScene.TippedSave || (gap ? chosen.Shooter.HasValue : chosen.Shooter?.Id != 21))
+                throw new InvalidDataException("The tipped save can retain only a continuous attempt.");
+            match.MarkPlaybackStarted(chosen, 1);
+            if (Step(match, 2, false, null, 0, miss).Next != null)
+                failures.Add("A tipped save must not replay its miss description, even without a known attempt.");
+        }
+
+        foreach (var code in new[] { "EventShotWellOverHeader", "EventShotJustWideHeader", "EventShotDeflectedHeader",
+            "EventShotFromDistanceHitsPost", "EventShotDistanceHitsBar" })
+        foreach (var known in new[] { true, false })
+        {
+            match.Reset();
+            var attempt = new MatchSignal(97, 3000, "EventShotHeader", team: "Home", playerId: 21);
+            var result = new MatchSignal(98, 3001, code, team: "Home", playerId: 22);
+            var first = Step(match, 1, false, null, 0, known ? new[] { attempt, result } : new[] { result }).Next;
+            if (first == null || (known ? first.ShotAttempt != (97, 3000) || first.Shooter?.Id != 21 :
+                first.ShotAttempt.HasValue || first.Shooter.HasValue))
+                failures.Add($"The result {code} cannot replace the original attempt or create a shooter.");
+            else
+            {
+                match.MarkPlaybackStarted(first, 1);
+                if (Step(match, 2, false, null, 0, new MatchSignal(99, 3014, "EventSoloGoalMissed")).Next != null)
+                    failures.Add($"The later miss cannot repeat {code}.");
+            }
+        }
+
+        foreach (var boundary in new[] { "gap", "EventWait", "EventPromisingPosition", "EventInRightAttack",
+            "EventLooseBallInArea", "EventPickUpFreeBall" })
+        {
+            preparation.Reset();
+            match.Reset();
+            Observe(3000, 1, false, new MatchSignal(1268, 3000, "EventDefaultShot", team: "Home", playerId: 21));
+            if (boundary != "gap")
+                Observe(3001, 1.1, false, new MatchSignal(1269, 3001, boundary));
+            var save = Observe(3002, 2, false, new MatchSignal(1270, 3002, "EventGoalkeeperTippedWide", team: "Away")).Next;
+            if (save?.Scene != CommentaryScene.TippedSave || save.ShotAttempt.HasValue || save.Shooter.HasValue)
+                throw new InvalidDataException($"A save across {boundary} cannot borrow the earlier shooter.");
+            match.MarkPlaybackStarted(save, 2);
+            if (Observe(3020, 4, false, new MatchSignal(1271, 3020, "EventSoloGoalMissed")).Next != null)
+                failures.Add($"A save without an attempt still owns its subsequent miss description after {boundary}.");
+        }
+
+        foreach (var mode in new[] { MatchMode.Idle, MatchMode.Replay, MatchMode.Highlights })
+        {
+            match.Reset();
+            var attempt = new MatchSignal(1, 3000, "EventDefaultShot", team: "Home", playerId: 21);
+            Step(match, 1, false, null, 0, attempt);
+            match.Observe(new MatchSnapshot(mode == MatchMode.Highlights ? 2999 : 3000, 0, 0, mode,
+                Array.Empty<MatchSignal>()), 1.2, false, _ => true);
+            var hold = Step(match, 2, false, null, 0, attempt, new MatchSignal(2, 3001, "EventGoalkeeperHeld")).Next;
+            if (hold?.Scene != CommentaryScene.HeldSave || hold.ShotAttempt.HasValue || hold.Shooter.HasValue)
+                failures.Add($"A repeated frame cannot restore the shooter after a cut or rewind through {mode}.");
+        }
+
+        foreach (var together in new[] { true, false })
+        {
+            match.Reset();
+            var volley = new MatchSignal(341, 3000, "EventShotVolley", team: "Home", playerId: 21);
+            var chance = new MatchSignal(342, 3000, "EventSilentClearCutChance");
+            var post = new MatchSignal(343, 3001, "EventShotHitsPost");
+            var move = new MatchSignal(344, 3002, "EventGreatMove");
+            var miss = new MatchSignal(345, 3014, "EventSoloGoalMissed");
+            var first = Step(match, 1, false, null, 0, together ? new[] { volley, chance, post, move, miss }
+                : new[] { volley, chance, post }).Next;
+            if (first?.Scene != CommentaryScene.Woodwork || first.Shooter?.Id != 21)
+                throw new InvalidDataException("The volley off the post must retain its shooter.");
+            match.MarkPlaybackStarted(first, 1);
+            if (Step(match, 2, false, null, 0, post, move, miss).Next != null)
+                failures.Add("The later miss must not repeat the volley off the post.");
+        }
+
+        match.Reset();
+        var marked = Step(match, 1, false, null, 0,
+            new MatchSignal(1193, 3000, "EventShotChip", playerId: 21, team: "Home"),
+            new MatchSignal(1194, 3000, "EventHighlightMarker"),
+            new MatchSignal(1195, 3000, "EventShotWide")).Next;
+        if (marked?.Shooter?.Id != 21)
+            failures.Add("A marker in the same highlight does not break an attempt.");
+
+        foreach (var action in new[] { "EventHeaderBackToKeeper", "EventPerfectSlideTackle", "EventClearBall" })
+        {
+            preparation.Reset();
+            match.Reset();
+            var first = Observe(3002, 1, false, new MatchSignal(1, 3000, "EventDefaultShot"),
+                new MatchSignal(2, 3002, "EventGoalkeeperParryUsingHands")).Next;
+            match.MarkPlaybackStarted(first, 1);
+            var afterAction = Observe(3008, 2, false, new MatchSignal(3, 3006, action),
+                new MatchSignal(4, 3008, "EventGoalkeeperHeld")).Next;
+            if (afterAction?.Scene != CommentaryScene.HeldSave || afterAction.ShotAttempt.HasValue)
+                failures.Add($"The hold after {action} must not belong to the earlier shot.");
+        }
+
+        foreach (var interruption in new[] { null, "EventRestartCorner", "EventPass", "EventRunPastOpponent", "EventDefaultShot" })
+        {
+            preparation.Reset();
+            match.Reset();
+            var bar = Observe(4009, 1, false,
+                new MatchSignal(1, 4000, "EventShotFromDistanceChip", team: "Home", playerId: 10),
+                new MatchSignal(2, 4009, "EventShotHitsBar", team: "Home"),
+                new MatchSignal(3, 4009, "EventGreatGoalDenied")).Next;
+            if (bar?.Scene != CommentaryScene.Woodwork)
+                throw new InvalidDataException("The crossbar must be heard first.");
+            match.MarkPlaybackStarted(bar, 1);
+            if (interruption != null)
+                Observe(4011, 1.2, true, new MatchSignal(4, 4011, interruption, team: "Home"));
+            var hold = Observe(4018, 1.5, interruption == null, new MatchSignal(interruption == null ? 4 : 5, 4018, "EventGoalkeeperHeld", team: "Away"));
+            if (interruption == null)
+            {
+                if (hold.Next != null || hold.StopCurrent || hold.FadeCurrent || Observe(4018, 2, false).Next != null)
+                    failures.Add("A keeper gathering the rebound must not interrupt the crossbar or play afterwards.");
+            }
+            else if (hold.Next?.Scene != CommentaryScene.HeldSave)
+                failures.Add($"The hold after {interruption} must remain independent.");
+        }
+
+        preparation.Reset();
         match.Reset();
         var parried = Observe(10128, 10, false,
             new MatchSignal(802, 10124, "EventDefaultShot", team: "Home"),
@@ -448,7 +649,7 @@ internal static class EventRepeatCheck
         preparation.Reset();
         match.Reset();
         var togetherAtBoundary = Observe(10133, 10, false,
-            new MatchSignal(802, 10124, "EventDefaultShot"),
+            new MatchSignal(803, 10124, "EventDefaultShot"),
             new MatchSignal(804, 10128, "EventGoalkeeperParryUsingHands"),
             new MatchSignal(805, 10133, "EventGoalkeeperHeld")).Next;
         if (togetherAtBoundary?.Scene != CommentaryScene.ParriedSave)
@@ -463,7 +664,7 @@ internal static class EventRepeatCheck
         preparation.Reset();
         match.Reset();
         var saveBeforeRestart = Observe(10128, 10, false,
-            new MatchSignal(802, 10124, "EventDefaultShot"),
+            new MatchSignal(803, 10124, "EventDefaultShot"),
             new MatchSignal(804, 10128, "EventGoalkeeperParryUsingHands")).Next;
         match.MarkPlaybackStarted(saveBeforeRestart, 10);
         if (Observe(10133, 10.75, false, new MatchSignal(805, 10131, "EventRestartCorner"),
@@ -473,7 +674,7 @@ internal static class EventRepeatCheck
         preparation.Reset();
         match.Reset();
         var saveBeforeCard = Observe(10128, 10, false,
-            new MatchSignal(802, 10124, "EventDefaultShot"),
+            new MatchSignal(803, 10124, "EventDefaultShot"),
             new MatchSignal(804, 10128, "EventGoalkeeperParryUsingHands")).Next;
         match.MarkPlaybackStarted(saveBeforeCard, 10);
         preparation.RememberHighlightText(saveBeforeCard, "门将把球挡了出去。");

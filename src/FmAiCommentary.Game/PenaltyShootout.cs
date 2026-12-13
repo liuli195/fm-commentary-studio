@@ -5,6 +5,10 @@ namespace FmAiCommentary;
 
 internal sealed class PenaltyShootout
 {
+    // Old first-save drafts could refer to the taker. Only new keeper drafts can carry a name.
+    internal const string LegacyFirstSave = "shootoutfirstmiss/result-saved";
+    internal const string FirstSave = "shootoutfirstmiss/result-saved-keeper";
+
     private readonly HashSet<(int Clock, bool Home, bool Scored)> results = new();
     private readonly HashSet<(int Clock, bool Scored)> inferredResults = new();
     private (int Kicks, int Goals) home;
@@ -17,12 +21,15 @@ internal sealed class PenaltyShootout
     internal bool Started { get; private set; }
     internal bool IsDecided => decided;
     internal int NextKick => home.Kicks + away.Kicks + 1;
+    private (int Kick, CalloutActor Taker)? taker;
+    internal CalloutActor? TakerFor(int kick) => taker is { } current && current.Kick == kick ? current.Taker : null;
 
     internal void Reset()
     {
         Started = decided = firstMiss = firstAdvantage = trophyAnnounced = false;
         home = away = default;
         lastSave = null;
+        taker = null;
         results.Clear();
         inferredResults.Clear();
     }
@@ -67,6 +74,8 @@ internal sealed class PenaltyShootout
         var homeSide = signal.Team switch { "Home" => true, "Away" => false, _ => home.Kicks == away.Kicks };
         if (taken || signal.Code is "EventNeedsToScore" or "EventScoreToWin")
         {
+            if (signal.Team is "Home" or "Away")
+                taker = (NextKick, new CalloutActor(signal.PlayerId, signal.Team, CalloutRole.PenaltyTaker, signal.Index, signal.Code));
             scene = signal.Code switch
             {
                 "EventNeedsToScore" => CommentaryScene.ShootoutMustScoreKick,
