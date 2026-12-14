@@ -8,6 +8,8 @@
 
 ## 比赛片段试听
 
+[观看比赛实录｜瓦伦西亚对巴塞罗那 · 中文实时解说（2 分 24 秒）](https://liuli195.github.io/fm-commentary-studio/media/FM27-preview-v5.mp4)
+
 [打开试听页](https://liuli195.github.io/fm-commentary-studio/)
 
 ## 踢一场大概多少钱？
