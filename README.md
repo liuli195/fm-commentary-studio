@@ -35,7 +35,7 @@
 
 1. 退出游戏，下载文件名以 `-win-x64.zip` 结尾的完整安装包。 [下载最新版](https://github.com/liuli195/fm-commentary-studio/releases/latest)
 2. 在 Steam（游戏平台）里打开游戏的「管理 → 浏览本地文件」，找到含 `fm.exe`（游戏启动程序）的目录。如果装了其他解说插件，先按它的说明停用。
-3. 把包里的文件解压到这个目录，让 `BepInEx`（游戏插件加载目录）和 `fm.exe` 放在一起。启动游戏，按 **F8** 打开「模型配置」。 [详细安装说明](docs/install-windows.md)
+3. 把包里的文件解压到这个目录，让 `BepInEx`（游戏插件加载目录）和 `fm.exe` 放在一起。启动游戏，按 **F8** 打开「模型配置」。 [详细安装说明](https://github.com/liuli195/fm-commentary-studio/blob/main/docs/install-windows.md)
 
 ## 第二步：开通写词服务
 
@@ -48,7 +48,7 @@
 | 接口类型 | 「OpenAI（聊天接口）」 |
 | 访问密钥 | 刚创建的 DeepSeek 密钥 |
 
-填完点写词这边的「测试连接」。已经有其他写词服务的玩家，可以用自己账号里的地址、模型名称和密钥。 [DeepSeek 官方填写示例](https://api-docs.deepseek.com/zh-cn/) · [其他服务的填写方法](docs/install-windows.md)
+填完点写词这边的「测试连接」。已经有其他写词服务的玩家，可以用自己账号里的地址、模型名称和密钥。 [DeepSeek 官方填写示例](https://api-docs.deepseek.com/zh-cn/) · [其他服务的填写方法](https://github.com/liuli195/fm-commentary-studio/blob/main/docs/install-windows.md)
 
 ## 第三步：注册豆包语音，拿到配音密钥
 
@@ -64,6 +64,6 @@
 
 ## 从旧版升级
 
-先退出游戏，备份原来的解说目录，再把新版完整包解压到同一个游戏目录，按提示覆盖程序文件。原有设置、文稿、录音和用量记录可以继续使用。改过加载器设置的玩家，先按说明备份。 [详细升级说明](docs/install-windows.md#升级)
+先退出游戏，备份原来的解说目录，再把新版完整包解压到同一个游戏目录，按提示覆盖程序文件。原有设置、文稿、录音和用量记录可以继续使用。改过加载器设置的玩家，先按说明备份。 [详细升级说明](https://github.com/liuli195/fm-commentary-studio/blob/main/docs/install-windows.md#升级)
 
-[安装和排查](docs/install-windows.md) · [反馈问题](https://github.com/liuli195/fm-commentary-studio/issues) · [开发说明](docs/development.md) · [项目许可证](LICENSE)
+[安装和排查](https://github.com/liuli195/fm-commentary-studio/blob/main/docs/install-windows.md) · [反馈问题](https://github.com/liuli195/fm-commentary-studio/issues) · [开发说明](https://github.com/liuli195/fm-commentary-studio/blob/main/docs/development.md) · [项目许可证](https://github.com/liuli195/fm-commentary-studio/blob/main/LICENSE)
