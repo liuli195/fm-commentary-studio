@@ -277,7 +277,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
             reportDedicatedMissing: RegisterMissingRecording,
             reportTrendQueued: cue =>
             {
-                tacticalOpportunity = true;
+                tacticalOpportunity = tacticalPreparation.Enabled;
                 tactics.ObserveTrend(cue);
             }, reportHighlightQueued: tacticalPreparation.OfferHighlight,
             reportQueued: cue => NotePlayback(cue, null, "入队", MatchCommentary.RoutinePlaybackGroup(cue)));
@@ -498,8 +498,23 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
             updated.TacticalAnalysisIntervalSeconds);
         tacticalBudget?.SetLimit(updated.MatchStreamingBudgetCharacters);
         configuration = updated;
+        if (tacticalPreparation.Enabled != updated.SmartCommentaryActive)
+        {
+            tacticalPreparation.SetEnabled(updated.SmartCommentaryActive, commentary, EndLiveSpeech);
+            CaptureReplayRules(Time.unscaledTime);
+        }
+        if (!tacticalPreparation.Enabled)
+        {
+            tacticalOpportunity = false;
+            if (liveSpeech is { Started: true } current)
+            {
+                ObserveAudiblePlayback(Time.unscaledTime);
+                if (!current.Cue.IsPrematch && speaker != null) current.ObserveFirstSound(speaker.timeSamples);
+                if (!current.Audible) SkipLiveSpeech("智能解说已关闭");
+            }
+        }
         if (!updated.Enabled) playerCallouts?.Pause();
-        background?.Prepare(updated.Enabled ? backgroundScope : null, updated.Enabled ? updated.BackgroundSearch : null);
+        background?.Prepare(updated.SmartCommentaryActive ? backgroundScope : null, updated.BackgroundSearch);
     }
 
     [HideFromIl2Cpp]
@@ -1357,15 +1372,16 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         var immediateFollowUp = originalEndedThisFrame && tacticalPreparation.FollowUpHasNoWait;
         CaptureSelectionHistory(now);
         var decisionBudget = tacticalBudget?.ReadState();
+        var canRequest = tacticalPreparation.Enabled && decisionBudget?.CanRequest == true;
         if (decisionBudget.HasValue)
             playbackLog.EnqueueEvidence(playbackTimeline.Match, now, "decision-budget", new
             {
-                decisionBudget.Value.Used, decisionBudget.Value.Limit, decisionBudget.Value.CanRequest,
+                decisionBudget.Value.Used, decisionBudget.Value.Limit, CanRequest = canRequest,
             });
         var decision = tacticalPreparation.Observe(commentary, snapshot, now, playing,
             cue => ReplayCatalog(cue, now).HasRecording(cue),
             line => CanUseLiveSentence(line) && !recentCommentary.WouldRepeat(line.Speech, now),
-            keepTacticalTiming, decisionBudget?.CanRequest == true, out var readiness, CanPrepareTacticalLine,
+            keepTacticalTiming, canRequest, out var readiness, CanPrepareTacticalLine,
             followUpNow: immediateFollowUp ? followUpDeadline : Time.realtimeSinceStartupAsDouble,
             onRejectedDraft: StopTacticalIfUnaffordable);
         if (commentary.WaitingForGoalDetails(now))
@@ -1425,6 +1441,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
     private void UpdateTactics(MatchSnapshot snapshot, float now, bool keepTiming)
     {
         var voice = ReadTacticalVoice();
+        if (!tacticalPreparation.Enabled) return;
         if (tacticalBudget?.CanRequest != true || configuration?.TacticalAnalysisMaxCharacters == 0 || voice == null)
         {
             if (liveSpeech == null)
@@ -2449,7 +2466,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
             backgroundScope = CreateBackgroundScope();
             if (!backgroundScope.WaitingForRoster && backgroundWait.Wait(backgroundScope, now))
                 backgroundScope = backgroundScope with { WaitingForRoster = true };
-            background.Prepare(backgroundScope, configuration?.BackgroundSearch);
+            if (tacticalPreparation.Enabled) background.Prepare(backgroundScope, configuration?.BackgroundSearch);
         }
         catch (Exception)
         {

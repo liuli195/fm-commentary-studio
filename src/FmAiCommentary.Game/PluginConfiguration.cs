@@ -69,6 +69,7 @@ internal sealed class PluginConfiguration
     internal bool Enabled { get; }
     internal const string SmartKey = "smartCommentaryEnabled";
     internal bool SmartCommentaryEnabled { get; }
+    internal bool SmartCommentaryActive => Enabled && SmartCommentaryEnabled;
     internal bool CaptureLiveSpeech { get; }
     internal int MatchStreamingBudgetCharacters { get; }
     internal string LibraryStyle { get; }
@@ -204,7 +205,7 @@ internal sealed class PluginConfiguration
         }
         if (VoiceRebuild is { PausedForSettings: false } plan && RebuildMatchesSettings(plan))
             ApplicableVoiceRebuild = plan;
-        if (SelectedTextModel is { Endpoint.Length: > 0, Model.Length: > 0 } selected)
+        if (SmartCommentaryActive && SelectedTextModel is { Endpoint.Length: > 0, Model.Length: > 0 } selected)
             BackgroundSearch = new(selected.Model, selected.ApiKey, selected.Endpoint, selected.ApiType, ReasoningEffort);
     }
 

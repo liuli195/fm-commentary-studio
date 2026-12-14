@@ -438,6 +438,8 @@ internal sealed class MatchLogRuleRunner
                 limit = rules.SentencePlaysPerMatch;
                 followUpWindow = rules.HighlightFollowUpWindowSeconds;
                 tacticalMax = rules.TacticalAnalysisMaxCharacters;
+                tactical.SetEnabled(rules.SmartCommentaryEnabled ?? true, match,
+                    reason => EndInvalidSpeech(tactical.Speech, entry.Second, reason));
             }
             else if (entry.Kind == "selection-history" && data.TryGetProperty("history", out var history))
             {
@@ -492,7 +494,8 @@ internal sealed class MatchLogRuleRunner
                 ? !match.CanContinueTactical(held.Cue, frame, keepTiming)
                 : !match.TacticalContentApplies(held.Cue, frame, observations.CurrentStatisticsRevision(frame))))
             EndInvalidSpeech(held, entry.Second, "智能解说资料已过时");
-        var allowed = decisionBudget is { } budget && budget.Time == entry.Second ? budget.Allowed : observation.TacticalCanRequest;
+        var allowed = tactical.Enabled && (decisionBudget is { } budget && budget.Time == entry.Second
+            ? budget.Allowed : observation.TacticalCanRequest);
         var deadline = tactical.FollowUpDeadline;
         trendQueuedThisFrame = false;
         var decision = tactical.Observe(match, frame, entry.Second, playing.HasValue, CanPlay,

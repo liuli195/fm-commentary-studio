@@ -809,6 +809,8 @@ internal static class SettingsCheck
         config.SaveSettings(path, draft, saveServices: false, rebuild: plan);
         config = PluginConfiguration.Load(path);
         Check(!config.SmartCommentaryEnabled, "Confirming a rebuild must also save the switch.");
+        Check(config.BackgroundSearch == null && config.SelectedTextModel != null && config.SelectedVoice != null,
+            "Turning off smart commentary must suspend search without losing the fixed commentary models.");
         var savedPlan = config.Edit()["voiceRebuild"]?.Deserialize<VoiceRebuildPlan>();
         var completedInput = File.ReadAllText(path);
         File.WriteAllText(path, "{");

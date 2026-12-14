@@ -180,17 +180,24 @@ public sealed partial class MatchPlaybackProbe
         var budget = tacticalBudget?.ReadState();
         var observation = new MatchReplayObservation(
             MatchReplayFrame.From(snapshot, keepTacticalTiming), reportedPlayback?.Mode.ToString(),
-            reportedPlayback?.Speed, matchDate.Date, fixtureText, budget?.CanRequest == true, tacticalOpportunity,
+            reportedPlayback?.Speed, matchDate.Date, fixtureText, tacticalPreparation.Enabled && budget?.CanRequest == true, tacticalOpportunity,
             budget?.Used, budget?.Limit, nativeFrame);
         evidenceContinuity.Observe(observation, now);
         playbackLog.EnqueueEvidence(match, now, "frame", observation);
-        if (configuration != null && !ReferenceEquals(configuration, evidenceConfiguration))
+        CaptureReplayRules(now);
+    }
+
+    [HideFromIl2Cpp]
+    private void CaptureReplayRules(float now)
+    {
+        if (evidenceMatchStarted && !evidenceMatchSealed && configuration != null && !ReferenceEquals(configuration, evidenceConfiguration))
         {
             evidenceConfiguration = configuration;
-            playbackLog.EnqueueEvidence(match, now, "rules", new MatchReplayRules(Plugin.CurrentVersion,
+            playbackLog.EnqueueEvidence(playbackTimeline.Match, now, "rules", new MatchReplayRules(Plugin.CurrentVersion,
                 configuration.RoutineCommentaryIntervalSeconds, configuration.StateOfPlayIntervalSeconds,
                 configuration.TacticalAnalysisIntervalSeconds, configuration.HighlightFollowUpWindowSeconds,
-                configuration.SentencePlaysPerMatch, configuration.TacticalAnalysisMaxCharacters, repetition.CrossMatchWindow));
+                configuration.SentencePlaysPerMatch, configuration.TacticalAnalysisMaxCharacters, repetition.CrossMatchWindow,
+                tacticalPreparation.Enabled));
         }
     }
 

@@ -88,6 +88,7 @@ internal static class MatchLogReplayCheck
             await CheckRejectedHighlightWriting(writer, folder.FullName);
             await CheckTrendWriting(writer, folder.FullName, rejected: false);
             await CheckTrendWriting(writer, folder.FullName, rejected: true);
+            await CheckTrendWriting(writer, folder.FullName, rejected: false, switchOff: true);
             await CheckReplayFade(writer, folder.FullName);
             await CheckDeviceFailure(writer, folder.FullName, "无法写入录音数据", startingPlayer: false);
             await CheckDeviceFailure(writer, folder.FullName, "播放器未启动", startingPlayer: true);
@@ -401,7 +402,7 @@ internal static class MatchLogReplayCheck
             throw new InvalidDataException("A rejected highlight follow-up must be handled on the first frame after the recorded response.");
     }
 
-    private static async Task CheckTrendWriting(PlaybackLog writer, string target, bool rejected)
+    private static async Task CheckTrendWriting(PlaybackLog writer, string target, bool rejected, bool switchOff = false)
     {
         var match = Guid.NewGuid();
         const long cue = 120;
@@ -434,12 +435,23 @@ internal static class MatchLogReplayCheck
         WriteFrame(8.25, clock + 1, Array.Empty<MatchSignal>());
         if (rejected)
             writer.EnqueueEvidence(match, 8.5, "cue", new { cue, action = "未播放", detail = "写词失败（InvalidDataException），耗时 0.500 秒" });
+        if (switchOff)
+        {
+            writer.EnqueueEvidence(match, 8.3, "rules", new MatchReplayRules("测试", 0, 0, 0, 1, 2, 100, 6, false));
+            writer.EnqueueEvidence(match, 8.4, "rules", new MatchReplayRules("测试", 0, 0, 0, 1, 2, 100, 6, true));
+        }
         WriteFrame(8.5, clock + 2, Array.Empty<MatchSignal>());
         WriteFrame(9, clock + 3, Array.Empty<MatchSignal>());
         writer.FinishMatch(match, 11, complete: true, reason: "测试完成");
         var source = MatchLogReplay.Read(await writer.ExportAsync(target));
         var replay = source.Run(match);
         var tactical = replay.Playback.Where(item => item.Scene == "TacticalAnalysis").ToArray();
+        if (switchOff)
+        {
+            if (!replay.Complete || !tactical.Any(item => item.Kind == "未播放") || tactical.Any(item => item.Kind == "开播"))
+                throw new InvalidDataException("A quick off/on in replay must retire the already queued voice.");
+            return;
+        }
         if (!replay.Complete || (rejected
                 ? tactical.Length != 1 || tactical[0].Kind != "未播放" || tactical[0].Second != 8.25 ||
                     !tactical[0].Reason.Contains("写词失败（InvalidDataException）", StringComparison.Ordinal)
