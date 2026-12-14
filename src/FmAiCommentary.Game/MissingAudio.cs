@@ -45,6 +45,9 @@ internal sealed class MissingAudio
         .ThenByDescending(entry => entry.Encounters).ThenBy(entry => entry.Position, StringComparer.Ordinal)
         .Select(entry => (MissingRecording?)entry).FirstOrDefault();
 
+    internal bool TryGet(string voiceKey, string position, out MissingRecording entry) =>
+        entries.TryGetValue((voiceKey, position), out entry);
+
     internal bool Complete(MissingRecording entry) => Complete(entry.VoiceKey, entry.Position);
 
     internal bool Complete(string voiceKey, string position, Recording recording = null)
@@ -76,16 +79,17 @@ internal sealed class MissingAudio
         if (BaseVoiceLine.IsLegacyPosition(position))
             return false;
         if (!hasFallback || cue.RecordingScene.HasValue || cue.DedicatedMissing) callout ??= CalloutFor(cue);
+        var scene = callout.HasValue ? cue.RecordingScene ?? cue.Scene : cue.Scene;
         var key = (voiceKey, position);
         if (entries.TryGetValue(key, out var existing))
         {
             if (callout.HasValue) diagnostics?.Register(now, cue, position, callout.Value, !existing.Callout.HasValue);
             entries[key] = existing with { Encounters = existing.Encounters + 1, HasFallback = hasFallback,
+                Scene = !existing.Callout.HasValue && callout.HasValue ? scene : existing.Scene,
                 Callout = existing.Callout ?? callout,
                 MatchId = existing.MatchId == matchId ? matchId : null };
             return false;
         }
-        var scene = callout.HasValue ? cue.RecordingScene ?? cue.Scene : cue.Scene;
         entries.Add(key, new MissingRecording(voiceKey, scene, position, 1, hasFallback, matchId, callout));
         Revision++;
         if (callout.HasValue) diagnostics?.Register(now, cue, position, callout.Value, true);

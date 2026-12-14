@@ -119,24 +119,46 @@ internal readonly record struct AdaptiveDraftTask(string Voice, AdaptiveBatchTar
 internal sealed class AdaptiveDraftRetries
 {
     private readonly Dictionary<AdaptiveDraftTask, AdaptiveRetry> pending = new();
-    internal bool Allows(AdaptiveDraftTask task, float now) => !pending.TryGetValue(task, out var retry) || retry.MayAttempt(now);
-    internal int Attempt(AdaptiveDraftTask task) => pending.GetValueOrDefault(task)?.Attempt ?? 1;
+    // A repair keeps its retry budget when another event upgrades the same gap to a callout.
+    private static AdaptiveDraftTask Key(AdaptiveDraftTask task) => task.Repeat ? task :
+        new(task.Voice, new(default, task.Target.Position, false, null, null), false);
+
+    internal bool Allows(AdaptiveDraftTask task, float now) => !pending.TryGetValue(Key(task), out var retry) || retry.MayAttempt(now);
+    internal int Attempt(AdaptiveDraftTask task) => pending.GetValueOrDefault(Key(task))?.Attempt ?? 1;
     internal void Reset() => pending.Clear();
 
-    internal void Result(AdaptiveDraftTask task, float now, int accepted, int requested,
+    internal bool FinishRepair(MissingAudio gaps, MissingRecording request, Recording recording, float now,
+        MatchDiagnostics trace, Guid? writingRequest, Action<string> record)
+    {
+        if (!gaps.TryGet(request.VoiceKey, request.Position, out var current))
+            return true; // Another publisher already filled it.
+        var filled = gaps.Complete(current.VoiceKey, current.Position, recording);
+        var task = AdaptiveDraftTask.Missing(current);
+        var stopped = Result(task, now, filled ? 1 : 0, 1, trace, writingRequest, record);
+        if (!filled)
+        {
+            var status = stopped ? "连续三次未解决，停止此项" : "等待重试";
+            record($"补录未满足点名需求：{current.Position}，{status}。");
+        }
+        return filled;
+    }
+
+    internal bool Result(AdaptiveDraftTask task, float now, int accepted, int requested,
         MatchDiagnostics trace = null, Guid? request = null, Action<string> record = null)
     {
+        var stopped = false;
         var attempt = Attempt(task);
         string stage;
         if (accepted == requested)
         {
-            pending.Remove(task);
+            pending.Remove(Key(task));
             stage = attempt > 1 ? "恢复成功" : "成功";
         }
         else
         {
-            if (!pending.TryGetValue(task, out var retry)) pending.Add(task, retry = new AdaptiveRetry());
-            stage = retry.Failed(now) ? "失败，停止" : $"失败，等待{AdaptiveRetry.DelaySeconds}秒";
+            if (!pending.TryGetValue(Key(task), out var retry)) pending.Add(Key(task), retry = new AdaptiveRetry());
+            stopped = retry.Failed(now);
+            stage = stopped ? "失败，停止" : $"失败，等待{AdaptiveRetry.DelaySeconds}秒";
         }
         var purpose = task.Target.Rotation ? "换新" : task.Repeat ? "补足" : task.Callout.HasValue ? "点名补录" : "缺音补录";
         if (attempt > 1) stage = "重试" + stage;
@@ -147,6 +169,7 @@ internal sealed class AdaptiveDraftRetries
                 voice = task.Voice, retired = ReplayRecordingIdentity.For(task.Target.Retired) });
         else
             record?.Invoke($"写词诊断：请求 {request}，位置 {position}，{purpose}第 {attempt} 次，{stage}，{reason}");
+        return stopped;
     }
 }
 

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
@@ -18,6 +19,127 @@ internal static class CalloutInventoryCheck
             throw new InvalidDataException("No cue for " + code);
     }
 
+    private static void CheckSharedPositions(string key, Recording legacy)
+    {
+        var scenes = Enum.GetValues<CommentaryScene>();
+        var pools = scenes.GroupBy(RecordingCatalog.SharedStarterScene).Where(group => group.Count() > 1).ToArray();
+        var pairs = 0;
+        void Check(string position, IEnumerable<CommentaryScene> group)
+        {
+            foreach (var first in group)
+            foreach (var second in group)
+            {
+                var gaps = new MissingAudio();
+                var ordinary = new CommentaryCue(first, "ordinary", 1, 0, position);
+                var role = CalloutScript.Role(second, position);
+                var next = new CommentaryCue(second, "detail", 2, 1, position)
+                {
+                    Actor = role.HasValue ? new CalloutActor(1, "Home", role.Value, 2, "detail") : null
+                };
+                foreach (var reverse in new[] { false, true })
+                {
+                    gaps.Record(key, reverse ? next : ordinary);
+                    gaps.Record(key, reverse ? ordinary : next);
+                    var pending = gaps.Entries.Single();
+                    if (pending.Callout != role || role.HasValue && CalloutScript.Role(pending.Scene, position) != role)
+                        throw new InvalidDataException($"Inconsistent role at {position}: {first}, {second}.");
+                    var clip = role.HasValue ? new Recording("body", legacy.Audio, text: "测试", originalText: "{球员}测试") : legacy;
+                    if (!gaps.Complete(key, position, clip) || gaps.Entries.Count != 0)
+                        throw new InvalidDataException($"Unresolved shared position {position}.");
+                    pairs++;
+                }
+            }
+        }
+        foreach (var group in pools)
+            Check(group.Key == CommentaryScene.ShotSaved ? RecordingCatalog.GeneralSavePosition :
+                RecordingCatalog.DefaultPosition(group.Key), group);
+        Check("penalty/final-late", scenes.Where(scene => scene == CommentaryScene.PenaltyAwarded || MatchCommentary.IsPenaltySetup(scene)));
+        Check("latesave/level", pools.Single(group => group.Key == CommentaryScene.ShotSaved));
+        Check("latesave/one-goal", pools.Single(group => group.Key == CommentaryScene.ShotSaved));
+        Check("yellowcard/early", new[] { CommentaryScene.YellowCard, CommentaryScene.RefereeYellowAfterWarning });
+        Check("redcard/early", new[] { CommentaryScene.RedCard, CommentaryScene.RefereeRedAfterWarning });
+        Check("restart/pulls-one-back", pools.Single(group => group.Key == CommentaryScene.RestartWithLead));
+        Check("interception", new[] { CommentaryScene.Interception, CommentaryScene.PassInterceptedSequence });
+        foreach (var position in new[] { "shootoutfirstadvantage/result-scored", "shootoutlevel/result-scored",
+            "shootoutreprieve/result-missed", "shootoutreprieve/result-saved", PenaltyShootout.FirstSave,
+            PenaltyShootout.LegacyFirstSave, "shootoutmatchpoint/result-scored", "shootoutmatchpoint/result-missed",
+            "shootoutmatchpoint/result-saved" })
+            Check(position, new[] { CommentaryScene.ShootoutScored, CommentaryScene.ShootoutMissed, CommentaryScene.PenaltySave });
+        // Other dynamic positions derive their subject from the event. Stress every possible pair,
+        // including combinations which the game does not currently emit.
+        var routed = pairs;
+        Check("test/shared", scenes.Where(scene => !MatchIntroduction.IsLineupScene(scene)).ToArray());
+        Console.WriteLine($"Shared repairs: {pools.Length} starter pools, {routed} ordered checks, {pairs - routed} synthetic checks.");
+    }
+
+    private static async Task CheckSharedPenalty(string key, Recording legacy, string signature, string folder, byte[] bytes)
+    {
+        const string position = "penalty/final-late";
+        var gaps = new MissingAudio();
+        var catalog = new RecordingCatalog(new Random(0));
+        catalog.Add(CommentaryScene.PenaltyAwarded, legacy);
+        catalog.Add(CommentaryScene.PenaltyTaken, legacy);
+        var game = new MatchCommentary(reportDedicatedMissing: (cue, fallback) => gaps.Record(key, cue, fallback));
+        void Observe(int index, string code)
+        {
+            var clock = 21997 + index * 122;
+            var frame = new MatchSnapshot(clock, 1, 0, MatchMode.Highlights,
+                new[] { new MatchSignal(index + 1, clock, code, team: "Home", playerId: 17) }, "DomesticCup Final");
+            game.Observe(frame, 1 + index * 11, false, catalog.HasRecording);
+        }
+        Observe(0, "EventRestartPenalty");
+        if (gaps.Next(key) is not { Scene: CommentaryScene.PenaltyAwarded, Position: position })
+            throw new InvalidDataException("Missing final penalty award.");
+        var old = gaps.Next(key).Value;
+        Observe(1, "EventTakePenalty");
+        if (gaps.Next(key) is not { Callout: CalloutRole.PenaltyTaker } job ||
+            CalloutScript.Role(job.Scene, job.Position) != job.Callout)
+            throw new InvalidDataException($"The merged penalty job cannot fulfill its callout: {gaps.Next(key)}");
+
+        var cache = new BaseVoiceCache(folder, TimeSpan.Zero);
+        var retries = new AdaptiveDraftRetries();
+        var log = new List<string>();
+        MissingRecording? Next(float now) => gaps.Next(key,
+            eligible: entry => retries.Allows(AdaptiveDraftTask.Missing(entry), now));
+        for (int attempt = 0; attempt < 3; attempt++)
+        {
+            var now = attempt * 30;
+            var request = attempt == 0 ? old : Next(now).Value;
+            retries.FinishRepair(gaps, request, legacy, now, null, null, log.Add);
+            gaps.Record(key, new CommentaryCue(CommentaryScene.PenaltyAwarded, "repeat", 1, 0, position), true, Guid.NewGuid());
+            if (Next(now + 29) != null)
+                throw new InvalidDataException("An unresolved recording was immediately requested again.");
+        }
+        if (Next(3600) != null || !log.Any(message => message.Contains("停止")))
+            throw new InvalidDataException("An unresolved repair must stop before request four.");
+        gaps.Record(key, new CommentaryCue(CommentaryScene.Cross, "cross", 1, 0));
+        if (Next(3600) is not { Scene: CommentaryScene.Cross } other || !gaps.Complete(other) ||
+            !retries.Allows(AdaptiveDraftTask.Missing(job with { VoiceKey = "other" }), 3600))
+            throw new InvalidDataException("Stopped repair blocked another job.");
+        if (!retries.Allows(AdaptiveDraftTask.Missing(job) with { Repeat = true }, 3600))
+            throw new InvalidDataException("A repair failure must not stop rotation.");
+        retries.Reset();
+        var writes = 0;
+        var voices = 0;
+        while (Next(3600) is { } repair)
+        {
+            var (_, clip) = await AdaptiveRecordingCheck.PrepareAsync(cache, signature, repair,
+                (item, _, _) =>
+                {
+                    if (++writes > 1) throw new InvalidDataException("Repeated completed repair.");
+                    return Task.FromResult(AdaptiveLineWriter.Parse(item.Scene, item.Position,
+                        """{"text":"{球员}准备主罚！","direction":"紧张。","parameters":{}}"""));
+                }, (_, _) => { voices++; return Task.FromResult(bytes); }, default);
+            retries.FinishRepair(gaps, repair, clip, 3600, null, null, log.Add);
+        }
+        if (writes != 1 || voices != 1 || gaps.Entries.Count != 0)
+            throw new InvalidDataException("The corrected penalty must finish in one request pair.");
+        var messages = log.Count;
+        retries.FinishRepair(gaps, old, legacy, 3601, null, null, log.Add);
+        if (messages != log.Count || Next(3602) != null)
+            throw new InvalidDataException("A late result reopened a completed job.");
+    }
+
     internal static async Task Run()
     {
         const string signature = "callout-library";
@@ -28,6 +150,7 @@ internal static class CalloutInventoryCheck
         using var pcm = new MemoryStream(new byte[] { 40, 1, 100, 1 });
         var bytes = WavePcm.WrapMono16(pcm, 24000);
         var legacy = new Recording("old.wav", WavePcm.Read(new MemoryStream(bytes)), text: "断得漂亮！");
+        CheckSharedPositions(key, legacy);
         CheckShootout(key, match, legacy.Audio);
         CheckGoalDetails(key, match, legacy);
         library.Add(CommentaryScene.Tackle, legacy);
@@ -50,6 +173,7 @@ internal static class CalloutInventoryCheck
         var folder = Directory.CreateTempSubdirectory("fm-callout-stock-");
         try
         {
+            await CheckSharedPenalty(key, legacy, signature, folder.FullName, bytes);
             await CheckFirstSave(folder.FullName, key, match, legacy.Audio);
             var cache = new BaseVoiceCache(folder.FullName, TimeSpan.Zero);
             var written = 0;
