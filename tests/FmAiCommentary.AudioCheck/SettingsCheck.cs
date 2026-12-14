@@ -799,6 +799,11 @@ internal static class SettingsCheck
         draft = PluginConfiguration.EditServices(config);
         draft["commentaryStyle"] = "第二种风格。";
         draft["smartCommentaryEnabled"] = false;
+        var reopened = PluginConfiguration.EditServices(config, draft);
+        Check((bool)reopened["smartCommentaryEnabled"] == false && (string)reopened["commentaryStyle"] == "第二种风格。",
+            "Reopening during rebuild confirmation should display the pending settings.");
+        reopened["smartCommentaryEnabled"] = true;
+        Check(!(bool)draft["smartCommentaryEnabled"], "Later edits must not mutate the approved switch.");
         var plan = VoiceRebuildPlan.Create("第二种风格。", config.SelectedTextModel, config.SelectedVoice,
             new[] { new RebuildRecording(new BaseVoiceLine(CommentaryScene.Goal, "旧词。", "goal", "自然"), true) });
         config.SaveSettings(path, draft, saveServices: false, rebuild: plan);

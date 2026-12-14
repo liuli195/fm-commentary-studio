@@ -208,9 +208,14 @@ internal sealed class PluginConfiguration
             BackgroundSearch = new(selected.Model, selected.ApiKey, selected.Endpoint, selected.ApiType, ReasoningEffort);
     }
 
-    internal static JsonObject EditServices(PluginConfiguration config)
+    internal static JsonObject EditServices(PluginConfiguration config, JsonObject pendingCommentary = null)
     {
         var draft = config.Edit();
+        if (pendingCommentary != null)
+        {
+            draft["commentaryStyle"] = (string)pendingCommentary["commentaryStyle"];
+            draft[SmartKey] = (bool)pendingCommentary[SmartKey];
+        }
         foreach (var listKey in new[] { "textModels", "voiceProfiles" })
         {
             var rows = draft[listKey].AsArray();

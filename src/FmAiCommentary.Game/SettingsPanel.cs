@@ -62,7 +62,7 @@ public sealed partial class MatchPlaybackProbe
     private SettingsTab voiceSaveTab;
     private Task<VoiceRebuildPlan> rebuildPlanRead;
     private PluginConfiguration rebuildPlanConfig;
-    private bool rebuildSmartEnabled;
+    private JsonObject pendingRebuildSettings;
     private Action animateSmartSwitch;
     private Toggle rebuildVoice;
     private bool rebuildRequested;
@@ -186,9 +186,10 @@ public sealed partial class MatchPlaybackProbe
             .OrderByDescending(document => document.sortingOrder).FirstOrDefault();
         if (settingsHost == null) return false;
         LoadSettingsFont();
-        settingsDraft = configuration == null ? null : PluginConfiguration.EditServices(configuration);
+        settingsDraft = configuration == null ? null : PluginConfiguration.EditServices(configuration, pendingRebuildSettings);
         savedSettingsView = configuration == null ? null : PluginConfiguration.EditServices(configuration);
-        settingsServicesEdited = settingsStyleEdited = false;
+        settingsServicesEdited = false;
+        settingsStyleEdited = settingsDraft != null && CommentarySettingsChanged();
         rebuildRequested = false;
         usageDays = 30;
         showMatchUsage = false;
@@ -283,6 +284,7 @@ public sealed partial class MatchPlaybackProbe
             var button = AddSettingsButton(tabs, title, () =>
             {
                 if (tab == SettingsTab.Style && settingsTab != tab) rebuildRequested = false;
+                if (settingsTab != tab && tab == SettingsTab.Style && settingsStyleEdited && !configFileError) configMessage = "";
                 settingsTab = tab;
                 RenderSettings();
             });
@@ -503,7 +505,7 @@ public sealed partial class MatchPlaybackProbe
         footer.style.minHeight = 68;
         var message = settingsTab == SettingsTab.Style && string.IsNullOrEmpty(configMessage) ? rebuildStatus : configMessage;
         if (settingsTab == SettingsTab.Style && settingsStyleEdited)
-            message = "有未保存的改动。" + (configMessage == "设置已保存。" ? "" : configMessage);
+            message = "解说配置尚未保存。" + configMessage;
         if (settingsTab == SettingsTab.Services && settingsFavoriteMessage != null) message = settingsFavoriteMessage;
         settingsSaveStatus = SettingsLabel(message, 36);
         ClearLabelSpacing(settingsSaveStatus);
@@ -2148,6 +2150,8 @@ public sealed partial class MatchPlaybackProbe
         if (rebuildPlanRead?.IsCompleted != true) return;
         var completed = rebuildPlanRead;
         var savedConfig = rebuildPlanConfig;
+        var approvedDraft = pendingRebuildSettings;
+        pendingRebuildSettings = null;
         rebuildPlanRead = null;
         rebuildPlanConfig = null;
         try
@@ -2155,11 +2159,10 @@ public sealed partial class MatchPlaybackProbe
             if (!completed.IsCompletedSuccessfully)
                 throw new InvalidDataException("暂时无法读取原录音库，请稍后重新确认。");
             var plan = completed.Result;
-            var approvedDraft = new JsonObject { ["commentaryStyle"] = plan.Style, [PluginConfiguration.SmartKey] = rebuildSmartEnabled };
             var updated = savedConfig.SaveSettings(configPath, approvedDraft, saveServices: false, rebuild: plan);
             ApplyConfiguration(updated);
             ReadSelectedVoice();
-            if (panelOpen)
+            if (panelOpen && settingsDraft != null)
             {
                 savedSettingsView = PluginConfiguration.EditServices(updated);
                 settingsStyleEdited = CommentarySettingsChanged();
@@ -2256,7 +2259,11 @@ public sealed partial class MatchPlaybackProbe
             var oldKey = voiceLock.ActiveVoiceKey ??
                 (requestedVoiceSignature == null ? null : BaseVoiceCache.VoiceKey(requestedVoiceSignature));
             var style = (string)settingsDraft["commentaryStyle"];
-            rebuildSmartEnabled = (bool)settingsDraft[PluginConfiguration.SmartKey];
+            pendingRebuildSettings = new JsonObject
+            {
+                ["commentaryStyle"] = style,
+                [PluginConfiguration.SmartKey] = (bool)settingsDraft[PluginConfiguration.SmartKey],
+            };
             var current = rebuildPlanConfig = configuration;
             SetSettingsSaveEnabled(false);
             rebuildPlanRead = Task.Run(() => VoiceRebuildPlan.Create(style, current.SelectedTextModel,
@@ -2294,14 +2301,7 @@ public sealed partial class MatchPlaybackProbe
             savedSettingsView = PluginConfiguration.EditServices(updated);
             if (saveServices)
             {
-                var styleDraft = (string)settingsDraft["commentaryStyle"];
-                var smartDraft = (bool)settingsDraft[PluginConfiguration.SmartKey];
-                settingsDraft = PluginConfiguration.EditServices(updated);
-                if (settingsStyleEdited)
-                {
-                    settingsDraft["commentaryStyle"] = styleDraft;
-                    settingsDraft[PluginConfiguration.SmartKey] = smartDraft;
-                }
+                settingsDraft = PluginConfiguration.EditServices(updated, settingsStyleEdited ? settingsDraft : null);
                 settingsServicesEdited = false;
             }
             if (!saveServices)
