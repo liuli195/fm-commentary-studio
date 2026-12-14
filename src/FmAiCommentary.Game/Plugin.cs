@@ -3162,7 +3162,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         adaptiveCapacity.Complete(adaptiveJobProfile, line.Position, adaptiveRetired);
         if (adaptiveConfigurationGeneration == configurationGeneration)
         {
-            if (adaptiveSingleDraft)
+            if (adaptiveIsRepeat && adaptiveSingleDraft)
                 draftRetries.Result(adaptiveTask, Time.unscaledTime, 1, 1, adaptiveDiagnostics, line.WritingRequest, Record);
             adaptiveStatus.Update(adaptiveCapacity.HasBlocked ? AdaptiveCapacityMessage : null);
             adaptiveRetry.Reset();
@@ -3187,10 +3187,14 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
                 repetition.MarkRotated(adaptiveRequest.VoiceKey, adaptiveRotationPlan, requestedVoiceLibrary);
             SaveRepetition();
         }
-        if (adaptiveIsRepeat) adaptiveDiagnostics?.InventoryJob(Time.unscaledTime, line.Position, adaptiveIsRotation, "完成", recording);
-        var filled = missingAudio.Complete(adaptiveRequest.VoiceKey, adaptiveRequest.Position, recording);
-        if (!adaptiveIsRepeat) adaptiveDiagnostics?.Repair(Time.unscaledTime, adaptiveRequest.Position, filled ? "完成" : "失败", recording,
-            filled ? null : "点名正文缺口仍存在");
+        if (adaptiveIsRepeat)
+        {
+            adaptiveDiagnostics?.InventoryJob(Time.unscaledTime, line.Position, adaptiveIsRotation, "完成", recording);
+            missingAudio.Complete(adaptiveRequest.VoiceKey, adaptiveRequest.Position, recording);
+        }
+        else if (!draftRetries.FinishRepair(missingAudio, adaptiveRequest, recording, Time.unscaledTime,
+            adaptiveDiagnostics, line.WritingRequest, Record))
+            return true; // Publication finished, but this job did not fill a gap.
         Record($"{(adaptiveIsRotation ? "换新" : "补录")}已就绪：{line.Scene}，{line.Position}");
         return true;
     }
