@@ -135,23 +135,39 @@ internal static class CalloutInventoryCheck
         if (writes != 3 || voices != 3 || Next(3600) != null || !log.Any(message => message.Contains("停止")))
             throw new InvalidDataException("An unresolved repair must stop before request four.");
         gaps.Record(key, new CommentaryCue(CommentaryScene.Cross, "cross", 1, 0));
-        if (Next(3600) is not { Scene: CommentaryScene.Cross } other || !gaps.Complete(other) ||
+        if (Next(3600) is not { Scene: CommentaryScene.Cross } other ||
             !retries.Allows(AdaptiveDraftTask.Missing(job with { VoiceKey = "other" }), 3600))
             throw new InvalidDataException("Stopped repair blocked another job.");
-        var rotation = new RepetitionPlanItem(old.Scene, position, 1, 0, Rotation: true, Retired: first.Name);
-        var backlog = new RepeatBacklog();
-        backlog.Replace(key, new[] { rotation });
-        if (backlog.Next(key, item => retries.Allows(new(key, AdaptiveBatchTarget.From(item), true), 3600)) != rotation)
-            throw new InvalidDataException("A repair failure must not stop rotation.");
-        await Prepare(old, first.Name);
-        backlog.Complete(key, position);
-        if (backlog.Pending(key).Any() || Next(3600) != null)
+        var cross = await Prepare(other);
+        if (!retries.FinishRepair(gaps, other, cross, 3600, null, null, log.Add))
+            throw new InvalidDataException("The unrelated gap did not finish.");
+        catalog.Add(other.Scene, cross, other.Position);
+        catalog.Add(old.Scene, first, position);
+        var history = new PlaybackRepetition();
+        for (int i = 0; i < history.CrossMatchWindow; i++)
+        {
+            history.BeginMatch();
+            history.Played(new RecordingSelection(first, position), old.Scene);
+            history.Played(new RecordingSelection(cross, other.Position), other.Scene);
+        }
+        var pending = gaps.PendingPositions(key);
+        var rotation = catalog.SentenceRotations(history, 2, 1, missing: pending).Single();
+        if (rotation.Position != other.Position || rotation.Retired != cross.Name ||
+            !retries.Allows(new(key, AdaptiveBatchTarget.From(rotation), true), 3600) ||
+            history.RotationDelay(rotation, key, 1, 1, catalog, 2, pending) != null)
+            throw new InvalidDataException("Only the unrelated position should rotate.");
+        var replacement = await Prepare(other, rotation.Retired);
+        catalog.RemoveAdaptive(other.Position, rotation.Retired);
+        catalog.Add(other.Scene, replacement, other.Position);
+        history.MarkRotated(key, rotation, catalog);
+        if (catalog.ContainsRecording(other.Position, cross.Name) ||
+            !catalog.ContainsRecording(other.Position, replacement.Name) || Next(3600) != null)
             throw new InvalidDataException("Rotation must finish without restarting the stopped repair.");
         retries.Reset();
-        writes = voices = 0;
+        var before = (writes, voices);
         if (Next(3600) is not { } repair ||
             !retries.FinishRepair(gaps, repair, await Prepare(repair), 3600, null, null, log.Add) ||
-            writes != 1 || voices != 1 || Next(3601) != null || gaps.Entries.Count != 0)
+            writes != before.writes + 1 || voices != before.voices + 1 || Next(3601) != null || gaps.Entries.Count != 0)
             throw new InvalidDataException("The corrected penalty must finish in one request pair.");
         var messages = log.Count;
         if (retries.FinishRepair(gaps, old, legacy, 3601, null, null, log.Add))
