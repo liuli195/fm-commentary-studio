@@ -101,41 +101,61 @@ internal static class CalloutInventoryCheck
         var log = new List<string>();
         MissingRecording? Next(float now) => gaps.Next(key,
             eligible: entry => retries.Allows(AdaptiveDraftTask.Missing(entry), now));
-        for (int attempt = 0; attempt < 3; attempt++)
+        var writes = 0;
+        var voices = 0;
+        async Task<Recording> Prepare(MissingRecording request, string retired = null)
         {
-            var now = attempt * 30;
-            var request = attempt == 0 ? old : Next(now).Value;
-            retries.FinishRepair(gaps, request, legacy, now, null, null, log.Add);
+            var (_, clip) = await AdaptiveRecordingCheck.PrepareAsync(cache, signature, request,
+                (item, _, _) =>
+                {
+                    var prefix = item.Callout.HasValue ? "{球员}" : "";
+                    var output = System.Text.Json.JsonSerializer.Serialize(new
+                    {
+                        text = $"{prefix}准备主罚第{++writes}次。", direction = "紧张。", parameters = new { }
+                    });
+                    return Task.FromResult(AdaptiveLineWriter.Parse(item.Scene, item.Position, output));
+                }, (_, _) => { voices++; return Task.FromResult(bytes); }, default, retired: retired);
+            return clip;
+        }
+
+        Recording first = null;
+        foreach (var now in new[] { 0, 29, 30, 59, 60, 90, 120, 3600 })
+        {
+            if ((now == 0 ? old : Next(now)) is not { } request) continue;
+            var clip = await Prepare(request);
+            first ??= clip;
+            // Simulate a published clip whose original callout metadata was unavailable.
+            var incomplete = new Recording(clip.Name, clip.Audio, text: clip.Text);
+            if (retries.FinishRepair(gaps, request, incomplete, now, null, null, log.Add))
+                throw new InvalidDataException("A missing callout was reported as ready.");
             gaps.Record(key, new CommentaryCue(CommentaryScene.PenaltyAwarded, "repeat", 1, 0, position), true, Guid.NewGuid());
             if (Next(now + 29) != null)
                 throw new InvalidDataException("An unresolved recording was immediately requested again.");
         }
-        if (Next(3600) != null || !log.Any(message => message.Contains("停止")))
+        if (writes != 3 || voices != 3 || Next(3600) != null || !log.Any(message => message.Contains("停止")))
             throw new InvalidDataException("An unresolved repair must stop before request four.");
         gaps.Record(key, new CommentaryCue(CommentaryScene.Cross, "cross", 1, 0));
         if (Next(3600) is not { Scene: CommentaryScene.Cross } other || !gaps.Complete(other) ||
             !retries.Allows(AdaptiveDraftTask.Missing(job with { VoiceKey = "other" }), 3600))
             throw new InvalidDataException("Stopped repair blocked another job.");
-        if (!retries.Allows(AdaptiveDraftTask.Missing(job) with { Repeat = true }, 3600))
+        var rotation = new RepetitionPlanItem(old.Scene, position, 1, 0, Rotation: true, Retired: first.Name);
+        var backlog = new RepeatBacklog();
+        backlog.Replace(key, new[] { rotation });
+        if (backlog.Next(key, item => retries.Allows(new(key, AdaptiveBatchTarget.From(item), true), 3600)) != rotation)
             throw new InvalidDataException("A repair failure must not stop rotation.");
+        await Prepare(old, first.Name);
+        backlog.Complete(key, position);
+        if (backlog.Pending(key).Any() || Next(3600) != null)
+            throw new InvalidDataException("Rotation must finish without restarting the stopped repair.");
         retries.Reset();
-        var writes = 0;
-        var voices = 0;
-        while (Next(3600) is { } repair)
-        {
-            var (_, clip) = await AdaptiveRecordingCheck.PrepareAsync(cache, signature, repair,
-                (item, _, _) =>
-                {
-                    if (++writes > 1) throw new InvalidDataException("Repeated completed repair.");
-                    return Task.FromResult(AdaptiveLineWriter.Parse(item.Scene, item.Position,
-                        """{"text":"{球员}准备主罚！","direction":"紧张。","parameters":{}}"""));
-                }, (_, _) => { voices++; return Task.FromResult(bytes); }, default);
-            retries.FinishRepair(gaps, repair, clip, 3600, null, null, log.Add);
-        }
-        if (writes != 1 || voices != 1 || gaps.Entries.Count != 0)
+        writes = voices = 0;
+        if (Next(3600) is not { } repair ||
+            !retries.FinishRepair(gaps, repair, await Prepare(repair), 3600, null, null, log.Add) ||
+            writes != 1 || voices != 1 || Next(3601) != null || gaps.Entries.Count != 0)
             throw new InvalidDataException("The corrected penalty must finish in one request pair.");
         var messages = log.Count;
-        retries.FinishRepair(gaps, old, legacy, 3601, null, null, log.Add);
+        if (retries.FinishRepair(gaps, old, legacy, 3601, null, null, log.Add))
+            throw new InvalidDataException("Late result falsely reported completion.");
         if (messages != log.Count || Next(3602) != null)
             throw new InvalidDataException("A late result reopened a completed job.");
     }

@@ -131,13 +131,18 @@ internal sealed class AdaptiveDraftRetries
         MatchDiagnostics trace, Guid? writingRequest, Action<string> record)
     {
         if (!gaps.TryGet(request.VoiceKey, request.Position, out var current))
-            return true; // Another publisher already filled it.
+        {
+            trace?.Repair(now, request.Position, "取消", failure: "缺口已由其他任务补齐");
+            return false;
+        }
         var filled = gaps.Complete(current.VoiceKey, current.Position, recording);
         var task = AdaptiveDraftTask.Missing(current);
         var stopped = Result(task, now, filled ? 1 : 0, 1, trace, writingRequest, record);
+        trace?.Repair(now, current.Position, filled ? "完成" : "失败", recording,
+            filled ? null : "点名正文缺口仍存在");
         if (!filled)
         {
-            var status = stopped ? "连续三次未解决，停止此项" : "等待重试";
+            var status = stopped ? "已达重试上限，停止此项" : "等待重试";
             record($"补录未满足点名需求：{current.Position}，{status}。");
         }
         return filled;
