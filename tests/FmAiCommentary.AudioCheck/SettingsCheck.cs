@@ -19,6 +19,29 @@ internal static class SettingsCheck
         try
         {
             var first = PluginConfiguration.Load(path);
+            Check((bool?)JsonNode.Parse(File.ReadAllText(path))["smartCommentaryEnabled"] == true,
+                "First launch must explicitly enable smart commentary.");
+            var legacyPath = Path.Combine(temp.FullName, "before-toggle.json");
+            var legacy = first.Edit();
+            legacy.Remove("smartCommentaryEnabled");
+            File.WriteAllText(legacyPath, legacy.ToJsonString());
+            var legacySwitch = PluginConfiguration.Load(legacyPath);
+            Check((bool?)JsonNode.Parse(File.ReadAllText(legacyPath))["smartCommentaryEnabled"] == true,
+                "Upgrade must add the enabled switch to an existing file.");
+            var toggle = PluginConfiguration.EditServices(legacySwitch);
+            toggle["smartCommentaryEnabled"] = false;
+            var switched = legacySwitch.SaveSettings(legacyPath, toggle, saveServices: false);
+            Check((bool?)PluginConfiguration.Load(legacyPath).Edit()["smartCommentaryEnabled"] == false &&
+                switched.Enabled && switched.CommentaryStyle == first.CommentaryStyle && switched.VoiceRebuild == null,
+                "Saving only smart commentary must persist without changing style or triggering a rebuild.");
+            toggle["smartCommentaryEnabled"] = true;
+            switched = switched.SaveSettings(legacyPath, toggle, saveServices: true);
+            Check((bool?)switched.Edit()["smartCommentaryEnabled"] == false, "Saving models must leave the switch alone.");
+            File.AppendAllText(legacyPath, " ");
+            try { switched.SaveSettings(legacyPath, toggle, saveServices: false); throw new Exception("Lost concurrent edit"); }
+            catch (InvalidDataException) { }
+            Check((bool?)PluginConfiguration.Load(legacyPath).Edit()["smartCommentaryEnabled"] == false,
+                "Failed save must leave the old switch intact.");
             var promptPath = Path.Combine(temp.FullName, "prompts.json");
             var errors = new List<string>();
             var prompts = new PromptSettingsFile(temp.FullName, errors.Add);
@@ -775,10 +798,12 @@ internal static class SettingsCheck
         Check(config.Edit()["voiceRebuild"] == null, "Saving only the style must not schedule a rebuild.");
         draft = PluginConfiguration.EditServices(config);
         draft["commentaryStyle"] = "第二种风格。";
+        draft["smartCommentaryEnabled"] = false;
         var plan = VoiceRebuildPlan.Create("第二种风格。", config.SelectedTextModel, config.SelectedVoice,
             new[] { new RebuildRecording(new BaseVoiceLine(CommentaryScene.Goal, "旧词。", "goal", "自然"), true) });
         config.SaveSettings(path, draft, saveServices: false, rebuild: plan);
         config = PluginConfiguration.Load(path);
+        Check(!config.SmartCommentaryEnabled, "Confirming a rebuild must also save the switch.");
         var savedPlan = config.Edit()["voiceRebuild"]?.Deserialize<VoiceRebuildPlan>();
         var completedInput = File.ReadAllText(path);
         File.WriteAllText(path, "{");

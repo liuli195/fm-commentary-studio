@@ -62,6 +62,8 @@ public sealed partial class MatchPlaybackProbe
     private SettingsTab voiceSaveTab;
     private Task<VoiceRebuildPlan> rebuildPlanRead;
     private PluginConfiguration rebuildPlanConfig;
+    private bool rebuildSmartEnabled;
+    private Action animateSmartSwitch;
     private Toggle rebuildVoice;
     private bool rebuildRequested;
     private VisualElement settingsBody;
@@ -123,6 +125,7 @@ public sealed partial class MatchPlaybackProbe
             return;
         }
         ReadSettingsInputs();
+        animateSmartSwitch?.Invoke();
         UpdateModelCatalog();
         UpdateVoiceSaveCheck();
         RefreshConnections();
@@ -222,6 +225,7 @@ public sealed partial class MatchPlaybackProbe
         if (settingsPanel != null && !settingsPanel.WasCollected && settingsPanel.parent != null)
             settingsPanel.RemoveFromHierarchy();
         foreach (var test in connectionTests) test?.Reset();
+        animateSmartSwitch = null;
         settingsInputs.Clear();
         Array.Clear(connectionLabels, 0, connectionLabels.Length);
         Array.Clear(connectionButtons, 0, connectionButtons.Length);
@@ -243,6 +247,7 @@ public sealed partial class MatchPlaybackProbe
         CancelModelCatalog();
         voiceSaveCheck = null;
         voiceSaveDraft = null;
+        animateSmartSwitch = null;
         settingsInputs.Clear();
         Array.Clear(connectionLabels, 0, connectionLabels.Length);
         Array.Clear(connectionButtons, 0, connectionButtons.Length);
@@ -272,7 +277,7 @@ public sealed partial class MatchPlaybackProbe
         tabs.style.justifyContent = Justify.FlexStart;
         tabs.style.borderBottomColor = SettingsRule;
         tabs.style.borderBottomWidth = 1;
-        foreach (var (tab, title) in new[] { (SettingsTab.Services, "服务设置"), (SettingsTab.Style, "解说风格"), (SettingsTab.Usage, "用量统计") })
+        foreach (var (tab, title) in new[] { (SettingsTab.Services, "模型配置"), (SettingsTab.Style, "解说配置"), (SettingsTab.Usage, "用量统计") })
         {
             var selected = tab == settingsTab;
             var button = AddSettingsButton(tabs, title, () =>
@@ -311,6 +316,7 @@ public sealed partial class MatchPlaybackProbe
             if (settingsTab == SettingsTab.Services) RenderServices();
             else if (settingsTab == SettingsTab.Style)
             {
+                RenderSmartSwitch();
                 AddSettingsInput(settingsBody, settingsDraft, "commentaryStyle", "", multiline: true);
                 var actions = SettingsBar(settingsBody);
                 actions.style.alignItems = Align.Center;
@@ -362,6 +368,94 @@ public sealed partial class MatchPlaybackProbe
         SizeSettingsChrome();
     }
 
+    private void RenderSmartSwitch()
+    {
+        var row = SettingsBar(settingsBody);
+        row.style.alignItems = Align.Center;
+        row.style.flexWrap = Wrap.Wrap;
+        AddTitle(row, "智能解说");
+        var hint = AddSettingsHint(settingsBody, "");
+        hint.style.borderBottomWidth = 1;
+        hint.style.borderBottomColor = SettingsRule;
+        hint.style.paddingBottom = 16;
+        hint.style.marginBottom = 16;
+        AddTitle(settingsBody, "解说风格提示词").style.marginBottom = 8;
+
+        var enabled = (bool)settingsDraft[PluginConfiguration.SmartKey];
+        var position = enabled ? 1f : 0f;
+        var hovered = false;
+        var state = SettingsLabel("", 28);
+        ClearLabelSpacing(state);
+        state.style.width = 42;
+        state.pickingMode = PickingMode.Ignore;
+        var track = new VisualElement { pickingMode = PickingMode.Ignore };
+        track.style.width = 48;
+        track.style.height = 28;
+        track.style.justifyContent = Justify.Center;
+        SettingsOutline(track, Color.clear, 14);
+        var thumb = new VisualElement { pickingMode = PickingMode.Ignore };
+        thumb.style.width = thumb.style.height = 22;
+        SettingsOutline(thumb, Color.clear, 11);
+        track.Add(thumb);
+        var button = AddSettingsButton(row, "", () =>
+        {
+            enabled = !enabled;
+            settingsDraft[PluginConfiguration.SmartKey] = enabled;
+            MarkSettingsEdited(style: true);
+            ShowState();
+            animateSmartSwitch = Animate;
+        });
+        ClearThemeFrame(button);
+        button.style.flexDirection = FlexDirection.Row;
+        button.style.alignItems = Align.Center;
+        button.style.height = 44;
+        button.style.marginRight = button.style.marginBottom = 0;
+        button.style.paddingLeft = button.style.paddingRight = 0;
+        button.Add(state);
+        button.Add(track);
+        button.RegisterCallback<PointerEnterEvent>((Action<PointerEnterEvent>)(_ => { hovered = true; Paint(); }),
+            TrickleDown.NoTrickleDown);
+        button.RegisterCallback<PointerLeaveEvent>((Action<PointerLeaveEvent>)(_ => { hovered = false; Paint(); }),
+            TrickleDown.NoTrickleDown);
+        ShowState();
+        Paint();
+
+        Label AddTitle(VisualElement parent, string text)
+        {
+            var title = SettingsLabel(text, 27);
+            ClearLabelSpacing(title);
+            title.style.fontSize = 18;
+            title.style.unityFontStyleAndWeight = FontStyle.Bold;
+            parent.Add(title);
+            return title;
+        }
+
+        void ShowState()
+        {
+            state.text = enabled ? "开启" : "关闭";
+            hint.text = enabled
+                ? "根据实时赛况生成赛前介绍、战术分析和精彩镜头点评。关闭此功能，每场可节省约 50%～60% 的费用。"
+                : "仅保留固定解说和球员点名，当前每场已节省约 50%～60% 的费用。";
+        }
+
+        void Animate()
+        {
+            var target = enabled ? 1f : 0f;
+            position = Mathf.MoveTowards(position, target, Time.unscaledDeltaTime / 0.18f);
+            Paint();
+            if (position == target) animateSmartSwitch = null;
+        }
+
+        void Paint()
+        {
+            var fill = Color.Lerp(new Color32(117, 131, 135, 255), SettingsAccent, position);
+            track.style.backgroundColor = hovered ? Color.Lerp(fill, Color.white, 0.12f) : fill;
+            thumb.style.backgroundColor = Color.Lerp(Color.white, new Color32(32, 54, 30, 255), position);
+            thumb.style.marginLeft = 2 + 20 * position;
+        }
+    }
+
+    [HideFromIl2Cpp]
     private void UpdateRebuildChoice()
     {
         var style = ((string)settingsDraft["commentaryStyle"]).Trim();
@@ -408,6 +502,8 @@ public sealed partial class MatchPlaybackProbe
         footer.style.paddingTop = footer.style.paddingBottom = 16;
         footer.style.minHeight = 68;
         var message = settingsTab == SettingsTab.Style && string.IsNullOrEmpty(configMessage) ? rebuildStatus : configMessage;
+        if (settingsTab == SettingsTab.Style && settingsStyleEdited)
+            message = "有未保存的改动。" + (configMessage == "设置已保存。" ? "" : configMessage);
         if (settingsTab == SettingsTab.Services && settingsFavoriteMessage != null) message = settingsFavoriteMessage;
         settingsSaveStatus = SettingsLabel(message, 36);
         ClearLabelSpacing(settingsSaveStatus);
@@ -1854,9 +1950,14 @@ public sealed partial class MatchPlaybackProbe
         voiceIdHint = null;
     }
 
+    private bool CommentarySettingsChanged() =>
+        (string)settingsDraft["commentaryStyle"] != (string)savedSettingsView["commentaryStyle"] ||
+        (bool)settingsDraft[PluginConfiguration.SmartKey] != (bool)savedSettingsView[PluginConfiguration.SmartKey];
+
+    [HideFromIl2Cpp]
     private void MarkSettingsEdited(bool style = false)
     {
-        if (style) settingsStyleEdited = (string)settingsDraft["commentaryStyle"] != (string)savedSettingsView["commentaryStyle"];
+        if (style) settingsStyleEdited = CommentarySettingsChanged();
         else settingsServicesEdited = PluginConfiguration.ServiceProfilesChanged(settingsDraft, savedSettingsView) ||
             settingsDraft[PluginConfiguration.PersonalVoicesKey].ToJsonString() !=
             savedSettingsView[PluginConfiguration.PersonalVoicesKey].ToJsonString();
@@ -2054,14 +2155,14 @@ public sealed partial class MatchPlaybackProbe
             if (!completed.IsCompletedSuccessfully)
                 throw new InvalidDataException("暂时无法读取原录音库，请稍后重新确认。");
             var plan = completed.Result;
-            var approvedDraft = new JsonObject { ["commentaryStyle"] = plan.Style };
+            var approvedDraft = new JsonObject { ["commentaryStyle"] = plan.Style, [PluginConfiguration.SmartKey] = rebuildSmartEnabled };
             var updated = savedConfig.SaveSettings(configPath, approvedDraft, saveServices: false, rebuild: plan);
             ApplyConfiguration(updated);
             ReadSelectedVoice();
             if (panelOpen)
             {
                 savedSettingsView = PluginConfiguration.EditServices(updated);
-                settingsStyleEdited = (string)settingsDraft["commentaryStyle"] != updated.CommentaryStyle;
+                settingsStyleEdited = CommentarySettingsChanged();
                 rebuildRequested = false;
             }
             configMessage = "设置已保存，旧录音会播放到新库准备好。";
@@ -2155,6 +2256,7 @@ public sealed partial class MatchPlaybackProbe
             var oldKey = voiceLock.ActiveVoiceKey ??
                 (requestedVoiceSignature == null ? null : BaseVoiceCache.VoiceKey(requestedVoiceSignature));
             var style = (string)settingsDraft["commentaryStyle"];
+            rebuildSmartEnabled = (bool)settingsDraft[PluginConfiguration.SmartKey];
             var current = rebuildPlanConfig = configuration;
             SetSettingsSaveEnabled(false);
             rebuildPlanRead = Task.Run(() => VoiceRebuildPlan.Create(style, current.SelectedTextModel,
@@ -2193,8 +2295,13 @@ public sealed partial class MatchPlaybackProbe
             if (saveServices)
             {
                 var styleDraft = (string)settingsDraft["commentaryStyle"];
+                var smartDraft = (bool)settingsDraft[PluginConfiguration.SmartKey];
                 settingsDraft = PluginConfiguration.EditServices(updated);
-                if (settingsStyleEdited) settingsDraft["commentaryStyle"] = styleDraft;
+                if (settingsStyleEdited)
+                {
+                    settingsDraft["commentaryStyle"] = styleDraft;
+                    settingsDraft[PluginConfiguration.SmartKey] = smartDraft;
+                }
                 settingsServicesEdited = false;
             }
             if (!saveServices)

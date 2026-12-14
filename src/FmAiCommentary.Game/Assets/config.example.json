@@ -2,6 +2,7 @@
   "schemaVersion": 6,
   "reasoningEffort": "OFF",
   "enabled": true,
+  "smartCommentaryEnabled": true,
   "routineCommentaryIntervalSeconds": 9,
   "stateOfPlayIntervalSeconds": 18,
   "tacticalAnalysisIntervalSeconds": 45,

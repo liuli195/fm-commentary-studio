@@ -20,11 +20,11 @@
 
 1. 退出游戏，下载文件名以 `-win-x64.zip` 结尾的完整安装包。 [下载最新版](https://github.com/liuli195/fm-commentary-studio/releases/latest)
 2. 在 Steam（游戏平台）里打开游戏的「管理 → 浏览本地文件」，找到含 `fm.exe`（游戏启动程序）的目录。如果装了其他解说插件，先按它的说明停用。
-3. 把包里的文件解压到这个目录，让 `BepInEx`（游戏插件加载目录）和 `fm.exe` 放在一起。启动游戏，按 **F8** 打开「服务设置」。 [详细安装说明](docs/install-windows.md)
+3. 把包里的文件解压到这个目录，让 `BepInEx`（游戏插件加载目录）和 `fm.exe` 放在一起。启动游戏，按 **F8** 打开「模型配置」。 [详细安装说明](docs/install-windows.md)
 
 ## 第二步：开通写词服务
 
-以 DeepSeek-V4.1-Flash（写解说词的模型）为例。先登录 DeepSeek 开放平台，查看账户余额，**余额不足就先充值**。有赠送余额时可以先用。然后创建一把访问密钥，回游戏的「服务设置」填这四项。 [DeepSeek 开放平台](https://platform.deepseek.com/) · [余额与扣费说明](https://api-docs.deepseek.com/zh-cn/quick_start/pricing/#扣费规则)
+以 DeepSeek-V4.1-Flash（写解说词的模型）为例。先登录 DeepSeek 开放平台，查看账户余额，**余额不足就先充值**。有赠送余额时可以先用。然后创建一把访问密钥，回游戏的「模型配置」填这四项。 [DeepSeek 开放平台](https://platform.deepseek.com/) · [余额与扣费说明](https://api-docs.deepseek.com/zh-cn/quick_start/pricing/#扣费规则)
 
 | 游戏里的选项 | 填什么 |
 |---|---|
@@ -45,7 +45,7 @@
 ### 用自己设计或复刻的声音解说
 
 1. **先在豆包做音色。** 想设计一个新声音，用「音色设计」描述你想要的声线，比如“声音沉稳，进球时有激情的中文解说员”。想复刻自己的声音，用「声音复刻」录一段或上传录音。做好后，复制可用于Doubao-Seed-TTS-3.0 的音色编号。 [豆包音色设计](https://docs.volcengine.com/docs/doubao-voice/seed-tts-3-0-voice-design-api?lang=en) · [豆包声音复刻](https://docs.volcengine.com/docs/doubao-voice/seed-tts-3-0-voice-cloning-register?lang=zh)
-2. **再到游戏里选这个声音。** 按 **F8 → 服务设置 → 解说音色**，粘贴编号，点「添加我的音色」，再从「我的音色」选中它。配音密钥用创建音色的同一个豆包项目里的密钥。点「测试连接」，通过后点「保存设置」。
+2. **再到游戏里选这个声音。** 按 **F8 → 模型配置 → 解说音色**，粘贴编号，点「添加我的音色」，再从「我的音色」选中它。配音密钥用创建音色的同一个豆包项目里的密钥。点「测试连接」，通过后点「保存设置」。
 
 ## 从旧版升级
 

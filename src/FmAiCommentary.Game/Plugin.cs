@@ -516,7 +516,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
             if (!string.IsNullOrEmpty(updated.UpgradeNotice)) Record(updated.UpgradeNotice);
             if (updated.RequiresVoiceApproval)
             {
-                configMessage = "当前音色还未检查录音库或确认费用。请在服务设置点击「保存设置」。";
+                configMessage = "当前音色还未检查录音库或确认费用。请在模型配置点击「保存设置」。";
                 Record(configMessage);
             }
             if (updated.VoiceRebuild != null && updated.ApplicableVoiceRebuild == null)

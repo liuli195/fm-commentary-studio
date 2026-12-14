@@ -67,6 +67,8 @@ internal sealed class PluginConfiguration
     internal int MatchBackgroundMaxCharacters { get; }
     private static readonly JsonSerializerOptions Formatting = new() { WriteIndented = true, Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
     internal bool Enabled { get; }
+    internal const string SmartKey = "smartCommentaryEnabled";
+    internal bool SmartCommentaryEnabled { get; }
     internal bool CaptureLiveSpeech { get; }
     internal int MatchStreamingBudgetCharacters { get; }
     internal string LibraryStyle { get; }
@@ -116,6 +118,7 @@ internal sealed class PluginConfiguration
         CheckRows(root, "textModels");
         CheckRows(root, "voiceProfiles");
         Enabled = Read<bool>(root, "enabled");
+        SmartCommentaryEnabled = Read<bool>(root, SmartKey);
         ReasoningEffort = Read<string>(root, "reasoningEffort");
         if (ReasoningEffort is not ("OFF" or "LOW"))
             throw new InvalidDataException("reasoningEffort 必须为 OFF（关闭）或 LOW（低）。");
@@ -360,6 +363,8 @@ internal sealed class PluginConfiguration
         var old = version == 1;
         if (version < 1 || version > currentVersion)
             throw new InvalidDataException("配置文件版本无法识别。");
+        var addSmartSwitch = !root.ContainsKey(SmartKey);
+        if (addSmartSwitch) root[SmartKey] = Copy(Defaults[SmartKey]);
         if (!root.ContainsKey(ExperimentalBackgroundKey))
             root[ExperimentalBackgroundKey] = Copy(Defaults[ExperimentalBackgroundKey]);
         if (version == currentVersion)
@@ -375,7 +380,7 @@ internal sealed class PluginConfiguration
                     (ready == null || ReadyVoiceMatches(ready, current.SelectedVoice)) ? VoiceApproval(current.SelectedVoice) : "";
                 return Save(path, root, original);
             }
-            if (current.VoiceRebuild is { PausedForSettings: false } && current.ApplicableVoiceRebuild == null)
+            if (addSmartSwitch || current.VoiceRebuild is { PausedForSettings: false } && current.ApplicableVoiceRebuild == null)
                 return Save(path, root, original);
             return current;
         }
@@ -496,7 +501,11 @@ internal sealed class PluginConfiguration
         var favoritesChanged = saveServices && draft.ContainsKey(PersonalVoicesKey) &&
             draft[PersonalVoicesKey]?.ToJsonString() != next[PersonalVoicesKey].ToJsonString();
         if (favoritesChanged) next[PersonalVoicesKey] = draft[PersonalVoicesKey] is { } favorites ? Copy(favorites) : null;
-        if (!saveServices) next["commentaryStyle"] = Read<string>(draft, "commentaryStyle");
+        if (!saveServices)
+        {
+            next["commentaryStyle"] = Read<string>(draft, "commentaryStyle");
+            if (draft.ContainsKey(SmartKey)) next[SmartKey] = Read<bool>(draft, SmartKey);
+        }
         if (saveServices && (!favoritesChanged || ServiceProfilesChanged(draft, EditServices(this))))
         {
             var form = EditServices(this);
