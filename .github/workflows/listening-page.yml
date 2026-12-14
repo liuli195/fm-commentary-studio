@@ -26,6 +26,11 @@ jobs:
           for clip in 01-goalkeeper-save.mp3 rerecorded-02-named-save.mp3 rerecorded-03-named-teams.mp3; do
             curl --fail --location --retry 3 --max-time 30 --output "docs/listen/media/$clip" "$base/$clip"
           done
+      - name: Fetch the match commentary video
+        run: |
+          curl --fail --location --retry 3 --max-time 180 \
+            --output docs/listen/media/FM27-preview-v5.mp4 \
+            "https://github.com/${GITHUB_REPOSITORY}/releases/download/v0.3.3/FM27-preview-v5.mp4"
       - uses: actions/upload-pages-artifact@v4
         with:
           path: docs/listen
