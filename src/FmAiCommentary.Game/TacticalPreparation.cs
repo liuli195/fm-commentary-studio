@@ -30,6 +30,7 @@ internal sealed class TacticalPreparation
     private (string Phase, int Home, int Away, int Clock, long HighlightRevision, int? StatisticsRevision) writingContext;
 
     internal bool IsWriting => writing != null;
+    internal long? PendingWritingId => writingDiagnostic?.DiagnosticId;
     internal bool HasFollowUp => followUp.HasValue;
     internal double? FollowUpDeadline => followUp?.EndsAt;
     internal bool FollowUpHasNoWait => followUp is { Seconds: 0 };

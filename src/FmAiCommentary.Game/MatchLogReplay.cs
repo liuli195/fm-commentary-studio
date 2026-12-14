@@ -287,6 +287,8 @@ internal sealed class MatchLogReplay
         var openings = new Dictionary<long, MatchLogPlayback>();
         var playback = new List<MatchLogPlayback>();
         var evidence = Evidence(match);
+        var stoppedBeforeSound = evidence.Where(item => item.Kind == "voice-result" && item.Data.Bool("stoppedBeforeSound") == true)
+            .Select(item => item.Data.Long("cue")).ToHashSet();
         var fixedCues = evidence.Where(item => item.Kind == "fixed-audio").Select(item => item.Data.Long("cue")).ToHashSet();
         var heard = evidence.Where(item => item.Kind == "body-audible").Select(item => item.Data.Long("cue")).ToHashSet();
         foreach (var entry in evidence.Where(entry => entry.Kind == "cue"))
@@ -298,7 +300,7 @@ internal sealed class MatchLogReplay
             {
                 if (play.Kind == "开播")
                 {
-                    if (fixedCues.Contains(cue) && !heard.Contains(cue))
+                    if (stoppedBeforeSound.Contains(cue) || fixedCues.Contains(cue) && !heard.Contains(cue))
                         play = play with { Counted = false };
                     openings[cue] = play;
                     play = play with { Reason = null };

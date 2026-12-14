@@ -500,6 +500,8 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         configuration = updated;
         if (tacticalPreparation.Enabled != updated.SmartCommentaryActive)
         {
+            if (!updated.SmartCommentaryActive && tacticalPreparation.PendingWritingId is long cue)
+                playbackLog.EnqueueEvidence(playbackTimeline.Match, Time.unscaledTime, "writing-cancelled", new { cue });
             tacticalPreparation.SetEnabled(updated.SmartCommentaryActive, commentary, EndLiveSpeech);
             CaptureReplayRules(Time.unscaledTime);
         }
@@ -2062,6 +2064,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         playbackLog.EnqueueEvidence(audio.Cue.DiagnosticMatch ?? playbackTimeline.Match, now, "voice-result", new
         {
             cue = audio.Cue.DiagnosticId, started = audio.Started, reason, response,
+            stoppedBeforeSound = !tacticalPreparation.Enabled && audio.Started && !audio.Audible,
             playerSample = playerPosition, samples = counts.ReceivedSamples,
             firstSoundMs = audio.FirstSoundMs, firstPlayableSample = audio.LeadingSoundSample,
             playableSeconds = audio.PlayableSeconds, sampleRate,
