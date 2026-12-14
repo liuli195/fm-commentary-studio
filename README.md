@@ -10,8 +10,6 @@
 
 [观看比赛实录｜瓦伦西亚对巴塞罗那 · 中文实时解说（2 分 24 秒）](https://liuli195.github.io/fm-commentary-studio/media/FM27-preview-v5.mp4)
 
-[打开试听页](https://liuli195.github.io/fm-commentary-studio/)
-
 ## 踢一场大概多少钱？
 
 **按 5 场完整比赛的用量折算，平均每场约 0.18～0.23 元。** 这 5 场用 DeepSeek-V4.1-Flash 写词、Doubao-Seed-TTS-3.0 配音。第一次准备录音、主动重录和测试连接会另外产生用量。按 **F8 → 用量统计** 可以看自己的场均用量和每场明细。实际费用以两家服务商的账单为准。 [DeepSeek 价格](https://api-docs.deepseek.com/zh-cn/quick_start/pricing/) · [Doubao-Seed-TTS-3.0 发布价格](https://d.youth.cn/newtech/202612/t20261201_16992660.htm)
