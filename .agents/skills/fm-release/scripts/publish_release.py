@@ -35,7 +35,7 @@ def verify(repo: Path, asset: Path, accepted_hash: str) -> dict:
         required = {
             "BepInEx/config/BepInEx.cfg", *(f"ThirdParty/{name}" for name in manifest),
             "winhttp.dll", "doorstop_config.ini", "BepInEx/core/BepInEx.Core.dll", UNITY_LIBS_ENTRY,
-            "FM-AI-Commentary-Install.md", "FM-AI-Commentary-LICENSE.txt", "ThirdParty/SOURCES.md",
+            "README.md", "FM-AI-Commentary-Install.md", "FM-AI-Commentary-LICENSE.txt", "ThirdParty/SOURCES.md",
             f"{PLUGIN_DIR}/FmAiCommentary.dll", f"{PLUGIN_DIR}/FmAiCommentary.deps.json",
         }
         if not required.issubset(names):

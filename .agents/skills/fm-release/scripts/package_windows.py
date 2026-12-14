@@ -134,6 +134,7 @@ def build(repo: Path, game_dir: Path, options: argparse.Namespace, source_info: 
         "BepInEx/config/BepInEx.cfg": loader_config,
         f"{PLUGIN_DIR}/FmAiCommentary.dll": compiled / "FmAiCommentary.dll",
         f"{PLUGIN_DIR}/FmAiCommentary.deps.json": compiled / "FmAiCommentary.deps.json",
+        "README.md": repo / "README.md",
         "FM-AI-Commentary-Install.md": repo / "docs/install-windows.md",
         "FM-AI-Commentary-LICENSE.txt": repo / "LICENSE",
         "ThirdParty/SOURCES.md": repo / "docs/loader-sources.md",

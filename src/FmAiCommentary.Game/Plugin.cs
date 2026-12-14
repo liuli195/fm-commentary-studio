@@ -23,7 +23,7 @@ namespace FmAiCommentary;
 [BepInPlugin("fm-ai-commentary.core", "FM AI解说员", Plugin.CurrentVersion)]
 public sealed class Plugin : BasePlugin
 {
-    internal const string CurrentVersion = "0.3.4";
+    internal const string CurrentVersion = "0.3.5";
 
     public override void Load()
     {
