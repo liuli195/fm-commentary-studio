@@ -35,7 +35,7 @@ class ReleaseSkillTests(unittest.TestCase):
         receipt = dict(version="1.0.0", asset=asset.name, commit="abc", sha256="123")
         plugin = release.PLUGIN_DIR
         required = ["winhttp.dll", "doorstop_config.ini", "BepInEx/core/BepInEx.Core.dll",
-                    release.UNITY_LIBS_ENTRY, "FM-AI-Commentary-Install.md", "FM-AI-Commentary-LICENSE.txt",
+                    release.UNITY_LIBS_ENTRY, "README.md", "FM-AI-Commentary-Install.md", "FM-AI-Commentary-LICENSE.txt",
                     "ThirdParty/SOURCES.md", f"{plugin}/FmAiCommentary.dll", f"{plugin}/FmAiCommentary.deps.json"]
 
         required += ["BepInEx/config/BepInEx.cfg", "ThirdParty/example-LICENSE.txt"]
@@ -55,7 +55,8 @@ class ReleaseSkillTests(unittest.TestCase):
                 return release.verify(repo, asset, "123")
 
         self.assertEqual(verify(required), receipt)
-        for names in (required[:-1], required[:-2] + required[-1:], required[1:], required + ["read_history.py"], required + [f"{plugin}/save-reader/python.exe"],
+        for names in ([name for name in required if name != "README.md"],
+                      required[:-1], required[:-2] + required[-1:], required[1:], required + ["read_history.py"], required + [f"{plugin}/save-reader/python.exe"],
                       required + [r"Extra\SAVE-READER\read_history.py"], required + [f"{plugin}/other.dll"]):
             with self.assertRaises(ValueError):
                 verify(names)
