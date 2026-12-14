@@ -50,6 +50,10 @@ internal static class MatchPhasePlaybackCheck
         var lateMatch = new MatchCommentary();
         lateMatch.Observe(early, 0, false, _ => true);
         var latePreparation = new TacticalPreparation();
+        latePreparation.SetEnabled(false, lateMatch, _ => throw new Exception("No voice to stop."));
+        Check(!latePreparation.TryStartWriting(lateMatch, early, 0, 0, (_, _) => throw new Exception("Intro while off")),
+            "A disabled switch also covers prematch writing.");
+        latePreparation.SetEnabled(true, lateMatch, _ => throw new Exception());
         var lateRoster = new[] { new MatchPlayer(42, "Home", "林海") };
         var empty = new SquadSnapshot(new GameFixture("2026-11-27", 1775, 1708, 67), Array.Empty<SeasonLine>());
         Check(new TacticalCommentary().BackgroundAtOpening(null, null, early, null, "赛前", lateRoster, null) == null &&
@@ -57,6 +61,8 @@ internal static class MatchPhasePlaybackCheck
         Check(latePreparation.TryStartWriting(lateMatch, early, 0, 0, (_, _) => System.Threading.Tasks.Task.FromResult<LiveLine>(null)),
             "Do not wait for statistics.");
         latePreparation.AdvanceWriting(lateMatch, early, 1, 0, _ => throw new Exception(), e => throw e);
+        latePreparation.SetEnabled(false, lateMatch, _ => throw new Exception());
+        latePreparation.SetEnabled(true, lateMatch, _ => throw new Exception());
         var received = empty with { Players = new[] { new SeasonLine(42, 1775, 14, 10, 6, 5, null) } };
         Check(received.Select(lateRoster, null).Length == 1 &&
             !latePreparation.TryStartWriting(lateMatch, early, 2, 1, (_, _) => throw new Exception("Duplicate writing")),

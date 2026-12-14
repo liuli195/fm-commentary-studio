@@ -30,11 +30,29 @@ internal sealed class TacticalPreparation
     private (string Phase, int Home, int Away, int Clock, long HighlightRevision, int? StatisticsRevision) writingContext;
 
     internal bool IsWriting => writing != null;
+    internal long? PendingWritingId => writingDiagnostic?.DiagnosticId;
     internal bool HasFollowUp => followUp.HasValue;
     internal double? FollowUpDeadline => followUp?.EndsAt;
     internal bool FollowUpHasNoWait => followUp is { Seconds: 0 };
     internal Action<CommentaryCue, double?, string, string> ReportDiagnostic { get; set; }
     internal LiveSpeechAudio Speech { get; private set; }
+
+    internal bool Enabled { get; private set; } = true;
+
+    internal void SetEnabled(bool enabled, MatchCommentary match, Action<string> endWaiting)
+    {
+        if (Enabled == enabled) return;
+        Enabled = enabled;
+        if (enabled) return;
+
+        const string reason = "智能解说已关闭";
+        CancelFollowUp(reason);
+        CancelWriting(reason);
+        ConsumeWhole();
+        ForgetHighlight(reason);
+        match.DiscardTacticalAnalysis(reason);
+        if (Speech is { Started: false }) endWaiting(reason);
+    }
 
     internal void CancelIntroduction()
     {
@@ -43,18 +61,18 @@ internal sealed class TacticalPreparation
 
     internal void InvalidateIntroduction() => introductionRequested = false;
 
-    internal void OfferWhole() => wholeOffered = true;
+    internal void OfferWhole() => wholeOffered = Enabled;
     internal void ConsumeWhole() => wholeOffered = false;
 
     internal void OfferHighlight(CommentaryCue cue, MatchSnapshot frame, string phase)
     {
-        if (!seen.Contains(HighlightIdentity(cue)))
+        if (Enabled && !seen.Contains(HighlightIdentity(cue)))
             cue.FollowUpContext = (phase, frame.HomeGoals, frame.AwayGoals);
     }
 
     internal void RememberHighlightText(CommentaryCue cue, string text)
     {
-        if (cue.FollowUpContext.HasValue && !seen.Contains(HighlightIdentity(cue)) && !string.IsNullOrWhiteSpace(text))
+        if (Enabled && cue.FollowUpContext.HasValue && !seen.Contains(HighlightIdentity(cue)) && !string.IsNullOrWhiteSpace(text))
             highlight = (cue, text);
     }
 
@@ -127,6 +145,7 @@ internal sealed class TacticalPreparation
         Func<CommentaryCue, (CommentaryCue Cue, string OriginalText)?, CancellationToken, Func<string>, Func<bool>, Task<LiveLine>> write,
         double? followUpSeconds = null)
     {
+        if (!Enabled) return false;
         var whole = wholeOffered;
         ConsumeWhole();
         var gate = IsWriting || Speech != null ? "已有智能解说在准备" :
@@ -288,7 +307,7 @@ internal sealed class TacticalPreparation
     internal bool ReserveSpeech(SpokenLine line, MatchStreamingBudget budget, int characters)
     {
         var key = SpokenLine.TextKey(line.Full);
-        if (dispatched.Contains(key) || !budget.TryReserve(characters))
+        if (!Enabled || dispatched.Contains(key) || !budget.TryReserve(characters))
             return false;
         dispatched.Add(key);
         return true;

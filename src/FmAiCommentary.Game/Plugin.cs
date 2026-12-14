@@ -23,7 +23,7 @@ namespace FmAiCommentary;
 [BepInPlugin("fm-ai-commentary.core", "FM AI解说员", Plugin.CurrentVersion)]
 public sealed class Plugin : BasePlugin
 {
-    internal const string CurrentVersion = "0.3.3";
+    internal const string CurrentVersion = "0.3.4";
 
     public override void Load()
     {
@@ -277,7 +277,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
             reportDedicatedMissing: RegisterMissingRecording,
             reportTrendQueued: cue =>
             {
-                tacticalOpportunity = true;
+                tacticalOpportunity = tacticalPreparation.Enabled;
                 tactics.ObserveTrend(cue);
             }, reportHighlightQueued: tacticalPreparation.OfferHighlight,
             reportQueued: cue => NotePlayback(cue, null, "入队", MatchCommentary.RoutinePlaybackGroup(cue)));
@@ -498,8 +498,25 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
             updated.TacticalAnalysisIntervalSeconds);
         tacticalBudget?.SetLimit(updated.MatchStreamingBudgetCharacters);
         configuration = updated;
+        if (tacticalPreparation.Enabled != updated.SmartCommentaryActive)
+        {
+            if (!updated.SmartCommentaryActive && tacticalPreparation.PendingWritingId is long cue)
+                playbackLog.EnqueueEvidence(playbackTimeline.Match, Time.unscaledTime, "writing-cancelled", new { cue });
+            tacticalPreparation.SetEnabled(updated.SmartCommentaryActive, commentary, EndLiveSpeech);
+            CaptureReplayRules(Time.unscaledTime);
+        }
+        if (!tacticalPreparation.Enabled)
+        {
+            tacticalOpportunity = false;
+            if (liveSpeech is { Started: true } current)
+            {
+                ObserveAudiblePlayback(Time.unscaledTime);
+                if (!current.Cue.IsPrematch && speaker != null) current.ObserveFirstSound(speaker.timeSamples);
+                if (!current.Audible) SkipLiveSpeech("智能解说已关闭");
+            }
+        }
         if (!updated.Enabled) playerCallouts?.Pause();
-        background?.Prepare(updated.Enabled ? backgroundScope : null, updated.Enabled ? updated.BackgroundSearch : null);
+        background?.Prepare(updated.SmartCommentaryActive ? backgroundScope : null, updated.BackgroundSearch);
     }
 
     [HideFromIl2Cpp]
@@ -516,7 +533,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
             if (!string.IsNullOrEmpty(updated.UpgradeNotice)) Record(updated.UpgradeNotice);
             if (updated.RequiresVoiceApproval)
             {
-                configMessage = "当前音色还未检查录音库或确认费用。请在服务设置点击「保存设置」。";
+                configMessage = "当前音色还未检查录音库或确认费用。请在模型配置点击「保存设置」。";
                 Record(configMessage);
             }
             if (updated.VoiceRebuild != null && updated.ApplicableVoiceRebuild == null)
@@ -1357,15 +1374,16 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         var immediateFollowUp = originalEndedThisFrame && tacticalPreparation.FollowUpHasNoWait;
         CaptureSelectionHistory(now);
         var decisionBudget = tacticalBudget?.ReadState();
+        var canRequest = tacticalPreparation.Enabled && decisionBudget?.CanRequest == true;
         if (decisionBudget.HasValue)
             playbackLog.EnqueueEvidence(playbackTimeline.Match, now, "decision-budget", new
             {
-                decisionBudget.Value.Used, decisionBudget.Value.Limit, decisionBudget.Value.CanRequest,
+                decisionBudget.Value.Used, decisionBudget.Value.Limit, CanRequest = canRequest,
             });
         var decision = tacticalPreparation.Observe(commentary, snapshot, now, playing,
             cue => ReplayCatalog(cue, now).HasRecording(cue),
             line => CanUseLiveSentence(line) && !recentCommentary.WouldRepeat(line.Speech, now),
-            keepTacticalTiming, decisionBudget?.CanRequest == true, out var readiness, CanPrepareTacticalLine,
+            keepTacticalTiming, canRequest, out var readiness, CanPrepareTacticalLine,
             followUpNow: immediateFollowUp ? followUpDeadline : Time.realtimeSinceStartupAsDouble,
             onRejectedDraft: StopTacticalIfUnaffordable);
         if (commentary.WaitingForGoalDetails(now))
@@ -1425,6 +1443,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
     private void UpdateTactics(MatchSnapshot snapshot, float now, bool keepTiming)
     {
         var voice = ReadTacticalVoice();
+        if (!tacticalPreparation.Enabled) return;
         if (tacticalBudget?.CanRequest != true || configuration?.TacticalAnalysisMaxCharacters == 0 || voice == null)
         {
             if (liveSpeech == null)
@@ -2045,6 +2064,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
         playbackLog.EnqueueEvidence(audio.Cue.DiagnosticMatch ?? playbackTimeline.Match, now, "voice-result", new
         {
             cue = audio.Cue.DiagnosticId, started = audio.Started, reason, response,
+            stoppedBeforeSound = !tacticalPreparation.Enabled && audio.Started && !audio.Audible,
             playerSample = playerPosition, samples = counts.ReceivedSamples,
             firstSoundMs = audio.FirstSoundMs, firstPlayableSample = audio.LeadingSoundSample,
             playableSeconds = audio.PlayableSeconds, sampleRate,
@@ -2449,7 +2469,7 @@ public sealed partial class MatchPlaybackProbe : MonoBehaviour
             backgroundScope = CreateBackgroundScope();
             if (!backgroundScope.WaitingForRoster && backgroundWait.Wait(backgroundScope, now))
                 backgroundScope = backgroundScope with { WaitingForRoster = true };
-            background.Prepare(backgroundScope, configuration?.BackgroundSearch);
+            if (tacticalPreparation.Enabled) background.Prepare(backgroundScope, configuration?.BackgroundSearch);
         }
         catch (Exception)
         {

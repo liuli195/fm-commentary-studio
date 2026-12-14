@@ -287,6 +287,8 @@ internal sealed class MatchLogReplay
         var openings = new Dictionary<long, MatchLogPlayback>();
         var playback = new List<MatchLogPlayback>();
         var evidence = Evidence(match);
+        var stoppedBeforeSound = evidence.Where(item => item.Kind == "voice-result" && item.Data.Bool("stoppedBeforeSound") == true)
+            .Select(item => item.Data.Long("cue")).ToHashSet();
         var fixedCues = evidence.Where(item => item.Kind == "fixed-audio").Select(item => item.Data.Long("cue")).ToHashSet();
         var heard = evidence.Where(item => item.Kind == "body-audible").Select(item => item.Data.Long("cue")).ToHashSet();
         foreach (var entry in evidence.Where(entry => entry.Kind == "cue"))
@@ -298,7 +300,7 @@ internal sealed class MatchLogReplay
             {
                 if (play.Kind == "开播")
                 {
-                    if (fixedCues.Contains(cue) && !heard.Contains(cue))
+                    if (stoppedBeforeSound.Contains(cue) || fixedCues.Contains(cue) && !heard.Contains(cue))
                         play = play with { Counted = false };
                     openings[cue] = play;
                     play = play with { Reason = null };
@@ -438,6 +440,8 @@ internal sealed class MatchLogRuleRunner
                 limit = rules.SentencePlaysPerMatch;
                 followUpWindow = rules.HighlightFollowUpWindowSeconds;
                 tacticalMax = rules.TacticalAnalysisMaxCharacters;
+                tactical.SetEnabled(rules.SmartCommentaryEnabled ?? true, match,
+                    reason => EndInvalidSpeech(tactical.Speech, entry.Second, reason));
             }
             else if (entry.Kind == "selection-history" && data.TryGetProperty("history", out var history))
             {
@@ -492,7 +496,8 @@ internal sealed class MatchLogRuleRunner
                 ? !match.CanContinueTactical(held.Cue, frame, keepTiming)
                 : !match.TacticalContentApplies(held.Cue, frame, observations.CurrentStatisticsRevision(frame))))
             EndInvalidSpeech(held, entry.Second, "智能解说资料已过时");
-        var allowed = decisionBudget is { } budget && budget.Time == entry.Second ? budget.Allowed : observation.TacticalCanRequest;
+        var allowed = tactical.Enabled && (decisionBudget is { } budget && budget.Time == entry.Second
+            ? budget.Allowed : observation.TacticalCanRequest);
         var deadline = tactical.FollowUpDeadline;
         trendQueuedThisFrame = false;
         var decision = tactical.Observe(match, frame, entry.Second, playing.HasValue, CanPlay,

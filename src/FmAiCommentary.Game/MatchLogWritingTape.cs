@@ -32,7 +32,7 @@ internal sealed class MatchLogWritingTape
             .Select(start =>
             {
                 var sameCue = byCue[start.Data.Long("cue").Value].ToArray();
-                var result = sameCue.FirstOrDefault(record => record.Kind == "writing-return");
+                var result = sameCue.FirstOrDefault(record => record.Kind is "writing-return" or "writing-cancelled");
                 var rejection = result == null ? sameCue.LastOrDefault(record => record.Kind == "writing-rejected" &&
                     record.Data.String("reason") == "正文超过计费字数上限") : null;
                 return new Recording(start, result ?? rejection, rejection?.Data.String("reason"),
@@ -72,7 +72,9 @@ internal sealed class MatchLogWritingTape
             return null;
         }
         var completion = new TaskCompletionSource<byte[]>();
-        var ready = source.Ready == null ? (double?)null : second + Math.Max(0, source.Ready.Second - source.Request.Second);
+        // If the switch stopped the player before its first sound, keep the line waiting until that switch event.
+        var ready = source.Ready == null || source.End.Data.Bool("stoppedBeforeSound") == true
+            ? (double?)null : second + Math.Max(0, source.Ready.Second - source.Request.Second);
         var end = second + Math.Max(0, source.End.Second - source.Request.Second);
         if (source.End.Data.String("response") is "已收完" or "失败" or "取消")
             voices.Add(new Voice(source.End, end, completion));

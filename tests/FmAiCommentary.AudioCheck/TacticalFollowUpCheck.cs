@@ -347,6 +347,61 @@ internal static class TacticalFollowUpCheck
         Check(pendingToken.IsCancellationRequested && resetFlow.Speech == null,
             "Leaving the match cancels writing and ignores late results.");
 
+        var switchFlow = new TacticalPreparation();
+        void StopWaiting(string reason) => switchFlow.DetachSpeech().Dispose();
+        var switchMatch = new MatchCommentary(reportHighlightQueued: switchFlow.OfferHighlight);
+        var late = new TaskCompletionSource<LiveLine>();
+        CancellationToken pendingSwitch = default;
+        switchFlow.OfferWhole();
+        Check(switchFlow.TryStartWriting(switchMatch, intervalFrame, 110, 0, (_, token) =>
+        {
+            pendingSwitch = token;
+            return late.Task;
+        }), "Before switch-off a request can be pending.");
+        switchFlow.SetEnabled(false, switchMatch, StopWaiting);
+        Check(pendingSwitch.IsCancellationRequested, "Switching off must cancel the pending request.");
+        switchFlow.OfferWhole();
+        Check(!switchFlow.TryStartWriting(switchMatch, intervalFrame, 111, 0,
+            (_, _) => throw new Exception("Disabled commentary sent a request.")), "Do not start while off.");
+        switchFlow.SetEnabled(true, switchMatch, StopWaiting);
+        late.SetResult(line);
+        switchFlow.AdvanceWriting(switchMatch, intervalFrame, 112, 0,
+            _ => throw new Exception("Late result reached voice dispatch."), _ => { });
+        Check(!switchFlow.TryStartWriting(switchMatch, intervalFrame, 112, 0,
+            (_, _) => Task.FromResult(line)), "Do not replay a missed opportunity.");
+        switchFlow.OfferWhole();
+        Check(switchFlow.TryStartWriting(switchMatch, intervalFrame, 113, 0,
+            (_, _) => Task.FromResult(line)), "Resume with a new opportunity.");
+        var switchBudget = new MatchStreamingBudget(100);
+        Check(switchFlow.ReserveSpeech(line.Speech, switchBudget, 20), "Reserve before switch-off.");
+        switchFlow.AdvanceWriting(switchMatch, intervalFrame, 114, 0,
+            cue => new LiveSpeechAudio(cue, Task.FromResult(Array.Empty<byte>()), () => true), _ => { });
+        Check(switchFlow.Speech != null, "A prepared line must exist before switch-off.");
+        switchFlow.SetEnabled(false, switchMatch, StopWaiting);
+        Check(switchFlow.Speech == null && switchBudget.Used == 20 && !switchFlow.CanDispatch(line.Speech),
+            "Disable must retire waiting audio without resetting spend or dispatch history.");
+        var fixedOnly = switchFlow.Observe(switchMatch, Frame(1650, 17, "EventShotHitsBar"), 115, false,
+            _ => true, _ => true, true, false, out _).Next;
+        Check(fixedOnly?.Scene == CommentaryScene.Woodwork && !fixedOnly.FollowUpContext.HasValue,
+            "A disabled switch must preserve fixed playback and skip the follow-up.");
+        switchFlow.SetEnabled(true, switchMatch, StopWaiting);
+        switchFlow.RememberHighlightText(fixedOnly, "测试录音。");
+        Check(!switchFlow.TryStartWriting(switchMatch, Frame(1651), 116, 0, (_, _) => Task.FromResult(line)),
+            "Do not revive a highlight from the disabled period.");
+
+        var speaking = new TacticalPreparation();
+        var speakingMatch = new MatchCommentary();
+        speaking.OfferWhole();
+        Check(speaking.TryStartWriting(speakingMatch, intervalFrame, 117, 0, (_, _) => Task.FromResult(line)),
+            "Prepare a line for the already playing case.");
+        speaking.AdvanceWriting(speakingMatch, intervalFrame, 118, 0,
+            cue => new LiveSpeechAudio(cue, Task.FromResult(Array.Empty<byte>()), () => true), e => throw e);
+        speaking.Speech.Started = true;
+        speaking.SetEnabled(false, speakingMatch, _ => throw new Exception("Do not interrupt a playing line."));
+        Check(speaking.Speech?.Started == true && !speaking.ReserveSpeech(line.Speech, switchBudget, 1),
+            "Keep the playing line but refuse any new dispatch.");
+        speaking.DetachSpeech().Dispose();
+
         // The file reader used by the game supplies the same window for old and new configurations.
         var configPath = System.IO.Path.GetTempFileName();
         try

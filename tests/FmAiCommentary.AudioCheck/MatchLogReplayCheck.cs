@@ -88,6 +88,9 @@ internal static class MatchLogReplayCheck
             await CheckRejectedHighlightWriting(writer, folder.FullName);
             await CheckTrendWriting(writer, folder.FullName, rejected: false);
             await CheckTrendWriting(writer, folder.FullName, rejected: true);
+            await CheckTrendWriting(writer, folder.FullName, rejected: false, disableAt: 8.3);
+            await CheckTrendWriting(writer, folder.FullName, rejected: false, disableAt: 8.1);
+            await CheckTrendWriting(writer, folder.FullName, rejected: false, disableAt: 8.6);
             await CheckReplayFade(writer, folder.FullName);
             await CheckDeviceFailure(writer, folder.FullName, "无法写入录音数据", startingPlayer: false);
             await CheckDeviceFailure(writer, folder.FullName, "播放器未启动", startingPlayer: true);
@@ -401,7 +404,7 @@ internal static class MatchLogReplayCheck
             throw new InvalidDataException("A rejected highlight follow-up must be handled on the first frame after the recorded response.");
     }
 
-    private static async Task CheckTrendWriting(PlaybackLog writer, string target, bool rejected)
+    private static async Task CheckTrendWriting(PlaybackLog writer, string target, bool rejected, double? disableAt = null)
     {
         var match = Guid.NewGuid();
         const long cue = 120;
@@ -422,24 +425,46 @@ internal static class MatchLogReplayCheck
             WriteFrame(1 + i, at, new[] { new MatchSignal(i + 1, at, "EventPassShortForward", team: "Home") });
         }
         writer.EnqueueEvidence(match, 8, "cue", new { cue, action = "开始写词", clock });
-        if (rejected)
+        if (disableAt == 8.1)
+            writer.EnqueueEvidence(match, 8.1, "writing-cancelled", new { cue });
+        else if (rejected)
             writer.EnqueueEvidence(match, 8.2, "writing-rejected", new { cue, reason = "正文超过计费字数上限", text = new string('字', 101) });
         else
         {
             writer.EnqueueEvidence(match, 8.2, "writing-return", new { cue, line = "analysis", text = analysis });
             writer.EnqueueEvidence(match, 8.25, "cue", new { cue, action = "请求" });
             writer.EnqueueEvidence(match, 8.5, "cue", new { cue, action = "声音就绪" });
-            writer.EnqueueEvidence(match, 10, "voice-result", new { cue, response = "已收完", playableSeconds = 0.5 });
+            if (disableAt == 8.6)
+            {
+                writer.EnqueueEvidence(match, 8.5, "cue", new { cue, action = "开播", scene = "TacticalAnalysis", counted = true });
+                writer.EnqueueEvidence(match, 8.6, "voice-result", new { cue, response = "已收完", playableSeconds = 0.5,
+                    started = true, stoppedBeforeSound = true, playerSample = 0, firstPlayableSample = 128 });
+            }
+            else
+                writer.EnqueueEvidence(match, 10, "voice-result", new { cue, response = "已收完", playableSeconds = 0.5 });
         }
         WriteFrame(8.25, clock + 1, Array.Empty<MatchSignal>());
         if (rejected)
             writer.EnqueueEvidence(match, 8.5, "cue", new { cue, action = "未播放", detail = "写词失败（InvalidDataException），耗时 0.500 秒" });
+        if (disableAt is double off)
+        {
+            writer.EnqueueEvidence(match, off, "rules", new MatchReplayRules("测试", 0, 0, 0, 1, 2, 100, 6, false));
+            writer.EnqueueEvidence(match, off + 0.1, "rules", new MatchReplayRules("测试", 0, 0, 0, 1, 2, 100, 6, true));
+        }
         WriteFrame(8.5, clock + 2, Array.Empty<MatchSignal>());
         WriteFrame(9, clock + 3, Array.Empty<MatchSignal>());
         writer.FinishMatch(match, 11, complete: true, reason: "测试完成");
         var source = MatchLogReplay.Read(await writer.ExportAsync(target));
         var replay = source.Run(match);
         var tactical = replay.Playback.Where(item => item.Scene == "TacticalAnalysis").ToArray();
+        if (disableAt.HasValue)
+        {
+            if (disableAt == 8.6 && source.Original(match).Any(item => item.Cue == cue && item.Counted == true))
+                throw new InvalidDataException("A switch before first sound cannot count as heard.");
+            if (!replay.Complete || !tactical.Any(item => item.Kind == "未播放") || tactical.Any(item => item.Kind == "开播"))
+                throw new InvalidDataException($"Switching off at {disableAt} must cancel pending work without a replay gap. " + string.Join(", ", replay.Missing));
+            return;
+        }
         if (!replay.Complete || (rejected
                 ? tactical.Length != 1 || tactical[0].Kind != "未播放" || tactical[0].Second != 8.25 ||
                     !tactical[0].Reason.Contains("写词失败（InvalidDataException）", StringComparison.Ordinal)
