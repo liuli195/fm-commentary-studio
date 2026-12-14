@@ -53,3 +53,16 @@ FM 仓库 MUST 提供一份供 Claude Code 和 Codex 共用的发布技能，以
 
 - **WHEN** 版本或文件校验不符，或上传中断
 - **THEN** 脚本停止公开。可重试同一草稿，显式确认后可移除上传失败留下的同名空附件。已公开版本和现有正常附件不会被自动覆盖。
+### Requirement: 随包提供项目首页和安装说明
+
+完整安装包 MUST 在顶层原样附带当版 README.md 和 FM-AI-Commentary-Install.md。
+
+#### Scenario: 玩家解压安装包
+
+- **WHEN** 玩家打开完整安装包
+- **THEN** 在顶层可以看到项目首页和安装说明。
+
+#### Scenario: 安装包缺少项目首页
+
+- **WHEN** 维护者检查缺少 README.md 的安装包
+- **THEN** 检查失败，阻止上传草稿和公开发布。
