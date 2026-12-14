@@ -284,7 +284,6 @@ public sealed partial class MatchPlaybackProbe
             var button = AddSettingsButton(tabs, title, () =>
             {
                 if (tab == SettingsTab.Style && settingsTab != tab) rebuildRequested = false;
-                if (settingsTab != tab && tab == SettingsTab.Style && settingsStyleEdited && !configFileError) configMessage = "";
                 settingsTab = tab;
                 RenderSettings();
             });
@@ -505,7 +504,7 @@ public sealed partial class MatchPlaybackProbe
         footer.style.minHeight = 68;
         var message = settingsTab == SettingsTab.Style && string.IsNullOrEmpty(configMessage) ? rebuildStatus : configMessage;
         if (settingsTab == SettingsTab.Style && settingsStyleEdited)
-            message = "解说配置尚未保存。" + configMessage;
+            message = configMessage + " 解说配置还有未保存的改动。";
         if (settingsTab == SettingsTab.Services && settingsFavoriteMessage != null) message = settingsFavoriteMessage;
         settingsSaveStatus = SettingsLabel(message, 36);
         ClearLabelSpacing(settingsSaveStatus);
@@ -2309,10 +2308,11 @@ public sealed partial class MatchPlaybackProbe
                 settingsStyleEdited = false;
                 rebuildRequested = false;
             }
+            var savedPage = saveServices ? "模型配置" : "解说配置";
             configMessage = pendingRebuild != null && updated.ApplicableVoiceRebuild == null
-                ? "设置已保存。原重录任务与当前设置不一致，已暂停并保留进度。" : "设置已保存。";
-            if (reuse != null) configMessage = "设置已保存，已复用现有录音。";
-            if (repair != null) configMessage = "设置已保存，将补齐缺少的录音。";
+                ? $"{savedPage}已保存。原重录任务与当前设置不一致，已暂停并保留进度。" : $"{savedPage}已保存。";
+            if (reuse != null) configMessage = $"{savedPage}已保存，已复用现有录音。";
+            if (repair != null) configMessage = $"{savedPage}已保存，将补齐缺少的录音。";
             if (pendingRebuild != null && updated.ApplicableVoiceRebuild == null) rebuildStatus = configMessage;
         }
         catch (Exception error) { configMessage = SettingsError(error); }
