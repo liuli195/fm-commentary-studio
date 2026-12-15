@@ -307,27 +307,31 @@ internal sealed partial class TacticalCommentary
         return null;
     }
 
-    private IEnumerable<MatchSignal> InMatchOrder(IEnumerable<MatchSignal> signals, IReadOnlyList<MatchPlayer> players)
+    private IEnumerable<(MatchSignal Signal, string ShotSide)> InMatchOrder(IEnumerable<MatchSignal> signals, IReadOnlyList<MatchPlayer> players)
     {
         var shots = new MatchCommentary.ShotSequence();
         foreach (var signal in ResolveRulings(signals, players))
         {
             if (shotBoundaries.Contains((signal.Index, signal.Clock, signal.Code))) shots.Reset();
             var shot = shots.Observe(signal).Attempt;
-            var defending = MatchSignal.IsSave(signal.Code) || MatchSignal.IsPenaltySave(signal.Code) ||
-                signal.Code is "EventGoalieSpillsBall" or "EventGoalieSpillsBallWet" or "EventGoalieDropsBall" or
-                    "EventKeeperDropsBallToPreventHandlingOutOfArea" or "EventGoalkeeperGivesBallAway" or
-                    "EventBlockShot" or "EventBlockShotHeader" or "EventClearedOffLine" or "EventBlockedOnLine" or "EventKeyClearance";
-            if (shot is { } attempt && (defending ? signal.Team == attempt.Team :
-                EventFacts(signal).Role == "射门方" && MatchCommentary.ShotSequence.Conflicts(
-                    attempt.PlayerId, attempt.Team, signal.PlayerId, signal.Team)))
-                yield return signal with { PlayerId = 0, PlayerText = null };
-            else
-                yield return signal;
+            var role = EventFacts(signal).Role;
+            var defendingShot = role == "扑救方" || signal.Code is "EventBlockShot" or "EventBlockShotHeader" or
+                "EventClearedOffLine" or "EventBlockedOnLine";
+            var defending = defendingShot || MatchSignal.IsPenaltySave(signal.Code) || signal.Code is
+                "EventGoalieSpillsBall" or "EventGoalieSpillsBallWet" or "EventGoalieDropsBall" or
+                "EventKeeperDropsBallToPreventHandlingOutOfArea" or "EventGoalkeeperGivesBallAway" or "EventKeyClearance";
+            var conflict = shot is { } attempt && (defending ? signal.Team == attempt.Team :
+                role == "射门方" && MatchCommentary.ShotSequence.Conflicts(
+                    attempt.PlayerId, attempt.Team, signal.PlayerId, signal.Team));
+            var side = conflict || signal.Team is not ("Home" or "Away") ? null :
+                role == "射门方" ? signal.Team : defendingShot ? Opponent(signal.Team) : null;
+            yield return (conflict ? signal with { PlayerId = 0, PlayerText = null } : signal, side);
         }
     }
 
-    private static object DescribeObservation(MatchSignal signal, string home, string away, IReadOnlyList<MatchPlayer> players)
+    private static string Opponent(string side) => side switch { "Home" => "Away", "Away" => "Home", _ => null };
+
+    private static object DescribeObservation(MatchSignal signal, string shotSide, string home, string away, IReadOnlyList<MatchPlayer> players)
     {
         var (_, role, action, result, _, _) = EventFacts(signal);
         if (signal.Team is not ("Home" or "Away")) role = null;
@@ -339,6 +343,7 @@ internal sealed partial class TacticalCommentary
             球员 = role == null && !knownName ? null : signal.PlayerId <= 0 && knownName && signal.IncomingPlayers.Length == 0
                 ? signal.PlayerText : EventPlayer(signal, players)?.Name,
             动作 = action, 结果 = result,
+            射门方 = EventTeam(shotSide, home, away), 防守方 = EventTeam(Opponent(shotSide), home, away),
             上场球员 = signal.IncomingPlayers is { Length: > 0 } incoming
                 ? incoming.Select(player => MatchPlayer.Resolve(signal.Team, new[] { player.Id }, players)?.Name).Where(name => !string.IsNullOrWhiteSpace(name)).ToArray() : null,
         };
@@ -386,7 +391,7 @@ internal sealed partial class TacticalCommentary
         if (highlight != null) return background.ForWriting(scope, HighlightPlayer(highlight, frame, players)?.Id ?? 0);
         var recent = observations.Values.Concat(frame.Signals.Where(s => !observations.ContainsKey((s.Index, s.Clock, s.Code))))
             .Where(s => s.Clock <= frame.Clock);
-        var observed = InMatchOrder(recent, players).Where(s => frame.Clock - s.Clock <= 250).LastOrDefault(s => s.NativeAnyGoal ||
+        var observed = InMatchOrder(recent, players).Select(item => item.Signal).Where(s => frame.Clock - s.Clock <= 250).LastOrDefault(s => s.NativeAnyGoal ||
             EventFacts(s).Role is "换人方" or "主罚方" or "射门方" or "防守方" or "扑救方" or "门将方" or "游戏报告的进球队");
         return background.ForWriting(scope, EventPlayer(observed, players)?.Id ?? 0);
     }
@@ -467,7 +472,7 @@ internal sealed partial class TacticalCommentary
             } : null,
             球员 = playerRows,
             精彩画面观察 = InMatchOrder(observations.Values.Where(signal => signal.Clock <= frame.Clock), players)
-                .Select(signal => DescribeObservation(signal, fixture?.Home, fixture?.Away, players)),
+                .Select(item => DescribeObservation(item.Signal, item.ShotSide, fixture?.Home, fixture?.Away, players)),
             已观察到的阶段走势 = observedTrends.Where(trend => trend.Clock <= frame.Clock).OrderBy(trend => trend.Clock)
                 .Select(trend => new { 时间刻 = trend.Clock, 比赛时间 = MatchTime(trend.Clock),
                     球队 = EventTeam(trend.Team, fixture?.Home, fixture?.Away), 走势 = trend.Scene.ToString() }),
@@ -606,6 +611,8 @@ internal sealed partial class TacticalCommentary
             current["本次确认镜头"] = highlight is null ? null : TakeColumns(highlight.AsObject(), highlightColumns);
         if (current.Remove("已观察到的阶段走势", out var trends))
             current["已观察到的阶段走势"] = new JsonArray(trends.AsArray().Select(row => (JsonNode)TakeColumns(row.AsObject(), trendColumns)).ToArray());
+        foreach (var name in new[] { "当前比赛分钟", "本阶段补时已过", "资料说明" })
+            if (current.Remove(name, out var value)) current[name] = value;
         var removed = initialRoster.Except(currentRoster).ToArray();
         var added = currentRoster.Except(initialRoster).ToArray();
         current["名单变化"] = removed.Length == 0 && added.Length == 0 ? null :

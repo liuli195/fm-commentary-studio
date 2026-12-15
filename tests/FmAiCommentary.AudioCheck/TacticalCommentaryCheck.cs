@@ -156,7 +156,7 @@ internal static class TacticalCommentaryCheck
                 throw new InvalidDataException("Optional prose must include available material without source numbers.");
             using var matchData = System.Text.Json.JsonDocument.Parse(prompt[(factsAt + 2)..(optional < 0 ? rulesAt : optional)]);
             var events = matchData.RootElement.GetProperty("精彩画面观察");
-            if (!verifiedOrdinaryEvents && (events[1].TryGetProperty("射门方", out _) ||
+            if (!verifiedOrdinaryEvents && (events[1].GetProperty("射门方").GetString() != null ||
                 events[10].GetProperty("射门方").GetString() != "巴塞罗那" ||
                 events[10].GetProperty("防守方").GetString() != "瓦伦西亚" ||
                 events[37].GetProperty("事件").GetString() != "比赛开始" ||
@@ -520,6 +520,12 @@ internal static class TacticalCommentaryCheck
         if (!fastMatch.CanContinueTactical(startedCue, betweenHighlights, normalTacticalTiming: false) ||
             fastMatch.CanContinueTactical(startedCue, replay, normalTacticalTiming: false))
             throw new InvalidDataException("A started tactical line may finish in fast forward, but must stop for a replay.");
+        var longHalf = new MatchCommentary();
+        longHalf.Observe(new MatchSnapshot(1, 0, 0, MatchMode.Highlights, Array.Empty<MatchSignal>()), 0, false, _ => true);
+        var addedTime = new MatchSnapshot(49 * 250, 0, 0, MatchMode.Highlights, Array.Empty<MatchSignal>());
+        longHalf.Observe(addedTime, 1, false, _ => true);
+        if (longHalf.TacticalContentPhase(addedTime) != "上半场")
+            throw new InvalidDataException("Four minutes of added time do not prove the second half started.");
         var halftime = new MatchSnapshot(12000, 0, 1, MatchMode.Idle,
             new[] { new MatchSignal(4, 12000, "EventHalfTimeWhistle") });
         if (fastMatch.CanContinueTactical(startedCue, halftime, normalTacticalTiming: true))

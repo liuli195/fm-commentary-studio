@@ -25,7 +25,10 @@ internal sealed partial class TacticalCommentary
             {
                 focus["球队"] = EventTeam((string)focus["球队"], home, away);
                 focus["比赛时间"] = MatchTime((int)focus["时间刻"]);
-                focus["事件"] = focusCode != null && Rules.TryGetValue(focusCode, out var rule) ? rule.Action : "未确认动作";
+                var rule = EventFacts(new MatchSignal(confirmed.SignalIndex, confirmed.Clock, focusCode ?? ""));
+                focus["事件"] = rule.Action ?? "未确认动作";
+                focus["动作"] = rule.Action;
+                focus["结果"] = rule.Result;
             }
             foreach (var item in data["精彩画面观察"].AsArray())
             {
@@ -34,15 +37,6 @@ internal sealed partial class TacticalCommentary
                 var action = (string)row["动作"];
                 row["事件"] = action ?? "未确认动作";
                 var team = (string)row["球队"];
-                var role = (string)row["球队角色"];
-                if (team != null && (role is "射门方" or "扑救方" || code is "EventBlockShot" or "EventBlockShotHeader" or
-                    "EventClearedOffLine" or "EventBlockedOnLine"))
-                {
-                    var other = team == EventTeam("Home", home, away)
-                        ? EventTeam("Away", home, away) : EventTeam("Home", home, away);
-                    row["射门方"] = role == "射门方" ? team : other;
-                    row["防守方"] = role == "射门方" ? other : team;
-                }
                 if (focus != null && code == focusCode && (int)row["时间刻"] == (int)focus["时间刻"] &&
                     team == (string)focus["球队"] && confirmed.SignalIndex >= 0 &&
                     (int?)row["事件编号"] == confirmed.SignalIndex)

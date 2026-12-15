@@ -584,7 +584,8 @@ internal sealed class MatchCommentary
         HasFinished ? "终场" :
         frame.Mode == MatchMode.Idle && frame.Clock == tacticalIntervalClock ? extraTimeStarted ? "加时中场" : "中场" :
         extraTimeStarted ? (extraTimeIntervalReached ? "加时下半场" : "加时上半场") :
-        secondHalfStarted || frame.Clock >= 12000 ? "下半场" : "上半场";
+        secondHalfStarted ? "下半场" :
+        openingClaimed || frame.Clock <= 11250 ? "上半场" : "阶段未确认";
 
     internal bool TacticalContentApplies(CommentaryCue cue, MatchSnapshot frame, int? statisticsRevision = null) =>
         cue.IsPrematch ? CanPrepareIntroduction(frame) :
