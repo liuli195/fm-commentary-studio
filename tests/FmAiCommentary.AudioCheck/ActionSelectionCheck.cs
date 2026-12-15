@@ -45,6 +45,28 @@ internal static class ActionSelectionCheck
             if (next != null || Read(match, 2, false)?.Scene != CommentaryScene.HeldSave)
                 errors.Add("independent shot after " + split);
         }
+        var free = new MatchCommentary();
+        Read(free, 1, true, new MatchSignal(1, 753, "EventFreeKickChanceCentral"));
+        if (free.Observe(new MatchSnapshot(754, 0, 0, MatchMode.Highlights,
+            new[] { new MatchSignal(2, 754, "EventShortFreeKick") }), 1.1, false, _ => false).Next != null)
+            errors.Add("stale free kick");
+        foreach (var change in new[] { "EventShortFreeKick", "EventTakeThrowInNoDest" })
+        {
+            var corner = new MatchCommentary();
+            Read(corner, 1, true, new MatchSignal(1, 753, "EventTakeCorner"));
+            corner.Observe(new MatchSnapshot(754, 0, 0, MatchMode.Highlights,
+                new[] { new MatchSignal(2, 754, change) }), 1.1, true, _ => false);
+            if (Read(corner, 1.2, false, new MatchSignal(3, 755, "EventPlayersRaceForLongBall"))?.Scene != CommentaryScene.LongBallChase)
+                errors.Add("stale corner after " + change);
+        }
+        var penalty = new MatchCommentary();
+        var stopped = new MatchSnapshot(756, 0, 0, MatchMode.Highlights, new MatchSignal[] {
+            new(1, 753, "EventRestartPenalty"), new(2, 756, "EventSavesPenalty") });
+        if (penalty.Observe(stopped, 1, false, cue => cue.Scene == CommentaryScene.PenaltyAwarded).Next != null)
+            errors.Add("penalty already saved");
+        if (Read(new MatchCommentary(), 1, false, new(1, 753, "EventDefaultShot", team: "Home"),
+            new(2, 753, "EventWinsBlockTackle", team: "Away"), new(3, 753, "EventFindsAGap", team: "Away"))?.Scene != CommentaryScene.FindsAGap)
+            errors.Add("new attack at same clock");
         if (errors.Count > 0) throw new InvalidDataException(string.Join(", ", errors));
     }
 

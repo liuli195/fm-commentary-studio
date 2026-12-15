@@ -486,6 +486,7 @@ internal sealed class MatchCommentary
     private readonly HashSet<(int Index, int Clock)> playedShots = new();
     private readonly HashSet<(int Index, int Clock)> droppedShots = new();
     private (int Clock, int SignalIndex)? lastShotOutcome;
+    private int lastOutcomePhase;
     private int? lastHalfTransitionClock;
     private bool halftimeWhistleSeen;
     private int? lastKeyChallengeClock;
@@ -1182,8 +1183,8 @@ internal sealed class MatchCommentary
                 MatchSignal.IsKickoff(signal.Code) || IsFoul(signal.Code) ||
                 signal.Code.StartsWith("EventRestart", StringComparison.Ordinal) ||
                 signal.Code.Contains("BackToKeeper", StringComparison.Ordinal) ||
-                signal.Code is "EventTakeGoalKick" or "EventTakeThrowIn" or "EventTakeFreeKick" or
-                    "EventOneTwoPass"))
+                Taken(signal) is Preparation.GoalKick or Preparation.Throw or Preparation.FreeKick or Preparation.Penalty ||
+                signal.Code == "EventOneTwoPass"))
                 cornerDeliveryClock = null;
             if (HandleShootout(signal, frame, now, hasRecording) || shootout.Started)
                 continue;
@@ -2671,7 +2672,10 @@ internal sealed class MatchCommentary
             Complete(Preparation.Attack, cue.Clock, cue.SignalIndex);
             var outcome = (cue.Clock, cue.SignalIndex);
             if (lastShotOutcome is not { } previous || outcome.CompareTo(previous) > 0)
+            {
                 lastShotOutcome = outcome;
+                lastOutcomePhase = possessionPhase;
+            }
         }
         if (PlaybackRepeatReason(cue, cue.QueuedAt) is string repeated)
         {
@@ -2773,7 +2777,9 @@ internal sealed class MatchCommentary
 
     private void ObserveProgress(MatchSignal signal)
     {
-        var stage = Taken(signal);
+        var stage = MatchSignal.IsPenaltySave(signal.Code) || MatchSignal.IsPenaltyMiss(signal.Code) ||
+            signal.Code == "EventPenaltyHitsBar" || signal.Code.StartsWith("EventScoredPenalty", StringComparison.Ordinal)
+            ? Preparation.Penalty : Taken(signal);
         if (stage is { } taken) Complete(taken, signal.Clock, signal.Index);
         if (stage.HasValue || ShotSequence.IsAttempt(signal.Code) ||
             signal.Code.StartsWith("EventRestart", StringComparison.Ordinal) || MatchSignal.IsKickoff(signal.Code))
@@ -2795,7 +2801,7 @@ internal sealed class MatchCommentary
                 CommentaryScene.LateCornerEqualiser or CommentaryScene.LateCornerTakeLead => Preparation.Corner,
             CommentaryScene.ThrowInAwarded or CommentaryScene.ThrowAfterDefence or CommentaryScene.PassRunsOutForThrowIn => Preparation.Throw,
             CommentaryScene.GoalKickAwarded or CommentaryScene.GoalKickAfterMiss or CommentaryScene.PassRunsOutForGoalKick => Preparation.GoalKick,
-            CommentaryScene.FreeKickAwarded or CommentaryScene.LateFreeKick or CommentaryScene.LateDangerousFreeKick or
+            CommentaryScene.FreeKickAwarded or CommentaryScene.DangerousFreeKick or CommentaryScene.LateFreeKick or CommentaryScene.LateDangerousFreeKick or
                 CommentaryScene.FoulFreeKickSequence => Preparation.FreeKick,
             CommentaryScene.PenaltyAwarded => Preparation.Penalty,
             _ when IsPenaltySetup(cue.Scene) && cue.Scene != CommentaryScene.PenaltyTaken => Preparation.Penalty,
@@ -2804,7 +2810,8 @@ internal sealed class MatchCommentary
         };
         return stage.HasValue && completed.TryGetValue(stage.Value, out var end) &&
             (cue.Clock < end.Clock || cue.Clock == end.Clock &&
-                (stage == Preparation.Attack || cue.SignalIndex >= 0 && cue.SignalIndex < end.Index));
+                (cue.SignalIndex >= 0 && cue.SignalIndex < end.Index ||
+                 stage == Preparation.Attack && lastShotOutcome?.Clock == cue.Clock && lastOutcomePhase == cue.PossessionPhase));
     }
 
     private static bool IsRoutineLeadIn(CommentaryScene scene) =>
