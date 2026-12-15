@@ -62,11 +62,14 @@ internal static class CacheReplaySamples
             signals[6] = new MatchSignal(7, 70, "EventGoalScored", team: "Away");
             signals[7] = new MatchSignal(8, 80, "EventGreatAssist", team: "Away", playerId: 2);
             signals[8] = new MatchSignal(9, 90, "EventHeadIt", team: "Away", playerId: 2);
+            signals[9] = new MatchSignal(10, 100, "EventDefaultShot", team: "Away", playerId: 2);
+            signals[10] = new MatchSignal(11, 101, "EventGreatSaveHeld", team: "Away", playerId: 2);
+            signals[11] = new MatchSignal(12, 102, "EventBlockShot", team: "Home", playerId: 1);
             var kickoff = new MatchSnapshot(2600, 1, 0, MatchMode.Highlights, signals);
             tactical.Observe(kickoff);
             tactical.MarkFixedSpoken(new CommentaryCue(CommentaryScene.Goal, "EventGoal", 2550, 0), "固定录音样例。");
             tactical.MarkSpoken("智能实播样例。");
-            tactical.ObserveStatistics(new(2600, 1, 0, new Dictionary<string, double> { ["shots"] = 255 },
+            tactical.ObserveStatistics(new(2600, 1, 0, new Dictionary<string, double> { ["shots"] = 255, ["UnknownMetric"] = 8 },
                 new Dictionary<string, double> { ["shots"] = 0 }));
 
             string[] CheckWritingPrompt(JsonNode body)
@@ -130,15 +133,21 @@ internal static class CacheReplaySamples
                 next[^1].Split('\n')[1].EndsWith(",null]"),
                 $"{format}: allow the roster to arrive late and reset initial identities for the next match.");
             Check(withRemoval[1] == before[1] &&
-                withRemoval[^1].Contains("\"移除\":[{\"球队\":\"Away\",\"球员编号\":2,\"姓名\":\"许安\"}]") &&
-                withRemoval[^1].Contains("\"补充\":[{\"球队\":\"Away\",\"球员编号\":4,\"姓名\":\"莫平\"}]"),
+                withRemoval[^1].Contains("\"移除\":[{\"球队\":\"客队\",\"球员编号\":2,\"姓名\":\"许安\"}]") &&
+                withRemoval[^1].Contains("\"补充\":[{\"球队\":\"客队\",\"球员编号\":4,\"姓名\":\"莫平\"}]"),
                 $"{format}: send both removal and replacement against the initial list.");
             var afterHistory = after.Skip(3).SkipLast(1).ToArray();
-            Check(afterHistory[4].EndsWith("\"传球方\",\"许安\",\"从左路第一时间低球传向前点\",null,null]") &&
-                afterHistory[5].EndsWith("\"机会方\",\"许安\",\"获得绝佳机会\",null,null]") &&
-                afterHistory[6].EndsWith("\"游戏报告的进球队\",null,\"游戏报告进球\",\"报告进球\",null]") &&
-                afterHistory[7].EndsWith("\"助攻方\",\"许安\",\"精彩助攻\",null,null]") &&
-                afterHistory[8].EndsWith("\"触球方\",\"许安\",\"头球触球\",null,null]"),
+            Check(afterHistory[10].EndsWith(",null,null,null]") &&
+                afterHistory[11].EndsWith(",\"峰林竞技\",\"远湾联合\"]") &&
+                after.Any(part => part.Contains("\"未确认统计（项目和单位未知）\":[8]")) &&
+                afterHistory[1].EndsWith(",null,null,null]") &&
+                afterHistory[3].EndsWith(",\"远湾联合\",\"峰林竞技\"]") &&
+                after[^1].Contains("\"进球无效\""), $"{format}: omit conflicting sides, retain verified sides and the ruling result.");
+            Check(afterHistory[4].EndsWith("\"传球方\",\"许安\",\"从左路第一时间低球传向前点\",null,null,null,null]") &&
+                afterHistory[5].EndsWith("\"机会方\",\"许安\",\"获得绝佳机会\",null,null,null,null]") &&
+                afterHistory[6].EndsWith("\"游戏报告的进球队\",null,\"游戏报告进球\",\"报告进球\",null,null,null]") &&
+                afterHistory[7].EndsWith("\"助攻方\",\"许安\",\"精彩助攻\",null,null,null,null]") &&
+                afterHistory[8].EndsWith("\"触球方\",\"许安\",\"头球触球\",null,null,null,null]"),
                 $"{format}: keep the verified actors separate from the unknown scorer.");
             Check(afterHistory.Take(255).SequenceEqual(before.Skip(3).SkipLast(1)),
                 $"{format}: keep earlier history in the same positions past 256 records.");
@@ -146,15 +155,15 @@ internal static class CacheReplaySamples
                 afterHistory[^1].Split('\n').Length == 2, $"{format}: retain 256 individual rows and one continuation.");
             Check(afterHistory.SelectMany(part => part.Split('\n'))
                 .Count(row => row.StartsWith("[\"镜头\",")) == 257, $"{format}: keep all 257 observations.");
-            Check(string.Join('\n', after).Contains("\"统计\",2600,1,0,{\"shots\":255}") &&
-                after.Any(part => part.Contains("[\"镜头\",2550,\"10:12\",255,\"EventGoal\",\"远湾联合\",null,\"陈澄\",null,null,null]")) &&
-                after.Any(part => part.Contains("[\"镜头\",10,\"00:02\",1,\"EventDefaultShot\",\"远湾联合\",\"射门方\",\"陈澄\",\"射门\",null,null]")) &&
-                after.Any(part => part.Contains("\"EventGreatSaveHeld\",\"远湾联合\",\"扑救方\",null,")) &&
-                after.Any(part => part.Contains("\"EventBlockShot\",\"远湾联合\",\"防守方\",null,")) &&
-                after.Any(part => part.Contains("\"EventGreatSaveHeld\",\"峰林竞技\",\"扑救方\",\"许安\",")) &&
-                after.Any(part => part.Contains("\"EventSubstitution\",\"远湾联合\",\"换人方\",\"周淮\",\"换人\",null,[\"周淮\"]")) &&
+            Check(string.Join('\n', after).Contains("\"统计\",2600,1,0,{\"射门（次）\":255,\"未确认统计（项目和单位未知）\":[8]}") &&
+                after.Any(part => part.Contains("[\"镜头\",2550,\"10:12\",255,\"进球提示\",\"远湾联合\",null,\"陈澄\",\"进球提示\",null,null,null,null]")) &&
+                after.Any(part => part.Contains("[\"镜头\",10,\"00:02\",1,\"射门\",\"远湾联合\",\"射门方\",\"陈澄\",\"射门\",null,null,\"远湾联合\",\"峰林竞技\"]")) &&
+                after.Any(part => part.Contains("\"门将抱住射门来球\",\"远湾联合\",\"扑救方\",null,")) &&
+                after.Any(part => part.Contains("\"封堵射门\",\"远湾联合\",\"防守方\",null,")) &&
+                after.Any(part => part.Contains("\"门将抱住射门来球\",\"峰林竞技\",\"扑救方\",\"许安\",")) &&
+                after.Any(part => part.Contains("\"换人\",\"远湾联合\",\"换人方\",\"周淮\",\"换人\",null,[\"周淮\"]")) &&
                 after[^1].Contains("[\"上半场\",3800,\"15:12\",0,0,") && after[^1].Contains(original) &&
-                after[^1].Contains("EventGoalDisallowed") && after[^1].Contains(general) && after[^1].Contains(career) &&
+                after[^1].Contains("进球判罚") && after[^1].Contains(general) && after[^1].Contains(career) &&
                 next[2].Contains("海湾竞技") && !next[2].Contains("峰林竞技") && next.Length == 4,
                 $"{format}: keep statistics, substitution, corrected score, real names and both kinds of background.");
 
@@ -180,7 +189,7 @@ internal static class CacheReplaySamples
                     highlight: (cue, original), matchDate: "2026-11-07", materials: sceneMaterials);
                 var payload = request.ToJsonString(Json);
                 Check(line?.Text == "南岸正在调整节奏。" && payload.Contains(original) &&
-                    payload.Contains("EventGoalDisallowed") && payload.Contains("周淮"),
+                    payload.Contains("进球判罚") && payload.Contains("周淮"),
                     $"{format}/{modelName}: keep the current scene and deliver the reply.");
                 CheckSceneOnly(request, modelName);
             }

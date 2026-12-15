@@ -29,7 +29,7 @@ internal sealed class TacticalTeamStatisticsReader
             ReadBindings(root, pairs, ratings, 0);
             var best = pairs.Values
                 .Where(pair => pair.Home != null && pair.Away != null && pair.Home.Count > 1 && pair.Away.Count > 1 &&
-                    pair.Home.TryGetValue("控球率", out var home) && pair.Away.TryGetValue("控球率", out var away) &&
+                    pair.Home.TryGetValue("TotalPossession", out var home) && pair.Away.TryGetValue("TotalPossession", out var away) &&
                     home <= 100 && away <= 100 && Math.Abs(home + away - 100) <= 1)
                 .OrderByDescending(pair => pair.Home.Count + pair.Away.Count).FirstOrDefault();
             return best.Home == null ? null : new TacticalTeamStatistics(frame.Clock, frame.HomeGoals, frame.AwayGoals,
@@ -115,7 +115,7 @@ internal sealed class TacticalTeamStatisticsReader
         for (var child = node.FirstChild; child != null; child = child.NextSibling)
         {
             if (!string.IsNullOrWhiteSpace(child.Name) && ReadNumber(child.Value) is double number)
-                values[DisplayName(child.Name)] = number;
+                values[child.Name] = number;
         }
         return values;
     }
@@ -127,15 +127,4 @@ internal sealed class TacticalTeamStatisticsReader
         var number = value.Get<DynamicNumber>().GetDouble();
         return double.IsFinite(number) && number >= 0 ? number : null;
     }
-
-    private static string DisplayName(string key) => key switch
-    {
-        "TotalPossession" => "控球率",
-        "TotalShots" => "射门",
-        "ShotsOnTarget" => "射正",
-        "ExpectedGoals" => "预期进球",
-        "PassCompleted" => "成功传球",
-        "PassCompletionPercentage" => "传球成功率",
-        _ => key,
-    };
 }

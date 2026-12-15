@@ -13,6 +13,8 @@ using System.Threading;
 using System.Threading.Tasks;
 using FmAiCommentary;
 
+if (args.Length == 0) ActionSelectionCheck.Run();
+
 if (args.SequenceEqual(new[] { "--check-cache-prompt-order" }))
 {
     await CacheReplaySamples.CheckPromptOrder();
