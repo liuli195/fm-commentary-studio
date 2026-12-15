@@ -168,6 +168,9 @@ internal static class TacticalFollowUpCheck
             using var json = System.Text.Json.JsonDocument.Parse(await request.Content.ReadAsStringAsync());
             var prompt = string.Join("", json.RootElement.GetProperty("messages").EnumerateArray().Select(m => m.GetProperty("content").GetString()));
             introductions++;
+            if (introductions == 1)
+                Check(prompt.Contains("毛毛雨") && prompt.Contains("替补出场次数") && prompt.Contains("进球数") &&
+                    !prompt.Contains("PlayerId"), "The actual introduction needs translated weather and season totals.");
             Check(prompt.EndsWith("【本次写词任务】\n请写一段本场比赛的赛前介绍，先点明赛事和对阵双方，像电视直播那样讲出一个值得期待的看点。可以从球队近况、双方交锋或首发球员的赛季表现中自由选择一个切入点。只用资料中能核实的事实，数字要准确，不要罗列人名。") && prompt.Split("请写一段本场比赛的赛前介绍").Length == 2 && !prompt.Contains("赛前介绍解说侧重") && prompt.Contains("首发名单") &&
                 prompt.Contains("最多 60") && prompt.Contains("自选解说风格"), "Prematch writing must share the configured style and limit.");
             return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(System.Text.Json.JsonSerializer.Serialize(new { choices = new[] { new { message = new {
@@ -190,7 +193,7 @@ internal static class TacticalFollowUpCheck
         var sameName = new[] { new MatchPlayer(42, "Home", "林海") { Starter = true, Captain = true },
             new MatchPlayer(73, "Home", "林海") };
         var totals = new[] { new SeasonLine(42, 1775, 14, 10, 6, 5, 7.88m) };
-        await writing.WriteAsync(new TextModelClient(introHttp), model, Frame(0), "赛前", new FixtureDisplayNames("主队", "客队", "联赛"),
+        await writing.WriteAsync(new TextModelClient(introHttp), model, new MatchSnapshot(0, 0, 0, MatchMode.Idle, Array.Empty<MatchSignal>(), weather: "Drizzle"), "赛前", new FixtureDisplayNames("主队", "客队", "联赛"),
             sameName, style: "自选解说风格", maxCharacters: 120, prematchFacts: new { 本赛季各项赛事合计 = totals },
             reportWritingInput: (facts, _) =>
             {

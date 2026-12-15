@@ -124,8 +124,8 @@ internal static class TacticalCommentaryCheck
             var prompt = json.RootElement.GetProperty("messages")[0].GetProperty("content").GetString();
             if (!prompt.Contains("canDeferAcrossHighlight"))
                 throw new InvalidDataException("The tactical writer must mark whether the unchanged line can follow another highlight.");
-            if (!prompt.Contains("巴塞罗那") || !prompt.Contains("杜罗") || !prompt.Contains("EventDefaultShot") ||
-                expectCurrentStatistics && !prompt.Contains("RepeatedChances"))
+            if (!prompt.Contains("巴塞罗那") || !prompt.Contains("杜罗") || !prompt.Contains("射门方") ||
+                expectCurrentStatistics && !prompt.Contains("连续创造机会"))
                 throw new InvalidDataException("The tactical request must carry both team rosters and observed events.");
             var sceneAt = prompt.IndexOf("\n\n【场景描述】\n\n", StringComparison.Ordinal);
             var rulesAt = prompt.IndexOf("\n\n【输出规范】\n\n", StringComparison.Ordinal);
@@ -156,6 +156,16 @@ internal static class TacticalCommentaryCheck
                 throw new InvalidDataException("Optional prose must include available material without source numbers.");
             using var matchData = System.Text.Json.JsonDocument.Parse(prompt[(factsAt + 2)..(optional < 0 ? rulesAt : optional)]);
             var events = matchData.RootElement.GetProperty("精彩画面观察");
+            if (!verifiedOrdinaryEvents && (events[1].TryGetProperty("射门方", out _) ||
+                events[10].GetProperty("射门方").GetString() != "巴塞罗那" ||
+                events[10].GetProperty("防守方").GetString() != "瓦伦西亚" ||
+                events[37].GetProperty("事件").GetString() != "比赛开始" ||
+                matchData.RootElement.GetProperty("当前比赛分钟").GetInt32() < 1))
+                throw new InvalidDataException("Keep unrelated actions distinct and use one clock in both request formats.");
+            if (!verifiedOrdinaryEvents && (events[12].GetProperty("防守方").GetString() != "瓦伦西亚" ||
+                events[12].GetProperty("射门方").GetString() != "巴塞罗那" ||
+                matchData.RootElement.GetProperty("球员")[0].GetProperty("球队").GetString() != "主队"))
+                throw new InvalidDataException("Wrong team relationship on a shot off the post.");
             if (!verifiedOrdinaryEvents && (
                 events.GetArrayLength() != 45 ||
                 events[41].GetProperty("动作").GetString() != "门将扑救" ||
@@ -217,10 +227,13 @@ internal static class TacticalCommentaryCheck
             var board = matchData.RootElement.GetProperty("完整统计看板");
             if (expectCurrentStatistics && (board.ValueKind != System.Text.Json.JsonValueKind.Object ||
                 board.GetProperty("采样时间刻").GetInt32() != 1800 ||
-                board.GetProperty("主队").GetProperty("成功传球").GetInt32() != 15 ||
-                board.GetProperty("客队").GetProperty("成功传球").GetInt32() != 11 ||
-                board.GetProperty("主队").GetProperty("射门").GetInt32() != 0 ||
-                board.GetProperty("客队").TryGetProperty("射门", out _)))
+                board.GetProperty("采样比赛时间").GetString() != "07:12" ||
+                board.GetProperty("主队").GetProperty("角球（个）").GetInt32() != 6 ||
+                board.GetProperty("主队").GetProperty("黄牌（张）").GetInt32() != 1 ||
+                board.GetProperty("主队").GetProperty("成功传球（次）").GetInt32() != 15 ||
+                board.GetProperty("客队").GetProperty("成功传球（次）").GetInt32() != 11 ||
+                board.GetProperty("主队").GetProperty("射门（次）").GetInt32() != 0 ||
+                board.GetProperty("客队").TryGetProperty("射门（次）", out _)))
                 throw new InvalidDataException("The tactical request must carry the time, both teams and the difference between zero and unknown.");
             if (expectCurrentStatistics)
             {
@@ -233,7 +246,7 @@ internal static class TacticalCommentaryCheck
             var trend = matchData.RootElement.GetProperty("分段球队统计");
             if (expectedEarlierSegment is int earlier && (trend.GetArrayLength() != 1 ||
                 trend[0].GetProperty("采样时间刻").GetInt32() != earlier || trend[0].GetProperty("客队进球").GetInt32() != 0 ||
-                trend[0].GetProperty("主队").GetProperty("成功传球").GetInt32() != 4) ||
+                trend[0].GetProperty("主队").GetProperty("成功传球（次）").GetInt32() != 4) ||
                 !expectedEarlierSegment.HasValue && trend.GetArrayLength() != 0)
                 throw new InvalidDataException("The model must receive only retained and time-ordered earlier team data.");
             if (!expectCurrentStatistics && board.ValueKind != System.Text.Json.JsonValueKind.Null)
@@ -241,7 +254,7 @@ internal static class TacticalCommentaryCheck
             var history = matchData.RootElement.GetProperty("较早的统计看板");
             if (expectedHistory is { } expected && (history.GetProperty("采样时间刻").GetInt32() != expected.Clock ||
                 history.GetProperty("客队进球").GetInt32() != expected.AwayGoals ||
-                history.GetProperty("客队").GetProperty("成功传球").GetInt32() != 11) ||
+                history.GetProperty("客队").GetProperty("成功传球（次）").GetInt32() != 11) ||
                 !expectedHistory.HasValue && history.ValueKind != System.Text.Json.JsonValueKind.Null)
                 throw new InvalidDataException("A trustworthy past board must retain its own time and score, and must not return after rewinding.");
             return new HttpResponseMessage(System.Net.HttpStatusCode.OK)
@@ -254,7 +267,7 @@ internal static class TacticalCommentaryCheck
             """{"endpoint":"https://example.invalid","model":"test"}""").AsObject());
         await CheckTextLimits(model, testVoice, speechResponse);
         var statistics = new TacticalTeamStatistics(1800, 0, 1,
-            new Dictionary<string, double> { ["成功传球"] = 15, ["射门"] = 0, ["控球率"] = 63 },
+            new Dictionary<string, double> { ["成功传球"] = 15, ["射门"] = 0, ["控球率"] = 63, ["Corners"] = 6, ["YellowCards"] = 1 },
             new Dictionary<string, double> { ["成功传球"] = 11 })
         {
             PlayerRatings = new Dictionary<int, double> { [1] = 7.3, [2] = 6.8, [99] = 9.9 },
