@@ -579,13 +579,15 @@ internal sealed class MatchCommentary
         !openingClaimed && !introductionPlayed && !HasFinished && frame.BeforeOpening &&
         (!introductionStarted || frame.LineupVisible);
 
+    private const int HalfTransitionEnd = 13125;
+
     internal string TacticalContentPhase(MatchSnapshot frame) =>
         CanPrepareIntroduction(frame) ? "赛前" :
         HasFinished ? "终场" :
         frame.Mode == MatchMode.Idle && frame.Clock == tacticalIntervalClock ? extraTimeStarted ? "加时中场" : "中场" :
         extraTimeStarted ? (extraTimeIntervalReached ? "加时下半场" : "加时上半场") :
         secondHalfStarted ? "下半场" :
-        openingClaimed || frame.Clock <= 11250 ? "上半场" : "阶段未确认";
+        frame.Clock <= 11250 || (openingClaimed && frame.Clock <= HalfTransitionEnd) ? "上半场" : "阶段未确认";
 
     internal bool TacticalContentApplies(CommentaryCue cue, MatchSnapshot frame, int? statisticsRevision = null) =>
         cue.IsPrematch ? CanPrepareIntroduction(frame) :
@@ -3870,7 +3872,7 @@ internal sealed class MatchCommentary
              pending.Any(cue => cue.Scene == CommentaryScene.InjurySubstitution && cue.Team == signal.Team &&
                  cue.Clock == signal.Clock && cue.Player == signal.PlayerText)))
             return null;
-        if (signal.Clock is >= 11250 and <= 13125)
+        if (signal.Clock is >= 11250 and <= HalfTransitionEnd)
             return CommentaryScene.HalfTimeSubstitution;
         if (signal.Clock <= 6250)
             return CommentaryScene.EarlySubstitution;
@@ -3967,7 +3969,7 @@ internal sealed class MatchCommentary
             (!goalClock.HasValue || goalClock.Value <= lastHalfTransitionClock.Value))
             secondHalfStarted = true;
         if (!secondHalfStarted && clock >= 12000 &&
-            ((clock <= 13125 && (!goalClock.HasValue || (long)clock - goalClock.Value > 625)) ||
+            ((clock <= HalfTransitionEnd && (!goalClock.HasValue || (long)clock - goalClock.Value > 625)) ||
              signal.DisplayText.Contains("second half", StringComparison.OrdinalIgnoreCase) ||
              signal.DisplayText.Contains("off and running", StringComparison.OrdinalIgnoreCase) ||
              signal.DisplayText.Contains("get the game underway", StringComparison.OrdinalIgnoreCase) ||
@@ -3980,7 +3982,7 @@ internal sealed class MatchCommentary
         var halfTransition = secondHalfKickoffClock ?? lastHalfTransitionClock;
         var followsGoal = goalClock is int scoredAt && halfTransition is int startedAt &&
             scoredAt > startedAt && WithinWindow(clock, scoredAt, 625);
-        if (secondHalfStarted && clock is >= 11250 and <= 13125 && !followsGoal)
+        if (secondHalfStarted && clock is >= 11250 and <= HalfTransitionEnd && !followsGoal)
         {
             if (secondHalfKickoffClock.HasValue)
                 return null;

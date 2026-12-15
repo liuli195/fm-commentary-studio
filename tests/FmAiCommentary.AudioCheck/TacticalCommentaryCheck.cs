@@ -526,6 +526,10 @@ internal static class TacticalCommentaryCheck
         longHalf.Observe(addedTime, 1, false, _ => true);
         if (longHalf.TacticalContentPhase(addedTime) != "上半场")
             throw new InvalidDataException("Four minutes of added time do not prove the second half started.");
+        var missingRestart = new MatchSnapshot(70 * 250, 0, 0, MatchMode.Highlights, Array.Empty<MatchSignal>());
+        longHalf.Observe(missingRestart, 2, false, _ => true);
+        if (longHalf.TacticalContentPhase(missingRestart) != "阶段未确认")
+            throw new InvalidDataException("Do not extend first-half stoppage time indefinitely when transition data is missing.");
         var halftime = new MatchSnapshot(12000, 0, 1, MatchMode.Idle,
             new[] { new MatchSignal(4, 12000, "EventHalfTimeWhistle") });
         if (fastMatch.CanContinueTactical(startedCue, halftime, normalTacticalTiming: true))
